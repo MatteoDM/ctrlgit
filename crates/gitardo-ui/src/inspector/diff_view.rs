@@ -388,189 +388,268 @@ pub fn build_split_rows<'a>(lines: &[DiffLine<'a>]) -> Vec<SplitRow<'a>> {
     rows
 }
 
-/// Dedicated Side-by-Side viewer with two synchronized panes, independent horizontal scrolling per column,
-/// and a resizable central divider.
+/// Dedicated Side-by-Side viewer with a single unified vertical scroll container,
+/// rock-solid 50/50 scaling with resizable divider, and independent per-column horizontal slides.
 fn render_side_by_side_viewer(ui: &mut Ui, hunks: &[ParsedHunk], file_path: &str) {
     let avail_w = ui.available_width().max(300.0);
     let avail_h = ui.available_height().max(100.0);
 
-    let split_id = ui.scope_id().with("diff_split_ratio").with(file_path);
-    let mut split_ratio: f32 = ui.data(|d| d.get_temp(split_id)).unwrap_or(0.5);
+    let split_id = ui.make_persistent_id(("diff_split_ratio", file_path));
+    let split_ratio: f32 = ui.data(|d| d.get_temp(split_id)).unwrap_or(0.5);
 
     let divider_w = 6.0;
     let content_w = (avail_w - divider_w).max(200.0);
-    let left_col_w = (content_w * split_ratio).round().clamp(80.0, content_w - 80.0);
-    let right_col_w = (content_w - left_col_w).max(80.0);
+    let left_w = (content_w * split_ratio).round().clamp(80.0, content_w - 80.0);
+    let right_w = (content_w - left_w).max(80.0);
+    let gutter_w = 58.0;
 
     let all_split_rows: Vec<Vec<SplitRow>> = hunks.iter().map(|h| build_split_rows(&h.lines)).collect();
     let left_max_len = all_split_rows
         .iter()
         .flat_map(|rows| rows.iter())
-        .filter_map(|r| r.left.as_ref().map(|l| l.text.len()))
+        .filter_map(|r| r.left.as_ref().map(|l| l.text.replace('\t', "    ").len()))
         .max()
-        .unwrap_or(30);
+        .unwrap_or(20);
     let right_max_len = all_split_rows
         .iter()
         .flat_map(|rows| rows.iter())
-        .filter_map(|r| r.right.as_ref().map(|l| l.text.len()))
+        .filter_map(|r| r.right.as_ref().map(|l| l.text.replace('\t', "    ").len()))
         .max()
-        .unwrap_or(30);
+        .unwrap_or(20);
 
-    let gutter_w = 58.0;
-    let left_content_w = (left_max_len as f32 * 8.0 + gutter_w + 50.0).max(left_col_w);
-    let right_content_w = (right_max_len as f32 * 8.0 + gutter_w + 50.0).max(right_col_w);
+    let left_code_avail_w = (left_w - gutter_w - 16.0).max(10.0);
+    let right_code_avail_w = (right_w - gutter_w - 16.0).max(10.0);
+    let left_max_code_w = left_max_len as f32 * 7.8 + 20.0;
+    let right_max_code_w = right_max_len as f32 * 7.8 + 20.0;
 
-    let v_sync_id = ui.scope_id().with("diff_v_sync").with(file_path);
-    let mut sync_v: f32 = ui.data(|d| d.get_temp(v_sync_id)).unwrap_or(0.0);
+    let left_max_scroll = (left_max_code_w - left_code_avail_w).max(0.0);
+    let right_max_scroll = (right_max_code_w - right_code_avail_w).max(0.0);
 
-    let left_id = ui.make_persistent_id(("split_left_pane", file_path));
-    let right_id = ui.make_persistent_id(("split_right_pane", file_path));
+    let left_scroll_id = ui.make_persistent_id(("diff_left_scroll_x", file_path));
+    let right_scroll_id = ui.make_persistent_id(("diff_right_scroll_x", file_path));
+    let mut left_scroll_x: f32 = ui.data(|d| d.get_temp(left_scroll_id)).unwrap_or(0.0);
+    let mut right_scroll_x: f32 = ui.data(|d| d.get_temp(right_scroll_id)).unwrap_or(0.0);
 
-    let last_right_id = ui.scope_id().with("diff_last_right_y").with(file_path);
-    let last_right_y: f32 = ui.data(|d| d.get_temp(last_right_id)).unwrap_or(0.0);
-    if let Some(right_state) = egui::scroll_area::State::load(ui.ctx(), right_id) {
-        let right_y = right_state.clamped_offset().y;
-        if (right_y - last_right_y).abs() > 0.01 {
-            sync_v = right_y;
-            ui.data_mut(|d| d.insert_temp(last_right_id, right_y));
+    left_scroll_x = left_scroll_x.clamp(0.0, left_max_scroll);
+    right_scroll_x = right_scroll_x.clamp(0.0, right_max_scroll);
+
+    // Independent horizontal scrolling via mouse wheel / trackpad
+    let scroll_delta = ui.input(|i| i.smooth_scroll_delta);
+    let shift = ui.input(|i| i.modifiers.shift);
+    let h_delta = if scroll_delta.x.abs() > 0.001 {
+        scroll_delta.x
+    } else if shift && scroll_delta.y.abs() > 0.001 {
+        scroll_delta.y
+    } else {
+        0.0
+    };
+
+    let start_pos = ui.cursor().min;
+    if h_delta.abs() > 0.001 {
+        if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+            if pos.y >= start_pos.y && pos.y <= start_pos.y + avail_h {
+                if pos.x >= start_pos.x && pos.x < start_pos.x + left_w {
+                    left_scroll_x = (left_scroll_x - h_delta).clamp(0.0, left_max_scroll);
+                    ui.data_mut(|d| d.insert_temp(left_scroll_id, left_scroll_x));
+                } else if pos.x >= start_pos.x + left_w + divider_w && pos.x <= start_pos.x + avail_w {
+                    right_scroll_x = (right_scroll_x - h_delta).clamp(0.0, right_max_scroll);
+                    ui.data_mut(|d| d.insert_temp(right_scroll_id, right_scroll_x));
+                }
+            }
         }
     }
 
-    ui.horizontal(|ui| {
+    let show_slides = left_max_scroll > 0.0 || right_max_scroll > 0.0;
+    let slide_bar_h = if show_slides { 14.0 } else { 0.0 };
+    let scroll_area_h = (avail_h - slide_bar_h).max(50.0);
+
+    let scroll_id = ui.make_persistent_id(("side_by_side_v_scroll", file_path));
+
+    ui.vertical(|ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
-        // Left Pane (independent horizontal scroll, synchronized vertical scroll)
-        let left_out = egui::ScrollArea::both()
-            .id_salt(left_id)
+        egui::ScrollArea::vertical()
+            .id_salt(scroll_id)
             .auto_shrink([false, false])
-            .max_width(left_col_w)
-            .max_height(avail_h)
-            .vertical_scroll_offset(sync_v)
+            .max_height(scroll_area_h)
             .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
-                render_column_content(ui, hunks, &all_split_rows, true, left_content_w, gutter_w);
+                render_split_diff_table(
+                    ui,
+                    hunks,
+                    &all_split_rows,
+                    avail_w,
+                    left_w,
+                    right_w,
+                    divider_w,
+                    gutter_w,
+                    left_scroll_x,
+                    right_scroll_x,
+                );
             });
 
-        let left_v = left_out.state.clamped_offset().y;
-        if (left_v - sync_v).abs() > 0.01 {
-            sync_v = left_v;
+        if show_slides {
+            render_slide_bar(
+                ui,
+                file_path,
+                avail_w,
+                left_w,
+                right_w,
+                divider_w,
+                gutter_w,
+                left_max_scroll,
+                right_max_scroll,
+                left_max_code_w,
+                right_max_code_w,
+                left_code_avail_w,
+                right_code_avail_w,
+                &mut left_scroll_x,
+                &mut right_scroll_x,
+                left_scroll_id,
+                right_scroll_id,
+            );
         }
-
-        // Draggable Resizable Divider
-        let (div_rect, div_resp) = ui.allocate_exact_size(vec2(divider_w, avail_h), Sense::click_and_drag());
-        if div_resp.hovered() || div_resp.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-        }
-        if div_resp.dragged() {
-            let delta = div_resp.drag_delta().x;
-            split_ratio = ((left_col_w + delta) / content_w).clamp(0.15, 0.85);
-            ui.data_mut(|d| d.insert_temp(split_id, split_ratio));
-        }
-        let div_color = if div_resp.hovered() || div_resp.dragged() {
-            COLOR_ACCENT
-        } else {
-            COLOR_DIFF_GUTTER_SEP
-        };
-        ui.painter().rect_filled(div_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
-        ui.painter().line_segment(
-            [pos2(div_rect.center().x, div_rect.top()), pos2(div_rect.center().x, div_rect.bottom())],
-            Stroke::new(1.0, div_color),
-        );
-
-        // Right Pane (independent horizontal scroll, synchronized vertical scroll)
-        let right_out = egui::ScrollArea::both()
-            .id_salt(right_id)
-            .auto_shrink([false, false])
-            .max_width(right_col_w)
-            .max_height(avail_h)
-            .vertical_scroll_offset(sync_v)
-            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
-                render_column_content(ui, hunks, &all_split_rows, false, right_content_w, gutter_w);
-            });
-
-        let right_v = right_out.state.clamped_offset().y;
-        ui.data_mut(|d| d.insert_temp(last_right_id, right_v));
-        if (right_v - sync_v).abs() > 0.01 {
-            sync_v = right_v;
-            ui.ctx().request_repaint();
-        }
-
-        ui.data_mut(|d| d.insert_temp(v_sync_id, sync_v));
     });
+
+    // Central resizable divider handle across full viewer height
+    let div_center_x = start_pos.x + left_w + divider_w * 0.5;
+    let div_interact_rect = Rect::from_min_max(
+        pos2(div_center_x - 5.0, start_pos.y),
+        pos2(div_center_x + 5.0, start_pos.y + avail_h),
+    );
+    let div_resp = ui.interact(div_interact_rect, split_id, Sense::click_and_drag());
+    if div_resp.hovered() || div_resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
+        ui.painter().line_segment(
+            [pos2(div_center_x, start_pos.y), pos2(div_center_x, start_pos.y + avail_h)],
+            Stroke::new(2.0, COLOR_ACCENT),
+        );
+    }
+    if div_resp.dragged() {
+        let delta = div_resp.drag_delta().x;
+        let new_ratio = ((left_w + delta) / content_w).clamp(0.15, 0.85);
+        ui.data_mut(|d| d.insert_temp(split_id, new_ratio));
+        ui.ctx().request_repaint();
+    }
+    if div_resp.double_clicked() {
+        ui.data_mut(|d| d.insert_temp(split_id, 0.5));
+        ui.ctx().request_repaint();
+    }
 }
 
 /// Embedded Side-by-Side renderer for use inside outer vertical scroll areas (e.g. Compare View consecutive diffs).
-/// Each column has its own horizontal scrollbar with sticky line numbers.
 fn render_side_by_side_embedded(ui: &mut Ui, hunks: &[ParsedHunk]) {
+    let avail_w = ui.available_width().max(300.0);
+    let split_id = ui.scope_id().with("embedded_split_ratio");
+    let split_ratio: f32 = ui.data(|d| d.get_temp(split_id)).unwrap_or(0.5);
+
+    let divider_w = 6.0;
+    let content_w = (avail_w - divider_w).max(200.0);
+    let left_w = (content_w * split_ratio).round().clamp(80.0, content_w - 80.0);
+    let right_w = (content_w - left_w).max(80.0);
+    let gutter_w = 58.0;
+
     let all_split_rows: Vec<Vec<SplitRow>> = hunks.iter().map(|h| build_split_rows(&h.lines)).collect();
     let left_max_len = all_split_rows
         .iter()
         .flat_map(|rows| rows.iter())
-        .filter_map(|r| r.left.as_ref().map(|l| l.text.len()))
+        .filter_map(|r| r.left.as_ref().map(|l| l.text.replace('\t', "    ").len()))
         .max()
-        .unwrap_or(30);
+        .unwrap_or(20);
     let right_max_len = all_split_rows
         .iter()
         .flat_map(|rows| rows.iter())
-        .filter_map(|r| r.right.as_ref().map(|l| l.text.len()))
+        .filter_map(|r| r.right.as_ref().map(|l| l.text.replace('\t', "    ").len()))
         .max()
-        .unwrap_or(30);
+        .unwrap_or(20);
 
-    let avail_w = ui.available_width().max(300.0);
-    let divider_w = 4.0;
-    let half_w = ((avail_w - divider_w) * 0.5).max(120.0);
-    let gutter_w = 58.0;
+    let left_code_avail_w = (left_w - gutter_w - 16.0).max(10.0);
+    let right_code_avail_w = (right_w - gutter_w - 16.0).max(10.0);
+    let left_max_code_w = left_max_len as f32 * 7.8 + 20.0;
+    let right_max_code_w = right_max_len as f32 * 7.8 + 20.0;
 
-    let left_content_w = (left_max_len as f32 * 8.0 + gutter_w + 50.0).max(half_w);
-    let right_content_w = (right_max_len as f32 * 8.0 + gutter_w + 50.0).max(half_w);
+    let left_max_scroll = (left_max_code_w - left_code_avail_w).max(0.0);
+    let right_max_scroll = (right_max_code_w - right_code_avail_w).max(0.0);
 
-    let total_rows: usize = all_split_rows.iter().map(|r| r.len()).sum();
-    let total_hunks = hunks.len();
-    let total_content_h = (total_rows as f32 * 22.0) + (total_hunks as f32 * (24.0 + 2.0 + 10.0)).max(22.0);
+    let left_scroll_id = ui.scope_id().with("embedded_left_scroll");
+    let right_scroll_id = ui.scope_id().with("embedded_right_scroll");
+    let mut left_scroll_x: f32 = ui.data(|d| d.get_temp(left_scroll_id)).unwrap_or(0.0);
+    let mut right_scroll_x: f32 = ui.data(|d| d.get_temp(right_scroll_id)).unwrap_or(0.0);
 
-    let salt_base = ui.scope_id().with("embedded_split_diff");
+    left_scroll_x = left_scroll_x.clamp(0.0, left_max_scroll);
+    right_scroll_x = right_scroll_x.clamp(0.0, right_max_scroll);
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+    let scroll_delta = ui.input(|i| i.smooth_scroll_delta);
+    let shift = ui.input(|i| i.modifiers.shift);
+    let h_delta = if scroll_delta.x.abs() > 0.001 {
+        scroll_delta.x
+    } else if shift && scroll_delta.y.abs() > 0.001 {
+        scroll_delta.y
+    } else {
+        0.0
+    };
 
-        // Left Pane (horizontal scroll only)
-        egui::ScrollArea::horizontal()
-            .id_salt(salt_base.with("left"))
-            .auto_shrink([false, true])
-            .max_width(half_w)
-            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
-                render_column_content(ui, hunks, &all_split_rows, true, left_content_w, gutter_w);
-            });
+    let start_pos = ui.cursor().min;
+    if h_delta.abs() > 0.001 {
+        if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+            if pos.x >= start_pos.x && pos.x < start_pos.x + left_w {
+                left_scroll_x = (left_scroll_x - h_delta).clamp(0.0, left_max_scroll);
+                ui.data_mut(|d| d.insert_temp(left_scroll_id, left_scroll_x));
+            } else if pos.x >= start_pos.x + left_w + divider_w && pos.x <= start_pos.x + avail_w {
+                right_scroll_x = (right_scroll_x - h_delta).clamp(0.0, right_max_scroll);
+                ui.data_mut(|d| d.insert_temp(right_scroll_id, right_scroll_x));
+            }
+        }
+    }
 
-        // Center divider line
-        let (div_rect, _) = ui.allocate_exact_size(vec2(divider_w, total_content_h), Sense::hover());
-        ui.painter().rect_filled(div_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
-        ui.painter().line_segment(
-            [pos2(div_rect.center().x, div_rect.top()), pos2(div_rect.center().x, div_rect.bottom())],
-            Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+    render_split_diff_table(
+        ui,
+        hunks,
+        &all_split_rows,
+        avail_w,
+        left_w,
+        right_w,
+        divider_w,
+        gutter_w,
+        left_scroll_x,
+        right_scroll_x,
+    );
+
+    let show_slides = left_max_scroll > 0.0 || right_max_scroll > 0.0;
+    if show_slides {
+        render_slide_bar(
+            ui,
+            "embedded",
+            avail_w,
+            left_w,
+            right_w,
+            divider_w,
+            gutter_w,
+            left_max_scroll,
+            right_max_scroll,
+            left_max_code_w,
+            right_max_code_w,
+            left_code_avail_w,
+            right_code_avail_w,
+            &mut left_scroll_x,
+            &mut right_scroll_x,
+            left_scroll_id,
+            right_scroll_id,
         );
-
-        // Right Pane (horizontal scroll only)
-        egui::ScrollArea::horizontal()
-            .id_salt(salt_base.with("right"))
-            .auto_shrink([false, true])
-            .max_width(half_w)
-            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
-                render_column_content(ui, hunks, &all_split_rows, false, right_content_w, gutter_w);
-            });
-    });
+    }
 }
 
-fn render_column_content(
+fn render_split_diff_table(
     ui: &mut Ui,
     hunks: &[ParsedHunk],
     all_split_rows: &[Vec<SplitRow>],
-    is_left: bool,
-    content_w: f32,
+    row_w: f32,
+    left_w: f32,
+    right_w: f32,
+    divider_w: f32,
     gutter_w: f32,
+    left_scroll_x: f32,
+    right_scroll_x: f32,
 ) {
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let row_height = 22.0;
@@ -582,58 +661,62 @@ fn render_column_content(
             ui.add_space(4.0);
         }
 
-        // Hunk Header Banner (allocated content_w, pinned across visible view)
-        let (h_rect, _) = ui.allocate_exact_size(vec2(content_w, 24.0), Sense::hover());
-        let view_left = ui.clip_rect().left();
-        let view_right = ui.clip_rect().right();
-        let h_draw_rect = Rect::from_min_max(pos2(view_left, h_rect.top()), pos2(view_right, h_rect.bottom()));
-        ui.painter().rect_filled(h_draw_rect, CornerRadius::same(3), COLOR_HUNK_BG);
-        ui.painter().rect_stroke(
-            h_draw_rect,
-            CornerRadius::same(3),
-            Stroke::new(1.0, COLOR_HUNK_BORDER),
-            egui::epaint::StrokeKind::Inside,
-        );
-        ui.painter().text(
-            pos2(view_left + 10.0, h_rect.center().y),
-            Align2::LEFT_CENTER,
-            hunk.header,
-            font_code(),
-            COLOR_HUNK_TEXT,
-        );
+        // Hunk Header Banner across full row width
+        let (h_rect, _) = ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
+        let h_clip = h_rect.intersect(ui.clip_rect());
+        if h_clip.is_positive() {
+            ui.painter().rect_filled(h_rect, CornerRadius::same(3), COLOR_HUNK_BG);
+            ui.painter().rect_stroke(
+                h_rect,
+                CornerRadius::same(3),
+                Stroke::new(1.0, COLOR_HUNK_BORDER),
+                egui::epaint::StrokeKind::Inside,
+            );
+            ui.painter().with_clip_rect(h_clip).text(
+                pos2(h_rect.left() + 10.0, h_rect.center().y),
+                Align2::LEFT_CENTER,
+                hunk.header,
+                font_code(),
+                COLOR_HUNK_TEXT,
+            );
+        }
 
         ui.add_space(2.0);
 
         let split_rows = &all_split_rows[hunk_idx];
         for row in split_rows {
-            let side_opt = if is_left { &row.left } else { &row.right };
-            let (row_rect, _) = ui.allocate_exact_size(vec2(content_w, row_height), Sense::hover());
+            let (row_rect, _) = ui.allocate_exact_size(vec2(row_w, row_height), Sense::hover());
+
+            // View frustum culling: skip rendering commands for off-screen rows
+            if row_rect.bottom() < ui.clip_rect().top() || row_rect.top() > ui.clip_rect().bottom() {
+                continue;
+            }
+
             let draw_bottom = row_rect.bottom() + 0.5;
+            let left_rect = Rect::from_min_max(row_rect.left_top(), pos2(row_rect.left() + left_w, draw_bottom));
+            let div_rect = Rect::from_min_max(
+                pos2(row_rect.left() + left_w, row_rect.top()),
+                pos2(row_rect.left() + left_w + divider_w, draw_bottom),
+            );
+            let right_rect = Rect::from_min_max(
+                pos2(row_rect.left() + left_w + divider_w, row_rect.top()),
+                pos2(row_rect.left() + left_w + divider_w + right_w, draw_bottom),
+            );
 
-            let view_left = ui.clip_rect().left();
-            let view_right = ui.clip_rect().right();
+            // Subtle row hover feedback
+            let hover_pos = ui.input(|i| i.pointer.hover_pos());
 
-            if let Some(side) = side_opt {
-                let (gutter_bg, code_bg, stripe_color, text_color, sign, sign_color) = if side.is_change {
-                    if is_left {
-                        (
-                            COLOR_DIFF_DEL_GUTTER_BG,
-                            COLOR_DIFF_DEL_CODE_BG,
-                            Some(COLOR_DIFF_DEL_STRIPE),
-                            COLOR_DIFF_DEL_TEXT,
-                            "-",
-                            COLOR_DIFF_DEL_SIGN,
-                        )
-                    } else {
-                        (
-                            COLOR_DIFF_ADD_GUTTER_BG,
-                            COLOR_DIFF_ADD_CODE_BG,
-                            Some(COLOR_DIFF_ADD_STRIPE),
-                            COLOR_DIFF_ADD_TEXT,
-                            "+",
-                            COLOR_DIFF_ADD_SIGN,
-                        )
-                    }
+            // 1. Render Left Cell
+            if let Some(left) = &row.left {
+                let (gutter_bg, code_bg, stripe_color, text_color, sign, sign_color) = if left.is_change {
+                    (
+                        COLOR_DIFF_DEL_GUTTER_BG,
+                        COLOR_DIFF_DEL_CODE_BG,
+                        Some(COLOR_DIFF_DEL_STRIPE),
+                        COLOR_DIFF_DEL_TEXT,
+                        "-",
+                        COLOR_DIFF_DEL_SIGN,
+                    )
                 } else {
                     (
                         COLOR_DIFF_BG_GUTTER,
@@ -645,46 +728,52 @@ fn render_column_content(
                     )
                 };
 
-                // 1. Paint row background across entire content width
-                let full_row = Rect::from_min_max(row_rect.min, pos2(row_rect.right(), draw_bottom));
-                ui.painter().rect_filled(full_row, CornerRadius::ZERO, code_bg);
+                ui.painter().rect_filled(left_rect, CornerRadius::ZERO, code_bg);
 
-                // 2. Draw code text starting after gutter in content coordinates
-                let code_start_x = row_rect.left() + gutter_w + 14.0;
-                let code_clip = Rect::from_min_max(pos2(view_left + gutter_w, row_rect.top()), pos2(view_right, draw_bottom));
-                let text_painter = ui.painter().with_clip_rect(code_clip);
-                let clean_text = side.text.replace('\t', "    ");
-                text_painter.text(
-                    pos2(code_start_x, row_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    clean_text,
-                    font_code(),
-                    text_color,
-                );
+                if let Some(pos) = hover_pos {
+                    if pos.y >= left_rect.top() && pos.y <= left_rect.bottom() && pos.x >= left_rect.left() && pos.x <= left_rect.right() {
+                        ui.painter().rect_filled(left_rect, CornerRadius::ZERO, Color32::from_white_alpha(7));
+                    }
+                }
 
-                // 3. Draw sticky gutter background pinned at view_left
-                let gutter_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + gutter_w, draw_bottom));
+                // Scrolled and strictly clipped code text
+                let left_code_clip = Rect::from_min_max(
+                    pos2(left_rect.left() + gutter_w, left_rect.top()),
+                    pos2(left_rect.right(), draw_bottom),
+                ).intersect(ui.clip_rect());
+
+                if left_code_clip.is_positive() {
+                    let text_x = left_rect.left() + gutter_w + 10.0 - left_scroll_x;
+                    let clean_text = left.text.trim_end_matches(['\r', '\n']).replace('\t', "    ");
+                    ui.painter().with_clip_rect(left_code_clip).text(
+                        pos2(text_x, left_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        clean_text,
+                        font_code(),
+                        text_color,
+                    );
+                }
+
+                // Sticky Gutter on left
+                let gutter_rect = Rect::from_min_max(left_rect.min, pos2(left_rect.left() + gutter_w, draw_bottom));
                 ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, gutter_bg);
 
-                // 4. Accent stripe on left border of changed lines
                 if let Some(stripe) = stripe_color {
-                    let stripe_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + 3.0, draw_bottom));
+                    let stripe_rect = Rect::from_min_max(left_rect.min, pos2(left_rect.left() + 3.0, draw_bottom));
                     ui.painter().rect_filled(stripe_rect, CornerRadius::ZERO, stripe);
                 }
 
-                // 5. Line number
                 ui.painter().text(
-                    pos2(view_left + 38.0, row_rect.center().y),
+                    pos2(left_rect.left() + 38.0, left_rect.center().y),
                     Align2::RIGHT_CENTER,
-                    side.num.to_string(),
+                    left.num.to_string(),
                     font_code(),
                     COLOR_DIFF_LINENUM,
                 );
 
-                // 6. Sign marker (+ / -)
                 if !sign.is_empty() {
                     ui.painter().text(
-                        pos2(view_left + 48.0, row_rect.center().y),
+                        pos2(left_rect.left() + 48.0, left_rect.center().y),
                         Align2::CENTER_CENTER,
                         sign,
                         font_code(),
@@ -692,24 +781,265 @@ fn render_column_content(
                     );
                 }
 
-                // 7. Gutter vertical divider line
                 ui.painter().line_segment(
-                    [pos2(view_left + gutter_w, row_rect.top()), pos2(view_left + gutter_w, draw_bottom)],
+                    [pos2(left_rect.left() + gutter_w, left_rect.top()), pos2(left_rect.left() + gutter_w, draw_bottom)],
                     Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
                 );
             } else {
-                // Empty row on this side
-                let full_row = Rect::from_min_max(row_rect.min, pos2(row_rect.right(), draw_bottom));
-                ui.painter().rect_filled(full_row, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
-
-                let gutter_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + gutter_w, draw_bottom));
+                ui.painter().rect_filled(left_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+                let gutter_rect = Rect::from_min_max(left_rect.min, pos2(left_rect.left() + gutter_w, draw_bottom));
                 ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
                 ui.painter().line_segment(
-                    [pos2(view_left + gutter_w, row_rect.top()), pos2(view_left + gutter_w, draw_bottom)],
+                    [pos2(left_rect.left() + gutter_w, left_rect.top()), pos2(left_rect.left() + gutter_w, draw_bottom)],
+                    Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+                );
+            }
+
+            // 2. Render Divider
+            ui.painter().rect_filled(div_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+            ui.painter().line_segment(
+                [pos2(div_rect.center().x, div_rect.top()), pos2(div_rect.center().x, draw_bottom)],
+                Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+            );
+
+            // 3. Render Right Cell
+            if let Some(right) = &row.right {
+                let (gutter_bg, code_bg, stripe_color, text_color, sign, sign_color) = if right.is_change {
+                    (
+                        COLOR_DIFF_ADD_GUTTER_BG,
+                        COLOR_DIFF_ADD_CODE_BG,
+                        Some(COLOR_DIFF_ADD_STRIPE),
+                        COLOR_DIFF_ADD_TEXT,
+                        "+",
+                        COLOR_DIFF_ADD_SIGN,
+                    )
+                } else {
+                    (
+                        COLOR_DIFF_BG_GUTTER,
+                        COLOR_DIFF_BG_CODE,
+                        None,
+                        COLOR_DIFF_CTX_TEXT,
+                        "",
+                        Color32::TRANSPARENT,
+                    )
+                };
+
+                ui.painter().rect_filled(right_rect, CornerRadius::ZERO, code_bg);
+
+                if let Some(pos) = hover_pos {
+                    if pos.y >= right_rect.top() && pos.y <= right_rect.bottom() && pos.x >= right_rect.left() && pos.x <= right_rect.right() {
+                        ui.painter().rect_filled(right_rect, CornerRadius::ZERO, Color32::from_white_alpha(7));
+                    }
+                }
+
+                // Scrolled and strictly clipped code text
+                let right_code_clip = Rect::from_min_max(
+                    pos2(right_rect.left() + gutter_w, right_rect.top()),
+                    pos2(right_rect.right(), draw_bottom),
+                ).intersect(ui.clip_rect());
+
+                if right_code_clip.is_positive() {
+                    let text_x = right_rect.left() + gutter_w + 10.0 - right_scroll_x;
+                    let clean_text = right.text.trim_end_matches(['\r', '\n']).replace('\t', "    ");
+                    ui.painter().with_clip_rect(right_code_clip).text(
+                        pos2(text_x, right_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        clean_text,
+                        font_code(),
+                        text_color,
+                    );
+                }
+
+                // Sticky Gutter on right
+                let gutter_rect = Rect::from_min_max(right_rect.min, pos2(right_rect.left() + gutter_w, draw_bottom));
+                ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, gutter_bg);
+
+                if let Some(stripe) = stripe_color {
+                    let stripe_rect = Rect::from_min_max(right_rect.min, pos2(right_rect.left() + 3.0, draw_bottom));
+                    ui.painter().rect_filled(stripe_rect, CornerRadius::ZERO, stripe);
+                }
+
+                ui.painter().text(
+                    pos2(right_rect.left() + 38.0, right_rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    right.num.to_string(),
+                    font_code(),
+                    COLOR_DIFF_LINENUM,
+                );
+
+                if !sign.is_empty() {
+                    ui.painter().text(
+                        pos2(right_rect.left() + 48.0, right_rect.center().y),
+                        Align2::CENTER_CENTER,
+                        sign,
+                        font_code(),
+                        sign_color,
+                    );
+                }
+
+                ui.painter().line_segment(
+                    [pos2(right_rect.left() + gutter_w, right_rect.top()), pos2(right_rect.left() + gutter_w, draw_bottom)],
+                    Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+                );
+            } else {
+                ui.painter().rect_filled(right_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+                let gutter_rect = Rect::from_min_max(right_rect.min, pos2(right_rect.left() + gutter_w, draw_bottom));
+                ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+                ui.painter().line_segment(
+                    [pos2(right_rect.left() + gutter_w, right_rect.top()), pos2(right_rect.left() + gutter_w, draw_bottom)],
                     Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
                 );
             }
         }
+    }
+}
+
+fn render_slide_bar(
+    ui: &mut Ui,
+    file_path: &str,
+    row_w: f32,
+    left_w: f32,
+    right_w: f32,
+    divider_w: f32,
+    gutter_w: f32,
+    left_max_scroll: f32,
+    right_max_scroll: f32,
+    left_max_code_w: f32,
+    right_max_code_w: f32,
+    left_code_avail_w: f32,
+    right_code_avail_w: f32,
+    left_scroll_x: &mut f32,
+    right_scroll_x: &mut f32,
+    left_scroll_id: egui::Id,
+    right_scroll_id: egui::Id,
+) {
+    let slide_bar_h = 14.0;
+    let (bar_rect, _) = ui.allocate_exact_size(vec2(row_w, slide_bar_h), Sense::hover());
+    let bar_top = bar_rect.top();
+    let bar_bottom = bar_rect.bottom();
+    let bar_left = bar_rect.left();
+
+    // Background track & top border
+    ui.painter().rect_filled(bar_rect, CornerRadius::ZERO, Color32::from_rgb(18, 20, 24));
+    ui.painter().line_segment(
+        [pos2(bar_left, bar_top), pos2(bar_rect.right(), bar_top)],
+        Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+    );
+
+    // Left Column Slide Area
+    let left_gutter_corner = Rect::from_min_max(pos2(bar_left, bar_top), pos2(bar_left + gutter_w, bar_bottom));
+    ui.painter().rect_filled(left_gutter_corner, CornerRadius::ZERO, COLOR_DIFF_BG_GUTTER);
+    ui.painter().line_segment(
+        [pos2(bar_left + gutter_w, bar_top), pos2(bar_left + gutter_w, bar_bottom)],
+        Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+    );
+
+    let left_track_rect = Rect::from_min_max(pos2(bar_left + gutter_w, bar_top), pos2(bar_left + left_w, bar_bottom));
+    if left_max_scroll > 0.0 {
+        let track_w = left_track_rect.width();
+        let view_ratio = (left_code_avail_w / left_max_code_w).clamp(0.08, 0.95);
+        let thumb_w = (track_w * view_ratio).clamp(24.0, track_w);
+        let travel = (track_w - thumb_w).max(1.0);
+        let thumb_offset = (*left_scroll_x / left_max_scroll) * travel;
+        let thumb_rect = Rect::from_min_size(
+            pos2(left_track_rect.left() + thumb_offset, bar_top + 2.5),
+            vec2(thumb_w, bar_rect.height() - 5.0),
+        );
+
+        let slide_resp = ui.interact(
+            left_track_rect,
+            ui.make_persistent_id(("diff_left_slide_track", file_path)),
+            Sense::click_and_drag(),
+        );
+        if slide_resp.hovered() || slide_resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if slide_resp.dragged() {
+            let dx = slide_resp.drag_delta().x;
+            *left_scroll_x = (*left_scroll_x + dx * (left_max_scroll / travel)).clamp(0.0, left_max_scroll);
+            ui.data_mut(|d| d.insert_temp(left_scroll_id, *left_scroll_x));
+        }
+        if slide_resp.clicked() {
+            if let Some(pos) = slide_resp.interact_pointer_pos() {
+                let target_x = (pos.x - left_track_rect.left() - thumb_w * 0.5).clamp(0.0, travel);
+                *left_scroll_x = (target_x / travel * left_max_scroll).clamp(0.0, left_max_scroll);
+                ui.data_mut(|d| d.insert_temp(left_scroll_id, *left_scroll_x));
+            }
+        }
+
+        let thumb_color = if slide_resp.dragged() {
+            Color32::from_rgb(130, 140, 165)
+        } else if slide_resp.hovered() {
+            Color32::from_rgb(95, 105, 125)
+        } else {
+            Color32::from_rgb(60, 68, 82)
+        };
+        ui.painter().rect_filled(thumb_rect, CornerRadius::same(3), thumb_color);
+    }
+
+    // Divider corner
+    let div_bottom_rect = Rect::from_min_max(pos2(bar_left + left_w, bar_top), pos2(bar_left + left_w + divider_w, bar_bottom));
+    ui.painter().rect_filled(div_bottom_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+    ui.painter().line_segment(
+        [pos2(div_bottom_rect.center().x, bar_top), pos2(div_bottom_rect.center().x, bar_bottom)],
+        Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+    );
+
+    // Right Column Slide Area
+    let right_gutter_corner = Rect::from_min_max(
+        pos2(bar_left + left_w + divider_w, bar_top),
+        pos2(bar_left + left_w + divider_w + gutter_w, bar_bottom),
+    );
+    ui.painter().rect_filled(right_gutter_corner, CornerRadius::ZERO, COLOR_DIFF_BG_GUTTER);
+    ui.painter().line_segment(
+        [pos2(bar_left + left_w + divider_w + gutter_w, bar_top), pos2(bar_left + left_w + divider_w + gutter_w, bar_bottom)],
+        Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+    );
+
+    let right_track_rect = Rect::from_min_max(
+        pos2(bar_left + left_w + divider_w + gutter_w, bar_top),
+        pos2(bar_left + left_w + divider_w + right_w, bar_bottom),
+    );
+    if right_max_scroll > 0.0 {
+        let track_w = right_track_rect.width();
+        let view_ratio = (right_code_avail_w / right_max_code_w).clamp(0.08, 0.95);
+        let thumb_w = (track_w * view_ratio).clamp(24.0, track_w);
+        let travel = (track_w - thumb_w).max(1.0);
+        let thumb_offset = (*right_scroll_x / right_max_scroll) * travel;
+        let thumb_rect = Rect::from_min_size(
+            pos2(right_track_rect.left() + thumb_offset, bar_top + 2.5),
+            vec2(thumb_w, bar_rect.height() - 5.0),
+        );
+
+        let slide_resp = ui.interact(
+            right_track_rect,
+            ui.make_persistent_id(("diff_right_slide_track", file_path)),
+            Sense::click_and_drag(),
+        );
+        if slide_resp.hovered() || slide_resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if slide_resp.dragged() {
+            let dx = slide_resp.drag_delta().x;
+            *right_scroll_x = (*right_scroll_x + dx * (right_max_scroll / travel)).clamp(0.0, right_max_scroll);
+            ui.data_mut(|d| d.insert_temp(right_scroll_id, *right_scroll_x));
+        }
+        if slide_resp.clicked() {
+            if let Some(pos) = slide_resp.interact_pointer_pos() {
+                let target_x = (pos.x - right_track_rect.left() - thumb_w * 0.5).clamp(0.0, travel);
+                *right_scroll_x = (target_x / travel * right_max_scroll).clamp(0.0, right_max_scroll);
+                ui.data_mut(|d| d.insert_temp(right_scroll_id, *right_scroll_x));
+            }
+        }
+
+        let thumb_color = if slide_resp.dragged() {
+            Color32::from_rgb(130, 140, 165)
+        } else if slide_resp.hovered() {
+            Color32::from_rgb(95, 105, 125)
+        } else {
+            Color32::from_rgb(60, 68, 82)
+        };
+        ui.painter().rect_filled(thumb_rect, CornerRadius::same(3), thumb_color);
     }
 }
 
@@ -778,6 +1108,45 @@ index 1234567..89abcdef 100644
         assert!(split_rows[3].left.is_some());
         assert!(split_rows[3].right.is_some());
         assert_eq!(split_rows[3].left.as_ref().unwrap().is_change, false);
+    }
+
+    #[test]
+    fn test_side_by_side_metrics_and_column_bounds() {
+        let diff = r#"@@ -1,2 +1,2 @@
+-short
++	let very_long_line_with_tabs = "this is a long string that definitely overflows regular column bounds and needs horizontal scrolling!";
+"#;
+        let hunks = parse_diff(diff);
+        let split_rows = build_split_rows(&hunks[0].lines);
+        assert_eq!(split_rows.len(), 1);
+
+        let left_max_len = split_rows
+            .iter()
+            .filter_map(|r| r.left.as_ref().map(|l| l.text.replace('\t', "    ").len()))
+            .max()
+            .unwrap_or(0);
+        let right_max_len = split_rows
+            .iter()
+            .filter_map(|r| r.right.as_ref().map(|l| l.text.replace('\t', "    ").len()))
+            .max()
+            .unwrap_or(0);
+
+        assert_eq!(left_max_len, 5); // "short"
+        assert!(right_max_len > 100); // Expanded tab + long string
+
+        let gutter_w: f32 = 58.0;
+        let col_w: f32 = 300.0;
+        let left_code_avail_w = (col_w - gutter_w - 16.0).max(10.0);
+        let right_code_avail_w = (col_w - gutter_w - 16.0).max(10.0);
+
+        let left_max_code_w = left_max_len as f32 * 7.8 + 20.0;
+        let right_max_code_w = right_max_len as f32 * 7.8 + 20.0;
+
+        let left_max_scroll = (left_max_code_w - left_code_avail_w).max(0.0);
+        let right_max_scroll = (right_max_code_w - right_code_avail_w).max(0.0);
+
+        assert_eq!(left_max_scroll, 0.0); // Left doesn't overflow
+        assert!(right_max_scroll > 500.0); // Right overflows and needs slide
     }
 }
 
