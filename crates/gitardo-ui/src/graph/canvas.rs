@@ -16,9 +16,15 @@ pub enum GraphAction {
     Checkout(String),
     CreateBranch(String),
     CreateTag(String),
+    Merge(String),
+    Rebase(String),
+    Reset { hash: String, mode: String },
+    BisectGood(String),
+    BisectBad(String),
     CherryPick(Vec<String>),
     Revert(Vec<String>),
     CopySha(String),
+    CopySubject(String),
     OpenWorkingChanges,
     LoadMore,
 }
@@ -104,6 +110,11 @@ pub fn render_graph_canvas(
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show_rows(ui, ROW_HEIGHT, num_rows, |ui, row_range| {
+            // Infinite scroll: auto-load more commits when nearing the end
+            if repo.has_more && row_range.end >= num_rows.saturating_sub(15) {
+                requested_action = Some(GraphAction::LoadMore);
+            }
+
             for virtual_row_idx in row_range {
                 // If has_wip and virtual_row_idx == 0 -> Render WIP Uncommitted Changes Row
                 if has_wip && virtual_row_idx == 0 {
@@ -201,9 +212,9 @@ pub fn render_graph_canvas(
                     }
                 }
 
-                // Context Menu on ENTIRE row
+                // Full Context Menu on ENTIRE row
                 resp.context_menu(|ui| {
-                    ui.set_min_width(190.0);
+                    ui.set_min_width(220.0);
                     if ui.button("Checkout Commit").clicked() {
                         requested_action = Some(GraphAction::Checkout(row.hash.clone()));
                         ui.close();
@@ -216,6 +227,31 @@ pub fn render_graph_canvas(
                         requested_action = Some(GraphAction::CreateTag(row.hash.clone()));
                         ui.close();
                     }
+                    ui.separator();
+                    if let Some(ref current) = repo.branch {
+                        if ui.button(format!("Merge into '{}'", current)).clicked() {
+                            requested_action = Some(GraphAction::Merge(row.hash.clone()));
+                            ui.close();
+                        }
+                        if ui.button(format!("Rebase '{}' onto this", current)).clicked() {
+                            requested_action = Some(GraphAction::Rebase(row.hash.clone()));
+                            ui.close();
+                        }
+                    }
+                    ui.menu_button("Reset current branch to this...", |ui| {
+                        if ui.button("Soft (keep staged changes)").clicked() {
+                            requested_action = Some(GraphAction::Reset { hash: row.hash.clone(), mode: "soft".into() });
+                            ui.close();
+                        }
+                        if ui.button("Mixed (keep unstaged changes)").clicked() {
+                            requested_action = Some(GraphAction::Reset { hash: row.hash.clone(), mode: "mixed".into() });
+                            ui.close();
+                        }
+                        if ui.button("Hard (discard all changes)").clicked() {
+                            requested_action = Some(GraphAction::Reset { hash: row.hash.clone(), mode: "hard".into() });
+                            ui.close();
+                        }
+                    });
                     ui.separator();
                     let selection: Vec<String> = if is_selected && selected_hashes.len() > 1 {
                         selected_hashes.iter().cloned().collect()
@@ -231,8 +267,23 @@ pub fn render_graph_canvas(
                         ui.close();
                     }
                     ui.separator();
+                    ui.menu_button("Git Bisect", |ui| {
+                        if ui.button("Mark as Good").clicked() {
+                            requested_action = Some(GraphAction::BisectGood(row.hash.clone()));
+                            ui.close();
+                        }
+                        if ui.button("Mark as Bad").clicked() {
+                            requested_action = Some(GraphAction::BisectBad(row.hash.clone()));
+                            ui.close();
+                        }
+                    });
+                    ui.separator();
                     if ui.button("Copy Commit Hash (SHA)").clicked() {
                         requested_action = Some(GraphAction::CopySha(row.hash.clone()));
+                        ui.close();
+                    }
+                    if ui.button("Copy Commit Message").clicked() {
+                        requested_action = Some(GraphAction::CopySubject(row.subject.clone()));
                         ui.close();
                     }
                 });

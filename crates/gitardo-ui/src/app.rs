@@ -318,6 +318,65 @@ impl eframe::App for GitardoApp {
             });
         });
 
+        // Git Bisect Banner
+        enum BisectBannerAction {
+            Good,
+            Bad,
+            Abort,
+        }
+        let mut bisect_action = None;
+
+        if let Some(ref repo) = self.repo_state {
+            if let Some(ref bisect) = repo.bisect {
+                egui::Panel::top("bisect_banner").show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("🔀 Git Bisect Active").strong().color(COLOR_WARNING));
+                        if let Some(ref bad) = bisect.bad {
+                            ui.label(egui::RichText::new(format!("Bad: {}", &bad[..7.min(bad.len())])).font(font_small()).color(COLOR_DANGER));
+                        }
+                        if !bisect.good.is_empty() {
+                            let good_str = bisect.good.iter().map(|g| &g[..7.min(g.len())]).collect::<Vec<_>>().join(", ");
+                            ui.label(egui::RichText::new(format!("Good: {}", good_str)).font(font_small()).color(COLOR_SUCCESS));
+                        }
+                        if let Some(steps) = bisect.suspects {
+                            ui.label(egui::RichText::new(format!("(~{} steps left)", steps)).font(font_small()).color(COLOR_TEXT_MUTED));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("⏹ Abort Bisect").clicked() {
+                                bisect_action = Some(BisectBannerAction::Abort);
+                            }
+                            if ui.button("✗ Mark Bad").clicked() {
+                                bisect_action = Some(BisectBannerAction::Bad);
+                            }
+                            if ui.button("✓ Mark Good").clicked() {
+                                bisect_action = Some(BisectBannerAction::Good);
+                            }
+                        });
+                    });
+                });
+            }
+        }
+
+        if let Some(act) = bisect_action {
+            match act {
+                BisectBannerAction::Abort => {
+                    let _ = bisect_reset(&self.repo_root);
+                    self.set_status("Bisect aborted");
+                    self.refresh_state();
+                }
+                BisectBannerAction::Bad => {
+                    let _ = bisect_bad(&self.repo_root, None);
+                    self.set_status("Marked commit as bad");
+                    self.refresh_state();
+                }
+                BisectBannerAction::Good => {
+                    let _ = bisect_good(&self.repo_root, None);
+                    self.set_status("Marked commit as good");
+                    self.refresh_state();
+                }
+            }
+        }
+
         // Bottom Status Bar
         egui::Panel::bottom("status_bar").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -391,6 +450,50 @@ impl eframe::App for GitardoApp {
                             }
                             SidebarAction::OpenParentRepo(parent_root) => {
                                 next_open_repo = Some(parent_root);
+                            }
+                            SidebarAction::MergeBranch(branch) => {
+                                match merge(&self.repo_root, &branch) {
+                                    Ok(_) => {
+                                        self.set_status(format!("Merged '{}'", branch));
+                                        self.refresh_state();
+                                    }
+                                    Err(e) => self.set_status(format!("Merge failed: {}", e)),
+                                }
+                            }
+                            SidebarAction::RebaseOnto(branch) => {
+                                match rebase(&self.repo_root, &branch, None) {
+                                    Ok(_) => {
+                                        self.set_status(format!("Rebased onto '{}'", branch));
+                                        self.refresh_state();
+                                    }
+                                    Err(e) => self.set_status(format!("Rebase failed: {}", e)),
+                                }
+                            }
+                            SidebarAction::PullBranch => {
+                                match pull(&self.repo_root, None) {
+                                    Ok(_) => {
+                                        self.set_status("Pulled latest changes");
+                                        self.refresh_state();
+                                    }
+                                    Err(e) => self.set_status(format!("Pull failed: {}", e)),
+                                }
+                            }
+                            SidebarAction::PushBranch => {
+                                match push(&self.repo_root, None) {
+                                    Ok(_) => {
+                                        self.set_status("Pushed to remote");
+                                        self.refresh_state();
+                                    }
+                                    Err(e) => self.set_status(format!("Push failed: {}", e)),
+                                }
+                            }
+                            SidebarAction::CopyBranchName(name) => {
+                                ui.ctx().copy_text(name.clone());
+                                self.set_status(format!("Copied branch name: {}", name));
+                            }
+                            SidebarAction::CopyTagName(name) => {
+                                ui.ctx().copy_text(name.clone());
+                                self.set_status(format!("Copied tag name: {}", name));
                             }
                             SidebarAction::ApplyStash(r) => {
                                 let _ = stash_apply(&self.repo_root, &r);
@@ -552,6 +655,55 @@ impl eframe::App for GitardoApp {
                                 GraphAction::Revert(hashes) => {
                                     let _ = revert_multiple(&self.repo_root, &hashes);
                                     self.refresh_state();
+                                }
+                                GraphAction::Merge(hash) => {
+                                    match merge(&self.repo_root, &hash) {
+                                        Ok(_) => {
+                                            self.set_status(format!("Merged commit {}", &hash[..7.min(hash.len())]));
+                                            self.refresh_state();
+                                        }
+                                        Err(e) => self.set_status(format!("Merge failed: {}", e)),
+                                    }
+                                }
+                                GraphAction::Rebase(hash) => {
+                                    match rebase(&self.repo_root, &hash, None) {
+                                        Ok(_) => {
+                                            self.set_status(format!("Rebased onto {}", &hash[..7.min(hash.len())]));
+                                            self.refresh_state();
+                                        }
+                                        Err(e) => self.set_status(format!("Rebase failed: {}", e)),
+                                    }
+                                }
+                                GraphAction::Reset { hash, mode } => {
+                                    match reset(&self.repo_root, &hash, &mode) {
+                                        Ok(_) => {
+                                            self.set_status(format!("Reset ({}) to {}", mode, &hash[..7.min(hash.len())]));
+                                            self.refresh_state();
+                                        }
+                                        Err(e) => self.set_status(format!("Reset failed: {}", e)),
+                                    }
+                                }
+                                GraphAction::BisectGood(hash) => {
+                                    match bisect_good(&self.repo_root, Some(&hash)) {
+                                        Ok(_) => {
+                                            self.set_status(format!("Marked {} as good", &hash[..7.min(hash.len())]));
+                                            self.refresh_state();
+                                        }
+                                        Err(e) => self.set_status(format!("Bisect good failed: {}", e)),
+                                    }
+                                }
+                                GraphAction::BisectBad(hash) => {
+                                    match bisect_bad(&self.repo_root, Some(&hash)) {
+                                        Ok(_) => {
+                                            self.set_status(format!("Marked {} as bad", &hash[..7.min(hash.len())]));
+                                            self.refresh_state();
+                                        }
+                                        Err(e) => self.set_status(format!("Bisect bad failed: {}", e)),
+                                    }
+                                }
+                                GraphAction::CopySubject(subject) => {
+                                    ui.ctx().copy_text(subject);
+                                    self.set_status("Copied commit message");
                                 }
                                 GraphAction::CopySha(hash) => {
                                     ui.ctx().copy_text(hash.clone());

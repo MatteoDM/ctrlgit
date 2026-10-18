@@ -6,9 +6,15 @@ pub enum SidebarAction {
     CheckoutBranch(String),
     DeleteBranch(String),
     RenameBranch { old: String, new: String },
+    MergeBranch(String),
+    RebaseOnto(String),
+    PullBranch,
+    PushBranch,
+    CopyBranchName(String),
     DeleteRemoteBranch(String),
     CheckoutTag(String),
     DeleteTag(String),
+    CopyTagName(String),
     UpdateSubmodule { path: String, recursive: bool },
     OpenSubmodule(String),
     OpenParentRepo(String),
@@ -132,15 +138,50 @@ pub fn render_sidebar(
                     label
                 });
 
+                let branch_name = b.name.clone();
+                let current_branch = repo.branch.clone();
+
                 row_resp.inner.context_menu(|ui| {
-                    ui.set_min_width(150.0);
-                    if !is_current && ui.button("Checkout Branch").clicked() {
-                        requested_action = Some(SidebarAction::CheckoutBranch(b.name.clone()));
-                        ui.close();
-                    }
-                    if !is_current && ui.button("Delete Branch").clicked() {
-                        requested_action = Some(SidebarAction::DeleteBranch(b.name.clone()));
-                        ui.close();
+                    ui.set_min_width(210.0);
+                    if is_current {
+                        if ui.button("⬇ Pull (fast-forward)").clicked() {
+                            requested_action = Some(SidebarAction::PullBranch);
+                            ui.close();
+                        }
+                        if ui.button("⬆ Push to Remote").clicked() {
+                            requested_action = Some(SidebarAction::PushBranch);
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Copy Branch Name").clicked() {
+                            requested_action = Some(SidebarAction::CopyBranchName(branch_name.clone()));
+                            ui.close();
+                        }
+                    } else {
+                        if ui.button("Checkout Branch").clicked() {
+                            requested_action = Some(SidebarAction::CheckoutBranch(branch_name.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if let Some(ref current) = current_branch {
+                            if ui.button(format!("Merge '{}' into '{}'", branch_name, current)).clicked() {
+                                requested_action = Some(SidebarAction::MergeBranch(branch_name.clone()));
+                                ui.close();
+                            }
+                            if ui.button(format!("Rebase '{}' onto '{}'", current, branch_name)).clicked() {
+                                requested_action = Some(SidebarAction::RebaseOnto(branch_name.clone()));
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Delete Branch").clicked() {
+                            requested_action = Some(SidebarAction::DeleteBranch(branch_name.clone()));
+                            ui.close();
+                        }
+                        if ui.button("Copy Branch Name").clicked() {
+                            requested_action = Some(SidebarAction::CopyBranchName(branch_name.clone()));
+                            ui.close();
+                        }
                     }
                 });
             }
@@ -177,13 +218,33 @@ pub fn render_sidebar(
                         requested_action = Some(SidebarAction::CheckoutBranch(rb.name.clone()));
                     }
 
+                    let rb_name = rb.name.clone();
+                    let current_branch = repo.branch.clone();
+
                     label.context_menu(|ui| {
+                        ui.set_min_width(210.0);
                         if ui.button("Checkout as Local Branch").clicked() {
-                            requested_action = Some(SidebarAction::CheckoutBranch(rb.name.clone()));
+                            requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
                             ui.close();
                         }
+                        ui.separator();
+                        if let Some(ref current) = current_branch {
+                            if ui.button(format!("Merge '{}' into '{}'", rb_name, current)).clicked() {
+                                requested_action = Some(SidebarAction::MergeBranch(rb_name.clone()));
+                                ui.close();
+                            }
+                            if ui.button(format!("Rebase '{}' onto '{}'", current, rb_name)).clicked() {
+                                requested_action = Some(SidebarAction::RebaseOnto(rb_name.clone()));
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
                         if ui.button("Delete Remote Branch").clicked() {
-                            requested_action = Some(SidebarAction::DeleteRemoteBranch(rb.name.clone()));
+                            requested_action = Some(SidebarAction::DeleteRemoteBranch(rb_name.clone()));
+                            ui.close();
+                        }
+                        if ui.button("Copy Branch Name").clicked() {
+                            requested_action = Some(SidebarAction::CopyBranchName(rb_name.clone()));
                             ui.close();
                         }
                     });
@@ -283,9 +344,20 @@ pub fn render_sidebar(
                         requested_action = Some(SidebarAction::CheckoutTag(t.hash.clone()));
                     }
 
+                    let tag_name = t.name.clone();
                     label.context_menu(|ui| {
+                        ui.set_min_width(180.0);
+                        if ui.button("Checkout Tag").clicked() {
+                            requested_action = Some(SidebarAction::CheckoutTag(t.hash.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
                         if ui.button("Delete Tag").clicked() {
-                            requested_action = Some(SidebarAction::DeleteTag(t.name.clone()));
+                            requested_action = Some(SidebarAction::DeleteTag(tag_name.clone()));
+                            ui.close();
+                        }
+                        if ui.button("Copy Tag Name").clicked() {
+                            requested_action = Some(SidebarAction::CopyTagName(tag_name.clone()));
                             ui.close();
                         }
                     });
