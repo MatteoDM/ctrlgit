@@ -5,10 +5,11 @@ use crossbeam_channel::{unbounded, Receiver};
 use gitardo_core::config::{load_config, GitardoConfig};
 use gitardo_core::ops::*;
 use gitardo_core::repo::{assemble_repo_state, get_commit_detail};
-use gitardo_core::types::{CommitDetail, DiffSource, RepoState};
+use gitardo_core::types::{CommitDetail, DiffSource, FileChange, RepoState};
 use gitardo_core::watcher::{start_watcher, WatcherHandle};
 
 use crate::graph::{render_graph_canvas, GraphAction, GraphCanvasState};
+use crate::inspector::diff_view::render_diff_viewer;
 use crate::inspector::{render_inspector, InspectorAction, InspectorState};
 use crate::modals::{
     render_cherry_pick_modal, render_preferences_modal, CherryPickModalItem, CherryPickModalState,
@@ -16,6 +17,14 @@ use crate::modals::{
 };
 use crate::sidebar::{render_sidebar, SidebarAction, SidebarState};
 use crate::theme::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppTab {
+    Graph,
+    Changes,
+    Compare,
+    Blame,
+}
 
 pub struct GitardoApp {
     pub repo_root: String,
@@ -25,6 +34,20 @@ pub struct GitardoApp {
     pub selected_hashes: HashSet<String>,
     pub commit_detail: Option<CommitDetail>,
 
+    // Tab Navigation
+    pub active_tab: AppTab,
+    pub search_query: String,
+
+    // Compare tab state
+    pub compare_base: String,
+    pub compare_target: String,
+    pub compare_diff: Option<String>,
+
+    // Blame tab state
+    pub blame_file: String,
+    pub blame_output: Option<String>,
+
+    // View states
     pub graph_state: GraphCanvasState,
     pub sidebar_state: SidebarState,
     pub inspector_state: InspectorState,
@@ -72,6 +95,16 @@ impl GitardoApp {
             config,
             selected_hashes: HashSet::new(),
             commit_detail: None,
+
+            active_tab: AppTab::Graph,
+            search_query: String::new(),
+
+            compare_base: "HEAD~1".to_string(),
+            compare_target: "HEAD".to_string(),
+            compare_diff: None,
+
+            blame_file: String::new(),
+            blame_output: None,
 
             graph_state: GraphCanvasState::default(),
             sidebar_state: SidebarState::default(),
@@ -145,7 +178,20 @@ impl eframe::App for GitardoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
-        // Top Menu Bar
+        // Keyboard Shortcuts
+        if ui.input(|i| i.key_pressed(egui::Key::F5)) {
+            self.refresh_state();
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.selected_hashes.len() > 1 {
+                self.selected_hashes.clear();
+                if let Some(ref d) = self.commit_detail {
+                    self.selected_hashes.insert(d.hash.clone());
+                }
+            }
+        }
+
+        // Top Toolbar & Menu Bar (GitKraken Layout)
         egui::Panel::top("top_menu").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
@@ -188,11 +234,63 @@ impl eframe::App for GitardoApp {
                     }
                 });
 
+                ui.separator();
+
+                // Tab Navigation
+                let changes_count = self.repo_state.as_ref().map(|r| r.changes).unwrap_or(0);
+                let changes_label = if changes_count > 0 {
+                    format!("📝 Changes ({})", changes_count)
+                } else {
+                    "📝 Changes".to_string()
+                };
+
+                if ui.selectable_label(self.active_tab == AppTab::Graph, "📊 Graph").clicked() {
+                    self.active_tab = AppTab::Graph;
+                }
+                if ui.selectable_label(self.active_tab == AppTab::Changes, &changes_label).clicked() {
+                    self.active_tab = AppTab::Changes;
+                }
+                if ui.selectable_label(self.active_tab == AppTab::Compare, "⇄ Compare").clicked() {
+                    self.active_tab = AppTab::Compare;
+                }
+                if ui.selectable_label(self.active_tab == AppTab::Blame, "🔍 Blame").clicked() {
+                    self.active_tab = AppTab::Blame;
+                }
+
+                // Search Box
+                ui.add_space(8.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search_query)
+                        .desired_width(180.0)
+                        .hint_text("🔍 Filter commits..."),
+                );
+
+                // Right-aligned Git Action Buttons
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("⚙").on_hover_text("Preferences").clicked() {
                         self.preferences_modal.is_open = true;
                     }
-                    if ui.button("⟳").on_hover_text("Refresh repository").clicked() {
+                    if ui.button("⟳").on_hover_text("Refresh (F5)").clicked() {
+                        self.refresh_state();
+                    }
+                    ui.separator();
+                    if ui.button("📦 Stash").on_hover_text("Quick Stash All").clicked() {
+                        let _ = stash_push(&self.repo_root, None, false, Some("Gitardo quick stash"));
+                        self.set_status("Stashed working directory");
+                        self.refresh_state();
+                    }
+                    if ui.button("⬆ Push").on_hover_text("Push to remote").clicked() {
+                        match push(&self.repo_root, None) {
+                            Ok(_) => self.set_status("Pushed successfully"),
+                            Err(e) => self.set_status(format!("Push failed: {}", e)),
+                        }
+                        self.refresh_state();
+                    }
+                    if ui.button("⬇ Pull").on_hover_text("Pull latest commits").clicked() {
+                        match pull(&self.repo_root, None) {
+                            Ok(_) => self.set_status("Pulled successfully"),
+                            Err(e) => self.set_status(format!("Pull failed: {}", e)),
+                        }
                         self.refresh_state();
                     }
                 });
@@ -206,14 +304,17 @@ impl eframe::App for GitardoApp {
 
                 if let Some(ref state) = self.repo_state {
                     if let Some(ref branch) = state.branch {
-                        ui.label(egui::RichText::new(format!("| {}", branch)).font(font_small()).color(COLOR_ACCENT_GREEN));
+                        ui.label(egui::RichText::new(format!("|  {}", branch)).font(font_small()).color(COLOR_SUCCESS).strong());
+                    }
+                    if let Some(ref parent) = state.parent_repo {
+                        ui.label(egui::RichText::new(format!("| Submodule of {}", parent.name)).font(font_small()).color(COLOR_WARNING));
                     }
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some((ref msg, time)) = self.status_message {
                         if time.elapsed() < Duration::from_secs(5) {
-                            ui.label(egui::RichText::new(msg).font(font_small()).color(COLOR_ACCENT_CYAN));
+                            ui.label(egui::RichText::new(msg).font(font_small()).color(COLOR_INFO));
                         }
                     }
                 });
@@ -222,10 +323,10 @@ impl eframe::App for GitardoApp {
 
         let mut next_open_repo = None;
 
-        // Left Sidebar
+        // Left Sidebar (Branches, Remotes, Submodules, Tags, Stashes)
         egui::Panel::left("sidebar_panel")
             .resizable(true)
-            .default_size(220.0)
+            .default_size(240.0)
             .show(ui, |ui| {
                 if let Some(ref repo) = self.repo_state {
                     if let Some(action) = render_sidebar(ui, &mut self.sidebar_state, repo) {
@@ -301,134 +402,389 @@ impl eframe::App for GitardoApp {
             self.open_repository(p);
         }
 
-        // Right Inspector Panel
-        egui::Panel::right("inspector_panel")
-            .resizable(true)
-            .default_size(320.0)
-            .show(ui, |ui| {
-                if let Some(ref repo) = self.repo_state {
-                    if let Some(action) = render_inspector(
-                        ui,
-                        &mut self.inspector_state,
-                        repo,
-                        self.commit_detail.as_ref(),
-                    ) {
-                        match action {
-                            InspectorAction::SelectFile(file) => {
-                                self.inspector_state.selected_file = Some(file.clone());
-                                let diff_source = if let Some(ref d) = self.commit_detail {
-                                    DiffSource::Commit {
-                                        hash: d.hash.clone(),
-                                        parent: d.parents.first().cloned(),
+        // Main Center Content based on Active Tab
+        match self.active_tab {
+            AppTab::Graph => {
+                // Right Inspector Panel
+                egui::Panel::right("inspector_panel")
+                    .resizable(true)
+                    .default_size(340.0)
+                    .show(ui, |ui| {
+                        if let Some(ref repo) = self.repo_state {
+                            if let Some(action) = render_inspector(
+                                ui,
+                                &mut self.inspector_state,
+                                repo,
+                                self.commit_detail.as_ref(),
+                            ) {
+                                match action {
+                                    InspectorAction::SelectFile(file) => {
+                                        self.inspector_state.selected_file = Some(file.clone());
+                                        let diff_source = if let Some(ref d) = self.commit_detail {
+                                            DiffSource::Commit {
+                                                hash: d.hash.clone(),
+                                                parent: d.parents.first().cloned(),
+                                            }
+                                        } else {
+                                            DiffSource::Worktree
+                                        };
+                                        if let Ok(diff) = get_file_diff(&self.repo_root, &diff_source, &file.path, &file.status) {
+                                            self.inspector_state.diff_content = Some(diff);
+                                        }
                                     }
-                                } else {
-                                    DiffSource::Worktree
-                                };
-                                if let Ok(diff) = get_file_diff(&self.repo_root, &diff_source, &file.path, &file.status) {
-                                    self.inspector_state.diff_content = Some(diff);
-                                }
-                            }
-                            InspectorAction::StageFiles(paths) => {
-                                let _ = stage_files(&self.repo_root, &paths);
-                                self.refresh_state();
-                            }
-                            InspectorAction::UnstageFiles(paths) => {
-                                let _ = unstage_files(&self.repo_root, &paths);
-                                self.refresh_state();
-                            }
-                            InspectorAction::DiscardFiles(paths) => {
-                                let _ = discard_files(&self.repo_root, &paths);
-                                self.refresh_state();
-                            }
-                            InspectorAction::Commit { message, amend } => {
-                                match commit_changes(&self.repo_root, &message, amend) {
-                                    Ok(_) => {
-                                        self.set_status("Changes committed");
+                                    InspectorAction::StageFiles(paths) => {
+                                        let _ = stage_files(&self.repo_root, &paths);
                                         self.refresh_state();
                                     }
-                                    Err(e) => self.set_status(format!("Commit failed: {}", e)),
+                                    InspectorAction::UnstageFiles(paths) => {
+                                        let _ = unstage_files(&self.repo_root, &paths);
+                                        self.refresh_state();
+                                    }
+                                    InspectorAction::DiscardFiles(paths) => {
+                                        let _ = discard_files(&self.repo_root, &paths);
+                                        self.refresh_state();
+                                    }
+                                    InspectorAction::Commit { message, amend } => {
+                                        match commit_changes(&self.repo_root, &message, amend) {
+                                            Ok(_) => {
+                                                self.set_status("Changes committed");
+                                                self.refresh_state();
+                                            }
+                                            Err(e) => self.set_status(format!("Commit failed: {}", e)),
+                                        }
+                                    }
+                                    InspectorAction::CopyHash(hash) => {
+                                        ui.ctx().copy_text(hash.clone());
+                                        self.set_status(format!("Copied {}", hash));
+                                    }
                                 }
                             }
-                            InspectorAction::CopyHash(hash) => {
-                                ui.ctx().copy_text(hash.clone());
-                                self.set_status(format!("Copied {}", hash));
-                            }
                         }
-                    }
-                }
-            });
+                    });
 
-        // Central Panel: Graph View
-        egui::CentralPanel::default().show(ui, |ui| {
-            if let Some(ref repo) = self.repo_state {
-                if let Some(action) = render_graph_canvas(
-                    ui,
-                    &mut self.graph_state,
-                    repo,
-                    &self.selected_hashes,
-                ) {
-                    match action {
-                        GraphAction::SelectCommit(hash) => {
-                            self.select_commit(hash);
-                        }
-                        GraphAction::ToggleSelectCommit(hash) => {
-                            if self.selected_hashes.contains(&hash) {
-                                self.selected_hashes.remove(&hash);
-                            } else {
-                                self.selected_hashes.insert(hash);
+                // Central Graph View
+                egui::CentralPanel::default().show(ui, |ui| {
+                    if let Some(ref repo) = self.repo_state {
+                        let branch_colors = self.config.graph_branch_label_colors;
+                        if let Some(action) = render_graph_canvas(
+                            ui,
+                            &mut self.graph_state,
+                            repo,
+                            &self.selected_hashes,
+                            branch_colors,
+                        ) {
+                            match action {
+                                GraphAction::SelectCommit(hash) => {
+                                    self.select_commit(hash);
+                                }
+                                GraphAction::ToggleSelectCommit(hash) => {
+                                    if self.selected_hashes.contains(&hash) {
+                                        self.selected_hashes.remove(&hash);
+                                    } else {
+                                        self.selected_hashes.insert(hash);
+                                    }
+                                }
+                                GraphAction::SelectRange(hash) => {
+                                    if let Some(start_idx) = self.graph_state.last_clicked_index {
+                                        if let Some(end_idx) = repo.rows.iter().position(|r| r.hash == hash) {
+                                            let (min, max) = (start_idx.min(end_idx), start_idx.max(end_idx));
+                                            for idx in min..=max {
+                                                if let Some(r) = repo.rows.get(idx) {
+                                                    self.selected_hashes.insert(r.hash.clone());
+                                                }
+                                            }
+                                        }
+                                    }
+                                    self.select_commit(hash);
+                                }
+                                GraphAction::Checkout(hash) => {
+                                    let _ = checkout(&self.repo_root, &hash, false, false);
+                                    self.refresh_state();
+                                }
+                                GraphAction::CreateBranch(hash) => {
+                                    let _ = create_branch(&self.repo_root, "feature-branch", &hash, true);
+                                    self.refresh_state();
+                                }
+                                GraphAction::CreateTag(hash) => {
+                                    let _ = create_tag(&self.repo_root, "new-tag", &hash, None);
+                                    self.refresh_state();
+                                }
+                                GraphAction::CherryPick(hashes) => {
+                                    let mut items = Vec::new();
+                                    for h in &hashes {
+                                        let subject = repo
+                                            .rows
+                                            .iter()
+                                            .find(|r| &r.hash == h)
+                                            .map(|r| r.subject.clone())
+                                            .unwrap_or_default();
+                                        items.push(CherryPickModalItem {
+                                            hash: h.clone(),
+                                            subject: subject.clone(),
+                                            action: "pick".to_string(),
+                                            message: subject,
+                                        });
+                                    }
+                                    self.cherry_pick_modal.items = items;
+                                    self.cherry_pick_modal.is_open = true;
+                                }
+                                GraphAction::Revert(hashes) => {
+                                    let _ = revert_multiple(&self.repo_root, &hashes);
+                                    self.refresh_state();
+                                }
+                                GraphAction::CopySha(hash) => {
+                                    ui.ctx().copy_text(hash.clone());
+                                    self.set_status(format!("Copied {}", hash));
+                                }
+                                GraphAction::OpenWorkingChanges => {
+                                    self.active_tab = AppTab::Changes;
+                                }
+                                GraphAction::LoadMore => {
+                                    self.commit_limit += 100;
+                                    self.refresh_state();
+                                }
                             }
                         }
-                        GraphAction::Checkout(hash) => {
-                            let _ = checkout(&self.repo_root, &hash, false, false);
-                            self.refresh_state();
-                        }
-                        GraphAction::CreateBranch(hash) => {
-                            let _ = create_branch(&self.repo_root, "feature-branch", &hash, true);
-                            self.refresh_state();
-                        }
-                        GraphAction::CreateTag(hash) => {
-                            let _ = create_tag(&self.repo_root, "new-tag", &hash, None);
-                            self.refresh_state();
-                        }
-                        GraphAction::CherryPick(hashes) => {
-                            let mut items = Vec::new();
-                            for h in &hashes {
-                                let subject = repo
-                                    .rows
-                                    .iter()
-                                    .find(|r| &r.hash == h)
-                                    .map(|r| r.subject.clone())
-                                    .unwrap_or_default();
-                                items.push(CherryPickModalItem {
-                                    hash: h.clone(),
-                                    subject: subject.clone(),
-                                    action: "pick".to_string(),
-                                    message: subject,
-                                });
-                            }
-                            self.cherry_pick_modal.items = items;
-                            self.cherry_pick_modal.is_open = true;
-                        }
-                        GraphAction::Revert(hashes) => {
-                            let _ = revert_multiple(&self.repo_root, &hashes);
-                            self.refresh_state();
-                        }
-                        GraphAction::CopySha(hash) => {
-                            ui.ctx().copy_text(hash.clone());
-                            self.set_status(format!("Copied {}", hash));
-                        }
-                        GraphAction::LoadMore => {
-                            self.commit_limit += 100;
-                            self.refresh_state();
-                        }
+                    } else {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(egui::RichText::new("Open a Git repository to start").font(font_heading()).color(COLOR_TEXT_DIM));
+                        });
                     }
-                }
-            } else {
-                ui.centered_and_justified(|ui| {
-                    ui.label(egui::RichText::new("Open a Git repository to start").font(font_heading()).color(COLOR_TEXT_DIM));
                 });
             }
-        });
+            AppTab::Changes => {
+                // GitKraken-Style Staging Workspace
+                egui::CentralPanel::default().show(ui, |ui| {
+                    if let Some(ref repo) = self.repo_state {
+                        let staged = repo.working.staged.clone();
+                        let unstaged = repo.working.unstaged.clone();
+
+                        enum ChangesAction {
+                            Commit { message: String, amend: bool },
+                            StageAll,
+                            UnstageAll,
+                            Stage(String),
+                            Unstage(String),
+                            Discard(String),
+                            SelectDiff(FileChange, DiffSource),
+                        }
+
+                        let mut action: Option<ChangesAction> = None;
+                        let selected_file_path = self.inspector_state.selected_file.as_ref().map(|x| x.path.clone());
+
+                        ui.columns(2, |columns| {
+                            // Left column: Staged & Unstaged lists + Commit Box
+                            let left_ui = &mut columns[0];
+                            left_ui.vertical(|ui| {
+                                ui.heading("Working Changes");
+                                ui.separator();
+
+                                // Commit Box
+                                ui.group(|ui| {
+                                    ui.label(egui::RichText::new("Commit Message").font(font_small()).color(COLOR_TEXT_MUTED));
+                                    ui.add(
+                                        egui::TextEdit::multiline(&mut self.inspector_state.commit_message)
+                                            .desired_rows(3)
+                                            .hint_text("Commit summary..."),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(&mut self.inspector_state.amend, "Amend");
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            let can_commit = !self.inspector_state.commit_message.trim().is_empty()
+                                                && (!staged.is_empty() || self.inspector_state.amend);
+                                            if ui.add_enabled(can_commit, egui::Button::new("Commit Changes")).clicked() {
+                                                action = Some(ChangesAction::Commit {
+                                                    message: self.inspector_state.commit_message.clone(),
+                                                    amend: self.inspector_state.amend,
+                                                });
+                                                self.inspector_state.commit_message.clear();
+                                            }
+                                        });
+                                    });
+                                });
+
+                                ui.add_space(8.0);
+
+                                // Staged Files
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(format!("Staged Changes ({})", staged.len())).strong().color(COLOR_SUCCESS));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if !staged.is_empty() && ui.button("Unstage All").clicked() {
+                                            action = Some(ChangesAction::UnstageAll);
+                                        }
+                                    });
+                                });
+
+                                egui::ScrollArea::vertical().id_salt("staged_scroll").max_height(180.0).show(ui, |ui| {
+                                    for f in &staged {
+                                        ui.horizontal(|ui| {
+                                            ui.colored_label(COLOR_SUCCESS, &f.status);
+                                            if ui.selectable_label(selected_file_path.as_deref() == Some(&f.path), &f.path).clicked() {
+                                                action = Some(ChangesAction::SelectDiff(f.clone(), DiffSource::Staged));
+                                            }
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if ui.small_button("-").on_hover_text("Unstage").clicked() {
+                                                    action = Some(ChangesAction::Unstage(f.path.clone()));
+                                                }
+                                            });
+                                        });
+                                    }
+                                });
+
+                                ui.add_space(8.0);
+                                ui.separator();
+
+                                // Unstaged Files
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(format!("Unstaged Changes ({})", unstaged.len())).strong().color(COLOR_WARNING));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if !unstaged.is_empty() && ui.button("Stage All").clicked() {
+                                            action = Some(ChangesAction::StageAll);
+                                        }
+                                    });
+                                });
+
+                                egui::ScrollArea::vertical().id_salt("unstaged_scroll").show(ui, |ui| {
+                                    for f in &unstaged {
+                                        ui.horizontal(|ui| {
+                                            ui.colored_label(COLOR_WARNING, &f.status);
+                                            if ui.selectable_label(selected_file_path.as_deref() == Some(&f.path), &f.path).clicked() {
+                                                action = Some(ChangesAction::SelectDiff(f.clone(), DiffSource::Unstaged));
+                                            }
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if ui.small_button("✕").on_hover_text("Discard").clicked() {
+                                                    action = Some(ChangesAction::Discard(f.path.clone()));
+                                                }
+                                                if ui.small_button("+").on_hover_text("Stage").clicked() {
+                                                    action = Some(ChangesAction::Stage(f.path.clone()));
+                                                }
+                                            });
+                                        });
+                                    }
+                                });
+                            });
+
+                            // Right column: Diff View
+                            let right_ui = &mut columns[1];
+                            right_ui.vertical(|ui| {
+                                if let Some(ref sel) = self.inspector_state.selected_file {
+                                    let diff_text = self.inspector_state.diff_content.as_deref().unwrap_or("");
+                                    render_diff_viewer(ui, diff_text, &sel.path, &mut self.inspector_state.diff_mode);
+                                } else {
+                                    ui.centered_and_justified(|ui| {
+                                        ui.label(egui::RichText::new("Select a file to view diff").color(COLOR_TEXT_DIM));
+                                    });
+                                }
+                            });
+                        });
+
+                        if let Some(act) = action {
+                            match act {
+                                ChangesAction::Commit { message, amend } => {
+                                    let _ = commit_changes(&self.repo_root, &message, amend);
+                                    self.set_status("Committed");
+                                    self.refresh_state();
+                                }
+                                ChangesAction::StageAll => {
+                                    let _ = stage_all(&self.repo_root);
+                                    self.refresh_state();
+                                }
+                                ChangesAction::UnstageAll => {
+                                    let _ = unstage_all(&self.repo_root);
+                                    self.refresh_state();
+                                }
+                                ChangesAction::Stage(path) => {
+                                    let _ = stage_files(&self.repo_root, &[path]);
+                                    self.refresh_state();
+                                }
+                                ChangesAction::Unstage(path) => {
+                                    let _ = unstage_files(&self.repo_root, &[path]);
+                                    self.refresh_state();
+                                }
+                                ChangesAction::Discard(path) => {
+                                    let _ = discard_files(&self.repo_root, &[path]);
+                                    self.refresh_state();
+                                }
+                                ChangesAction::SelectDiff(f, source) => {
+                                    self.inspector_state.selected_file = Some(f.clone());
+                                    if let Ok(diff) = get_file_diff(&self.repo_root, &source, &f.path, &f.status) {
+                                        self.inspector_state.diff_content = Some(diff);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            AppTab::Compare => {
+                // Branch / Commit Comparison View
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Base Ref:");
+                            ui.text_edit_singleline(&mut self.compare_base);
+                            ui.label("Target Ref:");
+                            ui.text_edit_singleline(&mut self.compare_target);
+
+                            if ui.button("⇄ Compare Revisions").clicked() {
+                                match get_compare_diff(&self.repo_root, &self.compare_base, &self.compare_target) {
+                                    Ok(diff) => self.compare_diff = Some(diff),
+                                    Err(e) => self.set_status(format!("Compare failed: {}", e)),
+                                }
+                            }
+                        });
+
+                        ui.separator();
+
+                        if let Some(ref diff) = self.compare_diff {
+                            render_diff_viewer(ui, diff, "Comparison Diff", &mut self.inspector_state.diff_mode);
+                        } else {
+                            ui.centered_and_justified(|ui| {
+                                ui.label(egui::RichText::new("Select Base and Target refs and click Compare").color(COLOR_TEXT_DIM));
+                            });
+                        }
+                    });
+                });
+            }
+            AppTab::Blame => {
+                // Interactive Git Blame View
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("File Path:");
+                            ui.text_edit_singleline(&mut self.blame_file);
+                            if ui.button("Browse...").clicked() {
+                                if let Some(f) = rfd::FileDialog::new().set_directory(&self.repo_root).pick_file() {
+                                    if let Ok(rel) = f.strip_prefix(&self.repo_root) {
+                                        self.blame_file = rel.to_string_lossy().to_string();
+                                    } else {
+                                        self.blame_file = f.to_string_lossy().to_string();
+                                    }
+                                }
+                            }
+                            if ui.button("Run Blame").clicked() && !self.blame_file.is_empty() {
+                                match get_blame(&self.repo_root, &self.blame_file) {
+                                    Ok(out) => self.blame_output = Some(out),
+                                    Err(e) => self.set_status(format!("Blame failed: {}", e)),
+                                }
+                            }
+                        });
+
+                        ui.separator();
+
+                        if let Some(ref blame) = self.blame_output {
+                            egui::ScrollArea::both().show(ui, |ui| {
+                                ui.label(egui::RichText::new(blame).font(font_code()));
+                            });
+                        } else {
+                            ui.centered_and_justified(|ui| {
+                                ui.label(egui::RichText::new("Enter a file path and click Run Blame").color(COLOR_TEXT_DIM));
+                            });
+                        }
+                    });
+                });
+            }
+        }
 
         // Modals
         if let Some(items) = render_cherry_pick_modal(&ctx, &mut self.cherry_pick_modal) {

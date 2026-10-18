@@ -1,33 +1,62 @@
 use egui::{Color32, FontId, Stroke, Visuals};
 
-pub const COLOR_BG_DARK: Color32 = Color32::from_rgb(26, 27, 38);
-pub const COLOR_BG_PANEL: Color32 = Color32::from_rgb(22, 22, 30);
-pub const COLOR_BG_PANEL_HEADER: Color32 = Color32::from_rgb(31, 35, 53);
-pub const COLOR_BG_HOVER: Color32 = Color32::from_rgb(41, 46, 66);
-pub const COLOR_BG_ACTIVE: Color32 = Color32::from_rgb(61, 89, 161);
-pub const COLOR_BORDER: Color32 = Color32::from_rgb(46, 52, 77);
+// VS Code Dark+ / GitKraken Dark Theme Palette
+pub const COLOR_BG_PRIMARY: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x1e); // #1e1e1e
+pub const COLOR_BG_SECONDARY: Color32 = Color32::from_rgb(0x25, 0x25, 0x26); // #252526
+pub const COLOR_BG_TERTIARY: Color32 = Color32::from_rgb(0x2d, 0x2d, 0x2d); // #2d2d2d
+pub const COLOR_BG_HOVER: Color32 = Color32::from_rgb(0x37, 0x37, 0x3d); // #37373d
+pub const COLOR_BG_ACTIVE: Color32 = Color32::from_rgb(0x32, 0x38, 0x42); // #323842
+pub const COLOR_BG_SELECTED: Color32 = Color32::from_rgb(0x04, 0x39, 0x5e); // #04395e
+pub const COLOR_BG_SELECTED_INACTIVE: Color32 = Color32::from_rgb(0x37, 0x37, 0x3d);
 
-pub const COLOR_TEXT_PRIMARY: Color32 = Color32::from_rgb(192, 202, 245);
-pub const COLOR_TEXT_MUTED: Color32 = Color32::from_rgb(122, 136, 178);
-pub const COLOR_TEXT_DIM: Color32 = Color32::from_rgb(86, 95, 137);
+pub const COLOR_TEXT_PRIMARY: Color32 = Color32::from_rgb(0xcc, 0xcc, 0xcc); // #cccccc
+pub const COLOR_TEXT_SECONDARY: Color32 = Color32::from_rgb(0xaa, 0xaa, 0xaa); // #aaaaaa
+pub const COLOR_TEXT_MUTED: Color32 = Color32::from_rgb(0x85, 0x85, 0x85); // #858585
+pub const COLOR_TEXT_BRIGHT: Color32 = Color32::from_rgb(0xff, 0xff, 0xff); // #ffffff
+pub const COLOR_TEXT_DIM: Color32 = Color32::from_rgb(0x70, 0x70, 0x70);
 
-pub const COLOR_ACCENT_BLUE: Color32 = Color32::from_rgb(122, 162, 247);
-pub const COLOR_ACCENT_CYAN: Color32 = Color32::from_rgb(125, 207, 255);
-pub const COLOR_ACCENT_GREEN: Color32 = Color32::from_rgb(158, 206, 106);
-pub const COLOR_ACCENT_YELLOW: Color32 = Color32::from_rgb(224, 175, 104);
-pub const COLOR_ACCENT_RED: Color32 = Color32::from_rgb(247, 118, 142);
-pub const COLOR_ACCENT_PURPLE: Color32 = Color32::from_rgb(187, 154, 247);
-pub const COLOR_ACCENT_ORANGE: Color32 = Color32::from_rgb(255, 158, 100);
+pub const COLOR_ACCENT: Color32 = Color32::from_rgb(0x00, 0x7a, 0xcc); // #007acc
+pub const COLOR_ACCENT_HOVER: Color32 = Color32::from_rgb(0x00, 0x98, 0xff); // #0098ff
+pub const COLOR_FOCUS_BORDER: Color32 = Color32::from_rgb(0x00, 0x7f, 0xd4);
 
-pub const GRAPH_PALETTE: [Color32; 8] = [
-    Color32::from_rgb(122, 162, 247), // Blue
-    Color32::from_rgb(158, 206, 106), // Green
-    Color32::from_rgb(224, 175, 104), // Yellow
-    Color32::from_rgb(247, 118, 142), // Red
-    Color32::from_rgb(187, 154, 247), // Purple
-    Color32::from_rgb(125, 207, 255), // Cyan
-    Color32::from_rgb(255, 158, 100), // Orange
-    Color32::from_rgb(115, 218, 202), // Teal
+pub const COLOR_BORDER: Color32 = Color32::from_rgb(0x3c, 0x3c, 0x3c); // #3c3c3c
+pub const COLOR_BORDER_SUBTLE: Color32 = Color32::from_rgb(0x2b, 0x2b, 0x2b); // #2b2b2b
+
+pub const COLOR_DANGER: Color32 = Color32::from_rgb(0xf1, 0x4c, 0x4c); // #f14c4c
+pub const COLOR_WARNING: Color32 = Color32::from_rgb(0xcc, 0xa7, 0x00); // #cca700
+pub const COLOR_SUCCESS: Color32 = Color32::from_rgb(0x89, 0xd1, 0x85); // #89d185
+pub const COLOR_INFO: Color32 = Color32::from_rgb(0x37, 0x94, 0xff); // #3794ff
+
+// Backward-compatibility aliases
+pub const COLOR_BG_DARK: Color32 = COLOR_BG_PRIMARY;
+pub const COLOR_BG_PANEL: Color32 = COLOR_BG_SECONDARY;
+pub const COLOR_BG_PANEL_HEADER: Color32 = COLOR_BG_TERTIARY;
+pub const COLOR_ACCENT_BLUE: Color32 = COLOR_ACCENT;
+pub const COLOR_ACCENT_GREEN: Color32 = COLOR_SUCCESS;
+pub const COLOR_ACCENT_YELLOW: Color32 = COLOR_WARNING;
+pub const COLOR_ACCENT_RED: Color32 = COLOR_DANGER;
+pub const COLOR_ACCENT_CYAN: Color32 = COLOR_INFO;
+pub const COLOR_ACCENT_PURPLE: Color32 = Color32::from_rgb(0xb5, 0x7e, 0xdc);
+pub const COLOR_ACCENT_ORANGE: Color32 = Color32::from_rgb(0xe5, 0xa1, 0x3a);
+
+// 16 Signature Graph Lane Colors (from Git Graph / GitKraken / VS Code)
+pub const GRAPH_PALETTE: [Color32; 16] = [
+    Color32::from_rgb(0x4c, 0x9d, 0xf3), // 0: #4c9df3
+    Color32::from_rgb(0xb5, 0x7e, 0xdc), // 1: #b57edc
+    Color32::from_rgb(0x3f, 0xb6, 0x8b), // 2: #3fb68b
+    Color32::from_rgb(0xe5, 0xa1, 0x3a), // 3: #e5a13a
+    Color32::from_rgb(0xe0, 0x6c, 0x75), // 4: #e06c75
+    Color32::from_rgb(0x56, 0xb6, 0xc2), // 5: #56b6c2
+    Color32::from_rgb(0xc6, 0x78, 0xdd), // 6: #c678dd
+    Color32::from_rgb(0x98, 0xc3, 0x79), // 7: #98c379
+    Color32::from_rgb(0xf0, 0x71, 0x78), // 8: #f07178
+    Color32::from_rgb(0x82, 0xaa, 0xff), // 9: #82aaff
+    Color32::from_rgb(0xc7, 0x92, 0xea), // 10: #c792ea
+    Color32::from_rgb(0xff, 0xcb, 0x6b), // 11: #ffcb6b
+    Color32::from_rgb(0x89, 0xdd, 0xff), // 12: #89ddff
+    Color32::from_rgb(0xf7, 0x8c, 0x6c), // 13: #f78c6c
+    Color32::from_rgb(0x80, 0xcb, 0xc4), // 14: #80cbc4
+    Color32::from_rgb(0xff, 0x53, 0x70), // 15: #ff5370
 ];
 
 pub fn lane_color(col: usize) -> Color32 {
@@ -36,30 +65,33 @@ pub fn lane_color(col: usize) -> Color32 {
 
 pub fn configure_theme(ctx: &egui::Context) {
     let mut visuals = Visuals::dark();
-    visuals.panel_fill = COLOR_BG_PANEL;
-    visuals.window_fill = COLOR_BG_PANEL;
-    visuals.extreme_bg_color = COLOR_BG_DARK;
+    visuals.panel_fill = COLOR_BG_PRIMARY;
+    visuals.window_fill = COLOR_BG_PRIMARY;
+    visuals.extreme_bg_color = COLOR_BG_SECONDARY;
     visuals.override_text_color = Some(COLOR_TEXT_PRIMARY);
-    
-    visuals.widgets.noninteractive.bg_fill = COLOR_BG_PANEL;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, COLOR_BORDER);
+
+    visuals.widgets.noninteractive.bg_fill = COLOR_BG_PRIMARY;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, COLOR_BORDER_SUBTLE);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, COLOR_TEXT_MUTED);
 
-    visuals.widgets.inactive.bg_fill = COLOR_BG_DARK;
+    visuals.widgets.inactive.bg_fill = COLOR_BG_SECONDARY;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, COLOR_BORDER);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, COLOR_TEXT_PRIMARY);
 
     visuals.widgets.hovered.bg_fill = COLOR_BG_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, COLOR_ACCENT_BLUE);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, COLOR_ACCENT_HOVER);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, COLOR_TEXT_BRIGHT);
 
-    visuals.widgets.active.bg_fill = COLOR_BG_ACTIVE;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, COLOR_ACCENT_BLUE);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.widgets.active.bg_fill = COLOR_BG_SELECTED;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, COLOR_FOCUS_BORDER);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0, COLOR_TEXT_BRIGHT);
 
     visuals.widgets.open.bg_fill = COLOR_BG_HOVER;
     visuals.widgets.open.bg_stroke = Stroke::new(1.0, COLOR_BORDER);
     visuals.widgets.open.fg_stroke = Stroke::new(1.0, COLOR_TEXT_PRIMARY);
+
+    visuals.selection.bg_fill = COLOR_BG_SELECTED;
+    visuals.selection.stroke = Stroke::new(1.0, COLOR_FOCUS_BORDER);
 
     ctx.set_visuals(visuals);
 }
@@ -69,7 +101,7 @@ pub fn font_code() -> FontId {
 }
 
 pub fn font_heading() -> FontId {
-    FontId::proportional(15.0)
+    FontId::proportional(14.5)
 }
 
 pub fn font_body() -> FontId {

@@ -1,5 +1,5 @@
 use crate::error::AppResult;
-use crate::git::exec::git_exec;
+use crate::git::exec::{git_exec, git_exec_stdin};
 use crate::git::parse::*;
 use crate::types::*;
 
@@ -400,4 +400,52 @@ pub fn get_commit_diff(root: &str, hash: &str) -> AppResult<Vec<FilePatch>> {
 
     let patches = parse_patch(&files, &patch_out, 5000).unwrap_or_default();
     Ok(patches)
+}
+
+pub fn stage_hunk(root: &str, patch: &str) -> AppResult<()> {
+    git_exec_stdin(root, &["apply", "--cached", "-"], patch)?;
+    Ok(())
+}
+
+pub fn unstage_hunk(root: &str, patch: &str) -> AppResult<()> {
+    git_exec_stdin(root, &["apply", "--cached", "--reverse", "-"], patch)?;
+    Ok(())
+}
+
+pub fn discard_hunk(root: &str, patch: &str) -> AppResult<()> {
+    git_exec_stdin(root, &["apply", "--reverse", "-"], patch)?;
+    Ok(())
+}
+
+pub fn get_blame(root: &str, file_path: &str) -> AppResult<String> {
+    let output = git_exec(root, &["blame", "--line-porcelain", "--", file_path])?;
+    Ok(output)
+}
+
+pub fn get_compare_diff(root: &str, base: &str, target: &str) -> AppResult<String> {
+    let range = format!("{}...{}", base, target);
+    let output = git_exec(root, &["diff", "--stat", "--patch", "--no-color", &range])?;
+    Ok(output)
+}
+
+pub fn search_commits(root: &str, query: &str, mode: &str) -> AppResult<Vec<String>> {
+    let mut args = vec!["log", "--format=%H", "-n", "100"];
+    let pattern;
+    match mode {
+        "author" => {
+            pattern = format!("--author={}", query);
+            args.push(&pattern);
+        }
+        "hash" => {
+            args.push(query);
+        }
+        _ => {
+            pattern = format!("--grep={}", query);
+            args.push(&pattern);
+        }
+    }
+
+    let output = git_exec(root, &args).unwrap_or_default();
+    let hashes: Vec<String> = output.lines().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    Ok(hashes)
 }

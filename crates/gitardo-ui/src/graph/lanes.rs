@@ -1,130 +1,217 @@
-use std::collections::HashMap;
 use gitardo_core::types::Row;
 
-#[derive(Debug, Clone)]
-pub struct LaneConnection {
-    pub from_col: usize,
-    pub to_col: usize,
-    pub color_idx: usize,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphLine {
+    pub from: usize,
+    pub to: usize,
+    pub color: usize,
 }
 
 #[derive(Debug, Clone)]
-pub struct RowLayout {
+pub struct GraphRowLayout {
     pub col: usize,
-    pub color_idx: usize,
+    pub color: usize,
     pub is_merge: bool,
-    /// Lines passing through or originating/ending at this row
-    /// From top of the row (y_top) to commit dot (y_center)
-    pub top_lines: Vec<LaneConnection>,
-    /// From commit dot (y_center) to bottom of the row (y_bottom)
-    pub bottom_lines: Vec<LaneConnection>,
-    /// Active pass-through lanes on other columns
-    pub passthrough_lanes: Vec<usize>,
+    pub top: Vec<GraphLine>,
+    pub bottom: Vec<GraphLine>,
 }
 
-pub fn compute_graph_lanes(rows: &[Row]) -> Vec<RowLayout> {
-    if rows.is_empty() {
-        return Vec::new();
+// Backward compatibility alias for canvas
+pub type RowLayout = GraphRowLayout;
+pub type LaneConnection = GraphLine;
+
+/// Faithful port of the battle-tested Git Graph / VS Code lane allocation algorithm.
+/// Assigns commits to lanes one row at a time with correct convergence and branch continuity.
+pub struct GraphLayout {
+    lanes: Vec<Option<String>>,
+    colors: Vec<usize>,
+    next_color: usize,
+}
+
+impl Default for GraphLayout {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GraphLayout {
+    pub fn new() -> Self {
+        Self {
+            lanes: Vec::new(),
+            colors: Vec::new(),
+            next_color: 0,
+        }
     }
 
-    let mut layouts: Vec<RowLayout> = Vec::with_capacity(rows.len());
-    let mut active_lanes: Vec<Option<String>> = Vec::new();
-    let mut commit_to_col: HashMap<String, usize> = HashMap::new();
+    pub fn next(&mut self, hash: &str, parents: &[String]) -> GraphRowLayout {
+        let mut top: Vec<GraphLine> = Vec::new();
+        let mut bottom: Vec<GraphLine> = Vec::new();
 
-    // Map each hash to its index in rows for fast parent lookup
-    let hash_to_row_idx: HashMap<&str, usize> = rows
-        .iter()
-        .enumerate()
-        .map(|(idx, r)| (r.hash.as_str(), idx))
-        .collect();
-
-    for row in rows {
-        let hash = &row.hash;
-        let is_merge = row.parents.len() > 1;
-
-        // Find or assign column for current commit
-        let col = if let Some(&c) = commit_to_col.get(hash) {
-            c
-        } else {
-            // Find first available slot in active_lanes or append
-            let slot = active_lanes
-                .iter()
-                .position(|lane| lane.is_none())
-                .unwrap_or(active_lanes.len());
-            if slot < active_lanes.len() {
-                active_lanes[slot] = Some(hash.clone());
-            } else {
-                active_lanes.push(Some(hash.clone()));
-            }
-            slot
+        let existing_col = self.lanes.iter().position(|l| l.as_deref() == Some(hash));
+        let is_tip = existing_col.is_none();
+        let col = match existing_col {
+            Some(c) => c,
+            None => self.alloc(hash),
         };
+        let color = self.colors[col];
 
-        // Free this lane slot since we reached the commit
-        if col < active_lanes.len() {
-            active_lanes[col] = None;
-        }
+        // Scan all lanes for convergence and pass-through
+        for lane in 0..self.lanes.len() {
+            let awaited = match &self.lanes[lane] {
+                Some(h) => h.clone(),
+                None => continue,
+            };
 
-        let mut bottom_lines = Vec::new();
+            if is_tip && lane == col {
+                continue;
+            }
 
-        // Connect to parents
-        for (p_idx, parent_hash) in row.parents.iter().enumerate() {
-            // Only trace if parent is in the loaded rows
-            if hash_to_row_idx.contains_key(parent_hash.as_str()) {
-                let parent_col = if let Some(&pc) = commit_to_col.get(parent_hash) {
-                    pc
-                } else if p_idx == 0 && col < active_lanes.len() && active_lanes[col].is_none() {
-                    // First parent can inherit the same column if free
-                    active_lanes[col] = Some(parent_hash.clone());
-                    commit_to_col.insert(parent_hash.clone(), col);
-                    col
-                } else {
-                    // Assign to next free lane
-                    let slot = active_lanes
-                        .iter()
-                        .position(|lane| lane.is_none())
-                        .unwrap_or(active_lanes.len());
-                    if slot < active_lanes.len() {
-                        active_lanes[slot] = Some(parent_hash.clone());
-                    } else {
-                        active_lanes.push(Some(parent_hash.clone()));
-                    }
-                    commit_to_col.insert(parent_hash.clone(), slot);
-                    slot
-                };
+            let line = GraphLine {
+                from: lane,
+                to: lane,
+                color: self.colors[lane],
+            };
 
-                bottom_lines.push(LaneConnection {
-                    from_col: col,
-                    to_col: parent_col,
-                    color_idx: if p_idx == 0 { col } else { parent_col },
+            if awaited == hash {
+                // This lane was waiting for the current commit -> converges into col
+                top.push(GraphLine {
+                    from: lane,
+                    to: col,
+                    color: self.colors[lane],
                 });
+                self.lanes[lane] = None;
+            } else {
+                // Pass-through lane continues straight through this row
+                top.push(line);
+                bottom.push(line);
             }
         }
+        self.lanes[col] = None;
 
-        // Collect pass-through lanes
-        let mut passthroughs = Vec::new();
-        for (l_idx, lane_opt) in active_lanes.iter().enumerate() {
-            if lane_opt.is_some() && l_idx != col {
-                passthroughs.push(l_idx);
+        // Process parents
+        for (index, parent) in parents.iter().enumerate() {
+            if index == 0 {
+                // First parent continues straight down in the same column
+                self.lanes[col] = Some(parent.clone());
+                bottom.push(GraphLine {
+                    from: col,
+                    to: col,
+                    color,
+                });
+                continue;
             }
+
+            // Secondary parents (for merge commits)
+            let parent_lane = match self.lanes.iter().position(|l| l.as_deref() == Some(parent)) {
+                Some(l) => l,
+                None => self.alloc(parent),
+            };
+
+            bottom.push(GraphLine {
+                from: col,
+                to: parent_lane,
+                color: self.colors[parent_lane],
+            });
         }
 
-        // Top line connects from child commit to this commit
-        let mut top_lines = Vec::new();
-        top_lines.push(LaneConnection {
-            from_col: col,
-            to_col: col,
-            color_idx: col,
-        });
+        // Trim trailing empty lanes to keep graph compact
+        while let Some(None) = self.lanes.last() {
+            self.lanes.pop();
+            self.colors.pop();
+        }
 
-        layouts.push(RowLayout {
+        GraphRowLayout {
             col,
-            color_idx: col,
-            is_merge,
-            top_lines,
-            bottom_lines,
-            passthrough_lanes: passthroughs,
-        });
+            color,
+            is_merge: parents.len() > 1,
+            top,
+            bottom,
+        }
     }
 
-    layouts
+    fn alloc(&mut self, hash: &str) -> usize {
+        let lane = match self.lanes.iter().position(|l| l.is_none()) {
+            Some(idx) => {
+                self.lanes[idx] = Some(hash.to_string());
+                self.colors[idx] = self.next_color;
+                idx
+            }
+            None => {
+                let idx = self.lanes.len();
+                self.lanes.push(Some(hash.to_string()));
+                self.colors.push(self.next_color);
+                idx
+            }
+        };
+        self.next_color += 1;
+        lane
+    }
 }
+
+pub fn compute_graph_lanes(rows: &[Row]) -> Vec<GraphRowLayout> {
+    let mut layout = GraphLayout::new();
+    rows.iter().map(|row| layout.next(&row.hash, &row.parents)).collect()
+}
+
+pub fn max_lane_count(layouts: &[GraphRowLayout]) -> usize {
+    let mut max = 0;
+    for l in layouts {
+        max = max.max(l.col);
+        for line in &l.top {
+            max = max.max(line.from).max(line.to);
+        }
+        for line in &l.bottom {
+            max = max.max(line.from).max(line.to);
+        }
+    }
+    max + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_linear_history() {
+        let mut layout = GraphLayout::new();
+        let r1 = layout.next("c3", &["c2".into()]);
+        assert_eq!(r1.col, 0);
+        assert_eq!(r1.color, 0);
+
+        let r2 = layout.next("c2", &["c1".into()]);
+        assert_eq!(r2.col, 0);
+        assert_eq!(r2.color, 0);
+
+        let r3 = layout.next("c1", &[]);
+        assert_eq!(r3.col, 0);
+    }
+
+    #[test]
+    fn test_merge_and_convergence() {
+        let mut layout = GraphLayout::new();
+        // Merge commit m1 with parents c2 and f1
+        let rm = layout.next("m1", &["c2".into(), "f1".into()]);
+        assert_eq!(rm.col, 0);
+        assert!(rm.is_merge);
+        assert_eq!(rm.bottom.len(), 2);
+        // Second parent f1 allocated on lane 1
+        assert_eq!(rm.bottom[1].from, 0);
+        assert_eq!(rm.bottom[1].to, 1);
+
+        // Commit c2 on main line
+        let rc2 = layout.next("c2", &["c1".into()]);
+        assert_eq!(rc2.col, 0);
+
+        // Feature branch commit f1 (converges into lane 1)
+        let rf1 = layout.next("f1", &["c1".into()]);
+        assert_eq!(rf1.col, 1);
+
+        // Base commit c1 where both branches converge
+        let rc1 = layout.next("c1", &[]);
+        assert_eq!(rc1.col, 0);
+        // rc1 should have top lines showing convergence from lane 1 to 0
+        let has_convergence = rc1.top.iter().any(|line| line.from == 1 && line.to == 0);
+        assert!(has_convergence, "Expected convergence line from lane 1 into col 0 at base commit");
+    }
+}
+
