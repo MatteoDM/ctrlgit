@@ -82,6 +82,7 @@ pub fn render_graph_canvas(
     let graph_col_width = ((state.max_lanes.max(1) + 1) as f32 * LANE_WIDTH + LANE_OFFSET_X).clamp(48.0, 320.0);
 
     // Table Header
+    let avail_header_w = ui.available_width();
     ui.horizontal(|ui| {
         ui.style_mut().spacing.item_spacing = vec2(8.0, 0.0);
         ui.allocate_ui(vec2(graph_col_width, 22.0), |ui| {
@@ -89,15 +90,21 @@ pub fn render_graph_canvas(
         });
         ui.label(egui::RichText::new("Description").color(COLOR_TEXT_DIM).font(font_small()).strong());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.allocate_ui(vec2(72.0, 22.0), |ui| {
-                ui.label(egui::RichText::new("Commit").color(COLOR_TEXT_DIM).font(font_small()).strong());
-            });
-            ui.allocate_ui(vec2(90.0, 22.0), |ui| {
-                ui.label(egui::RichText::new("Date").color(COLOR_TEXT_DIM).font(font_small()).strong());
-            });
-            ui.allocate_ui(vec2(130.0, 22.0), |ui| {
-                ui.label(egui::RichText::new("Author").color(COLOR_TEXT_DIM).font(font_small()).strong());
-            });
+            if avail_header_w >= 360.0 {
+                ui.allocate_ui(vec2(68.0, 22.0), |ui| {
+                    ui.label(egui::RichText::new("Commit").color(COLOR_TEXT_DIM).font(font_small()).strong());
+                });
+            }
+            if avail_header_w >= 500.0 {
+                ui.allocate_ui(vec2(85.0, 22.0), |ui| {
+                    ui.label(egui::RichText::new("Date").color(COLOR_TEXT_DIM).font(font_small()).strong());
+                });
+            }
+            if avail_header_w >= 660.0 {
+                ui.allocate_ui(vec2(130.0, 22.0), |ui| {
+                    ui.label(egui::RichText::new("Author").color(COLOR_TEXT_DIM).font(font_small()).strong());
+                });
+            }
         });
     });
 
