@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use egui::{vec2, Color32, CornerRadius, CursorIcon, Sense, Stroke, Ui};
 use gitardo_core::types::FileChange;
+use crate::icons::*;
 use crate::theme::*;
 
 pub enum TreeNode {
@@ -57,35 +58,13 @@ impl TreeNode {
 }
 
 fn paint_folder_icon(painter: &egui::Painter, rect: egui::Rect, is_open: bool) {
-    let folder_tab_color = Color32::from_rgb(220, 175, 100);
-    let folder_body_color = Color32::from_rgb(235, 195, 125);
-    let folder_stroke = Stroke::new(1.0, Color32::from_rgb(180, 140, 75));
-
-    // Tab at top-left
-    let tab_rect = egui::Rect::from_min_max(
-        rect.min + vec2(0.0, 0.0),
-        rect.min + vec2(7.0, 4.0),
+    let folder_color = Color32::from_rgb(220, 180, 100);
+    paint_codicon(
+        painter,
+        rect,
+        if is_open { Codicon::FolderOpen } else { Codicon::Folder },
+        folder_color,
     );
-    painter.rect_filled(tab_rect, CornerRadius::same(2), folder_tab_color);
-
-    // Main folder body
-    let body_rect = egui::Rect::from_min_max(
-        rect.min + vec2(0.0, 2.5),
-        rect.max - vec2(0.0, 0.5),
-    );
-    painter.rect_filled(body_rect, CornerRadius::same(2), folder_body_color);
-    painter.rect_stroke(body_rect, CornerRadius::same(2), folder_stroke, egui::epaint::StrokeKind::Inside);
-
-    // If open, draw an accent flap
-    if is_open {
-        let flap_rect = egui::Rect::from_min_max(
-            rect.min + vec2(1.0, 5.0),
-            rect.max,
-        );
-        let flap_color = Color32::from_rgb(245, 210, 145);
-        painter.rect_filled(flap_rect, CornerRadius::same(1), flap_color);
-        painter.rect_stroke(flap_rect, CornerRadius::same(1), folder_stroke, egui::epaint::StrokeKind::Inside);
-    }
 }
 
 fn paint_file_icon(painter: &egui::Painter, rect: egui::Rect, filename: &str) {
@@ -97,18 +76,10 @@ fn paint_file_icon(painter: &egui::Painter, rect: egui::Rect, filename: &str) {
         "ts" | "tsx" | "js" | "jsx" => Color32::from_rgb(249, 226, 175),
         "sh" | "bash" => Color32::from_rgb(166, 227, 161),
         "c" | "cpp" | "h" | "hpp" => Color32::from_rgb(116, 199, 236),
-        _ => Color32::from_rgb(140, 145, 160),
+        _ => Color32::from_rgb(160, 165, 180),
     };
 
-    painter.rect_filled(rect, CornerRadius::same(2), icon_color.linear_multiply(0.25));
-    painter.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, icon_color.linear_multiply(0.8)), egui::epaint::StrokeKind::Inside);
-
-    let fold_size = 3.5;
-    let fold_rect = egui::Rect::from_min_max(
-        rect.max - vec2(fold_size, rect.height()),
-        rect.min + vec2(rect.width(), fold_size),
-    );
-    painter.rect_filled(fold_rect, CornerRadius::ZERO, icon_color.linear_multiply(0.5));
+    paint_codicon(painter, rect, Codicon::File, icon_color);
 }
 
 pub fn render_tree_node(

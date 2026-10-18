@@ -1,0 +1,427 @@
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, Ui};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codicon {
+    GitBranch,
+    GitCommit,
+    GitMerge,
+    GitCompare,
+    Folder,
+    FolderOpen,
+    File,
+    Cloud,
+    Tag,
+    Stash,
+    Search,
+    Refresh,
+    Undo,
+    ArrowDown,
+    ArrowUp,
+    RepoFetch,
+    RepoPull,
+    RepoPush,
+    Check,
+    CheckAll,
+    Close,
+    Discard,
+    ListFlat,
+    ListTree,
+    DiffUnified,
+    DiffSplit,
+    Settings,
+    ChevronRight,
+    ChevronDown,
+    Plus,
+    Minus,
+}
+
+pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: Color32) {
+    let w = rect.width();
+    let h = rect.height();
+    let size = w.min(h);
+    let scale = size / 16.0;
+    let offset = rect.min + vec2((w - 16.0 * scale) * 0.5, (h - 16.0 * scale) * 0.5);
+
+    let pt = |x: f32, y: f32| -> Pos2 {
+        offset + vec2(x * scale, y * scale)
+    };
+
+    let stroke_w = (1.3 * scale).max(1.0);
+    let stroke = Stroke::new(stroke_w, color);
+    let thin_stroke = Stroke::new((1.0 * scale).max(0.75), color);
+    let bold_stroke = Stroke::new((1.8 * scale).max(1.4), color);
+
+    match icon {
+        Codicon::GitBranch => {
+            // Main left trunk line
+            painter.line_segment([pt(4.5, 4.0), pt(4.5, 12.0)], stroke);
+
+            // Forking curve from trunk to right branch
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [pt(4.5, 9.5), pt(4.5, 6.5), pt(11.5, 7.5), pt(11.5, 4.0)],
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+
+            // Top-left node
+            let r = 2.0 * scale;
+            painter.circle_filled(pt(4.5, 4.0), r, Color32::from_black_alpha(0));
+            painter.circle_stroke(pt(4.5, 4.0), r, stroke);
+
+            // Bottom-left node
+            painter.circle_stroke(pt(4.5, 12.0), r, stroke);
+
+            // Top-right node
+            painter.circle_stroke(pt(11.5, 4.0), r, stroke);
+        }
+
+        Codicon::GitCommit => {
+            painter.line_segment([pt(8.0, 1.5), pt(8.0, 5.0)], stroke);
+            painter.line_segment([pt(8.0, 11.0), pt(8.0, 14.5)], stroke);
+            painter.circle_stroke(pt(8.0, 8.0), 3.0 * scale, stroke);
+        }
+
+        Codicon::GitMerge => {
+            painter.line_segment([pt(4.5, 3.5), pt(4.5, 12.5)], stroke);
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [pt(11.5, 3.5), pt(11.5, 7.0), pt(4.5, 7.0), pt(4.5, 9.5)],
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+            let r = 2.0 * scale;
+            painter.circle_stroke(pt(4.5, 3.5), r, stroke);
+            painter.circle_stroke(pt(4.5, 12.5), r, stroke);
+            painter.circle_stroke(pt(11.5, 3.5), r, stroke);
+        }
+
+        Codicon::GitCompare => {
+            painter.line_segment([pt(4.0, 3.5), pt(4.0, 12.5)], stroke);
+            let r = 1.8 * scale;
+            painter.circle_stroke(pt(4.0, 3.5), r, stroke);
+            painter.circle_stroke(pt(4.0, 12.5), r, stroke);
+
+            painter.circle_stroke(pt(12.0, 3.5), r, stroke);
+            painter.line_segment([pt(12.0, 5.5), pt(12.0, 8.5)], stroke);
+            painter.line_segment([pt(12.0, 8.5), pt(7.0, 8.5)], stroke);
+            // Arrowhead at left
+            painter.line_segment([pt(8.5, 6.5), pt(7.0, 8.5)], stroke);
+            painter.line_segment([pt(8.5, 10.5), pt(7.0, 8.5)], stroke);
+        }
+
+        Codicon::Folder => {
+            // Tab at top-left
+            let tab_pts = vec![
+                pt(2.0, 4.5),
+                pt(6.0, 4.5),
+                pt(7.5, 6.0),
+                pt(14.0, 6.0),
+                pt(14.0, 13.0),
+                pt(2.0, 13.0),
+            ];
+            painter.add(egui::epaint::PathShape::closed_line(tab_pts, stroke));
+            // Subtle fill
+            let body_rect = Rect::from_min_max(pt(2.0, 6.0), pt(14.0, 13.0));
+            painter.rect_filled(body_rect, CornerRadius::same(1), color.linear_multiply(0.12));
+        }
+
+        Codicon::FolderOpen => {
+            // Back folder tab
+            let tab_pts = vec![
+                pt(2.0, 3.5),
+                pt(6.0, 3.5),
+                pt(7.5, 5.0),
+                pt(13.5, 5.0),
+                pt(13.5, 9.0),
+                pt(2.0, 9.0),
+            ];
+            painter.add(egui::epaint::PathShape::closed_line(tab_pts, thin_stroke));
+
+            // Angled open front flap
+            let flap_pts = vec![
+                pt(1.5, 8.0),
+                pt(13.0, 8.0),
+                pt(14.5, 13.5),
+                pt(3.0, 13.5),
+            ];
+            painter.add(egui::epaint::PathShape::convex_polygon(
+                flap_pts.clone(),
+                color.linear_multiply(0.18),
+                stroke,
+            ));
+        }
+
+        Codicon::File => {
+            let pts = vec![
+                pt(3.5, 2.0),
+                pt(10.0, 2.0),
+                pt(12.5, 4.5),
+                pt(12.5, 14.0),
+                pt(3.5, 14.0),
+            ];
+            painter.add(egui::epaint::PathShape::closed_line(pts, stroke));
+            // Corner fold triangle lines
+            painter.line_segment([pt(10.0, 2.0), pt(10.0, 4.5)], stroke);
+            painter.line_segment([pt(10.0, 4.5), pt(12.5, 4.5)], stroke);
+        }
+
+        Codicon::Cloud => {
+            painter.line_segment([pt(4.5, 12.0), pt(11.5, 12.0)], stroke);
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [pt(4.5, 12.0), pt(2.0, 12.0), pt(2.0, 8.5), pt(4.5, 8.5)],
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [pt(4.5, 8.5), pt(4.0, 5.5), pt(8.0, 5.0), pt(9.0, 6.5)],
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [pt(9.0, 6.5), pt(12.0, 5.5), pt(14.0, 8.5), pt(12.5, 10.0)],
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [pt(12.5, 10.0), pt(14.0, 11.5), pt(13.0, 12.0), pt(11.5, 12.0)],
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+        }
+
+        Codicon::Tag => {
+            let pts = vec![
+                pt(2.5, 8.0),
+                pt(7.5, 3.0),
+                pt(13.5, 3.0),
+                pt(13.5, 9.0),
+                pt(8.5, 14.0),
+                pt(2.5, 8.0),
+            ];
+            painter.add(egui::epaint::PathShape::closed_line(pts, stroke));
+            painter.circle_stroke(pt(10.5, 6.0), 1.2 * scale, thin_stroke);
+        }
+
+        Codicon::Stash => {
+            // Layered repository drawers
+            let box_pts1 = vec![pt(2.5, 3.0), pt(13.5, 3.0), pt(13.5, 6.0), pt(2.5, 6.0)];
+            painter.add(egui::epaint::PathShape::closed_line(box_pts1, stroke));
+            let box_pts2 = vec![pt(3.5, 7.0), pt(12.5, 7.0), pt(12.5, 10.0), pt(3.5, 10.0)];
+            painter.add(egui::epaint::PathShape::closed_line(box_pts2, stroke));
+            let box_pts3 = vec![pt(4.5, 11.0), pt(11.5, 11.0), pt(11.5, 13.5), pt(4.5, 13.5)];
+            painter.add(egui::epaint::PathShape::closed_line(box_pts3, stroke));
+        }
+
+        Codicon::Search => {
+            painter.circle_stroke(pt(6.5, 6.5), 3.5 * scale, bold_stroke);
+            painter.line_segment([pt(9.2, 9.2), pt(13.5, 13.5)], bold_stroke);
+        }
+
+        Codicon::Refresh => {
+            // Circular arc ~270 degrees
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [pt(3.5, 8.0), pt(3.5, 3.5), pt(12.5, 3.5), pt(12.5, 8.0)],
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [pt(12.5, 8.0), pt(12.5, 12.5), pt(6.5, 13.0), pt(4.5, 10.5)],
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+            // Arrowhead at top left
+            painter.line_segment([pt(1.5, 7.5), pt(3.5, 8.0)], bold_stroke);
+            painter.line_segment([pt(4.5, 5.5), pt(3.5, 8.0)], bold_stroke);
+        }
+
+        Codicon::Undo => {
+            // Curved arrow pointing counter-clockwise
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [pt(13.0, 12.0), pt(13.0, 6.5), pt(7.0, 6.5), pt(4.5, 6.5)],
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+            painter.line_segment([pt(7.0, 4.0), pt(4.5, 6.5)], bold_stroke);
+            painter.line_segment([pt(7.0, 9.0), pt(4.5, 6.5)], bold_stroke);
+        }
+
+        Codicon::ArrowDown | Codicon::RepoPull => {
+            painter.line_segment([pt(8.0, 2.5), pt(8.0, 13.0)], bold_stroke);
+            painter.line_segment([pt(4.5, 9.5), pt(8.0, 13.0)], bold_stroke);
+            painter.line_segment([pt(11.5, 9.5), pt(8.0, 13.0)], bold_stroke);
+        }
+
+        Codicon::ArrowUp | Codicon::RepoPush => {
+            painter.line_segment([pt(8.0, 13.5), pt(8.0, 3.0)], bold_stroke);
+            painter.line_segment([pt(4.5, 6.5), pt(8.0, 3.0)], bold_stroke);
+            painter.line_segment([pt(11.5, 6.5), pt(8.0, 3.0)], bold_stroke);
+        }
+
+        Codicon::RepoFetch => {
+            // Down arrow into an open bracket/tray
+            painter.line_segment([pt(8.0, 2.0), pt(8.0, 10.0)], bold_stroke);
+            painter.line_segment([pt(5.0, 7.0), pt(8.0, 10.0)], bold_stroke);
+            painter.line_segment([pt(11.0, 7.0), pt(8.0, 10.0)], bold_stroke);
+            // Tray
+            painter.line_segment([pt(3.0, 10.5), pt(3.0, 13.5)], stroke);
+            painter.line_segment([pt(3.0, 13.5), pt(13.0, 13.5)], stroke);
+            painter.line_segment([pt(13.0, 13.5), pt(13.0, 10.5)], stroke);
+        }
+
+        Codicon::Check => {
+            painter.line_segment([pt(3.0, 8.5), pt(6.5, 12.0)], bold_stroke);
+            painter.line_segment([pt(6.5, 12.0), pt(13.5, 4.0)], bold_stroke);
+        }
+
+        Codicon::CheckAll => {
+            // First checkmark
+            painter.line_segment([pt(1.5, 8.5), pt(4.5, 11.5)], stroke);
+            painter.line_segment([pt(4.5, 11.5), pt(10.5, 4.5)], stroke);
+            // Second checkmark offset right
+            painter.line_segment([pt(5.5, 8.5), pt(8.5, 11.5)], stroke);
+            painter.line_segment([pt(8.5, 11.5), pt(14.5, 4.5)], stroke);
+        }
+
+        Codicon::Close | Codicon::Discard => {
+            painter.line_segment([pt(4.0, 4.0), pt(12.0, 12.0)], bold_stroke);
+            painter.line_segment([pt(12.0, 4.0), pt(4.0, 12.0)], bold_stroke);
+        }
+
+        Codicon::ListFlat => {
+            for y in [4.0, 8.0, 12.0] {
+                painter.circle_filled(pt(3.5, y), 1.2 * scale, color);
+                painter.line_segment([pt(6.5, y), pt(13.5, y)], stroke);
+            }
+        }
+
+        Codicon::ListTree => {
+            painter.line_segment([pt(3.5, 3.5), pt(3.5, 12.5)], stroke);
+            painter.line_segment([pt(3.5, 4.0), pt(13.5, 4.0)], stroke);
+            painter.line_segment([pt(3.5, 8.0), pt(6.5, 8.0)], stroke);
+            painter.line_segment([pt(7.5, 8.0), pt(13.5, 8.0)], stroke);
+            painter.line_segment([pt(3.5, 12.0), pt(9.5, 12.0)], stroke);
+            painter.line_segment([pt(10.5, 12.0), pt(13.5, 12.0)], stroke);
+        }
+
+        Codicon::DiffUnified => {
+            let r = Rect::from_min_max(pt(2.5, 2.5), pt(13.5, 13.5));
+            painter.rect_stroke(r, CornerRadius::same(1), stroke, egui::epaint::StrokeKind::Inside);
+            painter.line_segment([pt(4.5, 5.5), pt(11.5, 5.5)], thin_stroke);
+            painter.line_segment([pt(4.5, 8.0), pt(11.5, 8.0)], thin_stroke);
+            painter.line_segment([pt(4.5, 10.5), pt(9.0, 10.5)], thin_stroke);
+        }
+
+        Codicon::DiffSplit => {
+            let r = Rect::from_min_max(pt(2.5, 2.5), pt(13.5, 13.5));
+            painter.rect_stroke(r, CornerRadius::same(1), stroke, egui::epaint::StrokeKind::Inside);
+            painter.line_segment([pt(8.0, 2.5), pt(8.0, 13.5)], stroke);
+        }
+
+        Codicon::Settings => {
+            painter.circle_stroke(pt(8.0, 8.0), 2.2 * scale, stroke);
+            for i in 0..6 {
+                let angle = (i as f32) * std::f32::consts::PI / 3.0;
+                let c = angle.cos();
+                let s = angle.sin();
+                let p1 = pt(8.0 + c * 3.5, 8.0 + s * 3.5);
+                let p2 = pt(8.0 + c * 6.0, 8.0 + s * 6.0);
+                painter.line_segment([p1, p2], bold_stroke);
+            }
+        }
+
+        Codicon::ChevronRight => {
+            painter.line_segment([pt(5.5, 4.0), pt(9.5, 8.0)], stroke);
+            painter.line_segment([pt(9.5, 8.0), pt(5.5, 12.0)], stroke);
+        }
+
+        Codicon::ChevronDown => {
+            painter.line_segment([pt(4.0, 5.5), pt(8.0, 9.5)], stroke);
+            painter.line_segment([pt(8.0, 9.5), pt(12.0, 5.5)], stroke);
+        }
+
+        Codicon::Plus => {
+            painter.line_segment([pt(8.0, 3.5), pt(8.0, 12.5)], bold_stroke);
+            painter.line_segment([pt(3.5, 8.0), pt(12.5, 8.0)], bold_stroke);
+        }
+
+        Codicon::Minus => {
+            painter.line_segment([pt(3.5, 8.0), pt(12.5, 8.0)], bold_stroke);
+        }
+    }
+}
+
+/// Helper to render an icon in an egui Ui with fixed size
+pub fn ui_codicon(ui: &mut Ui, icon: Codicon, size: f32, color: Color32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        paint_codicon(ui.painter(), rect, icon, color);
+    }
+    resp
+}
+
+/// Button with codicon on the left and label text
+pub fn codicon_button(ui: &mut Ui, icon: Codicon, label: &str) -> Response {
+    let padding = vec2(6.0, 4.0);
+    let icon_size = 14.0;
+    let text_size = ui.painter().layout_no_wrap(label.to_string(), ui.style().text_styles[&egui::TextStyle::Button].clone(), Color32::WHITE).size();
+
+    let total_width = icon_size + 6.0 + text_size.x + padding.x * 2.0;
+    let total_height = icon_size.max(text_size.y) + padding.y * 2.0;
+
+    let (rect, resp) = ui.allocate_exact_size(vec2(total_width, total_height), Sense::click());
+
+    if ui.is_rect_visible(rect) {
+        let (bg, fg) = if resp.is_pointer_button_down_on() {
+            (ui.visuals().widgets.active.bg_fill, ui.visuals().widgets.active.fg_stroke.color)
+        } else if resp.hovered() {
+            (ui.visuals().widgets.hovered.bg_fill, ui.visuals().widgets.hovered.fg_stroke.color)
+        } else {
+            (ui.visuals().widgets.inactive.bg_fill, ui.visuals().widgets.inactive.fg_stroke.color)
+        };
+
+        ui.painter().rect_filled(rect, CornerRadius::same(3), bg);
+        ui.painter().rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, ui.visuals().widgets.inactive.bg_stroke.color), egui::epaint::StrokeKind::Inside);
+
+        let icon_rect = Rect::from_min_size(
+            pos2(rect.left() + padding.x, rect.center().y - icon_size * 0.5),
+            vec2(icon_size, icon_size),
+        );
+        paint_codicon(ui.painter(), icon_rect, icon, fg);
+
+        let text_pos = pos2(icon_rect.right() + 6.0, rect.center().y);
+        ui.painter().text(text_pos, Align2::LEFT_CENTER, label, ui.style().text_styles[&egui::TextStyle::Button].clone(), fg);
+    }
+
+    resp
+}
+
+/// Icon-only clickable square button with hover effect
+pub fn codicon_icon_button(ui: &mut Ui, icon: Codicon, size: f32, tooltip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(size + 6.0, size + 6.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fg = if resp.is_pointer_button_down_on() {
+            ui.visuals().widgets.active.fg_stroke.color
+        } else if resp.hovered() {
+            ui.painter().rect_filled(rect, CornerRadius::same(3), ui.visuals().widgets.hovered.bg_fill);
+            ui.visuals().widgets.hovered.fg_stroke.color
+        } else {
+            ui.visuals().widgets.inactive.fg_stroke.color
+        };
+
+        let icon_rect = Rect::from_center_size(rect.center(), vec2(size, size));
+        paint_codicon(ui.painter(), icon_rect, icon, fg);
+    }
+    if !tooltip.is_empty() {
+        resp.on_hover_text(tooltip)
+    } else {
+        resp
+    }
+}

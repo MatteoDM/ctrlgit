@@ -1,8 +1,10 @@
 use egui::{pos2, vec2, Align2, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui};
 use gitardo_core::types::RepoState;
+use crate::icons::*;
 use crate::theme::*;
 
 pub enum SidebarAction {
+    SelectCommit(String),
     CheckoutBranch(String),
     DeleteBranch(String),
     RenameBranchPrompt(String),
@@ -76,7 +78,8 @@ pub fn render_sidebar(
 
     // Search filter
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("🔍").font(font_small()));
+        let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+        paint_codicon(ui.painter(), icon_rect, Codicon::Search, COLOR_TEXT_MUTED);
         ui.text_edit_singleline(&mut state.filter);
     });
 
@@ -91,6 +94,8 @@ pub fn render_sidebar(
             ui.add_space(4.0);
             ui.group(|ui| {
                 ui.horizontal(|ui| {
+                    let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, COLOR_ACCENT_GREEN);
                     ui.label(egui::RichText::new("Active:").font(font_small()).color(COLOR_TEXT_DIM));
                     ui.label(egui::RichText::new(active).font(font_body()).color(COLOR_ACCENT_GREEN).strong());
                 });
@@ -122,22 +127,27 @@ pub fn render_sidebar(
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
 
+                if resp.clicked() {
+                    requested_action = Some(SidebarAction::SelectCommit(b.hash.clone()));
+                }
+
                 if resp.double_clicked() && !is_current {
                     requested_action = Some(SidebarAction::CheckoutBranch(branch_name.clone()));
                 }
 
                 // Render row content
-                let icon = if is_current { "✓ " } else { "  " };
                 let painter = ui.painter();
-                painter.text(
-                    pos2(row_rect.left() + 4.0, row_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    icon,
-                    font_body(),
-                    COLOR_ACCENT_GREEN,
+                let icon_rect = Rect::from_min_size(
+                    pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
+                    vec2(14.0, 14.0),
                 );
+                if is_current {
+                    paint_codicon(painter, icon_rect, Codicon::Check, COLOR_ACCENT_GREEN);
+                } else {
+                    paint_codicon(painter, icon_rect, Codicon::GitBranch, COLOR_TEXT_MUTED);
+                }
 
-                let text_x = row_rect.left() + 20.0;
+                let text_x = row_rect.left() + 24.0;
                 let mut text_max_x = row_rect.right() - 8.0;
 
                 // Upstream status indicator
@@ -274,13 +284,27 @@ pub fn render_sidebar(
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
+                    if resp.clicked() {
+                        requested_action = Some(SidebarAction::SelectCommit(rb.hash.clone()));
+                    }
+
                     if resp.double_clicked() {
                         requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
                     }
 
-                    let painter = ui.painter().with_clip_rect(row_rect);
-                    painter.text(
-                        pos2(row_rect.left() + 6.0, row_rect.center().y),
+                    let painter = ui.painter();
+                    let icon_rect = Rect::from_min_size(
+                        pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
+                        vec2(14.0, 14.0),
+                    );
+                    paint_codicon(painter, icon_rect, Codicon::Cloud, COLOR_TEXT_MUTED);
+
+                    let text_clip = painter.with_clip_rect(Rect::from_min_max(
+                        pos2(row_rect.left() + 24.0, row_rect.top()),
+                        pos2(row_rect.right() - 8.0, row_rect.bottom()),
+                    ));
+                    text_clip.text(
+                        pos2(row_rect.left() + 24.0, row_rect.center().y),
                         Align2::LEFT_CENTER,
                         &rb_name,
                         font_small(),
@@ -358,6 +382,12 @@ pub fn render_sidebar(
                     }
 
                     let painter = ui.painter();
+                    let icon_rect = Rect::from_min_size(
+                        pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
+                        vec2(14.0, 14.0),
+                    );
+                    paint_codicon(painter, icon_rect, Codicon::Folder, COLOR_ACCENT);
+
                     let badge_w = badge_text.len() as f32 * 6.5 + 10.0;
                     let b_rect = Rect::from_min_size(
                         pos2(row_rect.right() - badge_w - 4.0, row_rect.center().y - 8.0),
@@ -368,11 +398,11 @@ pub fn render_sidebar(
                     painter.text(b_rect.center(), Align2::CENTER_CENTER, &badge_text, font_small(), badge_color);
 
                     let text_clip = painter.with_clip_rect(Rect::from_min_max(
-                        pos2(row_rect.left() + 6.0, row_rect.top()),
+                        pos2(row_rect.left() + 24.0, row_rect.top()),
                         pos2(b_rect.left() - 4.0, row_rect.bottom()),
                     ));
                     text_clip.text(
-                        pos2(row_rect.left() + 6.0, row_rect.center().y),
+                        pos2(row_rect.left() + 24.0, row_rect.center().y),
                         Align2::LEFT_CENTER,
                         &sub.name,
                         font_body(),
@@ -431,16 +461,30 @@ pub fn render_sidebar(
                     }
 
                     if resp.clicked() {
+                        requested_action = Some(SidebarAction::SelectCommit(t.hash.clone()));
+                    }
+
+                    if resp.double_clicked() {
                         requested_action = Some(SidebarAction::CheckoutTag(t.hash.clone()));
                     }
 
-                    let painter = ui.painter().with_clip_rect(row_rect);
-                    painter.text(
-                        pos2(row_rect.left() + 6.0, row_rect.center().y),
+                    let painter = ui.painter();
+                    let icon_rect = Rect::from_min_size(
+                        pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
+                        vec2(14.0, 14.0),
+                    );
+                    paint_codicon(painter, icon_rect, Codicon::Tag, COLOR_WARNING);
+
+                    let text_clip = painter.with_clip_rect(Rect::from_min_max(
+                        pos2(row_rect.left() + 24.0, row_rect.top()),
+                        pos2(row_rect.right() - 8.0, row_rect.bottom()),
+                    ));
+                    text_clip.text(
+                        pos2(row_rect.left() + 24.0, row_rect.center().y),
                         Align2::LEFT_CENTER,
                         &t.name,
                         font_small(),
-                        COLOR_ACCENT_YELLOW,
+                        COLOR_WARNING,
                     );
 
                     let tag_name = t.name.clone();
@@ -485,12 +529,32 @@ pub fn render_sidebar(
             .default_open(state.stashes_open)
             .show(ui, |ui| {
                 for s in &repo.stashes {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(&s.r#ref).font(font_small()).color(COLOR_ACCENT_PURPLE));
-                        ui.label(egui::RichText::new(&s.message).font(font_small()).color(COLOR_TEXT_PRIMARY));
-                    })
-                    .response
-                    .context_menu(|ui| {
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+
+                    let painter = ui.painter();
+                    let icon_rect = Rect::from_min_size(
+                        pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
+                        vec2(14.0, 14.0),
+                    );
+                    paint_codicon(painter, icon_rect, Codicon::Stash, COLOR_ACCENT_PURPLE);
+
+                    let text_clip = painter.with_clip_rect(Rect::from_min_max(
+                        pos2(row_rect.left() + 24.0, row_rect.top()),
+                        pos2(row_rect.right() - 8.0, row_rect.bottom()),
+                    ));
+                    text_clip.text(
+                        pos2(row_rect.left() + 24.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        &format!("{} - {}", s.r#ref, s.message),
+                        font_small(),
+                        COLOR_TEXT_PRIMARY,
+                    );
+
+                    resp.context_menu(|ui| {
                         if ui.button("Apply Stash").clicked() {
                             requested_action = Some(SidebarAction::ApplyStash(s.r#ref.clone()));
                             ui.close();

@@ -8,8 +8,9 @@ use gitardo_core::repo::{assemble_repo_state, get_commit_detail};
 use gitardo_core::types::{CommitDetail, DiffSource, FileChange, Filter, RepoState, Scope};
 use gitardo_core::watcher::{start_watcher, WatcherHandle};
 
-use egui::{vec2, Align2, CornerRadius, Sense, Stroke};
+use egui::{pos2, vec2, Align2, CornerRadius, Rect, Sense, Stroke};
 use crate::graph::{render_graph_canvas, GraphAction, GraphCanvasState};
+use crate::icons::*;
 use crate::inspector::diff_view::{render_diff_viewer, DiffMode};
 use crate::inspector::{render_inspector, InspectorAction, InspectorState};
 use crate::modals::{
@@ -295,74 +296,72 @@ impl eframe::App for GitardoApp {
 
                 ui.separator();
 
-                // Tab Navigation
+                // Tab Navigation (GitKraken Codicon Tabs)
                 let changes_count = self.repo_state.as_ref().map(|r| r.changes).unwrap_or(0);
-                let changes_label = if changes_count > 0 {
-                    format!("📝 Changes ({})", changes_count)
-                } else {
-                    "📝 Changes".to_string()
-                };
 
-                if ui.selectable_label(self.active_tab == AppTab::Graph, "📊 Graph").clicked() {
+                if render_tab_item(ui, self.active_tab == AppTab::Graph, Codicon::GitCommit, "Graph", None) {
                     self.active_tab = AppTab::Graph;
                 }
-                if ui.selectable_label(self.active_tab == AppTab::Changes, &changes_label).clicked() {
+                if render_tab_item(ui, self.active_tab == AppTab::Changes, Codicon::DiffUnified, "Changes", Some(changes_count)) {
                     self.active_tab = AppTab::Changes;
                 }
-                if ui.selectable_label(self.active_tab == AppTab::Compare, "⇄ Compare").clicked() {
+                if render_tab_item(ui, self.active_tab == AppTab::Compare, Codicon::GitCompare, "Compare", None) {
                     self.active_tab = AppTab::Compare;
                 }
-                if ui.selectable_label(self.active_tab == AppTab::Blame, "🔍 Blame").clicked() {
+                if render_tab_item(ui, self.active_tab == AppTab::Blame, Codicon::Search, "Blame", None) {
                     self.active_tab = AppTab::Blame;
                 }
 
-                // Search Box with instant enter/refresh
+                // Search Box with Codicon and instant enter/refresh
                 ui.add_space(8.0);
+                let (search_icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                paint_codicon(ui.painter(), search_icon_rect, Codicon::Search, COLOR_TEXT_MUTED);
+
                 let search_resp = ui.add(
                     egui::TextEdit::singleline(&mut self.search_query)
-                        .desired_width(180.0)
-                        .hint_text("🔍 Filter commits..."),
+                        .desired_width(170.0)
+                        .hint_text("Filter commits..."),
                 );
                 if search_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.refresh_state();
                 }
 
-                // Right-aligned Git Action Buttons
+                // Right-aligned Git Action Buttons (Vector Codicons)
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("⚙").on_hover_text("Preferences").clicked() {
+                    if codicon_icon_button(ui, Codicon::Settings, 14.0, "Preferences").clicked() {
                         self.preferences_modal.is_open = true;
                     }
-                    if ui.button("⟳").on_hover_text("Refresh (F5)").clicked() {
+                    if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Refresh (F5)").clicked() {
                         self.refresh_state();
                     }
                     ui.separator();
-                    if ui.button("↩ Undo").on_hover_text("Undo last git action (checkout / commit) (Ctrl+Z)").clicked() {
+                    if codicon_button(ui, Codicon::Undo, "Undo").on_hover_text("Undo last action (Ctrl+Z)").clicked() {
                         match undo(&self.repo_root) {
                             Ok(msg) => self.set_status(msg),
                             Err(e) => self.set_status(format!("Undo failed: {}", e)),
                         }
                         self.refresh_state();
                     }
-                    if ui.button("📦 Stash").on_hover_text("Quick Stash All").clicked() {
+                    if codicon_button(ui, Codicon::Stash, "Stash").on_hover_text("Quick Stash All").clicked() {
                         let _ = stash_push(&self.repo_root, None, false, Some("Gitardo quick stash"));
                         self.set_status("Stashed working directory");
                         self.refresh_state();
                     }
-                    if ui.button("⬆ Push").on_hover_text("Push to remote").clicked() {
+                    if codicon_button(ui, Codicon::RepoPush, "Push").on_hover_text("Push to remote").clicked() {
                         match push(&self.repo_root, None) {
                             Ok(_) => self.set_status("Pushed successfully"),
                             Err(e) => self.set_status(format!("Push failed: {}", e)),
                         }
                         self.refresh_state();
                     }
-                    if ui.button("⬇ Pull").on_hover_text("Pull latest commits").clicked() {
+                    if codicon_button(ui, Codicon::RepoPull, "Pull").on_hover_text("Pull latest commits").clicked() {
                         match pull(&self.repo_root, None) {
                             Ok(_) => self.set_status("Pulled successfully"),
                             Err(e) => self.set_status(format!("Pull failed: {}", e)),
                         }
                         self.refresh_state();
                     }
-                    if ui.button("⬇ Fetch").on_hover_text("Fetch all remotes").clicked() {
+                    if codicon_button(ui, Codicon::RepoFetch, "Fetch").on_hover_text("Fetch all remotes").clicked() {
                         match fetch(&self.repo_root) {
                             Ok(_) => self.set_status("Fetched all remotes"),
                             Err(e) => self.set_status(format!("Fetch failed: {}", e)),
@@ -465,10 +464,16 @@ impl eframe::App for GitardoApp {
 
                 if let Some(ref state) = self.repo_state {
                     if let Some(ref branch) = state.branch {
-                        ui.label(egui::RichText::new(format!("|  {}", branch)).font(font_small()).color(COLOR_SUCCESS).strong());
+                        ui.separator();
+                        let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                        paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, COLOR_SUCCESS);
+                        ui.label(egui::RichText::new(branch).font(font_small()).color(COLOR_SUCCESS).strong());
                     }
                     if let Some(ref parent) = state.parent_repo {
-                        ui.label(egui::RichText::new(format!("| Submodule of {}", parent.name)).font(font_small()).color(COLOR_WARNING));
+                        ui.separator();
+                        let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                        paint_codicon(ui.painter(), icon_rect, Codicon::Folder, COLOR_WARNING);
+                        ui.label(egui::RichText::new(format!("Submodule of {}", parent.name)).font(font_small()).color(COLOR_WARNING));
                     }
                 }
 
@@ -492,6 +497,10 @@ impl eframe::App for GitardoApp {
                 if let Some(ref repo) = self.repo_state {
                     if let Some(action) = render_sidebar(ui, &mut self.sidebar_state, repo) {
                         match action {
+                            SidebarAction::SelectCommit(hash) => {
+                                self.select_commit(hash);
+                                self.active_tab = AppTab::Graph;
+                            }
                             SidebarAction::CheckoutBranch(branch) => {
                                 let update_sub = self.config.submodules_update_on_checkout;
                                 let recurse_sub = self.config.submodules_recurse;
@@ -709,7 +718,7 @@ impl eframe::App for GitardoApp {
                         ui.vertical(|ui| {
                             // Center-Stage Diff Top Bar
                             ui.horizontal(|ui| {
-                                if ui.button("← Back to Graph").on_hover_text("Return to commit graph (Esc)").clicked() {
+                                if codicon_button(ui, Codicon::GitCommit, "Back to Graph").on_hover_text("Return to commit graph (Esc)").clicked() {
                                     close_diff = true;
                                 }
                                 ui.separator();
@@ -729,12 +738,16 @@ impl eframe::App for GitardoApp {
                                 ui.label(egui::RichText::new(&file.path).font(font_heading()).strong());
 
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.button("✕ Close").on_hover_text("Close diff viewer (Esc)").clicked() {
+                                    if codicon_icon_button(ui, Codicon::Close, 14.0, "Close diff (Esc)").clicked() {
                                         close_diff = true;
                                     }
                                     ui.separator();
-                                    ui.selectable_value(&mut self.inspector_state.diff_mode, DiffMode::SideBySide, "Side-by-Side");
-                                    ui.selectable_value(&mut self.inspector_state.diff_mode, DiffMode::Unified, "Unified");
+                                    if codicon_icon_button(ui, Codicon::DiffSplit, 14.0, "Side-by-Side Diff").clicked() {
+                                        self.inspector_state.diff_mode = DiffMode::SideBySide;
+                                    }
+                                    if codicon_icon_button(ui, Codicon::DiffUnified, 14.0, "Unified Diff").clicked() {
+                                        self.inspector_state.diff_mode = DiffMode::Unified;
+                                    }
                                     ui.label(egui::RichText::new("Mode:").font(font_small()).color(COLOR_TEXT_DIM));
                                 });
                             });
@@ -1323,4 +1336,53 @@ fn render_prompt_modal(
     }
 
     status_update
+}
+
+fn render_tab_item(ui: &mut egui::Ui, active: bool, icon: Codicon, label: &str, badge: Option<usize>) -> bool {
+    let padding = vec2(8.0, 4.0);
+    let icon_size = 14.0;
+    let font = font_body();
+    let text_size = ui.painter().layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE).size();
+    let has_badge = badge.map(|c| c > 0).unwrap_or(false);
+    let badge_w = if has_badge { 24.0 } else { 0.0 };
+
+    let total_w = icon_size + 6.0 + text_size.x + badge_w + padding.x * 2.0;
+    let total_h = 24.0;
+
+    let (rect, resp) = ui.allocate_exact_size(vec2(total_w, total_h), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let (bg, fg) = if active {
+            (COLOR_BG_SELECTED, COLOR_TEXT_BRIGHT)
+        } else if resp.hovered() {
+            (COLOR_BG_HOVER, COLOR_TEXT_PRIMARY)
+        } else {
+            (egui::Color32::TRANSPARENT, COLOR_TEXT_MUTED)
+        };
+
+        if active || resp.hovered() {
+            ui.painter().rect_filled(rect, CornerRadius::same(3), bg);
+        }
+
+        let icon_rect = Rect::from_min_size(
+            pos2(rect.left() + padding.x, rect.center().y - icon_size * 0.5),
+            vec2(icon_size, icon_size),
+        );
+        paint_codicon(ui.painter(), icon_rect, icon, if active { COLOR_ACCENT } else { fg });
+
+        let text_pos = pos2(icon_rect.right() + 6.0, rect.center().y);
+        ui.painter().text(text_pos, Align2::LEFT_CENTER, label, font, fg);
+
+        if let Some(count) = badge {
+            if count > 0 {
+                let count_str = count.to_string();
+                let b_rect = Rect::from_min_size(
+                    pos2(rect.right() - padding.x - 20.0, rect.center().y - 8.0),
+                    vec2(20.0, 16.0),
+                );
+                ui.painter().rect_filled(b_rect, CornerRadius::same(8), COLOR_ACCENT);
+                ui.painter().text(b_rect.center(), Align2::CENTER_CENTER, &count_str, font_small(), egui::Color32::WHITE);
+            }
+        }
+    }
+    resp.clicked()
 }

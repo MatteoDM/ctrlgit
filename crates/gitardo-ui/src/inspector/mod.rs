@@ -3,6 +3,7 @@ pub mod file_tree;
 
 use egui::{vec2, Color32, CornerRadius, CursorIcon, Sense, Stroke, Ui};
 use gitardo_core::types::{CommitDetail, FileChange, RepoState};
+use crate::icons::*;
 use crate::inspector::diff_view::DiffMode;
 use crate::inspector::file_tree::{render_tree_node, TreeNode};
 use crate::theme::*;
@@ -55,13 +56,13 @@ pub fn render_inspector(
                 ui.label(egui::RichText::new("Commit Details").font(font_heading()).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let short_sha = &d.hash[..7.min(d.hash.len())];
-                    if ui.button(format!("📋 {}", short_sha)).on_hover_text("Copy full SHA").clicked() {
+                    if codicon_button(ui, Codicon::GitCommit, short_sha).on_hover_text("Copy full SHA").clicked() {
                         requested_action = Some(InspectorAction::CopyHash(d.hash.clone()));
                     }
 
                     // Reword button if this is HEAD
                     if repo.head.as_deref() == Some(&d.hash) {
-                        if ui.button("✏ Reword").on_hover_text("Edit commit message").clicked() {
+                        if codicon_button(ui, Codicon::Refresh, "Reword").on_hover_text("Edit commit message").clicked() {
                             requested_action = Some(InspectorAction::RewordCommitPrompt {
                                 hash: d.hash.clone(),
                                 current_msg: d.subject.clone(),
@@ -97,11 +98,11 @@ pub fn render_inspector(
                 );
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.selectable_label(state.tree_mode, "Tree").clicked() {
-                        state.tree_mode = true;
-                    }
-                    if ui.selectable_label(!state.tree_mode, "Flat").clicked() {
+                    if codicon_icon_button(ui, Codicon::ListFlat, 14.0, "Flat View").clicked() {
                         state.tree_mode = false;
+                    }
+                    if codicon_icon_button(ui, Codicon::ListTree, 14.0, "Tree View").clicked() {
+                        state.tree_mode = true;
                     }
                 });
             });
@@ -290,7 +291,7 @@ pub fn render_inspector(
                             ui.painter().rect_filled(btn_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        ui.painter().text(btn_rect.center(), egui::Align2::CENTER_CENTER, "−", font_small(), COLOR_TEXT_MUTED);
+                        paint_codicon(ui.painter(), btn_rect, Codicon::Minus, COLOR_TEXT_MUTED);
                         if btn_resp.clicked() {
                             requested_action = Some(InspectorAction::UnstageFiles(vec![file.path.clone()]));
                         }
@@ -387,7 +388,7 @@ pub fn render_inspector(
                             ui.painter().rect_filled(disc_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        ui.painter().text(disc_rect.center(), egui::Align2::CENTER_CENTER, "✕", font_small(), COLOR_DANGER);
+                        paint_codicon(ui.painter(), disc_rect, Codicon::Discard, COLOR_DANGER);
                         if disc_resp.clicked() {
                             requested_action = Some(InspectorAction::DiscardFiles(vec![file.path.clone()]));
                         }
@@ -401,7 +402,7 @@ pub fn render_inspector(
                             ui.painter().rect_filled(plus_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        ui.painter().text(plus_rect.center(), egui::Align2::CENTER_CENTER, "+", font_small(), COLOR_SUCCESS);
+                        paint_codicon(ui.painter(), plus_rect, Codicon::Plus, COLOR_SUCCESS);
                         if plus_resp.clicked() {
                             requested_action = Some(InspectorAction::StageFiles(vec![file.path.clone()]));
                         }
