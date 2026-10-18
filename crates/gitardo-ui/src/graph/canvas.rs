@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet};
-use egui::{pos2, vec2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui};
 use gitardo_core::types::{Branch, NamedRef, RepoState};
 use crate::graph::lanes::{compute_graph_lanes, max_lane_count, GraphRowLayout};
 use crate::theme::*;
 
 pub const ROW_HEIGHT: f32 = 28.0;
 pub const LANE_WIDTH: f32 = 16.0;
-pub const LANE_OFFSET_X: f32 = 12.0;
+pub const LANE_OFFSET_X: f32 = 14.0;
 pub const DOT_RADIUS: f32 = 4.5;
 
 pub enum GraphAction {
@@ -145,25 +145,15 @@ pub fn render_graph_canvas(
                     painter.circle_filled(dot_center, DOT_RADIUS + 1.0, COLOR_BG_PRIMARY);
                     painter.circle_stroke(dot_center, DOT_RADIUS + 1.0, Stroke::new(2.0, COLOR_SUCCESS));
 
-                    let content_rect = Rect::from_min_max(
-                        pos2(rect.left() + graph_col_width, rect.top()),
-                        rect.max,
-                    );
+                    // WIP Badge
+                    let badge_x = rect.left() + graph_col_width + 4.0;
+                    let badge_rect = Rect::from_min_size(pos2(badge_x, y_mid - 9.0), vec2(42.0, 18.0));
+                    painter.rect_filled(badge_rect, CornerRadius::same(3), COLOR_SUCCESS.linear_multiply(0.2));
+                    painter.rect_stroke(badge_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_SUCCESS), egui::epaint::StrokeKind::Inside);
+                    painter.text(badge_rect.center(), Align2::CENTER_CENTER, "WIP", font_small(), COLOR_SUCCESS);
 
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
-                        ui.horizontal(|ui| {
-                            let (badge_rect, _) = ui.allocate_exact_size(vec2(44.0, 18.0), Sense::hover());
-                            ui.painter().rect_filled(badge_rect, CornerRadius::same(3), COLOR_SUCCESS.linear_multiply(0.2));
-                            ui.painter().rect_stroke(badge_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_SUCCESS), egui::epaint::StrokeKind::Inside);
-                            ui.painter().text(badge_rect.center(), egui::Align2::CENTER_CENTER, "WIP", font_small(), COLOR_SUCCESS);
-
-                            ui.label(
-                                egui::RichText::new(format!("Uncommitted Changes ({} files modified)", repo.changes))
-                                    .color(COLOR_TEXT_BRIGHT)
-                                    .strong(),
-                            );
-                        });
-                    });
+                    let label_text = format!("Uncommitted Changes ({} files modified)", repo.changes);
+                    painter.text(pos2(badge_x + 50.0, y_mid), Align2::LEFT_CENTER, &label_text, font_body(), COLOR_TEXT_BRIGHT);
 
                     continue;
                 }
@@ -182,6 +172,7 @@ pub fn render_graph_canvas(
                     Sense::click(),
                 );
 
+                // Row background highlight
                 let bg_color = if is_selected {
                     COLOR_BG_SELECTED
                 } else if resp.hovered() {
@@ -194,7 +185,7 @@ pub fn render_graph_canvas(
                     ui.painter().rect_filled(rect, CornerRadius::same(3), bg_color);
                 }
 
-                // Click and Multi-Selection
+                // Click and Multi-Selection on ENTIRE row
                 if resp.clicked() {
                     let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
                     let is_shift = ui.input(|i| i.modifiers.shift);
@@ -210,7 +201,7 @@ pub fn render_graph_canvas(
                     }
                 }
 
-                // Context Menu
+                // Context Menu on ENTIRE row
                 resp.context_menu(|ui| {
                     ui.set_min_width(190.0);
                     if ui.button("Checkout Commit").clicked() {
@@ -246,7 +237,7 @@ pub fn render_graph_canvas(
                     }
                 });
 
-                // --- Paint Graph Cell ---
+                // --- Direct Painting: 100% Native GPU Painter ---
                 let painter = ui.painter();
                 let y_top = rect.top();
                 let y_mid = rect.center().y;
@@ -320,99 +311,93 @@ pub fn render_graph_canvas(
                     painter.circle_filled(dot_center, DOT_RADIUS, dot_color);
                 }
 
-                // --- Paint Content Columns ---
-                let content_rect = Rect::from_min_max(
-                    pos2(rect.left() + graph_col_width, rect.top()),
-                    rect.max,
-                );
+                // --- 4. Right Metadata (Author, Date, SHA) ---
+                let meta_right_x = rect.right() - 8.0;
 
-                ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.style_mut().spacing.item_spacing = vec2(6.0, 0.0);
+                // Short SHA
+                let short_sha = &row.hash[..7.min(row.hash.len())];
+                painter.text(pos2(meta_right_x, y_mid), Align2::RIGHT_CENTER, short_sha, font_code(), COLOR_TEXT_DIM);
 
-                        // Branch Chips
-                        if let Some(branches) = state.branches_by_hash.get(row.hash.as_str()) {
-                            for b in branches {
-                                let chip_color = if branch_label_colors {
-                                    dot_color
-                                } else if b.current {
-                                    COLOR_SUCCESS
-                                } else {
-                                    COLOR_ACCENT
-                                };
+                // Date
+                let date_str = chrono::DateTime::from_timestamp(row.date, 0)
+                    .map(|dt| dt.format("%Y-%m-%d").to_string())
+                    .unwrap_or_default();
+                painter.text(pos2(meta_right_x - 72.0, y_mid), Align2::RIGHT_CENTER, &date_str, font_small(), COLOR_TEXT_MUTED);
 
-                                let name_width = b.name.len() as f32 * 7.2 + 18.0;
-                                let (c_rect, _) = ui.allocate_exact_size(vec2(name_width, 18.0), Sense::hover());
-                                ui.painter().rect_filled(c_rect, CornerRadius::same(3), chip_color.linear_multiply(0.2));
-                                ui.painter().rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, chip_color), egui::epaint::StrokeKind::Inside);
-                                
-                                let label_text = if b.current { format!("● {}", b.name) } else { b.name.clone() };
-                                ui.painter().text(c_rect.center(), egui::Align2::CENTER_CENTER, &label_text, font_small(), Color32::WHITE);
-                            }
-                        }
+                // Author (clipped)
+                let author_clip_x = meta_right_x - 170.0;
+                let author_painter = painter.with_clip_rect(Rect::from_min_max(
+                    pos2(author_clip_x - 120.0, rect.top()),
+                    pos2(author_clip_x + 5.0, rect.bottom()),
+                ));
+                author_painter.text(pos2(author_clip_x, y_mid), Align2::RIGHT_CENTER, &row.author, font_small(), COLOR_TEXT_MUTED);
 
-                        // Remote Branch Chips
-                        if let Some(r_branches) = state.remote_branches_by_hash.get(row.hash.as_str()) {
-                            for rb in r_branches {
-                                let name_width = rb.name.len() as f32 * 6.8 + 14.0;
-                                let (c_rect, _) = ui.allocate_exact_size(vec2(name_width, 18.0), Sense::hover());
-                                ui.painter().rect_filled(c_rect, CornerRadius::same(3), COLOR_TEXT_MUTED.linear_multiply(0.18));
-                                ui.painter().rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_TEXT_MUTED), egui::epaint::StrokeKind::Inside);
-                                ui.painter().text(c_rect.center(), egui::Align2::CENTER_CENTER, &rb.name, font_small(), COLOR_TEXT_PRIMARY);
-                            }
-                        }
+                // --- 5. Middle Content: Branch Chips + Subject ---
+                let mut content_x = rect.left() + graph_col_width + 4.0;
+                let max_content_x = author_clip_x - 130.0;
 
-                        // Tag Chips
-                        if let Some(tags) = state.tags_by_hash.get(row.hash.as_str()) {
-                            for t in tags {
-                                let name_width = t.name.len() as f32 * 6.8 + 14.0;
-                                let (c_rect, _) = ui.allocate_exact_size(vec2(name_width, 18.0), Sense::hover());
-                                ui.painter().rect_filled(c_rect, CornerRadius::same(3), COLOR_WARNING.linear_multiply(0.2));
-                                ui.painter().rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_WARNING), egui::epaint::StrokeKind::Inside);
-                                ui.painter().text(c_rect.center(), egui::Align2::CENTER_CENTER, &t.name, font_small(), COLOR_WARNING);
-                            }
-                        }
-
-                        // Subject
-                        let subject_text = if is_selected {
-                            egui::RichText::new(&row.subject).strong().color(COLOR_TEXT_BRIGHT)
+                // Branch Chips
+                if let Some(branches) = state.branches_by_hash.get(row.hash.as_str()) {
+                    for b in branches {
+                        let chip_color = if branch_label_colors {
+                            dot_color
+                        } else if b.current {
+                            COLOR_SUCCESS
                         } else {
-                            egui::RichText::new(&row.subject).color(COLOR_TEXT_PRIMARY)
+                            COLOR_ACCENT
                         };
-                        ui.label(subject_text);
 
-                        // Right-aligned Metadata
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            // SHA
-                            let short_sha = &row.hash[..7.min(row.hash.len())];
-                            let sha_label = ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(short_sha).font(font_code()).color(COLOR_TEXT_DIM),
-                                )
-                                .sense(Sense::click()),
-                            );
-                            if sha_label.hovered() {
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            if sha_label.clicked() {
-                                requested_action = Some(GraphAction::CopySha(row.hash.clone()));
-                            }
+                        let label_text = if b.current { format!("● {}", b.name) } else { b.name.clone() };
+                        let chip_width = label_text.len() as f32 * 7.0 + 14.0;
+                        if content_x + chip_width < max_content_x {
+                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
+                            painter.rect_filled(c_rect, CornerRadius::same(3), chip_color.linear_multiply(0.2));
+                            painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, chip_color), egui::epaint::StrokeKind::Inside);
+                            painter.text(c_rect.center(), Align2::CENTER_CENTER, &label_text, font_small(), Color32::WHITE);
+                            content_x += chip_width + 5.0;
+                        }
+                    }
+                }
 
-                            // Date
-                            let date_str = chrono::DateTime::from_timestamp(row.date, 0)
-                                .map(|dt| dt.format("%Y-%m-%d").to_string())
-                                .unwrap_or_default();
-                            ui.label(egui::RichText::new(date_str).font(font_small()).color(COLOR_TEXT_MUTED));
+                // Remote Branch Chips
+                if let Some(r_branches) = state.remote_branches_by_hash.get(row.hash.as_str()) {
+                    for rb in r_branches {
+                        let chip_width = rb.name.len() as f32 * 6.5 + 12.0;
+                        if content_x + chip_width < max_content_x {
+                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
+                            painter.rect_filled(c_rect, CornerRadius::same(3), COLOR_TEXT_MUTED.linear_multiply(0.18));
+                            painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_TEXT_MUTED), egui::epaint::StrokeKind::Inside);
+                            painter.text(c_rect.center(), Align2::CENTER_CENTER, &rb.name, font_small(), COLOR_TEXT_PRIMARY);
+                            content_x += chip_width + 5.0;
+                        }
+                    }
+                }
 
-                            // Author
-                            ui.label(
-                                egui::RichText::new(&row.author)
-                                    .font(font_small())
-                                    .color(COLOR_TEXT_MUTED),
-                            );
-                        });
-                    });
-                });
+                // Tag Chips
+                if let Some(tags) = state.tags_by_hash.get(row.hash.as_str()) {
+                    for t in tags {
+                        let chip_width = t.name.len() as f32 * 6.5 + 12.0;
+                        if content_x + chip_width < max_content_x {
+                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
+                            painter.rect_filled(c_rect, CornerRadius::same(3), COLOR_WARNING.linear_multiply(0.2));
+                            painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_WARNING), egui::epaint::StrokeKind::Inside);
+                            painter.text(c_rect.center(), Align2::CENTER_CENTER, &t.name, font_small(), COLOR_WARNING);
+                            content_x += chip_width + 5.0;
+                        }
+                    }
+                }
+
+                // Subject Text (clipped to available width)
+                let subject_color = if is_selected {
+                    COLOR_TEXT_BRIGHT
+                } else {
+                    COLOR_TEXT_PRIMARY
+                };
+                let subject_painter = painter.with_clip_rect(Rect::from_min_max(
+                    pos2(content_x, rect.top()),
+                    pos2(max_content_x.max(content_x + 10.0), rect.bottom()),
+                ));
+                subject_painter.text(pos2(content_x, y_mid), Align2::LEFT_CENTER, &row.subject, font_body(), subject_color);
             }
         });
 

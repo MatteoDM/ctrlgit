@@ -57,6 +57,10 @@ pub struct GitardoApp {
     pub status_message: Option<(String, Instant)>,
     pub watcher_rx: Receiver<String>,
     pub _watcher_handle: Option<WatcherHandle>,
+
+    pub is_refreshing: bool,
+    pub refresh_tx: crossbeam_channel::Sender<RepoState>,
+    pub refresh_rx: crossbeam_channel::Receiver<RepoState>,
 }
 
 impl GitardoApp {
@@ -88,6 +92,8 @@ impl GitardoApp {
             None
         };
 
+        let (refresh_tx, refresh_rx) = unbounded();
+
         Self {
             repo_root: root_str,
             repo_state,
@@ -115,6 +121,10 @@ impl GitardoApp {
             status_message: None,
             watcher_rx: rx,
             _watcher_handle: watcher_handle,
+
+            is_refreshing: false,
+            refresh_tx,
+            refresh_rx,
         }
     }
 
@@ -123,19 +133,23 @@ impl GitardoApp {
     }
 
     pub fn refresh_state(&mut self) {
-        if self.repo_root.is_empty() {
+        if self.repo_root.is_empty() || self.is_refreshing {
             return;
         }
-        if let Ok(state) = assemble_repo_state(
-            &self.repo_root,
-            self.commit_limit,
-            None,
-            None,
-            &self.config,
-        ) {
-            self.repo_state = Some(state);
-            self.set_status("Repository refreshed");
-        }
+        self.is_refreshing = true;
+        let root = self.repo_root.clone();
+        let limit = self.commit_limit;
+        let config = self.config.clone();
+        let tx = self.refresh_tx.clone();
+
+        std::thread::Builder::new()
+            .name("gitardo-bg-refresh".into())
+            .spawn(move || {
+                if let Ok(state) = assemble_repo_state(&root, limit, None, None, &config) {
+                    let _ = tx.send(state);
+                }
+            })
+            .ok();
     }
 
     pub fn open_repository(&mut self, path: String) {
@@ -165,13 +179,20 @@ impl GitardoApp {
 }
 
 impl eframe::App for GitardoApp {
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut should_refresh = false;
         while let Ok(_changed_path) = self.watcher_rx.try_recv() {
             should_refresh = true;
         }
         if should_refresh {
             self.refresh_state();
+        }
+
+        while let Ok(new_state) = self.refresh_rx.try_recv() {
+            self.is_refreshing = false;
+            self.repo_state = Some(new_state);
+            self.set_status("Repository refreshed");
+            ctx.request_repaint();
         }
     }
 

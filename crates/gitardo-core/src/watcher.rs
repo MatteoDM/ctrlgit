@@ -37,9 +37,15 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
 
     let git_dir = repo_path.join(".git");
     if git_dir.exists() {
-        let _ = watcher.watch(&git_dir, RecursiveMode::Recursive);
+        let refs_dir = git_dir.join("refs");
+        if refs_dir.exists() {
+            let _ = watcher.watch(&refs_dir, RecursiveMode::Recursive);
+        }
+        let head_file = git_dir.join("HEAD");
+        if head_file.exists() {
+            let _ = watcher.watch(&head_file, RecursiveMode::NonRecursive);
+        }
     }
-    let _ = watcher.watch(&repo_path, RecursiveMode::NonRecursive);
 
     let root_str = root.to_string();
 
@@ -48,24 +54,19 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
         .spawn(move || {
             let _watcher = watcher; // Keep alive in this thread
             let mut debounce_timer: Option<Instant> = None;
-            let debounce_duration = Duration::from_millis(400);
+            let debounce_duration = Duration::from_millis(500);
             let mut last_emitted = Instant::now() - Duration::from_secs(10);
-            let min_emit_interval = Duration::from_millis(500);
+            let min_emit_interval = Duration::from_millis(1500);
 
             while !shutdown_thread.load(Ordering::Relaxed) {
                 let mut had_events = false;
                 while let Ok(res) = event_rx.try_recv() {
                     if let Ok(event) = res {
-                        let is_noisy = event.paths.iter().any(|p| {
+                        let is_relevant = event.paths.iter().any(|p| {
                             let p_str = p.to_string_lossy();
-                            p_str.contains(".git/objects")
-                                || p_str.contains(".git/logs")
-                                || p_str.ends_with(".lock")
-                                || p_str.ends_with('~')
-                                || p_str.contains(".git/hooks")
-                                || p_str.contains(".git/info")
+                            (p_str.ends_with("HEAD") || p_str.contains("refs")) && !p_str.ends_with(".lock")
                         });
-                        if !is_noisy {
+                        if is_relevant {
                             had_events = true;
                         }
                     }
@@ -84,7 +85,7 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
                     }
                 }
 
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(100));
             }
         })
         .map_err(|e| AppError::General(format!("Failed to spawn watcher thread: {}", e)))?;

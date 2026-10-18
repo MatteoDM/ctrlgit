@@ -632,13 +632,14 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
 
     // Run git submodule status
     let status_out = crate::git::exec::git_exec(root, &["submodule", "status"]).unwrap_or_default();
-    let mut status_map: HashMap<String, (String, Option<String>)> = HashMap::new();
+    let mut status_map: HashMap<String, (char, String, Option<String>)> = HashMap::new();
     for line in status_out.lines() {
-        let line = line.trim();
-        if line.is_empty() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
             continue;
         }
-        let parts: Vec<&str> = line.split_whitespace().collect();
+        let prefix = line.chars().next().unwrap_or(' ');
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
         if parts.len() >= 2 {
             let hash = parts[0].trim_start_matches(|c| c == '-' || c == '+' || c == 'U').to_string();
             let path = parts[1].to_string();
@@ -647,7 +648,7 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
             } else {
                 None
             };
-            status_map.insert(path, (hash, describe));
+            status_map.insert(path, (prefix, hash, describe));
         }
     }
 
@@ -656,47 +657,65 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
         if path.is_empty() {
             continue;
         }
-        let (status_hash, describe) = status_map.get(&path).cloned().unwrap_or((String::new(), None));
+        let (prefix, status_hash, describe) = status_map.get(&path).cloned().unwrap_or((' ', String::new(), None));
         let sub_git = Path::new(root).join(&path).join(".git");
-        let head = if sub_git.exists() {
-            crate::git::exec::git_exec(root, &["-C", &path, "rev-parse", "--verify", "--quiet", "HEAD"])
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        } else {
-            None
-        };
-        let head_branch = if sub_git.exists() {
-            crate::git::exec::git_exec(root, &["-C", &path, "symbolic-ref", "--quiet", "HEAD"])
-                .ok()
-                .map(|s| s.trim().replace("refs/heads/", ""))
-                .filter(|s| !s.is_empty())
-                .or(describe)
-        } else {
-            describe
-        };
-        let recorded_opt = if status_hash.is_empty() { None } else { Some(status_hash) };
-        let (ahead, behind) = if let (Some(rec), Some(h)) = (&recorded_opt, &head) {
-            if rec == h {
-                (Some(0), Some(0))
-            } else {
-                let rev_list = crate::git::exec::git_exec(root, &["-C", &path, "rev-list", "--left-right", "--count", &format!("{}...{}", rec, h), "--"]).unwrap_or_default();
-                let parts: Vec<&str> = rev_list.split_whitespace().collect();
-                if parts.len() >= 2 {
-                    (parts[1].parse::<i32>().ok(), parts[0].parse::<i32>().ok())
+        let recorded_opt = if status_hash.is_empty() { None } else { Some(status_hash.clone()) };
+
+        let (head, head_branch, ahead, behind, changes) = match prefix {
+            '-' => {
+                // Uninitialized submodule
+                (None, describe.or(branch.clone()), None, None, None)
+            }
+            ' ' => {
+                // Synced / clean submodule (instant fast path, zero extra git processes)
+                (Some(status_hash), describe.or(branch.clone()), Some(0), Some(0), Some(0))
+            }
+            _ => {
+                // Diverged (+) or Conflict (U) - inspect specifically
+                let h = if sub_git.exists() {
+                    crate::git::exec::git_exec(root, &["-C", &path, "rev-parse", "--verify", "--quiet", "HEAD"])
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                } else {
+                    None
+                };
+
+                let hb = if sub_git.exists() {
+                    crate::git::exec::git_exec(root, &["-C", &path, "symbolic-ref", "--quiet", "HEAD"])
+                        .ok()
+                        .map(|s| s.trim().replace("refs/heads/", ""))
+                        .filter(|s| !s.is_empty())
+                        .or(describe)
+                } else {
+                    describe
+                };
+
+                let (ah, bh) = if let (Some(rec), Some(curr_head)) = (&recorded_opt, &h) {
+                    if rec == curr_head {
+                        (Some(0), Some(0))
+                    } else {
+                        let rev_list = crate::git::exec::git_exec(root, &["-C", &path, "rev-list", "--left-right", "--count", &format!("{}...{}", rec, curr_head), "--"]).unwrap_or_default();
+                        let parts: Vec<&str> = rev_list.split_whitespace().collect();
+                        if parts.len() >= 2 {
+                            (parts[1].parse::<i32>().ok(), parts[0].parse::<i32>().ok())
+                        } else {
+                            (None, None)
+                        }
+                    }
                 } else {
                     (None, None)
-                }
-            }
-        } else {
-            (None, None)
-        };
+                };
 
-        let changes = if sub_git.exists() {
-            let status = crate::git::exec::git_exec(root, &["-C", &path, "status", "--porcelain"]).unwrap_or_default();
-            Some(status.lines().filter(|l| !l.trim().is_empty()).count() as i32)
-        } else {
-            None
+                let ch = if sub_git.exists() {
+                    let st = crate::git::exec::git_exec(root, &["-C", &path, "status", "--porcelain"]).unwrap_or_default();
+                    Some(st.lines().filter(|l| !l.trim().is_empty()).count() as i32)
+                } else {
+                    None
+                };
+
+                (h, hb, ah, bh, ch)
+            }
         };
 
         result.push(Submodule {
