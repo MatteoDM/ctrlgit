@@ -133,7 +133,11 @@ impl GitardoApp {
 
 impl eframe::App for GitardoApp {
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let mut should_refresh = false;
         while let Ok(_changed_path) = self.watcher_rx.try_recv() {
+            should_refresh = true;
+        }
+        if should_refresh {
             self.refresh_state();
         }
     }

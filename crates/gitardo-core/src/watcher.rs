@@ -48,7 +48,9 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
         .spawn(move || {
             let _watcher = watcher; // Keep alive in this thread
             let mut debounce_timer: Option<Instant> = None;
-            let debounce_duration = Duration::from_millis(300);
+            let debounce_duration = Duration::from_millis(400);
+            let mut last_emitted = Instant::now() - Duration::from_secs(10);
+            let min_emit_interval = Duration::from_millis(500);
 
             while !shutdown_thread.load(Ordering::Relaxed) {
                 let mut had_events = false;
@@ -56,7 +58,12 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
                     if let Ok(event) = res {
                         let is_noisy = event.paths.iter().any(|p| {
                             let p_str = p.to_string_lossy();
-                            p_str.contains(".git/objects") || p_str.contains(".git/logs")
+                            p_str.contains(".git/objects")
+                                || p_str.contains(".git/logs")
+                                || p_str.ends_with(".lock")
+                                || p_str.ends_with('~')
+                                || p_str.contains(".git/hooks")
+                                || p_str.contains(".git/info")
                         });
                         if !is_noisy {
                             had_events = true;
@@ -69,8 +76,10 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
                 }
 
                 if let Some(target) = debounce_timer {
-                    if Instant::now() >= target {
+                    let now = Instant::now();
+                    if now >= target && now.duration_since(last_emitted) >= min_emit_interval {
                         debounce_timer = None;
+                        last_emitted = now;
                         let _ = changed_tx.send(root_str.clone());
                     }
                 }
