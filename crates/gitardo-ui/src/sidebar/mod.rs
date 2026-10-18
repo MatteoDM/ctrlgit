@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui};
 use gitardo_core::config::GitardoConfig;
 use gitardo_core::types::RepoState;
@@ -69,6 +70,8 @@ pub struct SidebarState {
     pub repo_files: Vec<String>,
     pub last_repo_root: String,
     pub selected_file: Option<String>,
+    pub expanded_folders: HashSet<String>,
+    pub explorer_initialized: bool,
 }
 
 impl Default for SidebarState {
@@ -90,6 +93,8 @@ impl Default for SidebarState {
             repo_files: Vec::new(),
             last_repo_root: String::new(),
             selected_file: None,
+            expanded_folders: HashSet::new(),
+            explorer_initialized: false,
         }
     }
 }
@@ -428,32 +433,12 @@ pub fn render_sidebar(
 
     if state.tab == SidebarTab::Explorer {
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-            paint_codicon(ui.painter(), icon_rect, Codicon::Search, COLOR_TEXT_MUTED);
-
-            let clear_w = if state.filter.is_empty() { 0.0 } else { 22.0 };
-            let input_w = (ui.available_width() - 26.0 - clear_w).max(40.0);
-            ui.add(egui::TextEdit::singleline(&mut state.filter).desired_width(input_w).hint_text("Filter files..."));
-
-            if !state.filter.is_empty() {
-                if ui.small_button("✕").clicked() {
-                    state.filter.clear();
-                }
-            }
-
-            if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Reload files").clicked() {
-                state.repo_files = gitardo_core::get_repo_files(&repo.root).unwrap_or_default();
-                state.last_repo_root = repo.root.clone();
-            }
-        });
-
-        ui.add_space(4.0);
-        ui.separator();
 
         if state.repo_files.is_empty() || state.last_repo_root != repo.root {
             state.repo_files = gitardo_core::get_repo_files(&repo.root).unwrap_or_default();
             state.last_repo_root = repo.root.clone();
+            state.expanded_folders.clear();
+            state.explorer_initialized = false;
         }
 
         let filter_lower = state.filter.to_lowercase();
@@ -465,6 +450,59 @@ pub fn render_sidebar(
 
         let tree = TreeNode::build_tree_from_paths(&matched_files);
 
+        // Auto-initialize top-level folders on first load
+        if !state.explorer_initialized {
+            for node in tree.values() {
+                if let TreeNode::Folder { path, .. } = node {
+                    state.expanded_folders.insert(path.clone());
+                }
+            }
+            state.explorer_initialized = true;
+        }
+
+        ui.horizontal(|ui| {
+            let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+            paint_codicon(ui.painter(), icon_rect, Codicon::Search, COLOR_TEXT_MUTED);
+
+            let clear_w = if state.filter.is_empty() { 0.0 } else { 20.0 };
+            let buttons_w = 66.0;
+            let input_w = (ui.available_width() - 24.0 - clear_w - buttons_w).max(40.0);
+            ui.add(egui::TextEdit::singleline(&mut state.filter).desired_width(input_w).hint_text("Filter files..."));
+
+            if !state.filter.is_empty() {
+                if ui.small_button("✕").clicked() {
+                    state.filter.clear();
+                }
+            }
+
+            if codicon_icon_button(ui, Codicon::CollapseAll, 14.0, "Collapse all folders").clicked() {
+                state.expanded_folders.clear();
+            }
+
+            if codicon_icon_button(ui, Codicon::ExpandAll, 14.0, "Expand all folders").clicked() {
+                let all_folders = TreeNode::collect_all_folder_paths(&tree);
+                state.expanded_folders = all_folders.into_iter().collect();
+            }
+
+            if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Reload files").clicked() {
+                state.repo_files = gitardo_core::get_repo_files(&repo.root).unwrap_or_default();
+                state.last_repo_root = repo.root.clone();
+                state.expanded_folders.clear();
+                state.explorer_initialized = false;
+            }
+        });
+
+        ui.add_space(4.0);
+        ui.separator();
+
+        let is_filtering = !filter_lower.is_empty();
+        if is_filtering {
+            let all_matching_folders = TreeNode::collect_all_folder_paths(&tree);
+            for f in all_matching_folders {
+                state.expanded_folders.insert(f);
+            }
+        }
+
         egui::ScrollArea::vertical().id_salt("sidebar_explorer_scroll").show(ui, |ui| {
             if matched_files.is_empty() {
                 ui.add_space(20.0);
@@ -473,7 +511,7 @@ pub fn render_sidebar(
                 });
             } else {
                 for node in tree.values() {
-                    if let Some(path) = render_repo_tree_node(ui, node, state.selected_file.as_deref()) {
+                    if let Some(path) = render_repo_tree_node(ui, node, state.selected_file.as_deref(), &mut state.expanded_folders, 0) {
                         state.selected_file = Some(path.clone());
                         requested_action = Some(SidebarAction::OpenFile(path));
                     }

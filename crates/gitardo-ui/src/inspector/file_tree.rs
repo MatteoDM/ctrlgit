@@ -7,6 +7,7 @@ use crate::theme::*;
 
 pub enum TreeNode {
     Folder {
+        path: String,
         name: String,
         children: BTreeMap<String, TreeNode>,
         file_count: usize,
@@ -23,13 +24,13 @@ impl TreeNode {
 
         for file in files {
             let parts: Vec<&str> = file.path.split('/').collect();
-            Self::insert_path(&mut root, &parts, file.clone());
+            Self::insert_path(&mut root, "", &parts, file.clone());
         }
 
         root
     }
 
-    fn insert_path(nodes: &mut BTreeMap<String, TreeNode>, parts: &[&str], file: FileChange) {
+    fn insert_path(nodes: &mut BTreeMap<String, TreeNode>, parent_path: &str, parts: &[&str], file: FileChange) {
         if parts.is_empty() {
             return;
         }
@@ -44,7 +45,13 @@ impl TreeNode {
             );
         } else {
             let folder_name = parts[0].to_string();
+            let folder_path = if parent_path.is_empty() {
+                folder_name.clone()
+            } else {
+                format!("{}/{}", parent_path, folder_name)
+            };
             let entry = nodes.entry(folder_name.clone()).or_insert_with(|| TreeNode::Folder {
+                path: folder_path.clone(),
                 name: folder_name,
                 children: BTreeMap::new(),
                 file_count: 0,
@@ -52,7 +59,7 @@ impl TreeNode {
 
             if let TreeNode::Folder { children, file_count, .. } = entry {
                 *file_count += 1;
-                Self::insert_path(children, &parts[1..], file);
+                Self::insert_path(children, &folder_path, &parts[1..], file);
             }
         }
     }
@@ -68,62 +75,157 @@ impl TreeNode {
             .collect();
         Self::build_tree(&files)
     }
+
+    pub fn collect_all_folder_paths(tree: &BTreeMap<String, TreeNode>) -> Vec<String> {
+        let mut paths = Vec::new();
+        for node in tree.values() {
+            if let TreeNode::Folder { path, children, .. } = node {
+                paths.push(path.clone());
+                paths.extend(Self::collect_all_folder_paths(children));
+            }
+        }
+        paths
+    }
 }
 
 pub fn render_repo_tree_node(
     ui: &mut Ui,
     node: &TreeNode,
     selected_file_path: Option<&str>,
+    expanded_folders: &mut HashSet<String>,
+    depth: usize,
 ) -> Option<String> {
     let mut selected = None;
 
     match node {
-        TreeNode::Folder { name, children, file_count } => {
-            ui.push_id(name, |ui| {
-                let id = ui.make_persistent_id("repo_folder_state");
-                let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
-                let is_open = state.is_open();
+        TreeNode::Folder { path, name, children, file_count } => {
+            let is_open = expanded_folders.contains(path);
+            let row_h = 22.0;
+            let indent = depth as f32 * 14.0;
+            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
 
-                let collapsing_resp = state.show_header(ui, |ui| {
-                    let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 14.0), Sense::hover());
-                    paint_folder_icon(ui.painter(), icon_rect, is_open);
-                    ui.label(egui::RichText::new(name).font(font_body()).color(COLOR_TEXT_PRIMARY).strong());
-                    ui.label(egui::RichText::new(format!("({})", file_count)).font(font_small()).color(COLOR_TEXT_MUTED));
-                });
+            if resp.hovered() {
+                ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
 
-                collapsing_resp.body(|ui| {
-                    for child in children.values() {
-                        if let Some(path) = render_repo_tree_node(ui, child, selected_file_path) {
-                            selected = Some(path);
-                        }
+            // Clicking ANYWHERE on the entire folder row toggles expanded / collapsed
+            if resp.clicked() {
+                if is_open {
+                    expanded_folders.remove(path);
+                } else {
+                    expanded_folders.insert(path.clone());
+                }
+            }
+
+            // Context menu on folder
+            let p_clone = path.clone();
+            resp.context_menu(|ui| {
+                if is_open {
+                    if ui.button("Collapse Folder").clicked() {
+                        ui.close();
                     }
-                });
+                } else {
+                    if ui.button("Expand Folder").clicked() {
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button("Copy Folder Path").clicked() {
+                    ui.ctx().copy_text(p_clone);
+                    ui.close();
+                }
             });
+
+            // Chevron (arrow) icon
+            let chevron_rect = Rect::from_center_size(
+                pos2(row_rect.left() + indent + 10.0, row_rect.center().y),
+                vec2(12.0, 12.0),
+            );
+            paint_codicon(
+                ui.painter(),
+                chevron_rect,
+                if is_open { Codicon::ChevronDown } else { Codicon::ChevronRight },
+                if resp.hovered() { COLOR_TEXT_PRIMARY } else { COLOR_TEXT_MUTED },
+            );
+
+            // Folder icon
+            let folder_rect = Rect::from_center_size(
+                pos2(row_rect.left() + indent + 24.0, row_rect.center().y),
+                vec2(14.0, 14.0),
+            );
+            paint_folder_icon(ui.painter(), folder_rect, is_open);
+
+            // Folder name
+            let name_left = row_rect.left() + indent + 36.0;
+            let text_color = if resp.hovered() { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_PRIMARY };
+            let name_galley = ui.painter().layout_no_wrap(
+                name.clone(),
+                font_body(),
+                text_color,
+            );
+            let text_w = name_galley.size().x;
+            let clip_rect = Rect::from_min_max(
+                pos2(name_left, row_rect.top()),
+                pos2(row_rect.right() - 40.0, row_rect.bottom()),
+            );
+            ui.painter().with_clip_rect(clip_rect).galley(
+                pos2(name_left, row_rect.center().y - name_galley.size().y * 0.5),
+                name_galley,
+                text_color,
+            );
+
+            // Count badge
+            let count_pos = pos2(name_left + text_w + 6.0, row_rect.center().y);
+            if count_pos.x < row_rect.right() - 10.0 {
+                ui.painter().text(
+                    count_pos,
+                    Align2::LEFT_CENTER,
+                    format!("({})", file_count),
+                    font_small(),
+                    COLOR_TEXT_MUTED,
+                );
+            }
+
+            // Render children if folder is open
+            if is_open {
+                for child in children.values() {
+                    if let Some(p) = render_repo_tree_node(ui, child, selected_file_path, expanded_folders, depth + 1) {
+                        selected = Some(p);
+                    }
+                }
+            }
         }
         TreeNode::File { name, file } => {
             let is_selected = selected_file_path == Some(&file.path);
             let row_h = 22.0;
+            let indent = depth as f32 * 14.0;
             let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
 
             if is_selected {
-                ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_SELECTED);
+                paint_azzurrino_selection(ui.painter(), row_rect);
             } else if resp.hovered() {
                 ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
-            // File icon based on extension
+            // File icon based on extension (aligned with folder icon: indent + 24.0)
             let icon_rect = Rect::from_center_size(
-                pos2(row_rect.left() + 10.0, row_rect.center().y),
+                pos2(row_rect.left() + indent + 24.0, row_rect.center().y),
                 vec2(14.0, 14.0),
             );
             paint_file_icon(ui.painter(), icon_rect, name);
 
             // File name
-            let text_color = if is_selected { Color32::WHITE } else { COLOR_TEXT_PRIMARY };
-            ui.painter().text(
-                pos2(row_rect.left() + 24.0, row_rect.center().y),
-                egui::Align2::LEFT_CENTER,
+            let text_color = if is_selected { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_PRIMARY };
+            let text_left = row_rect.left() + indent + 36.0;
+            let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
+                pos2(text_left, row_rect.top()),
+                pos2(row_rect.right() - 8.0, row_rect.bottom()),
+            ));
+            text_clip.text(
+                pos2(text_left, row_rect.center().y),
+                Align2::LEFT_CENTER,
                 name,
                 font_body(),
                 text_color,
@@ -133,9 +235,15 @@ pub fn render_repo_tree_node(
                 selected = Some(file.path.clone());
             }
 
+            let f_path = file.path.clone();
             resp.context_menu(|ui| {
                 if ui.button("Open in Gitardo").clicked() {
-                    selected = Some(file.path.clone());
+                    selected = Some(f_path.clone());
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Copy File Path").clicked() {
+                    ui.ctx().copy_text(f_path.clone());
                     ui.close();
                 }
             });
@@ -179,18 +287,32 @@ pub fn render_tree_node(
     let mut selected = None;
 
     match node {
-        TreeNode::Folder { name, children, file_count } => {
+        TreeNode::Folder { path: _, name, children, file_count } => {
             ui.push_id(name, |ui| {
                 let id = ui.make_persistent_id("folder_state");
                 let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
                 let is_open = state.is_open();
 
-                let collapsing_resp = state.show_header(ui, |ui| {
-                    let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 14.0), Sense::hover());
+                let mut clicked = false;
+                let mut collapsing_resp = state.show_header(ui, |ui| {
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(40.0), 20.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let icon_rect = Rect::from_min_size(pos2(row_rect.left(), row_rect.center().y - 7.0), vec2(16.0, 14.0));
                     paint_folder_icon(ui.painter(), icon_rect, is_open);
-                    ui.label(egui::RichText::new(name).font(font_body()).color(COLOR_TEXT_PRIMARY).strong());
-                    ui.label(egui::RichText::new(format!("({})", file_count)).font(font_small()).color(COLOR_TEXT_MUTED));
+                    ui.painter().text(pos2(row_rect.left() + 20.0, row_rect.center().y), Align2::LEFT_CENTER, name, font_body(), COLOR_TEXT_PRIMARY);
+                    let count_text = format!("({})", file_count);
+                    ui.painter().text(pos2(row_rect.left() + 20.0 + name.len() as f32 * 7.5 + 8.0, row_rect.center().y), Align2::LEFT_CENTER, count_text, font_small(), COLOR_TEXT_MUTED);
+                    if resp.clicked() {
+                        clicked = true;
+                    }
                 });
+
+                if clicked {
+                    collapsing_resp.toggle();
+                }
 
                 collapsing_resp.body(|ui| {
                     for child in children.values() {
@@ -275,18 +397,32 @@ pub fn render_working_tree_node(
     let mut action = None;
 
     match node {
-        TreeNode::Folder { name, children, file_count } => {
+        TreeNode::Folder { path: _, name, children, file_count } => {
             ui.push_id(name, |ui| {
                 let id = ui.make_persistent_id(if is_staged { "staged_tree_folder" } else { "unstaged_tree_folder" });
                 let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
                 let is_open = state.is_open();
 
-                let collapsing_resp = state.show_header(ui, |ui| {
-                    let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 14.0), Sense::hover());
+                let mut clicked = false;
+                let mut collapsing_resp = state.show_header(ui, |ui| {
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(40.0), 20.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let icon_rect = Rect::from_min_size(pos2(row_rect.left(), row_rect.center().y - 7.0), vec2(16.0, 14.0));
                     paint_folder_icon(ui.painter(), icon_rect, is_open);
-                    ui.label(egui::RichText::new(name).font(font_body()).color(COLOR_TEXT_PRIMARY).strong());
-                    ui.label(egui::RichText::new(format!("({})", file_count)).font(font_small()).color(COLOR_TEXT_MUTED));
+                    ui.painter().text(pos2(row_rect.left() + 20.0, row_rect.center().y), Align2::LEFT_CENTER, name, font_body(), COLOR_TEXT_PRIMARY);
+                    let count_text = format!("({})", file_count);
+                    ui.painter().text(pos2(row_rect.left() + 20.0 + name.len() as f32 * 7.5 + 8.0, row_rect.center().y), Align2::LEFT_CENTER, count_text, font_small(), COLOR_TEXT_MUTED);
+                    if resp.clicked() {
+                        clicked = true;
+                    }
                 });
+
+                if clicked {
+                    collapsing_resp.toggle();
+                }
 
                 collapsing_resp.body(|ui| {
                     for child in children.values() {
@@ -515,5 +651,34 @@ mod tests {
             }
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn test_repo_tree_node_and_expand_collapse() {
+        let paths = vec![
+            "crates/core/src/ops.rs".to_string(),
+            "crates/ui/src/app.rs".to_string(),
+            "README.md".to_string(),
+        ];
+        let tree = TreeNode::build_tree_from_paths(&paths);
+        let all_folders = TreeNode::collect_all_folder_paths(&tree);
+        assert!(all_folders.contains(&"crates".to_string()));
+        assert!(all_folders.contains(&"crates/core".to_string()));
+        assert!(all_folders.contains(&"crates/core/src".to_string()));
+
+        let mut expanded: HashSet<String> = all_folders.into_iter().collect();
+        assert!(!expanded.is_empty());
+
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            for node in tree.values() {
+                let _ = render_repo_tree_node(ui, node, None, &mut expanded, 0);
+            }
+        });
+        output.textures_delta.clear();
+
+        // Test collapse all
+        expanded.clear();
+        assert!(expanded.is_empty());
     }
 }
