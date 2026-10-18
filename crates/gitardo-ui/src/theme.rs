@@ -9,6 +9,23 @@ pub const COLOR_BG_ACTIVE: Color32 = Color32::from_rgb(0x32, 0x38, 0x42); // #32
 pub const COLOR_BG_SELECTED: Color32 = Color32::from_rgb(0x04, 0x39, 0x5e); // #04395e
 pub const COLOR_BG_SELECTED_INACTIVE: Color32 = Color32::from_rgb(0x37, 0x37, 0x3d);
 
+// Azzurrino / Light Azure Selection (GitKraken / Modern IDE multi-selection style)
+pub const COLOR_SELECTION_AZZURRINO_BG: Color32 = Color32::from_rgb(18, 64, 105); // #124069
+pub const COLOR_SELECTION_AZZURRINO_BORDER: Color32 = Color32::from_rgb(56, 160, 248); // #38a0f8
+pub const COLOR_SELECTION_AZZURRINO_STRIPE: Color32 = Color32::from_rgb(64, 180, 255); // #40b4ff
+
+pub fn paint_azzurrino_selection(painter: &egui::Painter, rect: egui::Rect) {
+    painter.rect_filled(rect, egui::CornerRadius::same(2), COLOR_SELECTION_AZZURRINO_BG);
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(2),
+        Stroke::new(1.0, COLOR_SELECTION_AZZURRINO_BORDER),
+        egui::epaint::StrokeKind::Inside,
+    );
+    let stripe_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 3.0, rect.bottom()));
+    painter.rect_filled(stripe_rect, egui::CornerRadius::same(1), COLOR_SELECTION_AZZURRINO_STRIPE);
+}
+
 pub const COLOR_TEXT_PRIMARY: Color32 = Color32::from_rgb(0xcc, 0xcc, 0xcc); // #cccccc
 pub const COLOR_TEXT_SECONDARY: Color32 = Color32::from_rgb(0xaa, 0xaa, 0xaa); // #aaaaaa
 pub const COLOR_TEXT_MUTED: Color32 = Color32::from_rgb(0x85, 0x85, 0x85); // #858585

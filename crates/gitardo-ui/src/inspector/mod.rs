@@ -7,7 +7,7 @@ use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, S
 use gitardo_core::types::{CommitDetail, FileChange, RepoState};
 use crate::icons::*;
 use crate::inspector::diff_view::DiffMode;
-use crate::inspector::file_tree::{render_tree_node, TreeNode};
+use crate::inspector::file_tree::{render_tree_node, render_working_tree_node, TreeNode};
 use crate::theme::*;
 
 pub enum InspectorAction {
@@ -194,7 +194,7 @@ pub fn render_inspector(
 
                             let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
                             if is_selected {
-                                ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_SELECTED);
+                                paint_azzurrino_selection(ui.painter(), row_rect);
                             } else if resp.hovered() {
                                 ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -358,8 +358,20 @@ pub fn render_inspector(
                         } else if state.tree_mode {
                             let tree = TreeNode::build_tree(&repo.working.staged);
                             for node in tree.values() {
-                                if let Some(file) = render_tree_node(ui, node, selected_path) {
-                                    requested_action = Some(InspectorAction::SelectFile(file));
+                                let (file, act) = render_working_tree_node(
+                                    ui,
+                                    node,
+                                    selected_path,
+                                    &mut state.selected_files,
+                                    &mut state.last_clicked_file,
+                                    &repo.working.staged,
+                                    true,
+                                );
+                                if let Some(f) = file {
+                                    requested_action = Some(InspectorAction::SelectFile(f));
+                                }
+                                if let Some(a) = act {
+                                    requested_action = Some(a);
                                 }
                             }
                         } else {
@@ -367,7 +379,7 @@ pub fn render_inspector(
                                 let is_selected = state.selected_files.contains(&file.path) || selected_path == Some(&file.path);
                                 let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
                                 if is_selected {
-                                    ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_SELECTED);
+                                    paint_azzurrino_selection(ui.painter(), row_rect);
                                 } else if resp.hovered() {
                                     ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -399,6 +411,13 @@ pub fn render_inspector(
                                         state.selected_files.insert(file.path.clone());
                                         state.last_clicked_file = Some(file.path.clone());
                                     }
+                                    requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                                }
+
+                                if resp.secondary_clicked() && !state.selected_files.contains(&file.path) {
+                                    state.selected_files.clear();
+                                    state.selected_files.insert(file.path.clone());
+                                    state.last_clicked_file = Some(file.path.clone());
                                     requested_action = Some(InspectorAction::SelectFile(file.clone()));
                                 }
 
@@ -480,7 +499,7 @@ pub fn render_inspector(
                             let is_compact = avail_w < 300.0;
                             let right_w = if unstaged_count > 0 {
                                 if has_multi_selection {
-                                    if is_compact { 125.0 } else { 185.0 }
+                                    if is_compact { 165.0 } else { 245.0 }
                                 } else {
                                     if is_compact { 85.0 } else { 125.0 }
                                 }
@@ -516,6 +535,15 @@ pub fn render_inspector(
                                     }
 
                                     if has_multi_selection {
+                                        let disc_label = if is_compact {
+                                            format!("✕ ({})", unstaged_selected.len())
+                                        } else {
+                                            format!("Discard ({})", unstaged_selected.len())
+                                        };
+                                        if ui.small_button(disc_label).on_hover_text("Discard selected files").clicked() {
+                                            requested_action = Some(InspectorAction::DiscardFiles(unstaged_selected.clone()));
+                                        }
+
                                         let sel_label = if is_compact {
                                             format!("+ ({})", unstaged_selected.len())
                                         } else {
@@ -536,8 +564,20 @@ pub fn render_inspector(
                         } else if state.tree_mode {
                             let tree = TreeNode::build_tree(&repo.working.unstaged);
                             for node in tree.values() {
-                                if let Some(file) = render_tree_node(ui, node, selected_path) {
-                                    requested_action = Some(InspectorAction::SelectFile(file));
+                                let (file, act) = render_working_tree_node(
+                                    ui,
+                                    node,
+                                    selected_path,
+                                    &mut state.selected_files,
+                                    &mut state.last_clicked_file,
+                                    &repo.working.unstaged,
+                                    false,
+                                );
+                                if let Some(f) = file {
+                                    requested_action = Some(InspectorAction::SelectFile(f));
+                                }
+                                if let Some(a) = act {
+                                    requested_action = Some(a);
                                 }
                             }
                         } else {
@@ -545,7 +585,7 @@ pub fn render_inspector(
                                 let is_selected = state.selected_files.contains(&file.path) || selected_path == Some(&file.path);
                                 let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
                                 if is_selected {
-                                    ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_SELECTED);
+                                    paint_azzurrino_selection(ui.painter(), row_rect);
                                 } else if resp.hovered() {
                                     ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -577,6 +617,13 @@ pub fn render_inspector(
                                         state.selected_files.insert(file.path.clone());
                                         state.last_clicked_file = Some(file.path.clone());
                                     }
+                                    requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                                }
+
+                                if resp.secondary_clicked() && !state.selected_files.contains(&file.path) {
+                                    state.selected_files.clear();
+                                    state.selected_files.insert(file.path.clone());
+                                    state.last_clicked_file = Some(file.path.clone());
                                     requested_action = Some(InspectorAction::SelectFile(file.clone()));
                                 }
 

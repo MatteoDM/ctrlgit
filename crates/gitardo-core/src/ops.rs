@@ -336,7 +336,7 @@ pub fn update_submodules(root: &str, paths: Option<&[String]>, recursive: bool) 
 }
 
 pub fn get_file_diff(root: &str, source: &DiffSource, file_path: &str, status: &str) -> AppResult<String> {
-    let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--submodule=short"];
+    let mut args = vec!["diff", "-U5", "--no-color", "--no-ext-diff", "--submodule=short"];
 
     let hash_ref;
     let parent_ref;
@@ -374,7 +374,7 @@ pub fn get_file_diff(root: &str, source: &DiffSource, file_path: &str, status: &
     args.push(file_path);
 
     if status == "?" {
-        if let Ok(untracked_diff) = git_exec(root, &["diff", "--no-color", "--no-index", "/dev/null", file_path]) {
+        if let Ok(untracked_diff) = git_exec(root, &["diff", "-U5", "--no-color", "--no-index", "/dev/null", file_path]) {
             return Ok(untracked_diff);
         }
     }
@@ -393,7 +393,7 @@ pub fn get_commit_diff(root: &str, hash: &str) -> AppResult<Vec<FilePatch>> {
 
     let patch_out = git_exec(
         root,
-        &["show", "--patch", "-m", "--first-parent", "--no-color", "--submodule=short", hash],
+        &["show", "--patch", "-U5", "-m", "--first-parent", "--no-color", "--submodule=short", hash],
     )?;
 
     let patches = parse_patch(&files, &patch_out, 5000).unwrap_or_default();
@@ -421,7 +421,7 @@ pub fn get_blame(root: &str, file_path: &str) -> AppResult<String> {
 }
 
 pub fn get_compare_diff(root: &str, base: &str, target: &str) -> AppResult<String> {
-    let output = git_exec(root, &["diff", "--stat", "--patch", "--no-color", base, target])?;
+    let output = git_exec(root, &["diff", "-U5", "--stat", "--patch", "--no-color", base, target])?;
     Ok(output)
 }
 
@@ -431,7 +431,7 @@ pub fn get_compare_files(root: &str, base: &str, target: &str) -> AppResult<Vec<
 }
 
 pub fn get_compare_file_diff(root: &str, base: &str, target: &str, path: &str) -> AppResult<String> {
-    let output = git_exec(root, &["diff", "--no-color", base, target, "--", path])?;
+    let output = git_exec(root, &["diff", "-U5", "--no-color", base, target, "--", path])?;
     Ok(output)
 }
 

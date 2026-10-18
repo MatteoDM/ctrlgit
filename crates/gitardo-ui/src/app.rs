@@ -1092,10 +1092,23 @@ impl eframe::App for GitardoApp {
                                     }
                                     InspectorAction::DiscardFiles(paths) => {
                                         let _ = discard_files(&self.repo_root, &paths);
+                                        if let Some(ref sel) = self.inspector_state.selected_file {
+                                            if paths.contains(&sel.path) {
+                                                self.inspector_state.selected_file = None;
+                                                self.inspector_state.diff_content = None;
+                                            }
+                                        }
+                                        for p in &paths {
+                                            self.inspector_state.selected_files.remove(p);
+                                        }
+                                        self.set_status(format!("Discarded {} file(s)", paths.len()));
                                         self.refresh_state();
                                     }
                                     InspectorAction::DiscardAll => {
                                         let _ = discard_all(&self.repo_root);
+                                        self.inspector_state.selected_file = None;
+                                        self.inspector_state.diff_content = None;
+                                        self.inspector_state.selected_files.clear();
                                         self.set_status("Discarded all working tree changes");
                                         self.refresh_state();
                                     }
@@ -1218,6 +1231,25 @@ impl eframe::App for GitardoApp {
                             }
                         });
 
+                        let mouse_back_or_esc = ui.input(|i| {
+                            i.pointer.button_clicked(egui::PointerButton::Extra1)
+                                || i.key_pressed(egui::Key::Escape)
+                                || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
+                                || i.raw.events.iter().any(|e| {
+                                    matches!(
+                                        e,
+                                        egui::Event::PointerButton {
+                                            button: egui::PointerButton::Extra1,
+                                            pressed: true,
+                                            ..
+                                        }
+                                    )
+                                })
+                        });
+                        if mouse_back_or_esc {
+                            close_diff = true;
+                        }
+
                         if close_diff {
                             self.inspector_state.selected_file = None;
                             self.inspector_state.diff_content = None;
@@ -1227,6 +1259,26 @@ impl eframe::App for GitardoApp {
                     } else if let (Some(file_path), Some(content)) = (&self.editor_file_path.clone(), &self.editor_file_content.clone()) {
                         let mut toggle_blame = false;
                         let mut close_editor = false;
+
+                        let editor_back = ui.input(|i| {
+                            i.pointer.button_clicked(egui::PointerButton::Extra1)
+                                || i.key_pressed(egui::Key::Escape)
+                                || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
+                                || i.raw.events.iter().any(|e| {
+                                    matches!(
+                                        e,
+                                        egui::Event::PointerButton {
+                                            button: egui::PointerButton::Extra1,
+                                            pressed: true,
+                                            ..
+                                        }
+                                    )
+                                })
+                        });
+                        if editor_back {
+                            close_editor = true;
+                        }
+
                         render_file_editor_view(
                             ui,
                             &self.repo_root,

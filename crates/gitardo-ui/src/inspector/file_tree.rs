@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
-use egui::{pos2, vec2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui};
+use std::collections::{BTreeMap, HashSet};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui};
 use gitardo_core::types::FileChange;
 use crate::icons::*;
+use crate::inspector::InspectorAction;
 use crate::theme::*;
 
 pub enum TreeNode {
@@ -202,6 +203,16 @@ pub fn render_tree_node(
         }
         TreeNode::File { name, file } => {
             let is_selected = selected_file_path == Some(&file.path);
+            let row_h = 20.0;
+            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+
+            if is_selected {
+                paint_azzurrino_selection(ui.painter(), row_rect);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+
             let status_color = match file.status.as_str() {
                 "A" => COLOR_SUCCESS,
                 "D" => COLOR_DANGER,
@@ -210,35 +221,280 @@ pub fn render_tree_node(
                 _ => COLOR_TEXT_MUTED,
             };
 
-            ui.horizontal(|ui| {
-                // Status badge
-                let (s_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                ui.painter().rect_filled(s_rect, CornerRadius::same(2), status_color.linear_multiply(0.2));
-                ui.painter().rect_stroke(s_rect, CornerRadius::same(2), Stroke::new(1.0, status_color), egui::epaint::StrokeKind::Inside);
-                ui.painter().text(s_rect.center(), egui::Align2::CENTER_CENTER, &file.status, font_small(), status_color);
+            // Status badge
+            let s_rect = Rect::from_min_size(
+                pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0),
+                vec2(16.0, 16.0),
+            );
+            ui.painter().rect_filled(s_rect, CornerRadius::same(2), status_color.linear_multiply(0.2));
+            ui.painter().rect_stroke(s_rect, CornerRadius::same(2), Stroke::new(1.0, status_color), egui::epaint::StrokeKind::Inside);
+            ui.painter().text(s_rect.center(), Align2::CENTER_CENTER, &file.status, font_small(), status_color);
 
-                // File icon
-                let (f_rect, _) = ui.allocate_exact_size(vec2(12.0, 14.0), Sense::hover());
-                paint_file_icon(ui.painter(), f_rect, name);
+            // File icon
+            let f_rect = Rect::from_min_size(
+                pos2(row_rect.left() + 24.0, row_rect.center().y - 7.0),
+                vec2(14.0, 14.0),
+            );
+            paint_file_icon(ui.painter(), f_rect, name);
 
-                let label_text = if is_selected {
-                    egui::RichText::new(name).strong().color(Color32::WHITE)
-                } else {
-                    egui::RichText::new(name).color(COLOR_TEXT_PRIMARY)
-                };
+            // File name text
+            let text_color = if is_selected { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_PRIMARY };
+            let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
+                pos2(row_rect.left() + 42.0, row_rect.top()),
+                row_rect.max,
+            ));
+            text_clip.text(
+                pos2(row_rect.left() + 42.0, row_rect.center().y),
+                Align2::LEFT_CENTER,
+                name,
+                font_small(),
+                text_color,
+            );
 
-                let resp = ui.add(egui::Label::new(label_text).sense(Sense::click()));
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                if resp.clicked() {
-                    selected = Some(file.clone());
-                }
-            });
+            if resp.clicked() {
+                selected = Some(file.clone());
+            }
         }
     }
 
     selected
+}
+
+/// Specialized Tree Node renderer for Working Changes supporting multi-selection,
+/// azzurrino highlights, Ctrl/Shift click, context menus, and inline action buttons.
+pub fn render_working_tree_node(
+    ui: &mut Ui,
+    node: &TreeNode,
+    selected_path: Option<&str>,
+    selected_files: &mut HashSet<String>,
+    last_clicked: &mut Option<String>,
+    all_files: &[FileChange],
+    is_staged: bool,
+) -> (Option<FileChange>, Option<InspectorAction>) {
+    let mut selected_file = None;
+    let mut action = None;
+
+    match node {
+        TreeNode::Folder { name, children, file_count } => {
+            ui.push_id(name, |ui| {
+                let id = ui.make_persistent_id(if is_staged { "staged_tree_folder" } else { "unstaged_tree_folder" });
+                let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
+                let is_open = state.is_open();
+
+                let collapsing_resp = state.show_header(ui, |ui| {
+                    let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 14.0), Sense::hover());
+                    paint_folder_icon(ui.painter(), icon_rect, is_open);
+                    ui.label(egui::RichText::new(name).font(font_body()).color(COLOR_TEXT_PRIMARY).strong());
+                    ui.label(egui::RichText::new(format!("({})", file_count)).font(font_small()).color(COLOR_TEXT_MUTED));
+                });
+
+                collapsing_resp.body(|ui| {
+                    for child in children.values() {
+                        let (child_file, child_act) = render_working_tree_node(
+                            ui,
+                            child,
+                            selected_path,
+                            selected_files,
+                            last_clicked,
+                            all_files,
+                            is_staged,
+                        );
+                        if child_file.is_some() {
+                            selected_file = child_file;
+                        }
+                        if child_act.is_some() {
+                            action = child_act;
+                        }
+                    }
+                });
+            });
+        }
+        TreeNode::File { name, file } => {
+            let is_selected = selected_files.contains(&file.path) || selected_path == Some(&file.path);
+            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+
+            if is_selected {
+                paint_azzurrino_selection(ui.painter(), row_rect);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+
+            // Click handling (Ctrl toggle, Shift range, click single)
+            if resp.clicked() {
+                let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                let is_shift = ui.input(|i| i.modifiers.shift);
+                if is_shift && last_clicked.is_some() {
+                    let anchor = last_clicked.as_ref().unwrap();
+                    let paths: Vec<&str> = all_files.iter().map(|f| f.path.as_str()).collect();
+                    if let (Some(a_idx), Some(c_idx)) = (
+                        paths.iter().position(|p| *p == anchor),
+                        paths.iter().position(|p| *p == file.path.as_str()),
+                    ) {
+                        let (min, max) = (a_idx.min(c_idx), a_idx.max(c_idx));
+                        for idx in min..=max {
+                            selected_files.insert(paths[idx].to_string());
+                        }
+                    } else {
+                        selected_files.insert(file.path.clone());
+                    }
+                } else if is_ctrl {
+                    if selected_files.contains(&file.path) {
+                        selected_files.remove(&file.path);
+                    } else {
+                        selected_files.insert(file.path.clone());
+                        *last_clicked = Some(file.path.clone());
+                    }
+                } else {
+                    selected_files.clear();
+                    selected_files.insert(file.path.clone());
+                    *last_clicked = Some(file.path.clone());
+                }
+                selected_file = Some(file.clone());
+            }
+
+            // Secondary click (right click) selects if not already in multi-selection
+            if resp.secondary_clicked() && !selected_files.contains(&file.path) {
+                selected_files.clear();
+                selected_files.insert(file.path.clone());
+                *last_clicked = Some(file.path.clone());
+                selected_file = Some(file.clone());
+            }
+
+            // Context menu
+            let f_path = file.path.clone();
+            let relevant_selected: Vec<String> = all_files
+                .iter()
+                .filter(|f| selected_files.contains(&f.path))
+                .map(|f| f.path.clone())
+                .collect();
+
+            resp.context_menu(|ui| {
+                if is_staged {
+                    if relevant_selected.len() > 1 && selected_files.contains(&f_path) {
+                        if ui.button(format!("Unstage {} Selected Files", relevant_selected.len())).clicked() {
+                            action = Some(InspectorAction::UnstageFiles(relevant_selected.clone()));
+                            ui.close();
+                        }
+                    } else {
+                        if ui.button("Unstage File").clicked() {
+                            action = Some(InspectorAction::UnstageFiles(vec![f_path.clone()]));
+                            ui.close();
+                        }
+                    }
+                } else {
+                    if relevant_selected.len() > 1 && selected_files.contains(&f_path) {
+                        if ui.button(format!("Stage {} Selected Files", relevant_selected.len())).clicked() {
+                            action = Some(InspectorAction::StageFiles(relevant_selected.clone()));
+                            ui.close();
+                        }
+                        if ui.button(format!("Discard Changes in {} Selected Files...", relevant_selected.len())).clicked() {
+                            action = Some(InspectorAction::DiscardFiles(relevant_selected.clone()));
+                            ui.close();
+                        }
+                    } else {
+                        if ui.button("Stage File").clicked() {
+                            action = Some(InspectorAction::StageFiles(vec![f_path.clone()]));
+                            ui.close();
+                        }
+                        if ui.button("Discard Changes...").clicked() {
+                            action = Some(InspectorAction::DiscardFiles(vec![f_path.clone()]));
+                            ui.close();
+                        }
+                    }
+                }
+                ui.separator();
+                if ui.button("Copy File Path").clicked() {
+                    ui.ctx().copy_text(f_path.clone());
+                    ui.close();
+                }
+            });
+
+            // Status badge
+            let status_color = match file.status.as_str() {
+                "A" => COLOR_SUCCESS,
+                "D" => COLOR_DANGER,
+                "M" => COLOR_WARNING,
+                "R" => COLOR_ACCENT_PURPLE,
+                _ => COLOR_TEXT_MUTED,
+            };
+            let s_rect = Rect::from_min_size(
+                pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0),
+                vec2(16.0, 16.0),
+            );
+            ui.painter().rect_filled(s_rect, CornerRadius::same(2), status_color.linear_multiply(0.2));
+            ui.painter().rect_stroke(s_rect, CornerRadius::same(2), Stroke::new(1.0, status_color), egui::epaint::StrokeKind::Inside);
+            ui.painter().text(s_rect.center(), Align2::CENTER_CENTER, &file.status, font_small(), status_color);
+
+            // File icon
+            let f_rect = Rect::from_min_size(
+                pos2(row_rect.left() + 24.0, row_rect.center().y - 7.0),
+                vec2(14.0, 14.0),
+            );
+            paint_file_icon(ui.painter(), f_rect, name);
+
+            // File name text
+            let text_right_margin = if is_staged { 24.0 } else { 44.0 };
+            let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
+                pos2(row_rect.left() + 42.0, row_rect.top()),
+                pos2(row_rect.right() - text_right_margin, row_rect.bottom()),
+            ));
+            text_clip.text(
+                pos2(row_rect.left() + 42.0, row_rect.center().y),
+                Align2::LEFT_CENTER,
+                name,
+                font_small(),
+                if is_selected { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_PRIMARY },
+            );
+
+            // Quick action buttons on right
+            if is_staged {
+                let btn_rect = Rect::from_min_size(
+                    pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0),
+                    vec2(16.0, 16.0),
+                );
+                let btn_resp = ui.allocate_rect(btn_rect, Sense::click());
+                if btn_resp.hovered() {
+                    ui.painter().rect_filled(btn_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                paint_codicon(ui.painter(), btn_rect, Codicon::Minus, COLOR_TEXT_MUTED);
+                if btn_resp.clicked() {
+                    action = Some(InspectorAction::UnstageFiles(vec![file.path.clone()]));
+                }
+            } else {
+                let disc_rect = Rect::from_min_size(
+                    pos2(row_rect.right() - 38.0, row_rect.center().y - 8.0),
+                    vec2(16.0, 16.0),
+                );
+                let disc_resp = ui.allocate_rect(disc_rect, Sense::click());
+                if disc_resp.hovered() {
+                    ui.painter().rect_filled(disc_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                paint_codicon(ui.painter(), disc_rect, Codicon::Discard, COLOR_DANGER);
+                if disc_resp.clicked() {
+                    action = Some(InspectorAction::DiscardFiles(vec![file.path.clone()]));
+                }
+
+                let plus_rect = Rect::from_min_size(
+                    pos2(row_rect.right() - 18.0, row_rect.center().y - 8.0),
+                    vec2(16.0, 16.0),
+                );
+                let plus_resp = ui.allocate_rect(plus_rect, Sense::click());
+                if plus_resp.hovered() {
+                    ui.painter().rect_filled(plus_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                paint_codicon(ui.painter(), plus_rect, Codicon::Plus, COLOR_SUCCESS);
+                if plus_resp.clicked() {
+                    action = Some(InspectorAction::StageFiles(vec![file.path.clone()]));
+                }
+            }
+        }
+    }
+
+    (selected_file, action)
 }
 
 #[cfg(test)]
