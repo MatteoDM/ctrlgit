@@ -34,6 +34,9 @@ pub enum SidebarAction {
     ApplyStash(String),
     PopStash(String),
     DropStash(String),
+    BranchFromStashPrompt(String),
+    StashPrompt,
+    ClearStashes,
     // Repo Header & Switcher Actions
     OpenRepo(String),
     AddRepoPrompt,
@@ -1256,8 +1259,11 @@ pub fn render_sidebar(
             if let Some(open) = toggle_all {
                 stashes_collapsing.set_open(open);
             }
+            let mut add_stash_clicked = false;
             let (_, _, body_opt) = stashes_collapsing.show_header(ui, |ui| {
-                render_collapsing_section_header(ui, Codicon::Stash, "STASHES", repo.stashes.len(), None);
+                if render_collapsing_section_header(ui, Codicon::Stash, "STASHES", repo.stashes.len(), Some("Stash changes...")) {
+                    add_stash_clicked = true;
+                }
             }).body(|ui| {
                 for s in &repo.stashes {
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
@@ -1290,21 +1296,32 @@ pub fn render_sidebar(
                     );
 
                     resp.context_menu(|ui| {
-                        if ui.button("Apply Stash").clicked() {
+                        ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(COLOR_ACCENT_PURPLE));
+                        ui.label(egui::RichText::new(&s.message).font(font_small()).color(COLOR_TEXT_DIM));
+                        ui.separator();
+                        if ui.button("📥 Apply Stash (keep in list)").clicked() {
                             requested_action = Some(SidebarAction::ApplyStash(s.r#ref.clone()));
                             ui.close();
                         }
-                        if ui.button("Pop Stash").clicked() {
+                        if ui.button("🍿 Pop Stash (apply & delete)").clicked() {
                             requested_action = Some(SidebarAction::PopStash(s.r#ref.clone()));
                             ui.close();
                         }
-                        if ui.button("Drop Stash").clicked() {
+                        if ui.button("🌿 Branch from Stash...").clicked() {
+                            requested_action = Some(SidebarAction::BranchFromStashPrompt(s.r#ref.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button(egui::RichText::new("🗑 Drop Stash").color(COLOR_DANGER)).clicked() {
                             requested_action = Some(SidebarAction::DropStash(s.r#ref.clone()));
                             ui.close();
                         }
                     });
                 }
             });
+            if add_stash_clicked {
+                requested_action = Some(SidebarAction::StashPrompt);
+            }
             state.stashes_open = body_opt.is_some();
         }
     });

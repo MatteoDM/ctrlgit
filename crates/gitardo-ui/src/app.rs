@@ -43,6 +43,8 @@ pub enum PromptModal {
     AddWorktree { path: String, branch: String, create_branch: bool },
     LockWorktree { path: String, reason: String },
     ForcePushConfirm { branch: String, reason: String },
+    StashSave { message: String, staged_only: bool, include_untracked: bool },
+    BranchFromStash { stash_ref: String, branch_name: String },
 }
 
 pub struct GitardoApp {
@@ -738,18 +740,35 @@ impl eframe::App for GitardoApp {
 
                     // Pop Stash Button
                     let has_stashes = self.repo_state.as_ref().map(|r| !r.stashes.is_empty()).unwrap_or(false);
+                    let stashes_list: Vec<(String, String)> = self.repo_state.as_ref()
+                        .map(|r| r.stashes.iter().map(|s| (s.r#ref.clone(), s.message.clone())).collect())
+                        .unwrap_or_default();
+
+                    let mut pop_target: Option<String> = None;
+                    let mut stash_modal_requested = false;
+                    let mut quick_stash_requested = false;
+
                     let btn_pop = if is_compact_topbar {
-                        codicon_icon_button(ui, Codicon::Stash, 14.0, "Pop latest stash")
+                        codicon_icon_button(ui, Codicon::Stash, 14.0, "Pop latest stash (Right-click for all stashes)")
                     } else {
-                        codicon_button(ui, Codicon::Stash, "Pop").on_hover_text("Pop latest stash")
+                        codicon_button(ui, Codicon::Stash, "Pop").on_hover_text("Pop latest stash (Right-click for all stashes)")
                     };
+                    btn_pop.context_menu(|ui| {
+                        if stashes_list.is_empty() {
+                            ui.label(egui::RichText::new("No stashes saved").color(COLOR_TEXT_DIM));
+                        } else {
+                            ui.label(egui::RichText::new("Pop specific stash:").font(font_small()).color(COLOR_TEXT_DIM));
+                            for (s_ref, s_msg) in &stashes_list {
+                                if ui.button(format!("🍿 Pop '{}' ({})", s_ref, s_msg)).clicked() {
+                                    pop_target = Some(s_ref.clone());
+                                    ui.close();
+                                }
+                            }
+                        }
+                    });
                     if btn_pop.clicked() {
                         if has_stashes {
-                            match stash_pop(&self.repo_root, "stash@{0}") {
-                                Ok(_) => self.set_status("Applied and popped latest stash"),
-                                Err(e) => self.set_status(format!("Stash pop failed: {}", e)),
-                            }
-                            self.refresh_state();
+                            pop_target = Some("stash@{0}".to_string());
                         } else {
                             self.set_status("No stashes to pop");
                         }
@@ -757,14 +776,46 @@ impl eframe::App for GitardoApp {
 
                     // Quick Stash Button
                     let btn_stash = if is_compact_topbar {
-                        codicon_icon_button(ui, Codicon::Stash, 14.0, "Quick Stash All")
+                        codicon_icon_button(ui, Codicon::Stash, 14.0, "Stash working directory (Right-click for options)")
                     } else {
-                        codicon_button(ui, Codicon::Stash, "Stash").on_hover_text("Quick Stash All")
+                        codicon_button(ui, Codicon::Stash, "Stash").on_hover_text("Stash working directory (Right-click for options)")
                     };
+                    btn_stash.context_menu(|ui| {
+                        if ui.button("📦 Quick Stash All").clicked() {
+                            quick_stash_requested = true;
+                            ui.close();
+                        }
+                        if ui.button("📦 Stash with Message / Options...").clicked() {
+                            stash_modal_requested = true;
+                            ui.close();
+                        }
+                    });
                     if btn_stash.clicked() {
-                        let _ = stash_push(&self.repo_root, None, false, Some("Gitardo quick stash"));
-                        self.set_status("Stashed working directory");
+                        quick_stash_requested = true;
+                    }
+
+                    if let Some(ref r) = pop_target {
+                        match stash_pop(&self.repo_root, r) {
+                            Ok(_) => self.set_status(format!("Applied and popped {}", r)),
+                            Err(e) => self.set_status(format!("Stash pop failed: {}", e)),
+                        }
                         self.refresh_state();
+                    }
+
+                    if quick_stash_requested {
+                        match stash_push(&self.repo_root, None, false, Some("Gitardo quick stash")) {
+                            Ok(_) => self.set_status("Stashed working directory"),
+                            Err(e) => self.set_status(format!("Stash failed: {}", e)),
+                        }
+                        self.refresh_state();
+                    }
+
+                    if stash_modal_requested {
+                        self.prompt_modal = Some(PromptModal::StashSave {
+                            message: String::new(),
+                            staged_only: false,
+                            include_untracked: true,
+                        });
                     }
 
                     // Create Branch Button
@@ -1226,15 +1277,44 @@ impl eframe::App for GitardoApp {
                                 self.set_status(format!("Copied tag name: {}", name));
                             }
                             SidebarAction::ApplyStash(r) => {
-                                let _ = stash_apply(&self.repo_root, &r);
+                                match stash_apply(&self.repo_root, &r) {
+                                    Ok(_) => self.set_status(format!("Applied stash {}", r)),
+                                    Err(e) => self.set_status(format!("Failed to apply stash {}: {}", r, e)),
+                                }
                                 self.refresh_state();
                             }
                             SidebarAction::PopStash(r) => {
-                                let _ = stash_pop(&self.repo_root, &r);
+                                match stash_pop(&self.repo_root, &r) {
+                                    Ok(_) => self.set_status(format!("Applied and popped stash {}", r)),
+                                    Err(e) => self.set_status(format!("Failed to pop stash {}: {}", r, e)),
+                                }
                                 self.refresh_state();
                             }
                             SidebarAction::DropStash(r) => {
-                                let _ = stash_drop(&self.repo_root, &r);
+                                match stash_drop(&self.repo_root, &r) {
+                                    Ok(_) => self.set_status(format!("Dropped stash {}", r)),
+                                    Err(e) => self.set_status(format!("Failed to drop stash {}: {}", r, e)),
+                                }
+                                self.refresh_state();
+                            }
+                            SidebarAction::BranchFromStashPrompt(r) => {
+                                self.prompt_modal = Some(PromptModal::BranchFromStash {
+                                    stash_ref: r,
+                                    branch_name: String::new(),
+                                });
+                            }
+                            SidebarAction::StashPrompt => {
+                                self.prompt_modal = Some(PromptModal::StashSave {
+                                    message: String::new(),
+                                    staged_only: false,
+                                    include_untracked: true,
+                                });
+                            }
+                            SidebarAction::ClearStashes => {
+                                match stash_clear(&self.repo_root) {
+                                    Ok(_) => self.set_status("Cleared all stashes"),
+                                    Err(e) => self.set_status(format!("Failed to clear stashes: {}", e)),
+                                }
                                 self.refresh_state();
                             }
                             SidebarAction::OpenRepo(path) => {
@@ -1889,14 +1969,52 @@ impl eframe::App for GitardoApp {
                                     }
                                 }
                                 GraphAction::StashChanges => {
-                                    let _ = stash_push(&self.repo_root, None, false, Some("Gitardo quick stash"));
-                                    self.set_status("Stashed uncommitted changes");
+                                    match stash_push(&self.repo_root, None, false, Some("Gitardo quick stash")) {
+                                        Ok(_) => self.set_status("Stashed uncommitted changes"),
+                                        Err(e) => self.set_status(format!("Stash failed: {}", e)),
+                                    }
                                     self.refresh_state();
                                 }
                                 GraphAction::StashStaged => {
-                                    let _ = stash_push(&self.repo_root, None, true, Some("Gitardo staged stash"));
-                                    self.set_status("Stashed staged changes");
+                                    match stash_push(&self.repo_root, None, true, Some("Gitardo staged stash")) {
+                                        Ok(_) => self.set_status("Stashed staged changes"),
+                                        Err(e) => self.set_status(format!("Stash failed: {}", e)),
+                                    }
                                     self.refresh_state();
+                                }
+                                GraphAction::StashPrompt => {
+                                    self.prompt_modal = Some(PromptModal::StashSave {
+                                        message: String::new(),
+                                        staged_only: false,
+                                        include_untracked: true,
+                                    });
+                                }
+                                GraphAction::ApplyStash(ref_name) => {
+                                    match stash_apply(&self.repo_root, &ref_name) {
+                                        Ok(_) => self.set_status(format!("Applied stash {}", ref_name)),
+                                        Err(e) => self.set_status(format!("Failed to apply stash {}: {}", ref_name, e)),
+                                    }
+                                    self.refresh_state();
+                                }
+                                GraphAction::PopStash(ref_name) => {
+                                    match stash_pop(&self.repo_root, &ref_name) {
+                                        Ok(_) => self.set_status(format!("Applied and popped stash {}", ref_name)),
+                                        Err(e) => self.set_status(format!("Failed to pop stash {}: {}", ref_name, e)),
+                                    }
+                                    self.refresh_state();
+                                }
+                                GraphAction::DropStash(ref_name) => {
+                                    match stash_drop(&self.repo_root, &ref_name) {
+                                        Ok(_) => self.set_status(format!("Dropped stash {}", ref_name)),
+                                        Err(e) => self.set_status(format!("Failed to drop stash {}: {}", ref_name, e)),
+                                    }
+                                    self.refresh_state();
+                                }
+                                GraphAction::BranchFromStashPrompt(ref_name) => {
+                                    self.prompt_modal = Some(PromptModal::BranchFromStash {
+                                        stash_ref: ref_name,
+                                        branch_name: String::new(),
+                                    });
                                 }
                                 GraphAction::StageAll => {
                                     let _ = stage_all(&self.repo_root);
@@ -2560,6 +2678,8 @@ fn render_prompt_modal(
             PromptModal::AddWorktree { .. } => "Add Worktree",
             PromptModal::LockWorktree { .. } => "Lock Worktree",
             PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
+            PromptModal::StashSave { .. } => "Stash Changes",
+            PromptModal::BranchFromStash { .. } => "Branch from Stash",
         };
 
         egui::Window::new(title)
@@ -2810,6 +2930,72 @@ fn render_prompt_modal(
                                     match push(repo_root, Some("--force")) {
                                         Ok(_) => status_update = Some(format!("Force-pushed '{}' (--force) successfully", branch)),
                                         Err(e) => status_update = Some(format!("Force push failed: {}", e)),
+                                    }
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::StashSave { message, staged_only, include_untracked } => {
+                        ui.label(egui::RichText::new("Save working directory changes into Git stash").color(COLOR_TEXT_DIM));
+                        ui.add_space(6.0);
+                        ui.label("Stash Message (optional):");
+                        let text_resp = ui.text_edit_singleline(message);
+                        text_resp.request_focus();
+                        ui.add_space(6.0);
+                        ui.checkbox(staged_only, "Staged changes only (--staged)");
+                        if !*staged_only {
+                            ui.checkbox(include_untracked, "Include untracked files (--include-untracked)");
+                        }
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            let msg_opt = if message.trim().is_empty() { None } else { Some(message.trim()) };
+                            match stash_push(repo_root, None, *staged_only, msg_opt) {
+                                Ok(_) => status_update = Some("Saved changes to stash".to_string()),
+                                Err(e) => status_update = Some(format!("Stash save failed: {}", e)),
+                            }
+                            close = true;
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("Save Stash").clicked() {
+                                    let msg_opt = if message.trim().is_empty() { None } else { Some(message.trim()) };
+                                    match stash_push(repo_root, None, *staged_only, msg_opt) {
+                                        Ok(_) => status_update = Some("Saved changes to stash".to_string()),
+                                        Err(e) => status_update = Some(format!("Stash save failed: {}", e)),
+                                    }
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::BranchFromStash { stash_ref, branch_name } => {
+                        ui.label(egui::RichText::new(format!("Create and checkout a new branch starting from {}", stash_ref)).color(COLOR_TEXT_DIM));
+                        ui.add_space(6.0);
+                        ui.label("New Branch Name:");
+                        let text_resp = ui.text_edit_singleline(branch_name);
+                        text_resp.request_focus();
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !branch_name.trim().is_empty() {
+                            match stash_branch(repo_root, branch_name.trim(), stash_ref) {
+                                Ok(_) => status_update = Some(format!("Created and checked out '{}' from {}", branch_name.trim(), stash_ref)),
+                                Err(e) => status_update = Some(format!("Branch from stash failed: {}", e)),
+                            }
+                            close = true;
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let valid = !branch_name.trim().is_empty();
+                                if ui.add_enabled(valid, egui::Button::new("Create Branch")).clicked() {
+                                    match stash_branch(repo_root, branch_name.trim(), stash_ref) {
+                                        Ok(_) => status_update = Some(format!("Created and checked out '{}' from {}", branch_name.trim(), stash_ref)),
+                                        Err(e) => status_update = Some(format!("Branch from stash failed: {}", e)),
                                     }
                                     close = true;
                                 }

@@ -281,6 +281,16 @@ pub fn stash_drop(root: &str, ref_name: &str) -> AppResult<()> {
     Ok(())
 }
 
+pub fn stash_branch(root: &str, branch_name: &str, ref_name: &str) -> AppResult<()> {
+    git_exec(root, &["stash", "branch", branch_name, ref_name])?;
+    Ok(())
+}
+
+pub fn stash_clear(root: &str) -> AppResult<()> {
+    git_exec(root, &["stash", "clear"])?;
+    Ok(())
+}
+
 pub fn stage_files(root: &str, paths: &[String]) -> AppResult<()> {
     if !paths.is_empty() {
         let mut args = vec!["add", "--"];
@@ -1176,6 +1186,55 @@ index 84275f9..1913d68 100644
         fast_forward(root, &commit2).expect("fast_forward");
         let head_after_ff = git_exec(root, &["rev-parse", "HEAD"]).expect("rev-parse").trim().to_string();
         assert_eq!(head_after_ff, commit2);
+    }
+
+    #[test]
+    fn test_live_stash_operations() {
+        let tmp = std::env::temp_dir().join(format!("gitardo_stash_test_{}", std::process::id()));
+        if tmp.exists() {
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+        let root = tmp.to_str().unwrap();
+
+        git_exec(root, &["init"]).expect("git init");
+        git_exec(root, &["config", "user.name", "test"]).expect("git config name");
+        git_exec(root, &["config", "user.email", "test@test.com"]).expect("git config email");
+
+        std::fs::write(tmp.join("base.txt"), "hello base\n").expect("write file");
+        git_exec(root, &["add", "base.txt"]).expect("git add");
+        git_exec(root, &["commit", "-m", "initial"]).expect("git commit");
+
+        // Create dirty working tree change
+        std::fs::write(tmp.join("work.txt"), "stashed work\n").expect("write work file");
+        assert!(tmp.join("work.txt").exists());
+
+        // 1. Stash push
+        stash_push(root, None, false, Some("test stash 1")).expect("stash push");
+        assert!(!tmp.join("work.txt").exists(), "untracked work.txt should be stashed");
+
+        let stash_list = git_exec(root, &["stash", "list"]).expect("stash list");
+        assert!(stash_list.contains("test stash 1"));
+
+        // 2. Stash apply
+        stash_apply(root, "stash@{0}").expect("stash apply");
+        assert!(tmp.join("work.txt").exists(), "work.txt should be restored after apply");
+
+        // Discard applied changes so stash_branch can restore cleanly
+        std::fs::remove_file(tmp.join("work.txt")).expect("remove file");
+
+        // 3. Stash branch
+        stash_branch(root, "stash-test-branch", "stash@{0}").expect("stash branch");
+        let current_branch = git_exec(root, &["rev-parse", "--abbrev-ref", "HEAD"]).expect("rev-parse");
+        assert_eq!(current_branch.trim(), "stash-test-branch");
+        assert!(tmp.join("work.txt").exists(), "work.txt should exist on new branch");
+
+        // Create another stash and clear
+        std::fs::write(tmp.join("temp.txt"), "temp\n").expect("write temp");
+        stash_push(root, None, false, Some("temp stash")).expect("stash push");
+        stash_clear(root).expect("stash clear");
+        let list_after_clear = git_exec(root, &["stash", "list"]).expect("stash list");
+        assert!(list_after_clear.trim().is_empty(), "stash list should be empty after clear");
     }
 }
 

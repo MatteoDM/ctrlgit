@@ -108,6 +108,11 @@ pub enum GraphAction {
     OpenWorkingChanges,
     StashChanges,
     StashStaged,
+    StashPrompt,
+    ApplyStash(String),
+    PopStash(String),
+    DropStash(String),
+    BranchFromStashPrompt(String),
     StageAll,
     UnstageAll,
     DiscardAll,
@@ -437,17 +442,63 @@ pub fn render_graph_canvas(
 
                     // WIP Row Context Menu
                     resp.context_menu(|ui| {
-                        ui.set_min_width(210.0);
-                        if ui.button("📦 Stash changes...").clicked() {
-                            requested_action = Some(GraphAction::StashChanges);
-                            ui.close();
-                        }
-                        if !repo.working.staged.is_empty() {
-                            if ui.button("📦 Stash staged changes...").clicked() {
-                                requested_action = Some(GraphAction::StashStaged);
+                        ui.set_min_width(230.0);
+                        if repo.changes > 0 {
+                            if ui.button("📦 Quick Stash uncommitted changes").on_hover_text("Stash all changes including untracked files").clicked() {
+                                requested_action = Some(GraphAction::StashChanges);
+                                ui.close();
+                            }
+                            if !repo.working.staged.is_empty() {
+                                if ui.button("📦 Stash staged changes only").on_hover_text("Stash only index/staged changes (--staged)").clicked() {
+                                    requested_action = Some(GraphAction::StashStaged);
+                                    ui.close();
+                                }
+                            }
+                            if ui.button("📦 Stash with message / options...").on_hover_text("Open prompt to enter stash message and custom flags").clicked() {
+                                requested_action = Some(GraphAction::StashPrompt);
                                 ui.close();
                             }
                         }
+
+                        if !repo.stashes.is_empty() {
+                            ui.separator();
+                            if ui.button("🍿 Pop latest stash (stash@{0})").on_hover_text("Apply latest stash to working directory and remove it").clicked() {
+                                requested_action = Some(GraphAction::PopStash("stash@{0}".into()));
+                                ui.close();
+                            }
+                            if ui.button("📥 Apply latest stash (stash@{0})").on_hover_text("Apply latest stash to working directory and keep it").clicked() {
+                                requested_action = Some(GraphAction::ApplyStash("stash@{0}".into()));
+                                ui.close();
+                            }
+                            ui.menu_button(format!("📦 Stashes ({})", repo.stashes.len()), |ui| {
+                                for s in &repo.stashes {
+                                    ui.menu_button(format!("{} - {}", s.r#ref, s.message), |ui| {
+                                        if ui.button("📥 Apply").on_hover_text("Apply stash to working tree and keep it").clicked() {
+                                            requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
+                                            ui.close();
+                                        }
+                                        if ui.button("🍿 Pop").on_hover_text("Apply stash to working tree and remove it").clicked() {
+                                            requested_action = Some(GraphAction::PopStash(s.r#ref.clone()));
+                                            ui.close();
+                                        }
+                                        if ui.button("🌿 Branch from stash...").on_hover_text("Create new branch from this stash").clicked() {
+                                            requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
+                                            ui.close();
+                                        }
+                                        if ui.button(egui::RichText::new("🗑 Drop").color(COLOR_DANGER)).on_hover_text("Delete this stash").clicked() {
+                                            requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
+                                            ui.close();
+                                        }
+                                        ui.separator();
+                                        if ui.button("📄 View Diff in Stage").clicked() {
+                                            requested_action = Some(GraphAction::OpenCommitDiff(s.hash.clone()));
+                                            ui.close();
+                                        }
+                                    });
+                                }
+                            });
+                        }
+
                         ui.separator();
                         if !repo.working.unstaged.is_empty() {
                             if ui.button("➕ Stage all changes").clicked() {
@@ -461,9 +512,9 @@ pub fn render_graph_canvas(
                                 ui.close();
                             }
                         }
-                        ui.separator();
                         if repo.changes > 0 {
-                            if ui.button("🗑 Discard all changes...").clicked() {
+                            ui.separator();
+                            if ui.button(egui::RichText::new("🗑 Discard all changes...").color(COLOR_DANGER)).clicked() {
                                 requested_action = Some(GraphAction::DiscardAll);
                                 ui.close();
                             }
@@ -626,6 +677,38 @@ pub fn render_graph_canvas(
                 resp.context_menu(|ui| {
                     ui.set_min_width(260.0);
 
+                    // If this commit is a stash, show dedicated Stash actions at the very top!
+                    let stash_opt = state.stashes_by_hash.get(row.hash.as_str());
+                    if let Some(stashes) = stash_opt {
+                        for s in stashes {
+                            ui.horizontal(|ui| {
+                                let (ic_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                paint_codicon(ui.painter(), ic_rect, Codicon::Stash, COLOR_ACCENT_PURPLE);
+                                ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(COLOR_ACCENT_PURPLE));
+                            });
+                            ui.label(egui::RichText::new(&s.message).font(font_small()).color(COLOR_TEXT_DIM));
+                            ui.add_space(4.0);
+
+                            if ui.button(format!("📥 Apply '{}' (keep stash)", s.r#ref)).on_hover_text("Apply changes to working tree and keep stash in stash list").clicked() {
+                                requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
+                                ui.close();
+                            }
+                            if ui.button(format!("🍿 Pop '{}' (apply & remove)", s.r#ref)).on_hover_text("Apply changes to working tree and remove from stash list").clicked() {
+                                requested_action = Some(GraphAction::PopStash(s.r#ref.clone()));
+                                ui.close();
+                            }
+                            if ui.button(format!("🌿 Branch from '{}'...", s.r#ref)).on_hover_text("Create and checkout a new branch from this stash").clicked() {
+                                requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
+                                ui.close();
+                            }
+                            if ui.button(egui::RichText::new(format!("🗑 Drop '{}' (delete stash)", s.r#ref)).color(COLOR_DANGER)).on_hover_text("Permanently discard this stash").clicked() {
+                                requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
+                                ui.close();
+                            }
+                            ui.separator();
+                        }
+                    }
+
                     // Branch & Remote Actions on this commit
                     let local_branches = state.branches_by_hash.get(row.hash.as_str());
                     let remote_branches = state.remote_branches_by_hash.get(row.hash.as_str());
@@ -690,7 +773,12 @@ pub fn render_graph_canvas(
                         }
                     }
 
-                    if ui.button("📄 View Diff in Stage").clicked() {
+                    let view_diff_label = if stash_opt.is_some() {
+                        "📄 View Stash Diff in Stage"
+                    } else {
+                        "📄 View Diff in Stage"
+                    };
+                    if ui.button(view_diff_label).clicked() {
                         requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
                         ui.close();
                     }
@@ -767,6 +855,68 @@ pub fn render_graph_canvas(
                         }
                     });
                     ui.separator();
+
+                    // Stashes section for working directory changes or popping existing stashes
+                    if (repo.changes > 0 || !repo.stashes.is_empty()) && stash_opt.is_none() {
+                        ui.menu_button("📦 Stashes...", |ui| {
+                            if repo.changes > 0 {
+                                if ui.button("📦 Quick Stash uncommitted changes").on_hover_text("Stash all changes including untracked files").clicked() {
+                                    requested_action = Some(GraphAction::StashChanges);
+                                    ui.close();
+                                }
+                                if !repo.working.staged.is_empty() {
+                                    if ui.button("📦 Stash staged changes only").on_hover_text("Stash only index/staged changes (--staged)").clicked() {
+                                        requested_action = Some(GraphAction::StashStaged);
+                                        ui.close();
+                                    }
+                                }
+                                if ui.button("📦 Stash with message / options...").on_hover_text("Open prompt to enter stash message and custom flags").clicked() {
+                                    requested_action = Some(GraphAction::StashPrompt);
+                                    ui.close();
+                                }
+                                if !repo.stashes.is_empty() {
+                                    ui.separator();
+                                }
+                            }
+                            if !repo.stashes.is_empty() {
+                                if ui.button("🍿 Pop latest stash (stash@{0})").on_hover_text("Apply latest stash and remove it").clicked() {
+                                    requested_action = Some(GraphAction::PopStash("stash@{0}".into()));
+                                    ui.close();
+                                }
+                                if ui.button("📥 Apply latest stash (stash@{0})").on_hover_text("Apply latest stash and keep it").clicked() {
+                                    requested_action = Some(GraphAction::ApplyStash("stash@{0}".into()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                for s in &repo.stashes {
+                                    ui.menu_button(format!("{} - {}", s.r#ref, s.message), |ui| {
+                                        if ui.button("📥 Apply").clicked() {
+                                            requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
+                                            ui.close();
+                                        }
+                                        if ui.button("🍿 Pop").clicked() {
+                                            requested_action = Some(GraphAction::PopStash(s.r#ref.clone()));
+                                            ui.close();
+                                        }
+                                        if ui.button("🌿 Branch from stash...").clicked() {
+                                            requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
+                                            ui.close();
+                                        }
+                                        if ui.button(egui::RichText::new("🗑 Drop").color(COLOR_DANGER)).clicked() {
+                                            requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
+                                            ui.close();
+                                        }
+                                        ui.separator();
+                                        if ui.button("📄 View Diff in Stage").clicked() {
+                                            requested_action = Some(GraphAction::OpenCommitDiff(s.hash.clone()));
+                                            ui.close();
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                        ui.separator();
+                    }
                     if ui.button("Copy Commit Hash (SHA)").clicked() {
                         requested_action = Some(GraphAction::CopySha(row.hash.clone()));
                         ui.close();
@@ -1076,11 +1226,72 @@ pub fn render_graph_canvas(
                         let chip_width = label_text.len() as f32 * 7.0 + 26.0;
                         if content_x + chip_width + 30.0 < max_content_x {
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
-                            row_painter.rect_filled(c_rect, CornerRadius::same(3), COLOR_ACCENT_PURPLE.linear_multiply(0.22));
-                            paint_dashed_rect(&row_painter, c_rect, COLOR_ACCENT_PURPLE);
+                            let chip_resp = ui.interact(
+                                c_rect,
+                                ui.make_persistent_id((row.hash.as_str(), "stash", s.r#ref.as_str())),
+                                Sense::click(),
+                            ).on_hover_text(format!("Stash: {} ({}) - Click to inspect diff, right-click for actions", s.r#ref, s.message));
+
+                            let is_chip_hovered = chip_resp.hovered();
+                            if is_chip_hovered {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+
+                            let bg_fill = if is_chip_hovered {
+                                COLOR_ACCENT_PURPLE.linear_multiply(0.42)
+                            } else {
+                                COLOR_ACCENT_PURPLE.linear_multiply(0.22)
+                            };
+                            let border_color = if is_chip_hovered {
+                                Color32::WHITE
+                            } else {
+                                COLOR_ACCENT_PURPLE
+                            };
+
+                            row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
+                            paint_dashed_rect(&row_painter, c_rect, border_color);
                             let ic_rect = Rect::from_min_size(pos2(c_rect.left() + 4.0, c_rect.center().y - 6.0), vec2(12.0, 12.0));
-                            paint_codicon(&row_painter, ic_rect, Codicon::Stash, COLOR_ACCENT_PURPLE);
-                            row_painter.text(pos2(c_rect.left() + 18.0, c_rect.center().y), Align2::LEFT_CENTER, label_text, font_small(), Color32::from_rgb(0xdf, 0xbf, 0xf0));
+                            paint_codicon(&row_painter, ic_rect, Codicon::Stash, border_color);
+                            row_painter.text(
+                                pos2(c_rect.left() + 18.0, c_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                label_text,
+                                font_small(),
+                                if is_chip_hovered { Color32::WHITE } else { Color32::from_rgb(0xdf, 0xbf, 0xf0) },
+                            );
+
+                            chip_resp.context_menu(|ui| {
+                                ui.set_min_width(220.0);
+                                ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(COLOR_ACCENT_PURPLE));
+                                ui.label(egui::RichText::new(&s.message).font(font_small()).color(COLOR_TEXT_DIM));
+                                ui.separator();
+                                if ui.button(format!("📥 Apply '{}' (keep stash)", s.r#ref)).clicked() {
+                                    requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
+                                    ui.close();
+                                }
+                                if ui.button(format!("🍿 Pop '{}' (apply & remove)", s.r#ref)).clicked() {
+                                    requested_action = Some(GraphAction::PopStash(s.r#ref.clone()));
+                                    ui.close();
+                                }
+                                if ui.button(format!("🌿 Branch from '{}'...", s.r#ref)).clicked() {
+                                    requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
+                                    ui.close();
+                                }
+                                if ui.button(egui::RichText::new(format!("🗑 Drop '{}'", s.r#ref)).color(COLOR_DANGER)).clicked() {
+                                    requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("📄 View Diff in Stage").clicked() {
+                                    requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
+                                    ui.close();
+                                }
+                            });
+
+                            if chip_resp.clicked() {
+                                requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
+                            }
+
                             content_x += chip_width + 5.0;
                         }
                     }
