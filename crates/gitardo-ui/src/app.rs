@@ -42,6 +42,7 @@ pub enum PromptModal {
     RewordCommit { hash: String, message: String },
     AddWorktree { path: String, branch: String, create_branch: bool },
     LockWorktree { path: String, reason: String },
+    ForcePushConfirm { branch: String, reason: String },
 }
 
 pub struct GitardoApp {
@@ -783,22 +784,85 @@ impl eframe::App for GitardoApp {
                     let btn_push = if is_compact_topbar {
                         codicon_icon_button(ui, Codicon::RepoPush, 14.0, "Push to remote")
                     } else {
-                        codicon_button(ui, Codicon::RepoPush, "Push").on_hover_text("Push to remote")
+                        codicon_button(ui, Codicon::RepoPush, "Push").on_hover_text("Push to remote (Right-click for options)")
                     };
+                    btn_push.context_menu(|ui| {
+                        if ui.button("⬆ Push (normal)").clicked() {
+                            match push(&self.repo_root, None) {
+                                Ok(_) => self.set_status("Pushed successfully"),
+                                Err(e) => self.set_status(format!("Push failed: {}", e)),
+                            }
+                            self.refresh_state();
+                            ui.close();
+                        }
+                        if ui.button("⚠️ Force Push...").clicked() {
+                            let current_branch = self.repo_state.as_ref().and_then(|r| r.branch.clone()).unwrap_or_else(|| "HEAD".to_string());
+                            self.prompt_modal = Some(PromptModal::ForcePushConfirm {
+                                branch: current_branch,
+                                reason: "Force push requested from toolbar options.".to_string(),
+                            });
+                            ui.close();
+                        }
+                    });
                     if btn_push.clicked() {
                         match push(&self.repo_root, None) {
-                            Ok(_) => self.set_status("Pushed successfully"),
-                            Err(e) => self.set_status(format!("Push failed: {}", e)),
+                            Ok(_) => {
+                                self.set_status("Pushed successfully");
+                                self.refresh_state();
+                            }
+                            Err(e) => {
+                                let err_str = e.to_string();
+                                let is_rejected = err_str.contains("rejected")
+                                    || err_str.contains("fetch first")
+                                    || err_str.contains("non-fast-forward")
+                                    || err_str.contains("diverged")
+                                    || err_str.contains("Updates were rejected");
+                                if is_rejected {
+                                    let current_branch = self.repo_state.as_ref().and_then(|r| r.branch.clone()).unwrap_or_else(|| "HEAD".to_string());
+                                    self.prompt_modal = Some(PromptModal::ForcePushConfirm {
+                                        branch: current_branch,
+                                        reason: "Push rejected by remote (remote has commits not present locally). Force push confirmation required:".to_string(),
+                                    });
+                                } else {
+                                    self.set_status(format!("Push failed: {}", err_str));
+                                    self.refresh_state();
+                                }
+                            }
                         }
-                        self.refresh_state();
                     }
 
                     // Pull Button
                     let btn_pull = if is_compact_topbar {
                         codicon_icon_button(ui, Codicon::RepoPull, 14.0, "Pull latest commits")
                     } else {
-                        codicon_button(ui, Codicon::RepoPull, "Pull").on_hover_text("Pull latest commits")
+                        codicon_button(ui, Codicon::RepoPull, "Pull").on_hover_text("Pull latest commits (Right-click for options)")
                     };
+                    btn_pull.context_menu(|ui| {
+                        if ui.button("⬇ Pull (default)").clicked() {
+                            match pull(&self.repo_root, None) {
+                                Ok(_) => self.set_status("Pulled successfully"),
+                                Err(e) => self.set_status(format!("Pull failed: {}", e)),
+                            }
+                            self.refresh_state();
+                            ui.close();
+                        }
+                        if ui.button("⏩ Pull (Fast-Forward only)").clicked() {
+                            match pull(&self.repo_root, Some("pullFfOnly")) {
+                                Ok(_) => self.set_status("Pulled (fast-forward) successfully"),
+                                Err(e) => self.set_status(format!("Pull (ff-only) failed: {}", e)),
+                            }
+                            self.refresh_state();
+                            ui.close();
+                        }
+                        if ui.button("🔄 Pull (Rebase)").clicked() {
+                            match pull(&self.repo_root, Some("pullRebase")) {
+                                Ok(_) => self.set_status("Pulled (rebase) successfully"),
+                                Err(e) => self.set_status(format!("Pull (rebase) failed: {}", e)),
+                            }
+                            self.refresh_state();
+                            ui.close();
+                        }
+                    });
                     if btn_pull.clicked() {
                         match pull(&self.repo_root, None) {
                             Ok(_) => self.set_status("Pulled successfully"),
@@ -1114,11 +1178,26 @@ impl eframe::App for GitardoApp {
                             SidebarAction::RebaseOnto(branch) => {
                                 match rebase(&self.repo_root, &branch, None) {
                                     Ok(_) => {
-                                        self.set_status(format!("Rebased onto '{}'", branch));
+                                        self.set_status(format!("Rebased onto '{}'. Remote branch may require force-push.", branch));
                                         self.refresh_state();
                                     }
                                     Err(e) => self.set_status(format!("Rebase failed: {}", e)),
                                 }
+                            }
+                            SidebarAction::FastForward(target) => {
+                                match fast_forward(&self.repo_root, &target) {
+                                    Ok(_) => {
+                                        self.set_status(format!("Fast-forwarded to '{}'", target));
+                                        self.refresh_state();
+                                    }
+                                    Err(e) => self.set_status(format!("Fast-forward failed: {}", e)),
+                                }
+                            }
+                            SidebarAction::ForcePushBranchPrompt(branch) => {
+                                self.prompt_modal = Some(PromptModal::ForcePushConfirm {
+                                    branch,
+                                    reason: "Force push requested from branch context menu.".to_string(),
+                                });
                             }
                             SidebarAction::PullBranch => {
                                 match pull(&self.repo_root, None) {
@@ -1771,6 +1850,29 @@ impl eframe::App for GitardoApp {
                                 GraphAction::Checkout(hash) => {
                                     let _ = checkout(&self.repo_root, &hash, false, false);
                                     self.refresh_state();
+                                }
+                                GraphAction::CheckoutBranch(ref_name) => {
+                                    match checkout(&self.repo_root, &ref_name, false, false) {
+                                        Ok(_) => self.set_status(format!("Checked out '{}'", ref_name)),
+                                        Err(e) => self.set_status(format!("Checkout failed: {}", e)),
+                                    }
+                                    self.refresh_state();
+                                }
+                                GraphAction::CheckoutTag(tag_name) => {
+                                    match checkout(&self.repo_root, &tag_name, false, false) {
+                                        Ok(_) => self.set_status(format!("Checked out tag '{}'", tag_name)),
+                                        Err(e) => self.set_status(format!("Checkout failed: {}", e)),
+                                    }
+                                    self.refresh_state();
+                                }
+                                GraphAction::FastForward(target) => {
+                                    match fast_forward(&self.repo_root, &target) {
+                                        Ok(_) => {
+                                            self.set_status(format!("Fast-forwarded to '{}'", target));
+                                            self.refresh_state();
+                                        }
+                                        Err(e) => self.set_status(format!("Fast-forward failed: {}", e)),
+                                    }
                                 }
                                 GraphAction::CreateBranchPrompt(hash) => {
                                     self.prompt_modal = Some(PromptModal::CreateBranch { at: hash, name: String::new() });
@@ -2457,6 +2559,7 @@ fn render_prompt_modal(
             PromptModal::RewordCommit { .. } => "Reword Commit",
             PromptModal::AddWorktree { .. } => "Add Worktree",
             PromptModal::LockWorktree { .. } => "Lock Worktree",
+            PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
         };
 
         egui::Window::new(title)
@@ -2626,6 +2729,87 @@ fn render_prompt_modal(
                                     match worktree_lock(repo_root, path, r_opt) {
                                         Ok(_) => status_update = Some(format!("Locked worktree '{}'", path)),
                                         Err(e) => status_update = Some(format!("Error: {}", e)),
+                                    }
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::ForcePushConfirm { branch, reason } => {
+                        ui.set_min_width(400.0);
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            close = true;
+                        }
+                        ui.horizontal(|ui| {
+                            let (icon_rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+                            paint_codicon(ui.painter(), icon_rect, Codicon::Error, COLOR_WARNING);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Force Push Confirmation Required")
+                                        .font(font_heading())
+                                        .strong()
+                                        .color(COLOR_WARNING),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!("Branch: '{}'", branch))
+                                        .font(font_body())
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                );
+                            });
+                        });
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+
+                        ui.label(
+                            egui::RichText::new(reason.as_str())
+                                .font(font_body())
+                                .color(COLOR_TEXT_PRIMARY),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new("⚠️ Warning: Force pushing will overwrite commits on the remote repository. Remote commits that do not exist locally will be permanently lost for all collaborators.")
+                                .font(font_small())
+                                .color(COLOR_TEXT_MUTED),
+                        );
+
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel (Esc)").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn_safe = egui::Button::new(
+                                    egui::RichText::new("Force with Lease (Safe)")
+                                        .font(font_body())
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                )
+                                .fill(COLOR_WARNING.linear_multiply(0.85))
+                                .corner_radius(CornerRadius::same(4));
+
+                                if ui.add(btn_safe).on_hover_text("Safely force push only if remote ref has not been updated by someone else (--force-with-lease)").clicked() {
+                                    match push(repo_root, Some("--force-with-lease")) {
+                                        Ok(_) => status_update = Some(format!("Force-pushed '{}' (--force-with-lease) successfully", branch)),
+                                        Err(e) => status_update = Some(format!("Force push failed: {}", e)),
+                                    }
+                                    close = true;
+                                }
+
+                                ui.add_space(4.0);
+
+                                let btn_force = egui::Button::new(
+                                    egui::RichText::new("Force (--force)")
+                                        .font(font_small())
+                                        .color(COLOR_DANGER),
+                                )
+                                .fill(egui::Color32::TRANSPARENT);
+
+                                if ui.add(btn_force).on_hover_text("Unconditionally overwrite remote branch (--force)").clicked() {
+                                    match push(repo_root, Some("--force")) {
+                                        Ok(_) => status_update = Some(format!("Force-pushed '{}' (--force) successfully", branch)),
+                                        Err(e) => status_update = Some(format!("Force push failed: {}", e)),
                                     }
                                     close = true;
                                 }

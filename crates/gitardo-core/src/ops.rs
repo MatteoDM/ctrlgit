@@ -20,6 +20,7 @@ pub fn pull(root: &str, action: Option<&str>) -> AppResult<()> {
         "pullRebase" => vec!["pull", "--rebase"],
         "pullAutostash" => vec!["pull", "--autostash"],
         "pullRebaseAutostash" => vec!["pull", "--rebase", "--autostash"],
+        "pullFfOnly" => vec!["pull", "--ff-only"],
         _ => vec!["pull"],
     };
     git_exec(root, &args)?;
@@ -38,11 +39,29 @@ pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
 }
 
 pub fn checkout(root: &str, ref_name: &str, update_submodules: bool, recurse_submodules: bool) -> AppResult<()> {
-    // If ref starts with origin/, checkout a tracking local branch if needed
-    if ref_name.starts_with("origin/") {
-        let branch_name = &ref_name["origin/".len()..];
-        if git_exec(root, &["checkout", branch_name]).is_err() {
-            let _ = git_exec(root, &["checkout", "-b", branch_name, "--track", ref_name]);
+    // Check if ref is a remote tracking branch (e.g. origin/main, upstream/dev, or verified via git show-ref)
+    let is_remote_ref = git_exec(root, &["show-ref", "--verify", &format!("refs/remotes/{}", ref_name)]).is_ok()
+        || ref_name.starts_with("origin/")
+        || ref_name.starts_with("upstream/");
+
+    if is_remote_ref {
+        let branch_name = if let Some(idx) = ref_name.find('/') {
+            &ref_name[idx + 1..]
+        } else {
+            ref_name
+        };
+
+        // Check if local branch exists
+        let local_exists = git_exec(root, &["show-ref", "--verify", &format!("refs/heads/{}", branch_name)]).is_ok();
+        if !local_exists {
+            // Create local tracking branch, fallback to standard create if --track fails
+            if git_exec(root, &["checkout", "-b", branch_name, "--track", ref_name]).is_err() {
+                git_exec(root, &["checkout", "-b", branch_name, ref_name])?;
+            }
+        } else {
+            // Checkout local branch and fast-forward to remote ref
+            git_exec(root, &["checkout", branch_name])?;
+            let _ = git_exec(root, &["merge", "--ff-only", ref_name]);
         }
     } else {
         git_exec(root, &["checkout", ref_name])?;
@@ -59,6 +78,11 @@ pub fn checkout(root: &str, ref_name: &str, update_submodules: bool, recurse_sub
         });
     }
 
+    Ok(())
+}
+
+pub fn fast_forward(root: &str, target: &str) -> AppResult<()> {
+    git_exec(root, &["merge", "--ff-only", target])?;
     Ok(())
 }
 
@@ -824,11 +848,17 @@ pub fn get_file_content(root: &str, file_path: &str) -> AppResult<String> {
 }
 
 pub fn open_terminal(path: &str) -> Result<(), String> {
+    let clean_path = if path.trim().is_empty() || !std::path::Path::new(path).exists() {
+        "."
+    } else {
+        path
+    };
+
     #[cfg(target_os = "windows")]
     {
         if std::process::Command::new("wt.exe")
             .arg("-d")
-            .arg(path)
+            .arg(clean_path)
             .spawn()
             .is_ok()
         {
@@ -836,7 +866,7 @@ pub fn open_terminal(path: &str) -> Result<(), String> {
         }
         std::process::Command::new("cmd.exe")
             .args(["/c", "start", "cmd.exe"])
-            .current_dir(path)
+            .current_dir(clean_path)
             .spawn()
             .map_err(|e| e.to_string())?;
         return Ok(());
@@ -845,7 +875,7 @@ pub fn open_terminal(path: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")
-            .args(["-a", "Terminal", path])
+            .args(["-a", "Terminal", clean_path])
             .spawn()
             .map_err(|e| e.to_string())?;
         return Ok(());
@@ -853,24 +883,36 @@ pub fn open_terminal(path: &str) -> Result<(), String> {
 
     #[cfg(target_os = "linux")]
     {
+        use std::process::Stdio;
+        #[cfg(unix)]
+        use std::os::unix::process::CommandExt;
+
+        let spawn_detached = |mut cmd: std::process::Command| -> bool {
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(unix)]
+            cmd.process_group(0);
+            cmd.spawn().is_ok()
+        };
+
         if let Ok(term) = std::env::var("TERMINAL") {
             if !term.trim().is_empty() {
-                if std::process::Command::new(&term)
-                    .current_dir(path)
-                    .spawn()
-                    .is_ok()
-                {
+                let mut cmd = std::process::Command::new(&term);
+                cmd.current_dir(clean_path);
+                if spawn_detached(cmd) {
                     return Ok(());
                 }
             }
         }
 
-        if std::process::Command::new("xdg-terminal-exec")
-            .current_dir(path)
-            .spawn()
-            .is_ok()
-        {
-            return Ok(());
+        if which::which("xdg-terminal-exec").is_ok() {
+            let mut cmd = std::process::Command::new("xdg-terminal-exec");
+            cmd.current_dir(clean_path);
+            cmd.arg(format!("--dir={}", clean_path));
+            if spawn_detached(cmd) {
+                return Ok(());
+            }
         }
 
         let candidates = [
@@ -889,14 +931,33 @@ pub fn open_terminal(path: &str) -> Result<(), String> {
         for &cand in &candidates {
             if which::which(cand).is_ok() {
                 let mut cmd = std::process::Command::new(cand);
-                cmd.current_dir(path);
-                if cand == "gnome-terminal" || cand == "xfce4-terminal" || cand == "ptyxis" {
-                    cmd.arg(format!("--working-directory={}", path));
+                cmd.current_dir(clean_path);
+                match cand {
+                    "foot" => {
+                        cmd.arg(format!("--working-directory={}", clean_path));
+                    }
+                    "gnome-terminal" | "xfce4-terminal" | "ptyxis" => {
+                        cmd.arg(format!("--working-directory={}", clean_path));
+                    }
+                    "alacritty" => {
+                        cmd.arg("--working-directory").arg(clean_path);
+                    }
+                    "kitty" => {
+                        cmd.arg("--directory").arg(clean_path);
+                    }
+                    "konsole" => {
+                        cmd.arg("--workdir").arg(clean_path);
+                    }
+                    _ => {}
                 }
-                if cmd.spawn().is_ok() {
+                if spawn_detached(cmd) {
                     return Ok(());
                 }
             }
+        }
+
+        if open::that(clean_path).is_ok() {
+            return Ok(());
         }
 
         Err("No terminal emulator found. Set $TERMINAL or install foot/xterm.".to_string())
@@ -1069,6 +1130,52 @@ index 84275f9..1913d68 100644
         assert!(!content_after.contains("line5_add"));
         assert!(content_after.contains("line2_mod"));
         assert!(content_after.contains("line3_mod"));
+    }
+
+    #[test]
+    fn test_live_checkout_and_fast_forward() {
+        let tmp = std::env::temp_dir().join(format!("gitardo_ff_test_{}", std::process::id()));
+        if tmp.exists() {
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+        let root = tmp.to_str().unwrap();
+
+        git_exec(root, &["init"]).expect("git init");
+        git_exec(root, &["config", "user.name", "test"]).expect("git config name");
+        git_exec(root, &["config", "user.email", "test@test.com"]).expect("git config email");
+
+        std::fs::write(tmp.join("file.txt"), "v1\n").expect("write file");
+        git_exec(root, &["add", "file.txt"]).expect("git add");
+        git_exec(root, &["commit", "-m", "commit 1"]).expect("git commit");
+
+        // Create a simulated remote ref `refs/remotes/origin/feat`
+        std::fs::write(tmp.join("file.txt"), "v2\n").expect("write file");
+        git_exec(root, &["commit", "-am", "commit 2"]).expect("git commit");
+        let commit2 = git_exec(root, &["rev-parse", "HEAD"]).expect("rev-parse").trim().to_string();
+
+        git_exec(root, &["update-ref", "refs/remotes/origin/feat", &commit2]).expect("update-ref");
+
+        // Reset local branch to commit 1
+        git_exec(root, &["reset", "--hard", "HEAD~1"]).expect("reset");
+        let commit1 = git_exec(root, &["rev-parse", "HEAD"]).expect("rev-parse").trim().to_string();
+        assert_ne!(commit1, commit2);
+
+        // 1. Checkout origin/feat when local 'feat' does not exist -> creates tracking branch
+        checkout(root, "origin/feat", false, false).expect("checkout origin/feat");
+        let current_branch = git_exec(root, &["rev-parse", "--abbrev-ref", "HEAD"]).expect("rev-parse");
+        assert_eq!(current_branch.trim(), "feat");
+        let current_hash = git_exec(root, &["rev-parse", "HEAD"]).expect("rev-parse").trim().to_string();
+        assert_eq!(current_hash, commit2);
+
+        // Switch back to master/main
+        let default_branch = if git_exec(root, &["rev-parse", "--verify", "refs/heads/main"]).is_ok() { "main" } else { "master" };
+        checkout(root, default_branch, false, false).expect("checkout default");
+
+        // 2. Test fast_forward function: fast-forward default branch to commit 2
+        fast_forward(root, &commit2).expect("fast_forward");
+        let head_after_ff = git_exec(root, &["rev-parse", "HEAD"]).expect("rev-parse").trim().to_string();
+        assert_eq!(head_after_ff, commit2);
     }
 }
 

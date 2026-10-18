@@ -90,6 +90,9 @@ pub enum GraphAction {
     SelectRange(String),
     OpenCommitDiff(String),
     Checkout(String),
+    CheckoutBranch(String),
+    CheckoutTag(String),
+    FastForward(String),
     CreateBranchPrompt(String),
     CreateTagPrompt(String),
     Merge(String),
@@ -621,12 +624,77 @@ pub fn render_graph_canvas(
 
                 // Full Context Menu on ENTIRE row
                 resp.context_menu(|ui| {
-                    ui.set_min_width(220.0);
+                    ui.set_min_width(260.0);
+
+                    // Branch & Remote Actions on this commit
+                    let local_branches = state.branches_by_hash.get(row.hash.as_str());
+                    let remote_branches = state.remote_branches_by_hash.get(row.hash.as_str());
+
+                    if local_branches.is_some() || remote_branches.is_some() {
+                        if let Some(branches) = local_branches {
+                            for b in branches {
+                                if b.current {
+                                    ui.label(egui::RichText::new(format!("✓ Current branch: {}", b.name)).font(font_body()).color(COLOR_SUCCESS));
+                                } else {
+                                    if ui.button(format!("Checkout branch '{}'", b.name)).clicked() {
+                                        requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        }
+
+                        if let Some(r_branches) = remote_branches {
+                            for rb in r_branches {
+                                let short_name = if let Some(idx) = rb.name.find('/') {
+                                    &rb.name[idx + 1..]
+                                } else {
+                                    &rb.name
+                                };
+
+                                let local_exists = repo.branches.iter().any(|b| b.name == short_name);
+                                if local_exists {
+                                    if ui.button(format!("Checkout '{}' (align with '{}')", short_name, rb.name)).on_hover_text("Checkout local branch and fast-forward to remote").clicked() {
+                                        requested_action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
+                                        ui.close();
+                                    }
+                                } else {
+                                    if ui.button(format!("Checkout '{}' (create tracking branch '{}')", rb.name, short_name)).on_hover_text("Create local tracking branch and checkout").clicked() {
+                                        requested_action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        }
+                        ui.separator();
+                    }
+
+                    // Fast-Forward Actions
+                    if let Some(ref current) = repo.branch {
+                        if repo.head.as_deref() != Some(row.hash.as_str()) {
+                            if ui.button(format!("⏩ Fast-forward '{}' to this commit", current)).on_hover_text("Fast-forward merge current branch to this commit (git merge --ff-only)").clicked() {
+                                requested_action = Some(GraphAction::FastForward(row.hash.clone()));
+                                ui.close();
+                            }
+                        }
+                        if let Some(r_branches) = remote_branches {
+                            for rb in r_branches {
+                                let short_name = if let Some(idx) = rb.name.find('/') { &rb.name[idx + 1..] } else { &rb.name };
+                                if short_name == current {
+                                    if ui.button(format!("⏩ Fast-forward '{}' to '{}'", current, rb.name)).on_hover_text("Align local branch with remote commits").clicked() {
+                                        requested_action = Some(GraphAction::FastForward(rb.name.clone()));
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if ui.button("📄 View Diff in Stage").clicked() {
                         requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
                         ui.close();
                     }
-                    if ui.button("Checkout Commit").clicked() {
+                    if ui.button("Checkout Commit (detached HEAD)").on_hover_text("Checkout raw commit hash directly without a branch").clicked() {
                         requested_action = Some(GraphAction::Checkout(row.hash.clone()));
                         ui.close();
                     }
@@ -859,21 +927,45 @@ pub fn render_graph_canvas(
                 // Branch Chips
                 if let Some(branches) = state.branches_by_hash.get(row.hash.as_str()) {
                     for b in branches {
+                        let is_current = b.current;
                         let chip_color = if branch_label_colors {
                             dot_color
-                        } else if b.current {
+                        } else if is_current {
                             COLOR_SUCCESS
                         } else {
                             COLOR_ACCENT
                         };
 
-                        let label_text = if b.current { format!("✓ {}", b.name) } else { b.name.clone() };
+                        let label_text = if is_current { format!("✓ {}", b.name) } else { b.name.clone() };
                         let chip_width = label_text.len() as f32 * 7.0 + 14.0;
                         if content_x + chip_width + 30.0 < max_content_x {
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
-                            row_painter.rect_filled(c_rect, CornerRadius::same(3), chip_color.linear_multiply(0.2));
-                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, chip_color), egui::epaint::StrokeKind::Inside);
+                            let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "b", b.name.as_str())), egui::Sense::click())
+                                .on_hover_text(if is_current { format!("Current branch: '{}'", b.name) } else { format!("Click to checkout branch '{}'", b.name) });
+                            let is_chip_hovered = chip_resp.hovered();
+                            if is_chip_hovered {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+
+                            let bg_fill = if is_chip_hovered {
+                                chip_color.linear_multiply(0.4)
+                            } else {
+                                chip_color.linear_multiply(0.2)
+                            };
+                            let border_stroke = if is_chip_hovered {
+                                Stroke::new(1.5, chip_color)
+                            } else {
+                                Stroke::new(1.0, chip_color)
+                            };
+
+                            row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
+                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), border_stroke, egui::epaint::StrokeKind::Inside);
                             row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &label_text, font_small(), Color32::WHITE);
+
+                            if chip_resp.clicked() {
+                                requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
+                            }
+
                             content_x += chip_width + 5.0;
                         }
                     }
@@ -885,9 +977,32 @@ pub fn render_graph_canvas(
                         let chip_width = rb.name.len() as f32 * 6.5 + 12.0;
                         if content_x + chip_width + 30.0 < max_content_x {
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
-                            row_painter.rect_filled(c_rect, CornerRadius::same(3), COLOR_TEXT_MUTED.linear_multiply(0.18));
-                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_TEXT_MUTED), egui::epaint::StrokeKind::Inside);
-                            row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &rb.name, font_small(), COLOR_TEXT_PRIMARY);
+                            let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "rb", rb.name.as_str())), egui::Sense::click())
+                                .on_hover_text(format!("Click to checkout remote branch '{}' (create/update local branch)", rb.name));
+                            let is_chip_hovered = chip_resp.hovered();
+                            if is_chip_hovered {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+
+                            let bg_fill = if is_chip_hovered {
+                                COLOR_TEXT_MUTED.linear_multiply(0.4)
+                            } else {
+                                COLOR_TEXT_MUTED.linear_multiply(0.18)
+                            };
+                            let border_stroke = if is_chip_hovered {
+                                Stroke::new(1.5, Color32::WHITE)
+                            } else {
+                                Stroke::new(1.0, COLOR_TEXT_MUTED)
+                            };
+
+                            row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
+                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), border_stroke, egui::epaint::StrokeKind::Inside);
+                            row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &rb.name, font_small(), if is_chip_hovered { Color32::WHITE } else { COLOR_TEXT_PRIMARY });
+
+                            if chip_resp.clicked() {
+                                requested_action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
+                            }
+
                             content_x += chip_width + 5.0;
                         }
                     }
@@ -899,9 +1014,32 @@ pub fn render_graph_canvas(
                         let chip_width = t.name.len() as f32 * 6.5 + 12.0;
                         if content_x + chip_width + 30.0 < max_content_x {
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
-                            row_painter.rect_filled(c_rect, CornerRadius::same(3), COLOR_WARNING.linear_multiply(0.2));
-                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_WARNING), egui::epaint::StrokeKind::Inside);
+                            let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "t", t.name.as_str())), egui::Sense::click())
+                                .on_hover_text(format!("Click to checkout tag '{}'", t.name));
+                            let is_chip_hovered = chip_resp.hovered();
+                            if is_chip_hovered {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+
+                            let bg_fill = if is_chip_hovered {
+                                COLOR_WARNING.linear_multiply(0.35)
+                            } else {
+                                COLOR_WARNING.linear_multiply(0.2)
+                            };
+                            let border_stroke = if is_chip_hovered {
+                                Stroke::new(1.5, COLOR_WARNING)
+                            } else {
+                                Stroke::new(1.0, COLOR_WARNING)
+                            };
+
+                            row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
+                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), border_stroke, egui::epaint::StrokeKind::Inside);
                             row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &t.name, font_small(), COLOR_WARNING);
+
+                            if chip_resp.clicked() {
+                                requested_action = Some(GraphAction::CheckoutTag(t.name.clone()));
+                            }
+
                             content_x += chip_width + 5.0;
                         }
                     }

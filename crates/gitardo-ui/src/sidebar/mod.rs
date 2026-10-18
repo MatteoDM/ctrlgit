@@ -16,6 +16,8 @@ pub enum SidebarAction {
     SoloBranch(String),
     MergeBranch(String),
     RebaseOnto(String),
+    FastForward(String),
+    ForcePushBranchPrompt(String),
     PullBranch,
     PushBranch,
     CopyBranchName(String),
@@ -66,6 +68,8 @@ pub struct SidebarState {
     pub edit_group_buffer: String,
     pub new_group_buffer: String,
     pub show_new_group_row: bool,
+    pub new_group_focus: bool,
+    pub edit_group_focus: bool,
     // File tree caching
     pub repo_files: Vec<String>,
     pub last_repo_root: String,
@@ -90,6 +94,8 @@ impl Default for SidebarState {
             edit_group_buffer: String::new(),
             new_group_buffer: String::new(),
             show_new_group_row: false,
+            new_group_focus: false,
+            edit_group_focus: false,
             repo_files: Vec::new(),
             last_repo_root: String::new(),
             selected_file: None,
@@ -205,6 +211,7 @@ pub fn render_sidebar(
             if ui.button("+ New Category").on_hover_text("Create a new project category").clicked() {
                 state.show_new_group_row = true;
                 state.new_group_buffer.clear();
+                state.new_group_focus = true;
             }
         });
 
@@ -214,15 +221,20 @@ pub fn render_sidebar(
                 ui.label(egui::RichText::new("New Category Name:").font(font_small()).color(COLOR_TEXT_DIM));
                 ui.horizontal(|ui| {
                     let r = ui.add(egui::TextEdit::singleline(&mut state.new_group_buffer).desired_width(120.0).hint_text("Category name"));
-                    r.request_focus();
-                    if ui.button("✔").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                    if state.new_group_focus {
+                        r.request_focus();
+                        state.new_group_focus = false;
+                    }
+                    let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    if ui.button("✔").clicked() || (enter_pressed && (r.has_focus() || r.lost_focus())) {
                         if !state.new_group_buffer.trim().is_empty() {
                             config.add_group(state.new_group_buffer.trim());
                             let _ = gitardo_core::config::save_config(config);
                             state.show_new_group_row = false;
                         }
                     }
-                    if ui.button("✕").clicked() {
+                    if ui.button("✕").clicked() || (esc_pressed && r.has_focus()) {
                         state.show_new_group_row = false;
                     }
                 });
@@ -265,14 +277,19 @@ pub fn render_sidebar(
                 ui.horizontal(|ui| {
                     if is_editing {
                         let r = ui.add(egui::TextEdit::singleline(&mut state.edit_group_buffer).desired_width(120.0));
-                        r.request_focus();
-                        if ui.button("✔").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                        if state.edit_group_focus {
+                            r.request_focus();
+                            state.edit_group_focus = false;
+                        }
+                        let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        if ui.button("✔").clicked() || (enter_pressed && (r.has_focus() || r.lost_focus())) {
                             if !state.edit_group_buffer.trim().is_empty() {
                                 group_rename = Some((group.name.clone(), state.edit_group_buffer.trim().to_string()));
                             }
                             state.editing_group = None;
                         }
-                        if ui.button("✕").clicked() {
+                        if ui.button("✕").clicked() || (esc_pressed && r.has_focus()) {
                             state.editing_group = None;
                         }
                     } else {
@@ -295,6 +312,7 @@ pub fn render_sidebar(
                                 if ui.button("✏ Rename Category").clicked() {
                                     state.editing_group = Some(group.name.clone());
                                     state.edit_group_buffer = group.name.clone();
+                                    state.edit_group_focus = true;
                                     ui.close();
                                 }
                                 if ui.button("🗑 Delete Category").clicked() {
@@ -726,6 +744,11 @@ pub fn render_sidebar(
                             requested_action = Some(SidebarAction::CreateTagPrompt(branch_name.clone()));
                             ui.close();
                         }
+                        if ui.button("Force Push branch...").clicked() {
+                            requested_action = Some(SidebarAction::ForcePushBranchPrompt(branch_name.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
                         if ui.button("🎯 Solo this Branch in Graph").clicked() {
                             requested_action = Some(SidebarAction::SoloBranch(branch_name.clone()));
                             ui.close();
@@ -746,6 +769,10 @@ pub fn render_sidebar(
                         }
                         ui.separator();
                         if let Some(ref current) = current_branch {
+                            if ui.button(format!("⏩ Fast-forward '{}' to '{}'", current, branch_name)).on_hover_text("Fast-forward merge into current branch (--ff-only)").clicked() {
+                                requested_action = Some(SidebarAction::FastForward(branch_name.clone()));
+                                ui.close();
+                            }
                             if ui.button(format!("Merge '{}' into '{}'", branch_name, current)).clicked() {
                                 requested_action = Some(SidebarAction::MergeBranch(branch_name.clone()));
                                 ui.close();
@@ -848,6 +875,15 @@ pub fn render_sidebar(
                         if ui.button("✓ Checkout as Local Branch").clicked() {
                             requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
                             ui.close();
+                        }
+                        if let Some(ref current) = current_branch {
+                            let short_name = if let Some(idx) = rb_name.find('/') { &rb_name[idx + 1..] } else { &rb_name };
+                            if short_name == current {
+                                if ui.button(format!("⏩ Fast-forward '{}' to '{}'", current, rb_name)).on_hover_text("Align local branch with remote commits (--ff-only)").clicked() {
+                                    requested_action = Some(SidebarAction::FastForward(rb_name.clone()));
+                                    ui.close();
+                                }
+                            }
                         }
                         ui.separator();
                         if let Some(ref current) = current_branch {
