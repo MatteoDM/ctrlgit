@@ -1,0 +1,199 @@
+# Gitardo User Guide
+
+This guide provides an exhaustive walkthrough of all features, interactions, and workflows in **Gitardo**.
+
+---
+
+## Table of Contents
+1. [Workbench Overview](#1-workbench-overview)
+2. [Commit Graph & Navigation](#2-commit-graph--navigation)
+3. [Branching, Tracking & Fast-Forward](#3-branching-tracking--fast-forward)
+4. [Diff Viewer & Line-Level Partial Staging](#4-diff-viewer--line-level-partial-staging)
+5. [Stash Operations & Management](#5-stash-operations--management)
+6. [Interactive Cherry-Pick & Reword](#6-interactive-cherry-pick--reword)
+7. [Safe Force Push with Lease](#7-safe-force-push-with-lease)
+8. [Worktrees & Multi-Directory Development](#8-worktrees--multi-directory-development)
+9. [Submodule Intelligence](#9-submodule-intelligence)
+10. [Diagnostic Console Drawer](#10-diagnostic-console-drawer)
+11. [Preferences & Settings](#11-preferences--settings)
+
+---
+
+## 1. Workbench Overview
+
+Gitardo's layout is structured for maximum productivity without clutter:
+
+- **Top Bar**:
+  - **Tabs**: Switch between `Graph`, `Changes` (staged/unstaged staging area), `Compare` (diff two commits), and `Settings`.
+  - **Search Input**: Live interactive commit search. Type message keywords, commit SHAs, or author names.
+  - **Solo View Dropdown**: Filter graph visibility to show only commits reachable from a specific branch.
+  - **Quick Action Toolbar**:
+    - **Fetch**: Fetches updates from remotes (`git fetch --all --prune`).
+    - **Pull**: Pulls changes (`git pull`, with ff-only / autostash options).
+    - **Push**: Pushes changes to the upstream remote.
+    - **Pop**: Pops latest stash (`stash@{0}`). Right-click opens pop menu for all stashes.
+    - **Stash**: Saves working tree to stash. Right-click offers custom message prompt.
+    - **Branch**: Quick branch creation from HEAD.
+    - **Folder Icon**: Reveals repo directory in system file manager (Nautilus, Dolphin, Finder, Explorer).
+    - **Terminal Icon**: Spawns your preferred external terminal inside the repo root safely.
+    - **Console Toggle (`>_`)**: Opens the bottom diagnostic command log drawer.
+- **Left Sidebar**:
+  - Dual tabs: **Refs** (Git branches, remotes, tags, worktrees, stashes, submodules) and **File Explorer** (repo file tree).
+- **Center Canvas**: Hardware-accelerated commit graph with interactive column dividers.
+- **Right Inspector**: Commit metadata, changed files tree/list, and integrated diff viewer.
+
+---
+
+## 2. Commit Graph & Navigation
+
+### Commit Selection
+- **Single Left-Click on Row**: Selects the commit and displays its files and summary in the right inspector. The graph canvas remains visible at all times.
+- **`Ctrl + Click`**: Adds or toggles disjoint commits to the active multi-selection. The inspector displays aggregated file changes across all selected commits.
+- **`Shift + Click`**: Selects a contiguous range of commits between the last selected commit and the target commit.
+- **Mouse Back Button (Button 4)**: Navigates back to the previous commit selection or view.
+
+### Interactive Column Splitters
+Hover between the column headers (**Commit Graph**, **Author**, **Date**, **SHA**) in the graph to see the resize cursor. Click and drag left/right to resize columns. Widths are automatically remembered in configuration.
+
+---
+
+## 3. Branching, Tracking & Fast-Forward
+
+### One-Click Branch Pill Checkout
+In the commit graph, branch badges appear directly alongside their commits:
+- **Left-Click on Any Branch Badge**: Immediately checks out that branch without opening diffs or navigating away from the graph.
+- **Tooltips**: Hovering over any branch badge displays the exact command that will be executed.
+
+### Auto-Tracking Remote Branches (`origin/XXX`)
+When clicking a remote branch chip (such as `origin/feature-auth`):
+1. **If local branch `feature-auth` does not exist**:
+   Gitardo automatically creates the local branch tracking `origin/feature-auth` and checks it out:
+   ```bash
+   git checkout -b feature-auth --track origin/feature-auth
+   ```
+2. **If local branch `feature-auth` already exists**:
+   Gitardo checks out `feature-auth` and immediately runs a clean fast-forward:
+   ```bash
+   git merge --ff-only origin/feature-auth
+   ```
+   This synchronizes your local branch with remote commits without creating unnecessary merge commits.
+
+### Fast-Forward via Context Menu
+Right-click any commit row in the graph:
+- If your current branch can be fast-forwarded to this commit, a dedicated action appears:
+  **"⏩ Fast-forward '\<current\>' to this commit"**
+- If remote branches reside on this commit, quick fast-forward actions align your local branch with them.
+
+---
+
+## 4. Diff Viewer & Line-Level Partial Staging
+
+### Split & Unified Diff Modes
+Toggle between **Side-by-Side (Split)** and **Unified** modes using the buttons in the diff header. The diff viewer renders 5 lines of surrounding context (`-U5`) and provides code syntax highlighting.
+
+### Drag-to-Select Line Ranges
+1. Open any uncommitted file from the **WIP** row or stage inspector.
+2. Position the mouse cursor over a diff line.
+3. Hold the **left mouse button** and drag across the lines you wish to select.
+4. The selected lines highlight in soft blue.
+
+### Partial Staging and Discarding
+With lines selected:
+- **Floating Action Pill**: An interactive pill appears directly above your selection offering:
+  - **"➕ Stage Selected Lines"**
+  - **"🗑 Discard Selected Lines"**
+- **Right-Click Context Menu**: Right-click anywhere in the selected range to trigger the same actions.
+- **How it works under the hood**:
+  Gitardo constructs an in-memory unified patch preserving the exact line offset headers and executes:
+  - `git apply --cached` (for staging selected lines without affecting unselected lines)
+  - `git apply --reverse` (for discarding selected lines in the working copy safely)
+
+---
+
+## 5. Stash Operations & Management
+
+### Graph Stash Badges & Context Menu
+Stashes are rendered in the graph as distinct dashed purple branches off their base commit:
+- **Hover on Stash Chip**: Shows tooltip with `stash@{N}` ref and stash message.
+- **Left-Click on Stash Chip**: Instantly displays the full stash diff in the stage inspector.
+- **Right-Click on Stash Chip or Row**:
+  - **📥 Apply Stash**: Applies the stash changes to your current working tree while retaining the stash entry (`git stash apply stash@{N}`).
+  - **🍿 Pop Stash**: Applies the stash changes and immediately deletes it from the stash list (`git stash pop stash@{N}`).
+  - **🌿 Branch from Stash...**: Opens a modal to enter a new branch name and checks out a new branch starting from the stash commit (`git stash branch <name> stash@{N}`).
+  - **🗑 Drop Stash**: Permanently removes this stash (`git stash drop stash@{N}`).
+  - **📄 View Stash Diff in Stage**: Shows all file modifications recorded in the stash.
+
+### Working Directory Stashing
+- **WIP Row Context Menu**:
+  - **Quick Stash**: Stashes all uncommitted changes including untracked files (`git stash push --include-untracked`).
+  - **Stash Staged Only**: Stashes only files in the index (`git stash push --staged`).
+  - **Stash with Options...**: Opens a prompt modal where you can enter a descriptive stash message and toggle flags.
+- **Pop Latest Stash**: Accessible via the top toolbar button or context menu on any graph row.
+
+---
+
+## 6. Interactive Cherry-Pick & Reword
+
+When cherry-picking one or more commits (`Ctrl + Click` commits in graph → Right-click → **"Cherry-Pick N commit(s)..."**):
+1. An interactive cherry-pick modal opens.
+2. Each commit is listed in sequence with its SHA and subject.
+3. You can:
+   - **Reword**: Click to edit the commit message before applying it.
+   - **Pick**: Apply the commit as-is.
+   - **Skip**: Omit the commit from this cherry-pick sequence.
+4. Click **Apply Cherry-Pick** to execute the pipeline.
+
+---
+
+## 7. Safe Force Push with Lease
+
+Gitardo strictly enforces **explicit confirmation** before any destructive push:
+
+- If a push is rejected by the remote (e.g. non-fast-forward after rebase or amend), Gitardo will **NEVER** silently force push.
+- An explicit **Confirm Force Push** modal opens:
+  - **Force with Lease (Safe) (`--force-with-lease`)**: Verifies that the remote branch has not been updated by someone else since your last fetch. Recommended for safety.
+  - **Force (`--force`)**: Unconditional overwrite.
+  - **Cancel (`Esc`)**: Closes the dialog without sending any commands.
+
+---
+
+## 8. Worktrees & Multi-Directory Development
+
+Gitardo provides first-class support for Git linked worktrees:
+- **Sidebar Worktrees Section**:
+  - Displays all active worktrees with path, checked-out branch, and lock status.
+  - **"+ Add Worktree"**: Opens modal to specify directory path and branch (with optional `-b` creation).
+  - **Lock / Unlock**: Lock a worktree with an optional descriptive reason to prevent automatic pruning.
+  - **Prune Worktrees**: Cleans up metadata for deleted worktree directories.
+- **Graph Worktree Badges**: Commits checked out in linked worktrees show a cyan fork badge (`wt: <branch>`). Click to switch active repository context.
+
+---
+
+## 9. Submodule Intelligence
+
+- **Real-Time Indicators**: Submodules in the sidebar display status dots:
+  - **Green**: Submodule is synchronized and clean.
+  - **Yellow**: Submodule has uncommitted changes or has diverged from parent pointer.
+- **Recursive Updates**: Right-click any submodule to update recursively (`git submodule update --init --recursive`).
+- **Open Submodule**: Opens the submodule directory directly in a new Gitardo window.
+
+---
+
+## 10. Diagnostic Console Drawer
+
+Press **`Ctrl + \``** or click the **`>_`** button in the top toolbar to toggle the bottom diagnostic console drawer:
+- Displays a chronological log of every executed Git command.
+- Shows timestamp, latency in milliseconds, process exit code, and stdout/stderr output.
+- Text search filter to locate specific git operations.
+- "Copy All" and "Clear" buttons for easy reporting and debugging.
+
+---
+
+## 11. Preferences & Settings
+
+Press **`Ctrl + ,`** or navigate to the **Settings** tab:
+- **General**: Default repository folder, auto-fetch interval, auto-update submodules.
+- **Git Options**: Default diff mode (Split vs Unified), diff context line count (`-U5`), branch label styling.
+- **Terminal Emulator**: Configure preferred terminal (`auto`, `kitty`, `alacritty`, `wezterm`, `gnome-terminal`, `xterm`).
+- **Graph & Columns**: Toggle Author, Date, and SHA column visibility.
+- Settings are saved to `~/.config/gitardo/config.json`.

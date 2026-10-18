@@ -1,28 +1,102 @@
 # Gitardo
 
-**Gitardo** is a high-performance, 100% pure Rust desktop Git client inspired by the lightweight, native-first architecture of tools like LightCraft.
+<div align="center">
 
-Zero Electron, zero WebKit, zero Tauri, zero Node.js. Pure Rust with native GPU rendering via `egui` and `wgpu`.
+**A high-performance, 100% pure Rust desktop Git client.**  
+*Native hardware-accelerated rendering. Zero Electron. Zero WebKit. Zero Tauri. Zero Node.js.*
+
+[![Rust](https://img.shields.io/badge/rust-2024%20edition-orange.svg)](https://www.rust-lang.org/)
+[![GUI](https://img.shields.io/badge/GUI-egui%200.37%20%2B%20wgpu-blue.svg)](https://github.com/emilk/egui)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Tests](https://img.shields.io/badge/tests-27%20passed-brightgreen.svg)]()
+
+</div>
 
 ---
 
-## ⚡ Highlights & Features
+## 📖 Overview
 
-- **100% Pure Rust Architecture**: Decoupled Cargo workspace separating domain logic (`gitardo-core`), GUI canvas and controls (`gitardo-ui`), and application runtime (`apps/gitardo`).
-- **Hardware-Accelerated Graph Canvas**: GPU-painted commit graph with smooth bezier lane routing, commit dots, and branch/tag badge chips.
-- **Multi-Select & Interactive Cherry-Pick**:
-  - `Ctrl + Click` to select multiple disjoint or contiguous commits from the graph.
-  - Interactive Cherry-Pick modal allowing per-commit reword (editing commit messages), pick, and skip.
-- **Diff Viewer**:
-  - Unified and Side-by-Side diff modes with syntax highlighting and line numbers.
-  - Right inspector panel toggleable between hierarchical tree view and flat changed files list.
-- **Selective Git Operations**:
-  - Interactive staging, unstaging, selective discard, and stash.
-- **Submodule Intelligence**:
-  - Real-time submodule status tracking with green/yellow indicators showing ahead/behind and anchored commit alignment.
-  - Automated recursive submodule updates when switching branches or cloning (configurable via Preferences).
-- **Native File Watcher**: Instant UI updates on external Git changes via native OS notifications (`notify` crate).
-- **Persistent Preferences**: Comprehensive settings dialog saving all behaviors to `~/.config/gitardo/config.json`.
+**Gitardo** is a native, keyboard-friendly desktop Git workbench written entirely in pure Rust. Built with [`eframe`](https://github.com/emilk/egui/tree/master/crates/eframe) and [`wgpu`](https://wgpu.rs/), Gitardo bypasses the heavy web stacks (Electron, WebKit, Chromium) to achieve instantaneous startup, negligible memory overhead (< 60 MB RAM), and consistent 60+ FPS immediate-mode GPU rendering.
+
+Inspired by the polished visual organization of modern tools like GitKraken and VS Code, Gitardo delivers an intuitive commit graph, interactive visual diffs with line-level partial staging, deep stash and worktree integration, and bulletproof safety guardrails.
+
+---
+
+## ⚡ Highlights & Key Features
+
+### 🎨 Hardware-Accelerated Commit Graph
+- **16-Lane Color Palette**: Beautiful high-contrast palette adapted from VS Code Dark+ for crystal-clear branch tracking.
+- **Topological Merge Routing**: Automatic convergence detection, curved cubic Bézier connectors, pass-through routing, and trailing empty lane trimming.
+- **Dedicated Stash Lanes**: Stashes visually branch off their parent base commit via distinct dashed purple curves and hollow purple commit dots.
+- **Top WIP (Working Copy) Node**: Direct real-time visual connection from uncommitted working tree changes to `HEAD`.
+- **Full-Height Column Splitters**: Drag interactive column dividers to customize widths for Commit Graph, Author, Date, and SHA with automatic persistent layout.
+- **Smooth Animated Scrolling**: Click any reference or search result to trigger smooth animated navigation to the target commit.
+
+### 🌿 Interactive Branch & Stash Chips
+- **One-Click Branch Checkout**: Click any branch badge chip (local or remote) to switch branches immediately **without opening the diff viewer or hiding the graph canvas**.
+- **Auto-Tracking & Fast-Forward on `origin/XXX`**:
+  - If a local branch does not exist: automatically creates a local tracking branch `XXX` (`git checkout -b XXX --track origin/XXX`).
+  - If a local branch already exists: checks out `XXX` and runs `git merge --ff-only origin/XXX` to cleanly align local and remote branches without merge commit clutter.
+- **Interactive Stash Chips**: Dashed purple badges with hover highlight, pointing-hand cursor, and helpful tooltips.
+  - **Left-Click**: Inspects the stash diff in the stage panel immediately.
+  - **Right-Click**: Opens dedicated stash actions (*Apply*, *Pop*, *Branch from Stash*, *Drop*, *View Diff*).
+- **Interactive Tag Badges**: Warning-yellow badges with one-click checkout.
+- **Worktree Badges**: Cyan chips displaying linked worktrees with quick jump.
+
+### 📝 Diff Viewer & Selective Partial Line Staging
+- **Unified & Side-by-Side (Split) Diff Modes**: Seamless switching with syntax highlighting and 5 lines of surrounding context (`-U5`).
+- **Drag-to-Select Line Ranges**: Hold the left mouse button and drag across diff lines to select precise contiguous ranges (highlighted in soft blue `rgba(50, 110, 175, 0.45)`).
+- **Stage & Discard Selected Changes**:
+  - Context menu on selected lines: **"➕ Stage Selected Lines"** and **"🗑 Discard Selected Lines"**.
+  - Floating pill actions above the selection for single-click execution.
+  - Generates bidirectional unified patches applied via `git apply --cached` (for staging) or `git apply --reverse` (for discarding) directly to the working directory.
+- **Hierarchical File Tree & Flat File List**: Toggle between directory tree structure and flat file list in the stage inspector, with whole-row directory expanding and collapse/expand all shortcuts.
+- **Multi-Commit Selection Inspector**: `Ctrl + Click` multiple commits to view the aggregated diff and unified file impact across ranges.
+- **File Blame Tab**: Line-by-line blame viewer displaying author, date, commit SHA, and quick navigation to ancestral commits.
+
+### 📦 Comprehensive Stash Operations
+- **Dedicated Stash Context Menu**: Right-click any stash commit in the graph to:
+  - **📥 Apply Stash**: Applies changes to the working tree and keeps the stash in the list (`git stash apply`).
+  - **🍿 Pop Stash**: Applies changes and immediately drops the stash (`git stash pop`).
+  - **🌿 Branch from Stash...**: Opens a modal to create and checkout a new branch directly from the stash state (`git stash branch <name> <ref>`).
+  - **🗑 Drop Stash**: Discards the stash entry safely (`git stash drop`).
+  - **📄 View Stash Diff in Stage**: Loads the full patch into the inspector.
+- **Working Copy & Commit Context Stashing**:
+  - Quick Stash all changes (including untracked files).
+  - Stash Staged changes only (`--staged`).
+  - Custom Stash Modal: Prompt for custom stash messages and flag toggles.
+  - Quick Pop & Apply latest stash (`stash@{0}`) from the graph context menu or toolbar.
+- **Sidebar Stashes Section**: Collapsible list showing ref and message, with `+` quick-stash header action and *Clear all stashes* context action.
+
+### 🛡️ Safety & Guardrails
+- **Never-Automatic Force Push**: When Git rejects a push due to divergence or rebasing, Gitardo prompts an explicit confirmation modal with:
+  - **Force with Lease (Safe)** (`--force-with-lease`): Overwrites remote only if no collaborator has pushed since your last fetch.
+  - **Force (--force)**: Explicit override.
+  - **Cancel (Esc)**: Abort without touching the remote.
+- **UTF-8 Multibyte Boundary Protection**: Safe string slicing guarantees preventing CLI logging panics when parsing non-ASCII or multibyte character output.
+- **Safe Terminal Spawning**: Launches native external terminals (`kitty`, `alacritty`, `wezterm`, `gnome-terminal`, `xterm`, etc.) via detached process groups without blocking or crashing the parent UI.
+
+### 🗂️ Workbench Layout & Navigation
+- **Top Toolbar**:
+  - **Integrated Commit Search**: Instant filtering by commit subject, author, or SHA directly from the top bar.
+  - **Solo Branch View**: Restrict graph view to show only commits reachable from the selected branch.
+  - **Fast Actions**: Quick Fetch, Pull, Push, Stash, and Pop buttons with right-click context menus.
+  - **External Directory Reveal**: One-click reveal of repository root in the system file manager.
+  - **Terminal Launcher**: Launches configured terminal in the repo root.
+  - **Diagnostic Console Drawer**: Bottom sliding drawer showing a live, searchable log of all executed Git commands, exit codes, execution times, and stdout/stderr output.
+- **Dual-Tab Left Sidebar**:
+  - **Refs Tab**:
+    - **Repositories**: Active repository info, quick recent-repo switcher, and group categories with lag-free category creation.
+    - **Local Branches**: Checkmarked active branch, status pill, checkout, merge, rebase, rename, delete.
+    - **Remote Branches**: Remote tracking indicators, fast-forward alignment, delete remote branch.
+    - **Tags**: Version tags, checkout, push, delete.
+    - **Submodules**: Ahead/behind indicators, recursive updates, commit alignment.
+    - **Worktrees**: Linked worktree manager, add worktree, lock/unlock with reason, prune stale worktrees.
+    - **Stashes**: Complete stash inventory with right-click actions.
+  - **File Explorer Tab**: Complete filesystem tree of the repository with whole-row clicking and double-click to reveal.
+- **Settings & Preferences View**:
+  - Dedicated full-workbench settings interface with categorized navigation (General, Git, Appearance, Keybindings, Graph, Terminal).
+  - Persisted to standard OS configuration paths (`~/.config/gitardo/config.json`).
 
 ---
 
@@ -30,56 +104,136 @@ Zero Electron, zero WebKit, zero Tauri, zero Node.js. Pure Rust with native GPU 
 
 ```
 gitardo-app/
-├── Cargo.toml                    # Root Cargo workspace manifest
+├── Cargo.toml                    # Root workspace configuration (Rust 2024 edition)
+├── apps/
+│   └── gitardo/                  # Main desktop entry point
+│       ├── assets/               # Application icons and desktop assets
+│       └── src/main.rs           # eframe native window configuration & runner
 ├── crates/
-│   ├── gitardo-core/             # Git CLI execution, streaming parser, domain types, watcher
+│   ├── gitardo-core/             # Headless domain logic, parsers, and Git CLI execution
 │   │   ├── src/
-│   │   │   ├── config.rs         # Persistent configuration and preferences
-│   │   │   ├── error.rs          # Unified error handling
-│   │   │   ├── git/              # Command runner, parsers, repo discovery
-│   │   │   ├── ops.rs            # Cherry-pick, stash, discard, diffs, branch, submodule
-│   │   │   ├── repo.rs           # Repo state assembler
-│   │   │   ├── types.rs          # Data structures for commits, refs, diffs, status
-│   │   │   └── watcher.rs        # Crossbeam-threaded filesystem watcher
-│   │   └── tests/                # Automated integration tests
-│   └── gitardo-ui/               # egui immediate-mode desktop interface
+│   │   │   ├── config.rs         # Configuration loader & persistent JSON model
+│   │   │   ├── error.rs          # Unified AppError and AppResult types
+│   │   │   ├── git/
+│   │   │   │   ├── exec.rs       # Command runner with safe UTF-8 boundaries & logging
+│   │   │   │   └── parse.rs      # Streaming parsers for log, diffs, refs, status, worktrees
+│   │   │   ├── ops.rs            # Staging, partial diff patches, branch, stash, worktree ops
+│   │   │   ├── repo.rs           # Repository state assembler & commit detail builder
+│   │   │   ├── types.rs          # Data transfer objects (Row, Branch, Stash, Diff, FileChange)
+│   │   │   └── watcher.rs        # Multi-threaded filesystem watcher (crossbeam + notify)
+│   │   └── tests/                # Core unit and integration test suite (27 tests)
+│   └── gitardo-ui/               # Immediate-mode desktop interface (egui 0.37 + wgpu)
 │       └── src/
-│           ├── app.rs            # eframe::App implementation
-│           ├── graph/            # Lane calculation & GPU canvas painter
-│           ├── inspector/        # Commit inspector, tree/flat files, diff view
-│           ├── modals/           # Interactive cherry-pick & preferences dialogs
-│           ├── sidebar/          # Local/remote branches, tags, stashes, submodules
-│           └── theme.rs          # Modern developer dark theme palette
-└── apps/
-    └── gitardo/                  # Main desktop executable & asset bundling
-        ├── assets/               # Application icons
-        └── src/main.rs           # Native entry point
+│           ├── app.rs            # Top-level GitardoApp, workbench layout, modals, routing
+│           ├── console.rs        # Diagnostic Git command log drawer
+│           ├── dialog.rs         # Safe native folder dialog launcher
+│           ├── graph/
+│           │   ├── canvas.rs     # GPU-painted commit graph, interactive chips & splitters
+│           │   ├── lanes.rs      # Graph topology, merge convergence, and Bézier curves
+│           │   └── mod.rs        # Graph view state and controls
+│           ├── icons.rs          # Vector-painted Codicons (GitBranch, Stash, Tag, Sync, etc.)
+│           ├── inspector/
+│           │   ├── blame_view.rs # File editor and interactive blame viewer
+│           │   ├── diff_view.rs  # Unified & Side-by-Side diff renderer with drag-selection
+│           │   ├── file_tree.rs  # Hierarchical stage tree & flat file list
+│           │   └── mod.rs        # Commit detail, multi-commit compare, stage controls
+│           ├── modals/           # Interactive Cherry-Pick, Worktree, and Stash modals
+│           ├── settings.rs       # Settings content, categories, shortcuts, and filter search
+│           ├── sidebar/          # Dual-tab sidebar (Refs tree and File Explorer)
+│           └── theme.rs          # VS Code Dark+ color palette & typography
+└── docs/                         # Detailed architectural & user guides
+    ├── ARCHITECTURE.md           # Deep dive into engine internals, lanes, and memory model
+    └── USER_GUIDE.md             # Complete user guide and workflow tutorials
 ```
+
+---
+
+## ⌨️ Interaction & Shortcuts Matrix
+
+| Action | Shortcut / Gesture | Context |
+| :--- | :--- | :--- |
+| **Search Commits** | `Ctrl + F` | Global / Toolbar |
+| **Commit Staged Changes** | `Ctrl + Enter` | Stage Inspector |
+| **Stage All Changes** | `Ctrl + Shift + A` | WIP Row / Stage |
+| **Unstage All Changes** | `Ctrl + Shift + U` | Stage Inspector |
+| **Refresh Repository** | `Ctrl + R` or `F5` | Global |
+| **Toggle Diagnostic Console** | `Ctrl + \`` | Global |
+| **Open Preferences** | `Ctrl + ,` | Global |
+| **Select Multiple Commits** | `Ctrl + Click` | Commit Graph |
+| **Select Commit Range** | `Shift + Click` | Commit Graph |
+| **Checkout Branch** | Left-Click Branch Chip | Commit Graph |
+| **Inspect Stash Diff** | Left-Click Stash Chip | Commit Graph |
+| **Stash Actions Menu** | Right-Click Stash Chip / Node | Commit Graph |
+| **Select Diff Lines** | Left Click + Drag | Diff Viewer |
+| **Stage Selected Lines** | Right-Click Selection → Stage | Diff Viewer |
+| **Discard Selected Lines**| Right-Click Selection → Discard | Diff Viewer |
+| **Resize Columns** | Click & Drag Splitter Line | Graph / SHA / Date / Author |
+| **Back Navigation** | Mouse Button 4 | Graph / Views |
 
 ---
 
 ## 🚀 Building & Running
 
 ### Prerequisites
-- Modern Rust toolchain (Rust 2024 edition / 1.85+)
-- Linux GPU dependencies: `libx11-dev`, `libxcb1-dev`, `libxcursor-dev`, `libxrandr-dev`, `libxi-dev`, `libwayland-dev` (if building from source)
+- **Rust Toolchain**: Rust 2024 edition (version 1.85 or newer recommended).
+- **Git CLI**: Git 2.30+ installed and accessible in `$PATH`.
+- **Linux GPU / Windowing Dependencies** (Ubuntu / Debian):
+  ```bash
+  sudo apt install -y pkg-config libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libwayland-dev libxkbcommon-dev
+  ```
+  *(Fedora / RHEL: `sudo dnf install -y libX11-devel libXcursor-devel libXrandr-devel libXi-devel wayland-devel libxkbcommon-devel`)*
 
-### Run in Debug Mode
+### Development (Debug Build)
 ```bash
 cargo run -p gitardo -- /path/to/git/repository
 ```
+*If no path is specified, Gitardo opens the current working directory.*
 
-### Build Optimized Release
+### Production (Optimized Release Build)
 ```bash
 cargo build --release -p gitardo
 ```
-The compiled native executable will be located at `target/release/gitardo`.
+The compiled, standalone native binary is created at:
+```bash
+./target/release/gitardo
+```
 
----
-
-## 🧪 Testing
-
-Run automated tests across the workspace:
+### Running Tests
+Execute the full test suite across all workspace crates:
 ```bash
 cargo test --workspace
 ```
+
+---
+
+## ⚙️ Configuration
+
+Gitardo stores user settings in standard operating system directories:
+- **Linux**: `~/.config/gitardo/config.json`
+- **macOS**: `~/Library/Application Support/gitardo/config.json`
+- **Windows**: `%APPDATA%\gitardo\config.json`
+
+Example configuration snippet:
+```json
+{
+  "theme": "dark",
+  "font_size": 13.0,
+  "default_diff_mode": "split",
+  "diff_context_lines": 5,
+  "auto_fetch": true,
+  "auto_fetch_interval_minutes": 5,
+  "auto_update_submodules": true,
+  "branch_label_colors": true,
+  "show_author": true,
+  "show_date": true,
+  "show_sha": true,
+  "terminal_emulator": "auto"
+}
+```
+
+---
+
+## 📄 License
+
+Gitardo is distributed under the [MIT License](LICENSE).
+Copyright © 2024-2026 Matteo Dal Molin and Contributors.

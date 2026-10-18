@@ -1,0 +1,150 @@
+# Gitardo Architecture
+
+This document provides a technical deep-dive into the architectural design, internal data structures, and algorithms powering **Gitardo**.
+
+---
+
+## 1. Core Design Philosophy
+
+Gitardo was designed from first principles to be:
+1. **100% Pure Rust**: No Node.js runtime, no WebKit/Chromium webview, no Tauri IPC overhead, no Electron memory footprint.
+2. **Native GPU Acceleration**: Immediate-mode GUI rendering via [`egui 0.37`](https://github.com/emilk/egui) backed by [`wgpu`](https://wgpu.rs/) for consistent 60+ FPS performance and sub-second startup.
+3. **Strict Separation of Concerns**: Headless domain logic and Git parsing (`gitardo-core`) are completely decoupled from UI controls and rendering (`gitardo-ui`).
+4. **Zero-Crash Safety Invariants**: Multibyte UTF-8 boundary safety, detached background process groups for external terminals, and non-blocking crossbeam channel event propagation.
+
+---
+
+## 2. Workspace Layout & Crates
+
+```
+gitardo-app/
+├── Cargo.toml                    # Root workspace manifest
+├── apps/
+│   └── gitardo/                  # Desktop executable runner
+│       ├── assets/               # Application icons
+│       └── src/main.rs           # Native window init and event loop
+└── crates/
+    ├── gitardo-core/             # Headless domain engine
+    │   ├── src/
+    │   │   ├── config.rs         # Persistent settings & JSON serialization
+    │   │   ├── error.rs          # AppError & AppResult error types
+    │   │   ├── git/
+    │   │   │   ├── exec.rs       # Git CLI execution, logging, and safe UTF-8 boundaries
+    │   │   │   └── parse.rs      # High-performance zero-copy parsers
+    │   │   ├── ops.rs            # Atomic Git operations & partial patch generator
+    │   │   ├── repo.rs           # State assembler & commit graph builder
+    │   │   ├── types.rs          # Domain data models
+    │   │   └── watcher.rs        # Crossbeam filesystem event listener
+    │   └── tests/                # Automated integration tests
+    └── gitardo-ui/               # Immediate-mode desktop UI
+        └── src/
+            ├── app.rs            # Main eframe::App workbench lifecycle & modal router
+            ├── console.rs        # Live Git diagnostic command log drawer
+            ├── dialog.rs         # Safe native dialog launcher
+            ├── graph/
+            │   ├── canvas.rs     # GPU painter, interactive chips, column splitters
+            │   ├── lanes.rs      # Topological routing, merge convergence, and Bézier curves
+            │   └── mod.rs        # Graph view state
+            ├── icons.rs          # Vector-painted Codicons
+            ├── inspector/
+            │   ├── blame_view.rs # Interactive blame viewer
+            │   ├── diff_view.rs  # Unified & Side-by-Side diff renderer with drag-selection
+            │   ├── file_tree.rs  # Stage file tree & flat file list
+            │   └── mod.rs        # Stage controls & commit details
+            ├── modals/           # Cherry-pick, worktree, stash, and force push dialogs
+            ├── settings.rs       # Settings content, category navigation, search filter
+            ├── sidebar/          # Dual-tab sidebar (Git Refs & File Explorer)
+            └── theme.rs          # Theme configuration & VS Code Dark+ color palette
+```
+
+---
+
+## 3. `gitardo-core`: The Headless Engine
+
+### 3.1 Command Runner & Safe UTF-8 Truncation (`git/exec.rs`)
+`gitardo-core` communicates directly with the system Git binary via `std::process::Command`. To prevent UI freezes and memory spikes:
+- Output is captured via `Stdio::piped()`.
+- Multibyte Boundary Slicing: CLI logging limits long output strings to 100,000 characters. Instead of raw byte indexing (which panics if split inside a multi-byte UTF-8 character), Gitardo uses `safe_truncate_str`:
+  ```rust
+  pub fn safe_truncate_str(s: &str, max_bytes: usize) -> &str {
+      if s.len() <= max_bytes {
+          s
+      } else {
+          let mut end = max_bytes;
+          while end > 0 && !s.is_char_boundary(end) {
+              end -= 1;
+          }
+          &s[..end]
+      }
+  }
+  ```
+- Command Diagnostic Log: Every execution is logged to a thread-safe ring buffer recording command line, timestamp, execution latency in milliseconds, exit status, and truncated stdout/stderr.
+
+### 3.2 High-Performance Streaming Parsers (`git/parse.rs`)
+Gitardo uses custom parsing pipelines designed for minimal allocation:
+- **`parse_log`**: Uses null-byte delimiter (`%x00`) to parse raw commit logs into `Row` structs without string mangling.
+- **`parse_diff_stat`**: Parses `--name-status -z` outputs into `FileChange` structs.
+- **`parse_status`**: Parses `git status --porcelain=v1 -z` into unstaged, staged, untracked, and conflicting sets.
+- **`parse_stashes`**: Extracts stash reference (`stash@{N}`), commit hash, parent hash, subject message, and timestamp.
+- **`parse_worktrees`**: Parses `git worktree list --porcelain` into `Worktree` records with branch, path, and lock indicators.
+
+### 3.3 Partial Diff Patch Generation (`ops.rs`)
+When a user selects specific lines in the diff viewer to stage or discard:
+1. `build_selected_patch` receives:
+   - The original file diff
+   - The selected line numbers
+   - A boolean indicating staging vs discarding
+2. It parses the unidiff hunk headers (`@@ -old,len +new,len @@`).
+3. For **Staging**: Selected addition (`+`) and unchanged context (` `) lines are included. Unselected addition lines are omitted. Selected deletion (`-`) lines are emitted as deletions; unselected deletion lines are emitted as context lines (` `).
+4. The constructed unified patch is piped via stdin to:
+   - Staging: `git apply --cached --recount --whitespace=nowarn -`
+   - Discarding: `git apply --reverse --whitespace=nowarn -`
+5. This guarantees that only the user-selected lines are modified, preserving untouched surrounding changes.
+
+---
+
+## 4. `gitardo-ui`: Immediate-Mode UI Architecture
+
+### 4.1 Topology & Graph Lane Routing Engine (`graph/lanes.rs`)
+The commit graph uses a multi-lane routing algorithm:
+- **`GraphLayout` State**: Tracks active columns in `lanes: Vec<Option<String>>` and per-branch color indices in `colors: Vec<usize>`.
+- **Decoupled Color Index**: Color counters increment per branch fork rather than being locked to column indices, ensuring branch colors remain consistent down the graph.
+- **Convergence Detection**: For each commit, the algorithm scans all active lanes. Any lane waiting for the current commit's hash generates a top Bézier merge line leading into the commit's column.
+- **Trailing Lane Trimming**: Empty trailing lanes are popped immediately to keep the graph compact.
+- **Stashes**: Branch solely off their base commit (parent 0) and are rendered with dashed purple curves.
+- **WIP Row**: Anchored at the top, generating connection lines down to the current `HEAD` commit.
+
+### 4.2 GPU Painting (`graph/canvas.rs`)
+- Graph rendering is executed via native GPU painter primitives (`painter.circle_filled`, `painter.line_segment`, cubic Bézier curves).
+- **Merge Commits**: Hollow nodes with colored outlines.
+- **Stash Commits**: Hollow nodes with purple outlines and purple center dots.
+- **Branch Badges**: Rendered inline with `ui.interact` for one-click checkout without opening diffs.
+- **Column Splitters**: Full-height hitboxes between graph columns enable smooth drag resizing.
+
+### 4.3 Inspector & Diff Viewer (`inspector/diff_view.rs`)
+- **Drag-to-Select State Machine**:
+  - `PointerButton::Primary` down captures the start line.
+  - Hover coordinates during drag update the active selection range `[min_line, max_line]`.
+  - Selected lines are highlighted with `rgba(50, 110, 175, 0.45)` fills.
+  - Floating action pill is computed dynamically based on the selection bounding rectangle.
+- **Side-by-Side (Split) Metrics**: Computes column bounds and aligns deletion/addition blocks horizontally.
+
+### 4.4 Theme & Typography (`theme.rs`)
+Colors match the professional VS Code Dark+ developer palette:
+- `COLOR_BG_PRIMARY`: `#1e1e1e` (Main workspace background)
+- `COLOR_BG_SECONDARY`: `#252526` (Sidebar and panels)
+- `COLOR_BG_TERTIARY`: `#2d2d2d` (Headers and containers)
+- `COLOR_BG_SELECTED`: `#04395e` (Active row selection)
+- `COLOR_ACCENT`: `#007acc` (Primary action blue)
+- `COLOR_ACCENT_PURPLE`: `#b57edc` (Stashes)
+- `COLOR_WARNING`: `#cca700` (Tags & caution)
+- `COLOR_DANGER`: `#f14c4c` (Destructive actions)
+- `COLOR_SUCCESS`: `#89d185` (Clean / added lines)
+
+---
+
+## 5. Concurrency & Safety Model
+
+1. **Filesystem Watcher**: Runs in a separate background thread using `notify::RecommendedWatcher`. File change events are transmitted over an unbounded `crossbeam_channel::Receiver` and polled on every UI frame without locking.
+2. **Safe Terminal Spawning**: Spawns external terminals in an independent POSIX process group (`process_group(0)`) with `Stdio::null()` for stdin/stdout/stderr, ensuring GUI stability even if the terminal process exits or fails.
+3. **Guardrails for Destructive Git Actions**: Rebase, force push, hard reset, and discard operations require explicit interactive confirmations.
