@@ -39,6 +39,7 @@ pub enum Codicon {
     ExpandAll,
     Terminal,
     Error,
+    Warning,
     GitFork,
     Lock,
     Repo,
@@ -412,6 +413,14 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
             painter.circle_stroke(pt(8.0, 8.0), 5.5 * scale, stroke);
             painter.line_segment([pt(5.5, 5.5), pt(10.5, 10.5)], bold_stroke);
             painter.line_segment([pt(10.5, 5.5), pt(5.5, 10.5)], bold_stroke);
+        }
+        Codicon::Warning => {
+            // Triangle with exclamation mark
+            painter.line_segment([pt(8.0, 2.0), pt(14.5, 13.5)], stroke);
+            painter.line_segment([pt(14.5, 13.5), pt(1.5, 13.5)], stroke);
+            painter.line_segment([pt(1.5, 13.5), pt(8.0, 2.0)], stroke);
+            painter.line_segment([pt(8.0, 6.0), pt(8.0, 9.5)], bold_stroke);
+            painter.circle_filled(pt(8.0, 11.5), 1.0 * scale, color);
         }
         Codicon::GitFork => {
             painter.line_segment([pt(8.0, 14.0), pt(8.0, 8.5)], stroke);

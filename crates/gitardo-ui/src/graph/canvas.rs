@@ -113,6 +113,8 @@ pub enum GraphAction {
     PopStash(String),
     DropStash(String),
     BranchFromStashPrompt(String),
+    DeleteBranch(String),
+    ForceDeleteBranchPrompt(String),
     StageAll,
     UnstageAll,
     DiscardAll,
@@ -723,6 +725,10 @@ pub fn render_graph_canvas(
                                         requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
                                         ui.close();
                                     }
+                                    if ui.button(egui::RichText::new(format!("🗑 Delete branch '{}'", b.name)).color(COLOR_DANGER)).clicked() {
+                                        requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
+                                        ui.close();
+                                    }
                                 }
                             }
                         }
@@ -1111,6 +1117,25 @@ pub fn render_graph_canvas(
                             row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
                             row_painter.rect_stroke(c_rect, CornerRadius::same(3), border_stroke, egui::epaint::StrokeKind::Inside);
                             row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &label_text, font_small(), Color32::WHITE);
+
+                            chip_resp.context_menu(|ui| {
+                                ui.set_min_width(200.0);
+                                ui.label(egui::RichText::new(format!("Branch: {}", b.name)).font(font_heading()).color(chip_color));
+                                ui.separator();
+                                if is_current {
+                                    ui.label(egui::RichText::new("✓ Currently checked out").color(COLOR_SUCCESS));
+                                } else {
+                                    if ui.button(format!("Checkout '{}'", b.name)).clicked() {
+                                        requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button(egui::RichText::new(format!("🗑 Delete branch '{}'", b.name)).color(COLOR_DANGER)).clicked() {
+                                        requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
+                                        ui.close();
+                                    }
+                                }
+                            });
 
                             if chip_resp.clicked() {
                                 requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));

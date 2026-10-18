@@ -45,6 +45,7 @@ pub enum PromptModal {
     ForcePushConfirm { branch: String, reason: String },
     StashSave { message: String, staged_only: bool, include_untracked: bool },
     BranchFromStash { stash_ref: String, branch_name: String },
+    DeleteBranchConfirm { name: String, unmerged: bool },
 }
 
 pub struct GitardoApp {
@@ -1162,8 +1163,37 @@ impl eframe::App for GitardoApp {
                                 }
                             }
                             SidebarAction::DeleteBranch(name) => {
-                                let _ = delete_branch(&self.repo_root, &name, false);
-                                self.refresh_state();
+                                let is_current = self.repo_state.as_ref()
+                                    .and_then(|r| r.branch.as_deref())
+                                    == Some(name.as_str());
+                                if is_current {
+                                    self.set_status(format!("Cannot delete current checked-out branch '{}'. Switch to another branch first.", name));
+                                } else {
+                                    match delete_branch(&self.repo_root, &name, false) {
+                                        Ok(_) => {
+                                            self.set_status(format!("Deleted branch '{}'", name));
+                                            self.refresh_state();
+                                        }
+                                        Err(e) => {
+                                            let err_str = e.to_string();
+                                            if err_str.contains("not fully merged") {
+                                                self.prompt_modal = Some(PromptModal::DeleteBranchConfirm {
+                                                    name: name.clone(),
+                                                    unmerged: true,
+                                                });
+                                            } else {
+                                                self.set_status(format!("Failed to delete branch '{}': {}", name, e));
+                                            }
+                                            self.refresh_state();
+                                        }
+                                    }
+                                }
+                            }
+                            SidebarAction::ForceDeleteBranchPrompt(name) => {
+                                self.prompt_modal = Some(PromptModal::DeleteBranchConfirm {
+                                    name,
+                                    unmerged: true,
+                                });
                             }
                             SidebarAction::RenameBranchPrompt(old) => {
                                 self.prompt_modal = Some(PromptModal::RenameBranch { old, new: String::new() });
@@ -2016,6 +2046,39 @@ impl eframe::App for GitardoApp {
                                         branch_name: String::new(),
                                     });
                                 }
+                                GraphAction::DeleteBranch(name) => {
+                                    let is_current = self.repo_state.as_ref()
+                                        .and_then(|r| r.branch.as_deref())
+                                        == Some(name.as_str());
+                                    if is_current {
+                                        self.set_status(format!("Cannot delete current checked-out branch '{}'. Switch to another branch first.", name));
+                                    } else {
+                                        match delete_branch(&self.repo_root, &name, false) {
+                                            Ok(_) => {
+                                                self.set_status(format!("Deleted branch '{}'", name));
+                                                self.refresh_state();
+                                            }
+                                            Err(e) => {
+                                                let err_str = e.to_string();
+                                                if err_str.contains("not fully merged") {
+                                                    self.prompt_modal = Some(PromptModal::DeleteBranchConfirm {
+                                                        name: name.clone(),
+                                                        unmerged: true,
+                                                    });
+                                                } else {
+                                                    self.set_status(format!("Failed to delete branch '{}': {}", name, e));
+                                                }
+                                                self.refresh_state();
+                                            }
+                                        }
+                                    }
+                                }
+                                GraphAction::ForceDeleteBranchPrompt(name) => {
+                                    self.prompt_modal = Some(PromptModal::DeleteBranchConfirm {
+                                        name,
+                                        unmerged: true,
+                                    });
+                                }
                                 GraphAction::StageAll => {
                                     let _ = stage_all(&self.repo_root);
                                     self.set_status("Staged all changes");
@@ -2680,6 +2743,13 @@ fn render_prompt_modal(
             PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
             PromptModal::StashSave { .. } => "Stash Changes",
             PromptModal::BranchFromStash { .. } => "Branch from Stash",
+            PromptModal::DeleteBranchConfirm { unmerged, .. } => {
+                if *unmerged {
+                    "Confirm Force Delete Branch"
+                } else {
+                    "Delete Branch"
+                }
+            }
         };
 
         egui::Window::new(title)
@@ -3001,6 +3071,101 @@ fn render_prompt_modal(
                                 }
                             });
                         });
+                    }
+                    PromptModal::DeleteBranchConfirm { name, unmerged } => {
+                        if *unmerged {
+                            ui.horizontal(|ui| {
+                                let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                paint_codicon(ui.painter(), ic_rect, Codicon::Warning, COLOR_WARNING);
+                                ui.label(
+                                    egui::RichText::new(format!("Branch '{}' is not fully merged", name))
+                                        .font(font_body())
+                                        .strong()
+                                        .color(COLOR_WARNING),
+                                );
+                            });
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.add_space(8.0);
+
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "The branch '{}' contains commits that have not been merged into your current branch (HEAD).",
+                                    name
+                                ))
+                                .font(font_body())
+                                .color(COLOR_TEXT_PRIMARY),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new("⚠️ Warning: Force deleting (-D) this branch will permanently discard those unmerged commits.")
+                                    .font(font_small())
+                                    .color(COLOR_TEXT_MUTED),
+                            );
+
+                            ui.add_space(14.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("Cancel (Esc)").clicked() {
+                                    close = true;
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let btn_force = egui::Button::new(
+                                        egui::RichText::new(format!("Force Delete '{}' (-D)", name))
+                                            .font(font_body())
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                    )
+                                    .fill(COLOR_DANGER.linear_multiply(0.85))
+                                    .corner_radius(CornerRadius::same(4));
+
+                                    if ui.add(btn_force).on_hover_text("Unconditionally delete branch and unmerged commits (git branch -D)").clicked() {
+                                        match delete_branch(repo_root, name, true) {
+                                            Ok(_) => status_update = Some(format!("Force-deleted branch '{}'", name)),
+                                            Err(e) => status_update = Some(format!("Failed to force-delete branch: {}", e)),
+                                        }
+                                        close = true;
+                                    }
+                                });
+                            });
+                        } else {
+                            ui.label(
+                                egui::RichText::new(format!("Are you sure you want to delete branch '{}'?", name))
+                                    .font(font_body())
+                                    .color(COLOR_TEXT_PRIMARY),
+                            );
+                            ui.add_space(14.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("Cancel (Esc)").clicked() {
+                                    close = true;
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let btn_delete = egui::Button::new(
+                                        egui::RichText::new("Delete Branch")
+                                            .font(font_body())
+                                            .strong()
+                                            .color(egui::Color32::WHITE),
+                                    )
+                                    .fill(COLOR_DANGER.linear_multiply(0.85))
+                                    .corner_radius(CornerRadius::same(4));
+
+                                    if ui.add(btn_delete).clicked() {
+                                        match delete_branch(repo_root, name, false) {
+                                            Ok(_) => status_update = Some(format!("Deleted branch '{}'", name)),
+                                            Err(e) => {
+                                                let err_str = e.to_string();
+                                                if err_str.contains("not fully merged") {
+                                                    *unmerged = true;
+                                                    return;
+                                                } else {
+                                                    status_update = Some(format!("Failed to delete branch: {}", e));
+                                                }
+                                            }
+                                        }
+                                        close = true;
+                                    }
+                                });
+                            });
+                        }
                     }
                 }
             });

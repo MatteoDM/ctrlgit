@@ -10,6 +10,7 @@ pub enum SidebarAction {
     SelectCommit(String),
     CheckoutBranch(String),
     DeleteBranch(String),
+    ForceDeleteBranchPrompt(String),
     RenameBranchPrompt(String),
     CreateBranchPrompt(String),
     CreateTagPrompt(String),
@@ -803,8 +804,12 @@ pub fn render_sidebar(
                             requested_action = Some(SidebarAction::RenameBranchPrompt(branch_name.clone()));
                             ui.close();
                         }
-                        if ui.button("🗑 Delete Branch").clicked() {
+                        if ui.button("🗑 Delete Branch").on_hover_text("Safely delete branch (git branch -d). If unmerged, prompts for force-delete.").clicked() {
                             requested_action = Some(SidebarAction::DeleteBranch(branch_name.clone()));
+                            ui.close();
+                        }
+                        if ui.button(egui::RichText::new("🗑 Force Delete (-D)...").color(COLOR_DANGER)).on_hover_text("Open confirmation to force delete branch and discard unmerged commits").clicked() {
+                            requested_action = Some(SidebarAction::ForceDeleteBranchPrompt(branch_name.clone()));
                             ui.close();
                         }
                         if ui.button("📋 Copy Branch Name").clicked() {
