@@ -43,6 +43,10 @@ pub enum Codicon {
     Lock,
     Repo,
     Ellipsis,
+    ArrowLeft,
+    Account,
+    Eye,
+    Keyboard,
 }
 
 pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: Color32) {
@@ -438,6 +442,43 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
             painter.circle_filled(pt(4.0, 8.0), r, color);
             painter.circle_filled(pt(8.0, 8.0), r, color);
             painter.circle_filled(pt(12.0, 8.0), r, color);
+        }
+        Codicon::ArrowLeft => {
+            painter.line_segment([pt(13.5, 8.0), pt(2.5, 8.0)], bold_stroke);
+            painter.line_segment([pt(6.5, 4.0), pt(2.5, 8.0)], bold_stroke);
+            painter.line_segment([pt(6.5, 12.0), pt(2.5, 8.0)], bold_stroke);
+        }
+        Codicon::Account => {
+            painter.circle_stroke(pt(8.0, 5.0), 2.8 * scale, stroke);
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [pt(2.5, 14.0), pt(3.5, 10.0), pt(12.5, 10.0), pt(13.5, 14.0)],
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+        }
+        Codicon::Eye => {
+            painter.circle_stroke(pt(8.0, 8.0), 2.2 * scale, stroke);
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [pt(1.5, 8.0), pt(5.0, 4.0), pt(11.0, 4.0), pt(14.5, 8.0)],
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [pt(1.5, 8.0), pt(5.0, 12.0), pt(11.0, 12.0), pt(14.5, 8.0)],
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+        }
+        Codicon::Keyboard => {
+            let kb_rect = Rect::from_min_max(pt(2.0, 4.0), pt(14.0, 12.0));
+            painter.rect_stroke(kb_rect, CornerRadius::same(2), stroke, egui::epaint::StrokeKind::Inside);
+            painter.line_segment([pt(4.0, 6.5), pt(6.0, 6.5)], thin_stroke);
+            painter.line_segment([pt(7.5, 6.5), pt(9.5, 6.5)], thin_stroke);
+            painter.line_segment([pt(11.0, 6.5), pt(12.0, 6.5)], thin_stroke);
+            painter.line_segment([pt(5.0, 9.5), pt(11.0, 9.5)], thin_stroke);
         }
     }
 }

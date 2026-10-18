@@ -22,6 +22,7 @@ use crate::modals::{
     render_cherry_pick_modal, render_preferences_modal, CherryPickModalItem, CherryPickModalState,
     OpenRepoModal, PreferencesModalState,
 };
+use crate::settings::{render_settings_content, render_settings_sidebar, SettingsState};
 use crate::sidebar::{render_sidebar, SidebarAction, SidebarState};
 use crate::theme::*;
 
@@ -30,6 +31,7 @@ pub enum AppTab {
     Graph,
     Changes,
     Compare,
+    Settings,
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +93,7 @@ pub struct GitardoApp {
     pub inspector_state: InspectorState,
     pub cherry_pick_modal: CherryPickModalState,
     pub preferences_modal: PreferencesModalState,
+    pub settings_state: SettingsState,
     pub open_repo_modal: OpenRepoModal,
     pub console_state: ConsoleDrawerState,
 
@@ -195,6 +198,7 @@ impl GitardoApp {
             inspector_state: InspectorState::default(),
             cherry_pick_modal: CherryPickModalState::default(),
             preferences_modal: PreferencesModalState::default(),
+            settings_state: SettingsState::default(),
             open_repo_modal: OpenRepoModal::new(initial_repo),
             console_state: ConsoleDrawerState::default(),
 
@@ -451,11 +455,36 @@ impl eframe::App for GitardoApp {
         if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && (i.key_pressed(egui::Key::Backtick) || i.key_pressed(egui::Key::J))) {
             self.console_state.is_open = !self.console_state.is_open;
         }
+        if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Comma)) {
+            if self.active_tab == AppTab::Settings {
+                self.active_tab = AppTab::Graph;
+            } else {
+                self.active_tab = AppTab::Settings;
+            }
+        }
+        let mouse_back = ui.input(|i| {
+            i.pointer.button_clicked(egui::PointerButton::Extra1)
+                || i.raw.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::PointerButton {
+                            button: egui::PointerButton::Extra1,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                })
+        });
+        if mouse_back && self.active_tab == AppTab::Settings {
+            self.active_tab = AppTab::Graph;
+        }
         if ui.input(|i| i.key_pressed(egui::Key::F5)) {
             self.refresh_state();
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.open_repo_modal.is_open {
+            if self.active_tab == AppTab::Settings {
+                self.active_tab = AppTab::Graph;
+            } else if self.open_repo_modal.is_open {
                 self.open_repo_modal.close();
             } else if self.prompt_modal.is_some() {
                 self.prompt_modal = None;
@@ -493,9 +522,16 @@ impl eframe::App for GitardoApp {
                         self.open_repo_modal.open(Some(PathBuf::from(&self.repo_root)));
                         ui.close();
                     }
-                    if ui.button("Preferences...").clicked() {
-                        self.preferences_modal.is_open = true;
-                        ui.close();
+                    if self.active_tab == AppTab::Settings {
+                        if ui.button("Exit Settings (Esc)").clicked() {
+                            self.active_tab = AppTab::Graph;
+                            ui.close();
+                        }
+                    } else {
+                        if ui.button("Settings (Ctrl+,)").clicked() {
+                            self.active_tab = AppTab::Settings;
+                            ui.close();
+                        }
                     }
                     ui.separator();
                     if ui.button("Quit").clicked() {
@@ -590,8 +626,19 @@ impl eframe::App for GitardoApp {
 
                 // Right-aligned Git Action Buttons (Vector Codicons)
                 ui.allocate_ui_with_layout(vec2(right_w, ui.available_height()), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if codicon_icon_button(ui, Codicon::Settings, 14.0, "Preferences").clicked() {
-                        self.preferences_modal.is_open = true;
+                    if self.active_tab == AppTab::Settings {
+                        let exit_btn = egui::Button::new(
+                            egui::RichText::new("✕ Exit Settings (Esc)")
+                                .font(font_body())
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(COLOR_ACCENT)
+                        .corner_radius(CornerRadius::same(4));
+                        if ui.add(exit_btn).on_hover_text("Exit settings and return to repository graph (Esc)").clicked() {
+                            self.active_tab = AppTab::Graph;
+                        }
+                        ui.add_space(4.0);
                     }
                     if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Refresh (F5)").clicked() {
                         self.refresh_state();
@@ -665,18 +712,20 @@ impl eframe::App for GitardoApp {
         });
 
         // Solo Mode Banner
-        if let Some(ref solo) = self.solo_branch {
-            let solo_name = solo.clone();
-            egui::Panel::top("solo_banner").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("🎯 Solo Mode:").strong().color(COLOR_ACCENT_CYAN));
-                    ui.label(egui::RichText::new(format!("Only history of '{}'", solo_name)).color(COLOR_TEXT_PRIMARY));
-                    if ui.small_button("✕ Exit Solo Mode").clicked() {
-                        self.solo_branch = None;
-                        self.refresh_state();
-                    }
+        if self.active_tab != AppTab::Settings {
+            if let Some(ref solo) = self.solo_branch {
+                let solo_name = solo.clone();
+                egui::Panel::top("solo_banner").show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("🎯 Solo Mode:").strong().color(COLOR_ACCENT_CYAN));
+                        ui.label(egui::RichText::new(format!("Only history of '{}'", solo_name)).color(COLOR_TEXT_PRIMARY));
+                        if ui.small_button("✕ Exit Solo Mode").clicked() {
+                            self.solo_branch = None;
+                            self.refresh_state();
+                        }
+                    });
                 });
-            });
+            }
         }
 
         // Git Bisect Banner
@@ -687,9 +736,10 @@ impl eframe::App for GitardoApp {
         }
         let mut bisect_action = None;
 
-        if let Some(ref repo) = self.repo_state {
-            if let Some(ref bisect) = repo.bisect {
-                egui::Panel::top("bisect_banner").show(ui, |ui| {
+        if self.active_tab != AppTab::Settings {
+            if let Some(ref repo) = self.repo_state {
+                if let Some(ref bisect) = repo.bisect {
+                    egui::Panel::top("bisect_banner").show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("🔀 Git Bisect Active").strong().color(COLOR_WARNING));
                         if let Some(ref bad) = bisect.bad {
@@ -717,6 +767,7 @@ impl eframe::App for GitardoApp {
                 });
             }
         }
+    }
 
         if let Some(act) = bisect_action {
             match act {
@@ -839,14 +890,16 @@ impl eframe::App for GitardoApp {
 
         let mut next_open_repo = None;
 
-        // Left Sidebar (Branches, Remotes, Submodules, Tags, Stashes)
+        // Left Sidebar (Branches, Remotes, Submodules, Tags, Stashes, or Settings Navigation)
         let sb_width = self.config.sidebar_width.clamp(160.0, 500.0);
         let sidebar_response = egui::Panel::left("sidebar_panel")
             .exact_size(sb_width)
             .resizable(false)
             .show_separator_line(true)
             .show(ui, |ui| {
-                if let Some(ref repo) = self.repo_state {
+                if self.active_tab == AppTab::Settings {
+                    render_settings_sidebar(ui, &mut self.settings_state, &mut self.config);
+                } else if let Some(ref repo) = self.repo_state {
                     if let Some(action) = render_sidebar(ui, &mut self.sidebar_state, repo, &mut self.config) {
                         match action {
                             SidebarAction::SelectCommit(hash) => {
@@ -1074,6 +1127,19 @@ impl eframe::App for GitardoApp {
 
         // Main Center Content based on Active Tab
         match self.active_tab {
+            AppTab::Settings => {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    if render_settings_content(
+                        ui,
+                        &mut self.config,
+                        &mut self.settings_state,
+                        self.repo_state.as_ref(),
+                        &self.repo_root,
+                    ) {
+                        self.active_tab = AppTab::Graph;
+                    }
+                });
+            }
             AppTab::Graph => {
                 // Right Inspector Panel
                 let insp_width = self.config.inspector_width.clamp(240.0, 700.0);
@@ -2097,7 +2163,15 @@ impl eframe::App for GitardoApp {
         }
 
         // Sync and persist graph column dimensions & visibility
-        if self.config.graph_width != self.graph_state.custom_graph_width
+        if self.active_tab == AppTab::Settings {
+            self.graph_state.custom_graph_width = self.config.graph_width;
+            self.graph_state.author_width = self.config.author_width;
+            self.graph_state.date_width = self.config.date_width;
+            self.graph_state.sha_width = self.config.sha_width;
+            self.graph_state.show_author = self.config.show_author;
+            self.graph_state.show_date = self.config.show_date;
+            self.graph_state.show_sha = self.config.show_sha;
+        } else if self.config.graph_width != self.graph_state.custom_graph_width
             || (self.config.author_width - self.graph_state.author_width).abs() > 0.5
             || (self.config.date_width - self.graph_state.date_width).abs() > 0.5
             || (self.config.sha_width - self.graph_state.sha_width).abs() > 0.5

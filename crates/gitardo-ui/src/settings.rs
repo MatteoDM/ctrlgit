@@ -1,0 +1,1097 @@
+use std::time::Instant;
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui};
+use gitardo_core::config::{get_config_path, save_config, GitardoConfig};
+use gitardo_core::git_exec;
+use gitardo_core::types::RepoState;
+use crate::icons::*;
+use crate::theme::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsCategory {
+    General,
+    Appearance,
+    GitIdentity,
+    GraphView,
+    SubmodulesWorktrees,
+    DiffBlame,
+    Shortcuts,
+}
+
+impl SettingsCategory {
+    pub fn all() -> &'static [SettingsCategory] {
+        &[
+            SettingsCategory::General,
+            SettingsCategory::Appearance,
+            SettingsCategory::GitIdentity,
+            SettingsCategory::GraphView,
+            SettingsCategory::SubmodulesWorktrees,
+            SettingsCategory::DiffBlame,
+            SettingsCategory::Shortcuts,
+        ]
+    }
+
+    pub fn title(&self) -> &'static str {
+        match self {
+            SettingsCategory::General => "General",
+            SettingsCategory::Appearance => "Appearance",
+            SettingsCategory::GitIdentity => "Git & Identity",
+            SettingsCategory::GraphView => "Graph View",
+            SettingsCategory::SubmodulesWorktrees => "Submodules & Worktrees",
+            SettingsCategory::DiffBlame => "Diff & Blame",
+            SettingsCategory::Shortcuts => "Shortcuts (Cheat Sheet)",
+        }
+    }
+
+    pub fn description(&self) -> &'static str {
+        match self {
+            SettingsCategory::General => "Core repository workflows, default actions, and workspace preferences",
+            SettingsCategory::Appearance => "Visual theme, panel dimensions, and layout configurations",
+            SettingsCategory::GitIdentity => "Git author signatures, email identity, and branch naming conventions",
+            SettingsCategory::GraphView => "Commit graph pagination, column visibility, and lane color palette",
+            SettingsCategory::SubmodulesWorktrees => "Submodule update automation and worktree storage templates",
+            SettingsCategory::DiffBlame => "Comparison diff presentation style and inline git blame behavior",
+            SettingsCategory::Shortcuts => "Comprehensive cheatsheet of keyboard shortcuts and navigation gestures",
+        }
+    }
+
+    pub fn icon(&self) -> Codicon {
+        match self {
+            SettingsCategory::General => Codicon::Settings,
+            SettingsCategory::Appearance => Codicon::Eye,
+            SettingsCategory::GitIdentity => Codicon::Account,
+            SettingsCategory::GraphView => Codicon::GitCommit,
+            SettingsCategory::SubmodulesWorktrees => Codicon::GitBranch,
+            SettingsCategory::DiffBlame => Codicon::DiffUnified,
+            SettingsCategory::Shortcuts => Codicon::Keyboard,
+        }
+    }
+}
+
+pub struct SettingsState {
+    pub active_category: SettingsCategory,
+    pub search_query: String,
+    pub last_saved_time: Option<Instant>,
+    pub feedback_message: Option<(String, Instant)>,
+    pub git_name_input: String,
+    pub git_email_input: String,
+    pub clone_folder_input: String,
+    pub initialized: bool,
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        Self {
+            active_category: SettingsCategory::General,
+            search_query: String::new(),
+            last_saved_time: None,
+            feedback_message: None,
+            git_name_input: String::new(),
+            git_email_input: String::new(),
+            clone_folder_input: String::new(),
+            initialized: false,
+        }
+    }
+}
+
+/// Renders the left sidebar navigation for the Settings workbench
+pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &mut GitardoConfig) {
+    ui.vertical(|ui| {
+        // Sidebar Header
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+            paint_codicon(ui.painter(), icon_rect, Codicon::Settings, COLOR_ACCENT);
+            ui.label(egui::RichText::new("Settings").font(font_heading()).strong().color(COLOR_TEXT_BRIGHT));
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("Preferences & Options").font(font_small()).color(COLOR_TEXT_MUTED));
+        });
+        ui.add_space(8.0);
+        ui.separator();
+
+        // Search Settings Input
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            let search_edit = egui::TextEdit::singleline(&mut state.search_query)
+                .hint_text("🔍 Filter settings...")
+                .desired_width(ui.available_width() - 36.0);
+            ui.add(search_edit);
+            if !state.search_query.is_empty() {
+                if ui.small_button("✕").on_hover_text("Clear filter").clicked() {
+                    state.search_query.clear();
+                }
+            }
+        });
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        // Categories List
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for cat in SettingsCategory::all() {
+                let is_selected = state.active_category == *cat;
+                let full_w = ui.available_width() - 8.0;
+                let item_h = 32.0;
+
+                let (rect, resp) = ui.allocate_exact_size(vec2(full_w, item_h), Sense::click());
+                let hovered = resp.hovered();
+
+                if ui.is_rect_visible(rect) {
+                    let bg = if is_selected {
+                        COLOR_BG_SELECTED
+                    } else if hovered {
+                        COLOR_BG_HOVER
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+
+                    if bg != Color32::TRANSPARENT {
+                        ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
+                    }
+
+                    if is_selected {
+                        // Left accent bar
+                        let bar_rect = Rect::from_min_max(
+                            pos2(rect.left(), rect.top() + 4.0),
+                            pos2(rect.left() + 3.0, rect.bottom() - 4.0),
+                        );
+                        ui.painter().rect_filled(bar_rect, CornerRadius::same(1), COLOR_ACCENT);
+                    }
+
+                    // Icon
+                    let icon_color = if is_selected {
+                        COLOR_ACCENT_CYAN
+                    } else if hovered {
+                        COLOR_TEXT_BRIGHT
+                    } else {
+                        COLOR_TEXT_PRIMARY
+                    };
+                    let icon_rect = Rect::from_min_size(
+                        pos2(rect.left() + 10.0, rect.center().y - 7.0),
+                        vec2(14.0, 14.0),
+                    );
+                    paint_codicon(ui.painter(), icon_rect, cat.icon(), icon_color);
+
+                    // Title
+                    let text_color = if is_selected {
+                        COLOR_TEXT_BRIGHT
+                    } else if hovered {
+                        COLOR_TEXT_BRIGHT
+                    } else {
+                        COLOR_TEXT_PRIMARY
+                    };
+                    let text_pos = pos2(icon_rect.right() + 8.0, rect.center().y);
+                    ui.painter().text(text_pos, Align2::LEFT_CENTER, cat.title(), font_body(), text_color);
+                }
+
+                if resp.clicked() {
+                    state.active_category = *cat;
+                }
+            }
+
+            ui.add_space(20.0);
+            ui.separator();
+            ui.add_space(8.0);
+
+            // Bottom utilities
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("Gitardo v0.2.0").font(font_small()).color(COLOR_TEXT_MUTED));
+            });
+            ui.add_space(4.0);
+
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                if ui.button("📁 Config Folder").on_hover_text("Open configuration directory in OS file manager").clicked() {
+                    let config_file = get_config_path();
+                    if let Some(parent) = config_file.parent() {
+                        let _ = open::that(parent);
+                    }
+                }
+            });
+
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                if ui.button("↺ Reset Defaults").on_hover_text("Reset all application settings to factory defaults").clicked() {
+                    *config = GitardoConfig::default();
+                    let _ = save_config(config);
+                    state.last_saved_time = Some(Instant::now());
+                    state.feedback_message = Some(("Reset all settings to defaults".to_string(), Instant::now()));
+                }
+            });
+        });
+    });
+}
+
+/// Renders the central settings content area. Returns true if exit was requested.
+pub fn render_settings_content(
+    ui: &mut Ui,
+    config: &mut GitardoConfig,
+    state: &mut SettingsState,
+    repo_state: Option<&RepoState>,
+    repo_root: &str,
+) -> bool {
+    let mut exit_clicked = false;
+    let mut changed = false;
+
+    // Initialize local input buffers once
+    if !state.initialized {
+        if let Some(state_repo) = repo_state {
+            state.git_name_input = state_repo.identity.name.clone();
+            state.git_email_input = state_repo.identity.email.clone();
+        }
+        state.clone_folder_input = config.clone_default_folder.clone();
+        state.initialized = true;
+    }
+
+    ui.vertical(|ui| {
+        // Content Top Bar
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            let (icon_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+            paint_codicon(ui.painter(), icon_rect, state.active_category.icon(), COLOR_ACCENT);
+
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Settings › ").font(font_body()).color(COLOR_TEXT_MUTED));
+                    ui.label(egui::RichText::new(state.active_category.title()).font(font_heading()).strong().color(COLOR_TEXT_BRIGHT));
+                });
+                ui.label(egui::RichText::new(state.active_category.description()).font(font_small()).color(COLOR_TEXT_MUTED));
+            });
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(12.0);
+
+                // Prominent Exit Settings button in English
+                let exit_btn = egui::Button::new(
+                    egui::RichText::new("✕ Exit Settings (Esc)")
+                        .font(font_body())
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(COLOR_ACCENT)
+                .corner_radius(CornerRadius::same(4));
+
+                if ui.add(exit_btn).on_hover_text("Exit settings and return to repository graph (Esc)").clicked() {
+                    exit_clicked = true;
+                }
+
+                // Saved status indicator
+                if let Some(time) = state.last_saved_time {
+                    if time.elapsed() < std::time::Duration::from_secs(3) {
+                        ui.label(egui::RichText::new("✓ Saved").font(font_small()).color(COLOR_SUCCESS).strong());
+                    }
+                }
+
+                // Feedback message toast
+                if let Some((ref msg, time)) = state.feedback_message {
+                    if time.elapsed() < std::time::Duration::from_secs(4) {
+                        ui.label(egui::RichText::new(msg).font(font_small()).color(COLOR_INFO));
+                    }
+                }
+            });
+        });
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        // Content Body inside vertical scroll area
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+
+                let is_filtering = !state.search_query.trim().is_empty();
+                let filter_str = state.search_query.trim().to_lowercase();
+
+                if is_filtering {
+                    // Global filtered view across all settings
+                    ui.label(egui::RichText::new(format!("Showing search results for '{}'", state.search_query)).font(font_body()).color(COLOR_ACCENT_CYAN));
+                    ui.add_space(6.0);
+
+                    changed |= render_general_section(ui, config, state, Some(&filter_str));
+                    changed |= render_appearance_section(ui, config, Some(&filter_str));
+                    changed |= render_git_identity_section(ui, config, state, repo_root, Some(&filter_str));
+                    changed |= render_graph_view_section(ui, config, Some(&filter_str));
+                    changed |= render_submodules_worktrees_section(ui, config, Some(&filter_str));
+                    changed |= render_diff_blame_section(ui, config, Some(&filter_str));
+                    render_shortcuts_section(ui, Some(&filter_str));
+                } else {
+                    // Category-specific view
+                    match state.active_category {
+                        SettingsCategory::General => {
+                            changed |= render_general_section(ui, config, state, None);
+                        }
+                        SettingsCategory::Appearance => {
+                            changed |= render_appearance_section(ui, config, None);
+                        }
+                        SettingsCategory::GitIdentity => {
+                            changed |= render_git_identity_section(ui, config, state, repo_root, None);
+                        }
+                        SettingsCategory::GraphView => {
+                            changed |= render_graph_view_section(ui, config, None);
+                        }
+                        SettingsCategory::SubmodulesWorktrees => {
+                            changed |= render_submodules_worktrees_section(ui, config, None);
+                        }
+                        SettingsCategory::DiffBlame => {
+                            changed |= render_diff_blame_section(ui, config, None);
+                        }
+                        SettingsCategory::Shortcuts => {
+                            render_shortcuts_section(ui, None);
+                        }
+                    }
+                }
+
+                ui.add_space(30.0);
+            });
+    });
+
+    if changed {
+        let _ = save_config(config);
+        state.last_saved_time = Some(Instant::now());
+    }
+
+    exit_clicked
+}
+
+// ---------------------------------------------------------------------------
+// Card & Row Component Builders
+// ---------------------------------------------------------------------------
+
+fn card_frame<R>(ui: &mut Ui, title: &str, subtitle: &str, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.add_space(6.0);
+    let frame = egui::Frame::new()
+        .fill(COLOR_BG_SECONDARY)
+        .stroke(Stroke::new(1.0, COLOR_BORDER))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(16, 14));
+
+    frame.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(title).font(font_heading()).strong().color(COLOR_TEXT_BRIGHT));
+        });
+        if !subtitle.is_empty() {
+            ui.label(egui::RichText::new(subtitle).font(font_small()).color(COLOR_TEXT_MUTED));
+        }
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
+        add_contents(ui)
+    }).inner
+}
+
+fn setting_toggle_row(ui: &mut Ui, title: &str, desc: &str, value: &mut bool) -> bool {
+    let mut changed = false;
+    let total_w = ui.available_width();
+    let left_w = (total_w - 70.0).max(120.0);
+
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(vec2(left_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(title).font(font_body()).strong().color(COLOR_TEXT_PRIMARY));
+                if !desc.is_empty() {
+                    ui.label(egui::RichText::new(desc).font(font_small()).color(COLOR_TEXT_MUTED));
+                }
+            });
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.checkbox(value, "").changed() {
+                changed = true;
+            }
+        });
+    });
+    ui.add_space(6.0);
+    changed
+}
+
+fn setting_slider_row(ui: &mut Ui, title: &str, desc: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) -> bool {
+    let mut changed = false;
+    let total_w = ui.available_width();
+    let left_w = (total_w - 220.0).max(120.0);
+
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(vec2(left_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(title).font(font_body()).strong().color(COLOR_TEXT_PRIMARY));
+                if !desc.is_empty() {
+                    ui.label(egui::RichText::new(desc).font(font_small()).color(COLOR_TEXT_MUTED));
+                }
+            });
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let slider = egui::Slider::new(value, range).suffix(suffix);
+            if ui.add(slider).changed() {
+                changed = true;
+            }
+        });
+    });
+    ui.add_space(6.0);
+    changed
+}
+
+fn setting_u32_slider_row(ui: &mut Ui, title: &str, desc: &str, value: &mut u32, range: std::ops::RangeInclusive<u32>, suffix: &str) -> bool {
+    let mut changed = false;
+    let total_w = ui.available_width();
+    let left_w = (total_w - 220.0).max(120.0);
+
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(vec2(left_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(title).font(font_body()).strong().color(COLOR_TEXT_PRIMARY));
+                if !desc.is_empty() {
+                    ui.label(egui::RichText::new(desc).font(font_small()).color(COLOR_TEXT_MUTED));
+                }
+            });
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let slider = egui::Slider::new(value, range).suffix(suffix);
+            if ui.add(slider).changed() {
+                changed = true;
+            }
+        });
+    });
+    ui.add_space(6.0);
+    changed
+}
+
+fn setting_text_row(ui: &mut Ui, title: &str, desc: &str, value: &mut String, placeholder: &str) -> bool {
+    let mut changed = false;
+    let total_w = ui.available_width();
+    let left_w = (total_w - 280.0).max(120.0);
+
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(vec2(left_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(title).font(font_body()).strong().color(COLOR_TEXT_PRIMARY));
+                if !desc.is_empty() {
+                    ui.label(egui::RichText::new(desc).font(font_small()).color(COLOR_TEXT_MUTED));
+                }
+            });
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let edit = egui::TextEdit::singleline(value).hint_text(placeholder).desired_width(260.0);
+            if ui.add(edit).changed() {
+                changed = true;
+            }
+        });
+    });
+    ui.add_space(6.0);
+    changed
+}
+
+// ---------------------------------------------------------------------------
+// Section Renderers
+// ---------------------------------------------------------------------------
+
+fn matches_filter(filter: Option<&str>, texts: &[&str]) -> bool {
+    match filter {
+        None => true,
+        Some(query) => {
+            let q = query.to_lowercase();
+            texts.iter().any(|t| t.to_lowercase().contains(&q))
+        }
+    }
+}
+
+fn render_general_section(ui: &mut Ui, config: &mut GitardoConfig, state: &mut SettingsState, filter: Option<&str>) -> bool {
+    let mut changed = false;
+
+    // Pull defaults card
+    if matches_filter(filter, &["pull", "rebase", "autostash", "git pull", "fast-forward"]) {
+        card_frame(ui, "Pull Defaults", "Configure default options when pulling commits from remote branches", |ui| {
+            changed |= setting_toggle_row(
+                ui,
+                "Pull with rebase (--rebase)",
+                "Rebase local commits on top of incoming remote branch instead of creating merge commits",
+                &mut config.pull_rebase,
+            );
+            changed |= setting_toggle_row(
+                ui,
+                "Pull with autostash (--autostash)",
+                "Automatically stash dirty working tree changes before rebase and restore them after pull finishes",
+                &mut config.pull_autostash,
+            );
+        });
+    }
+
+    // Clone & Workspace card
+    if matches_filter(filter, &["clone", "folder", "submodules", "background", "workspace"]) {
+        card_frame(ui, "Clone & Workspace Defaults", "Default repository locations and clone operation behavior", |ui| {
+            if setting_text_row(
+                ui,
+                "Default clone directory",
+                "Base parent folder used when cloning new repositories",
+                &mut state.clone_folder_input,
+                "/home/user/Work",
+            ) {
+                config.clone_default_folder = state.clone_folder_input.clone();
+                changed = true;
+            }
+            changed |= setting_toggle_row(
+                ui,
+                "Clone in background thread",
+                "Execute git clone operations asynchronously without freezing the user interface",
+                &mut config.clone_in_background,
+            );
+            changed |= setting_toggle_row(
+                ui,
+                "Recurse submodules on clone (--recurse-submodules)",
+                "Automatically clone and initialize nested git submodules recursively",
+                &mut config.clone_recurse_submodules,
+            );
+        });
+    }
+
+    // Safety and Prompts
+    if matches_filter(filter, &["confirm", "cherry-pick", "prompt", "safety", "command preview"]) {
+        card_frame(ui, "Prompts & Confirmations", "Safeguards for potentially destructive or complex actions", |ui| {
+            changed |= setting_toggle_row(
+                ui,
+                "Prompt before cherry-pick",
+                "Ask for confirmation before applying cherry-picked commits onto the active branch",
+                &mut config.cherry_pick_prompt_confirmation,
+            );
+        });
+    }
+
+    // Recent Repositories Management
+    if matches_filter(filter, &["recent", "repositories", "history", "clear", "group"]) {
+        card_frame(ui, "Recent Repositories", "Manage previously opened git repositories list", |ui| {
+            if config.recent_repos.is_empty() {
+                ui.label(egui::RichText::new("No recent repositories recorded.").font(font_small()).color(COLOR_TEXT_MUTED));
+            } else {
+                let mut remove_repo = None;
+                for (idx, repo_path) in config.recent_repos.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        paint_codicon(ui.painter(), icon_rect, Codicon::Folder, COLOR_TEXT_MUTED);
+                        ui.label(egui::RichText::new(repo_path).font(font_small()).color(COLOR_TEXT_PRIMARY));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("✕").on_hover_text("Remove from recent list").clicked() {
+                                remove_repo = Some(idx);
+                            }
+                        });
+                    });
+                    ui.add_space(2.0);
+                }
+
+                if let Some(idx) = remove_repo {
+                    let path = config.recent_repos.remove(idx);
+                    config.remove_repo(&path);
+                    changed = true;
+                }
+
+                ui.add_space(8.0);
+                if ui.button("Clear All Recent Repositories").clicked() {
+                    config.recent_repos.clear();
+                    config.repo_groups.clear();
+                    changed = true;
+                }
+            }
+        });
+    }
+
+    changed
+}
+
+fn render_appearance_section(ui: &mut Ui, config: &mut GitardoConfig, filter: Option<&str>) -> bool {
+    let mut changed = false;
+
+    if matches_filter(filter, &["sidebar", "inspector", "width", "layout", "panel", "size"]) {
+        card_frame(ui, "Panel Sizing & Dimensions", "Adjust default workbench layout widths and splitter positions", |ui| {
+            changed |= setting_slider_row(
+                ui,
+                "Left Sidebar Default Width",
+                "Initial width of the left navigation sidebar (branches, worktrees, remotes)",
+                &mut config.sidebar_width,
+                160.0..=500.0,
+                " px",
+            );
+            changed |= setting_slider_row(
+                ui,
+                "Right Inspector Default Width",
+                "Initial width of the right inspector panel (commit details, working changes)",
+                &mut config.inspector_width,
+                240.0..=700.0,
+                " px",
+            );
+        });
+    }
+
+    if matches_filter(filter, &["stash", "toolbar", "scm", "quick actions"]) {
+        card_frame(ui, "Toolbar Quick Actions", "Control presence of action buttons in the top navigation bar", |ui| {
+            changed |= setting_toggle_row(
+                ui,
+                "Show Stash quick button in toolbar",
+                "Display the one-click quick stash button in the main application toolbar",
+                &mut config.scm_stash_buttons,
+            );
+        });
+    }
+
+    if matches_filter(filter, &["theme", "dark", "palette", "colors", "vscode"]) {
+        card_frame(ui, "Visual Theme & Palette", "Current visual styling and color scheme", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Theme:").strong());
+                ui.label(egui::RichText::new("VS Code Dark+ & GitKraken Precision Palette").color(COLOR_ACCENT_CYAN));
+            });
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("16-lane graph color palette preview:").font(font_small()).color(COLOR_TEXT_MUTED));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                for i in 0..16 {
+                    let col = lane_color(i);
+                    let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                    ui.painter().rect_filled(rect, CornerRadius::same(3), col);
+                }
+            });
+        });
+    }
+
+    changed
+}
+
+fn render_git_identity_section(ui: &mut Ui, _config: &mut GitardoConfig, state: &mut SettingsState, repo_root: &str, filter: Option<&str>) -> bool {
+    let mut changed = false;
+
+    if matches_filter(filter, &["identity", "user.name", "user.email", "author", "signature", "git config"]) {
+        card_frame(ui, "Repository Git Author Identity", "Configure the author name and email attached to your commits", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Author Name:").strong().color(COLOR_TEXT_PRIMARY));
+                ui.add(egui::TextEdit::singleline(&mut state.git_name_input).desired_width(260.0));
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Author Email:").strong().color(COLOR_TEXT_PRIMARY));
+                ui.add(egui::TextEdit::singleline(&mut state.git_email_input).desired_width(260.0));
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                if !repo_root.is_empty() {
+                    if ui.button("Apply to Current Repository").on_hover_text("Execute git config user.name and user.email for this repository").clicked() {
+                        let _ = git_exec(repo_root, &["config", "user.name", &state.git_name_input]);
+                        let _ = git_exec(repo_root, &["config", "user.email", &state.git_email_input]);
+                        state.feedback_message = Some(("Updated repository git identity".to_string(), Instant::now()));
+                        changed = true;
+                    }
+                }
+                if ui.button("Apply Globally (--global)").on_hover_text("Execute git config --global user.name and user.email").clicked() {
+                    let root = if repo_root.is_empty() { "." } else { repo_root };
+                    let _ = git_exec(root, &["config", "--global", "user.name", &state.git_name_input]);
+                    let _ = git_exec(root, &["config", "--global", "user.email", &state.git_email_input]);
+                    state.feedback_message = Some(("Updated global git identity".to_string(), Instant::now()));
+                    changed = true;
+                }
+            });
+        });
+    }
+
+    changed
+}
+
+fn render_graph_view_section(ui: &mut Ui, config: &mut GitardoConfig, filter: Option<&str>) -> bool {
+    let mut changed = false;
+
+    if matches_filter(filter, &["graph", "commits", "history", "load", "limit", "pagination"]) {
+        card_frame(ui, "Commit History Loading", "Control number of commits fetched and drawn in the graph canvas", |ui| {
+            changed |= setting_u32_slider_row(
+                ui,
+                "Initial Commits to Load",
+                "Maximum number of commits parsed and rendered on repository open",
+                &mut config.initial_load_commits,
+                50..=5000,
+                " commits",
+            );
+        });
+    }
+
+    if matches_filter(filter, &["column", "author", "date", "sha", "hash", "visibility", "width"]) {
+        card_frame(ui, "Graph Table Columns", "Toggle and resize individual table columns in the graph view", |ui| {
+            changed |= setting_toggle_row(
+                ui,
+                "Show Author Column",
+                "Display the commit author name column next to the commit message",
+                &mut config.show_author,
+            );
+            if config.show_author {
+                changed |= setting_slider_row(
+                    ui,
+                    "Author Column Width",
+                    "Width allocated for the commit author text",
+                    &mut config.author_width,
+                    80.0..=300.0,
+                    " px",
+                );
+            }
+
+            ui.add_space(4.0);
+            changed |= setting_toggle_row(
+                ui,
+                "Show Date Column",
+                "Display the relative or formatted commit date column",
+                &mut config.show_date,
+            );
+            if config.show_date {
+                changed |= setting_slider_row(
+                    ui,
+                    "Date Column Width",
+                    "Width allocated for the commit date text",
+                    &mut config.date_width,
+                    60.0..=220.0,
+                    " px",
+                );
+            }
+
+            ui.add_space(4.0);
+            changed |= setting_toggle_row(
+                ui,
+                "Show Commit SHA Column",
+                "Display the abbreviated 7-character commit hash column",
+                &mut config.show_sha,
+            );
+            if config.show_sha {
+                changed |= setting_slider_row(
+                    ui,
+                    "SHA Column Width",
+                    "Width allocated for the commit hash badge",
+                    &mut config.sha_width,
+                    50.0..=160.0,
+                    " px",
+                );
+            }
+        });
+    }
+
+    if matches_filter(filter, &["branch", "color", "label", "lane"]) {
+        card_frame(ui, "Branch & Lane Styling", "Visual decoration for branch heads and graph lines", |ui| {
+            changed |= setting_toggle_row(
+                ui,
+                "Dynamic Branch Label Colors",
+                "Match the background of branch tags to the color of their respective graph lane",
+                &mut config.graph_branch_label_colors,
+            );
+        });
+    }
+
+    changed
+}
+
+fn render_submodules_worktrees_section(ui: &mut Ui, config: &mut GitardoConfig, filter: Option<&str>) -> bool {
+    let mut changed = false;
+
+    if matches_filter(filter, &["submodule", "submodules", "recurse", "checkout", "background"]) {
+        card_frame(ui, "Git Submodules Automation", "Behavior when switching branches and working with nested repositories", |ui| {
+            changed |= setting_toggle_row(
+                ui,
+                "Auto-update submodules on checkout",
+                "Automatically run git submodule update when checking out a different branch",
+                &mut config.submodules_update_on_checkout,
+            );
+            changed |= setting_toggle_row(
+                ui,
+                "Recursive submodule updates (--recursive)",
+                "Update nested submodules recursively across all tree levels",
+                &mut config.submodules_recurse,
+            );
+            changed |= setting_toggle_row(
+                ui,
+                "Run submodule updates in background",
+                "Execute submodule operations asynchronously so the UI stays responsive",
+                &mut config.submodules_update_in_background,
+            );
+            changed |= setting_toggle_row(
+                ui,
+                "Show submodule status badges",
+                "Display dirty / modified status badges next to submodules in the sidebar",
+                &mut config.submodules_show_status_badges,
+            );
+        });
+    }
+
+    if matches_filter(filter, &["worktree", "worktrees", "linked", "folder", "pattern"]) {
+        card_frame(ui, "Git Worktrees Storage", "Templates and defaults for managing linked worktrees", |ui| {
+            changed |= setting_text_row(
+                ui,
+                "Worktree folder pattern template",
+                "Destination directory template when creating new linked worktrees",
+                &mut config.worktrees_folder,
+                "${repo}.worktrees",
+            );
+        });
+    }
+
+    changed
+}
+
+fn render_diff_blame_section(ui: &mut Ui, config: &mut GitardoConfig, filter: Option<&str>) -> bool {
+    let mut changed = false;
+
+    if matches_filter(filter, &["diff", "unified", "side-by-side", "compare", "context"]) {
+        card_frame(ui, "Diff Viewer Defaults", "Presentation style for file changes and commit comparisons", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Default Diff Presentation:").strong().color(COLOR_TEXT_PRIMARY));
+                if ui.radio_value(&mut config.diff_style, "unified".to_string(), "Unified").changed() {
+                    changed = true;
+                }
+                if ui.radio_value(&mut config.diff_style, "side-by-side".to_string(), "Side-by-Side (Split)").changed() {
+                    changed = true;
+                }
+            });
+            ui.add_space(6.0);
+            changed |= setting_toggle_row(
+                ui,
+                "Collapse unchanged regions",
+                "Fold large unchanged blocks of code to focus on edited hunks",
+                &mut config.flow_diff_collapse_unchanged,
+            );
+            changed |= setting_toggle_row(
+                ui,
+                "Auto-resolve trivial conflicts",
+                "Automatically accept unambiguous incoming changes during conflict resolution",
+                &mut config.conflicts_auto_resolve,
+            );
+        });
+    }
+
+    if matches_filter(filter, &["blame", "author", "age", "heatmap", "whitespace"]) {
+        card_frame(ui, "Git Blame Annotations", "Settings for inline line blame and author attribution", |ui| {
+            changed |= setting_toggle_row(
+                ui,
+                "Enable inline file blame",
+                "Allow toggling interactive git blame inspection in diff and file editor views",
+                &mut config.blame_enabled,
+            );
+            changed |= setting_toggle_row(
+                ui,
+                "Ignore whitespace and moves in blame (-w -M)",
+                "Ignore trivial whitespace changes and moved lines when tracing commit origin",
+                &mut config.blame_ignore_whitespace_and_moves,
+            );
+            changed |= setting_toggle_row(
+                ui,
+                "Blame age heat-map color scale",
+                "Color-code commit lines according to recency (recent commits red/amber, older blue)",
+                &mut config.file_blame_age_enabled,
+            );
+            if config.file_blame_age_enabled {
+                changed |= setting_u32_slider_row(
+                    ui,
+                    "Blame old age threshold",
+                    "Days after which a commit line is considered old in the heat-map",
+                    &mut config.file_blame_age_old_after_days,
+                    30..=3650,
+                    " days",
+                );
+            }
+        });
+    }
+
+    changed
+}
+
+// ---------------------------------------------------------------------------
+// Shortcuts Cheat Sheet Section
+// ---------------------------------------------------------------------------
+
+struct ShortcutDef {
+    keys: &'static str,
+    action: &'static str,
+    context: &'static str,
+    description: &'static str,
+}
+
+const SHORTCUTS: &[ShortcutDef] = &[
+    ShortcutDef {
+        keys: "Ctrl + ,",
+        action: "Open / Exit Settings",
+        context: "Global",
+        description: "Toggle full-workbench application preferences and configuration",
+    },
+    ShortcutDef {
+        keys: "Ctrl + O",
+        action: "Open Repository",
+        context: "Global",
+        description: "Open folder picker or recent repository quick modal",
+    },
+    ShortcutDef {
+        keys: "F5",
+        action: "Refresh Repository",
+        context: "Global",
+        description: "Reload git status, branches, worktrees, and commit history from disk",
+    },
+    ShortcutDef {
+        keys: "Ctrl + Z",
+        action: "Undo Git Action",
+        context: "Global",
+        description: "Revert the most recent staging, commit, or branch action",
+    },
+    ShortcutDef {
+        keys: "Ctrl + F",
+        action: "Find / Filter in Graph",
+        context: "Graph",
+        description: "Open in-graph search bar to filter commits by author, hash, or message",
+    },
+    ShortcutDef {
+        keys: "Ctrl + `  /  Ctrl + J",
+        action: "Toggle Git Console",
+        context: "Global",
+        description: "Open or close bottom drawer with git command output and logs",
+    },
+    ShortcutDef {
+        keys: "Escape",
+        action: "Exit / Cancel / Return",
+        context: "Global",
+        description: "Exit Settings, close center diff preview, dismiss modals, or clear multi-selection",
+    },
+    ShortcutDef {
+        keys: "Mouse Back (Thumb / Extra 1)",
+        action: "Back to Graph",
+        context: "Diff / Settings",
+        description: "Return directly to the commit graph while preserving selected file lists",
+    },
+    ShortcutDef {
+        keys: "Alt + Left Arrow",
+        action: "Back to Graph",
+        context: "Diff",
+        description: "Navigate back from center diff viewer to graph canvas",
+    },
+    ShortcutDef {
+        keys: "Ctrl + Click",
+        action: "Toggle Multi-Selection",
+        context: "Graph / Files",
+        description: "Select multiple commits for combined compare or files for bulk staging/discarding",
+    },
+    ShortcutDef {
+        keys: "Shift + Click",
+        action: "Range Selection",
+        context: "Graph / Files",
+        description: "Select a contiguous range of commits or files between two items",
+    },
+    ShortcutDef {
+        keys: "Right-Click",
+        action: "Context Menu",
+        context: "Sidebar / Graph / Files",
+        description: "Open contextual actions for branches, tags, commits, submodules, or worktrees",
+    },
+    ShortcutDef {
+        keys: "Double-Click Splitter",
+        action: "Reset Panel Width",
+        context: "Splitters",
+        description: "Reset left sidebar or right inspector to standard default width",
+    },
+];
+
+fn render_shortcuts_section(ui: &mut Ui, filter: Option<&str>) {
+    card_frame(ui, "Keyboard & Navigation Shortcuts", "Quick reference cheatsheet for productivity shortcuts", |ui| {
+        let full_w = ui.available_width();
+        let key_col_w = 210.0;
+        let ctx_col_w = 90.0;
+        let act_col_w = (full_w - key_col_w - ctx_col_w - 24.0).max(180.0);
+
+        // Header row
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(vec2(key_col_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new("SHORTCUT KEY").font(font_small()).strong().color(COLOR_TEXT_MUTED));
+            });
+            ui.allocate_ui_with_layout(vec2(ctx_col_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new("SCOPE").font(font_small()).strong().color(COLOR_TEXT_MUTED));
+            });
+            ui.allocate_ui_with_layout(vec2(act_col_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new("ACTION & DESCRIPTION").font(font_small()).strong().color(COLOR_TEXT_MUTED));
+            });
+        });
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        // Rows
+        for sc in SHORTCUTS {
+            if !matches_filter(filter, &[sc.keys, sc.action, sc.context, sc.description]) {
+                continue;
+            }
+
+            ui.horizontal(|ui| {
+                // Key chips
+                ui.allocate_ui_with_layout(vec2(key_col_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    render_key_chips(ui, sc.keys);
+                });
+
+                // Context scope badge
+                ui.allocate_ui_with_layout(vec2(ctx_col_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let badge_rect = ui.allocate_exact_size(vec2(ctx_col_w - 10.0, 18.0), Sense::hover()).0;
+                    ui.painter().rect_filled(badge_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                    ui.painter().rect_stroke(badge_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_BORDER), egui::epaint::StrokeKind::Inside);
+                    ui.painter().text(badge_rect.center(), Align2::CENTER_CENTER, sc.context, font_small(), COLOR_ACCENT_CYAN);
+                });
+
+                // Action + description
+                ui.allocate_ui_with_layout(vec2(act_col_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(sc.action).font(font_body()).strong().color(COLOR_TEXT_PRIMARY));
+                        ui.label(egui::RichText::new(format!("— {}", sc.description)).font(font_small()).color(COLOR_TEXT_MUTED));
+                    });
+                });
+            });
+            ui.add_space(4.0);
+        }
+    });
+}
+
+fn render_key_chips(ui: &mut Ui, keys_str: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
+        let tokens: Vec<&str> = keys_str.split_whitespace().collect();
+        for tok in tokens {
+            if tok == "+" || tok == "/" {
+                ui.label(egui::RichText::new(tok).font(font_small()).color(COLOR_TEXT_MUTED));
+            } else {
+                let text_w = ui.painter().layout_no_wrap(tok.to_string(), font_small(), Color32::WHITE).size().x;
+                let (rect, _) = ui.allocate_exact_size(vec2(text_w + 10.0, 18.0), Sense::hover());
+                ui.painter().rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(45, 45, 48));
+                ui.painter().rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, Color32::from_rgb(70, 70, 73)), egui::epaint::StrokeKind::Inside);
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, tok, font_small(), COLOR_TEXT_BRIGHT);
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_settings_categories_coverage() {
+        let all = SettingsCategory::all();
+        assert_eq!(all.len(), 7);
+        for cat in all {
+            assert!(!cat.title().is_empty());
+            assert!(!cat.description().is_empty());
+        }
+    }
+
+    #[test]
+    fn test_matches_filter() {
+        assert!(matches_filter(None, &["rebase", "pull"]));
+        assert!(matches_filter(Some("rebase"), &["rebase", "pull"]));
+        assert!(matches_filter(Some("REBASE"), &["rebase", "pull"]));
+        assert!(!matches_filter(Some("cherry"), &["rebase", "pull"]));
+    }
+
+    #[test]
+    fn test_shortcuts_definitions() {
+        assert!(!SHORTCUTS.is_empty());
+        for sc in SHORTCUTS {
+            assert!(!sc.keys.is_empty());
+            assert!(!sc.action.is_empty());
+            assert!(!sc.description.is_empty());
+        }
+    }
+}
