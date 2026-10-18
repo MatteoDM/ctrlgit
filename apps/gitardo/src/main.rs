@@ -8,6 +8,13 @@ fn load_app_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result {
+    std::panic::set_hook(Box::new(|info| {
+        let backtrace = std::backtrace::Backtrace::capture();
+        let msg = format!("PANIC: {}\nBacktrace:\n{:?}", info, backtrace);
+        eprintln!("{}", msg);
+        let _ = std::fs::write("/tmp/gitardo_crash.log", msg);
+    }));
+
     env_logger::init();
 
     let repo_arg = std::env::args().nth(1).map(PathBuf::from);

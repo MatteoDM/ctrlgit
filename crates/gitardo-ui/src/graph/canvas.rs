@@ -159,12 +159,20 @@ pub fn render_graph_canvas(
                     // WIP Badge
                     let badge_x = rect.left() + graph_col_width + 4.0;
                     let badge_rect = Rect::from_min_size(pos2(badge_x, y_mid - 9.0), vec2(42.0, 18.0));
-                    painter.rect_filled(badge_rect, CornerRadius::same(3), COLOR_SUCCESS.linear_multiply(0.2));
-                    painter.rect_stroke(badge_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_SUCCESS), egui::epaint::StrokeKind::Inside);
-                    painter.text(badge_rect.center(), Align2::CENTER_CENTER, "WIP", font_small(), COLOR_SUCCESS);
+                    let wip_painter = painter.with_clip_rect(rect);
+                    wip_painter.rect_filled(badge_rect, CornerRadius::same(3), COLOR_SUCCESS.linear_multiply(0.2));
+                    wip_painter.rect_stroke(badge_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_SUCCESS), egui::epaint::StrokeKind::Inside);
+                    wip_painter.text(badge_rect.center(), Align2::CENTER_CENTER, "WIP", font_small(), COLOR_SUCCESS);
 
-                    let label_text = format!("Uncommitted Changes ({} files modified)", repo.changes);
-                    painter.text(pos2(badge_x + 50.0, y_mid), Align2::LEFT_CENTER, &label_text, font_body(), COLOR_TEXT_BRIGHT);
+                    let max_wip_x = rect.right() - 10.0;
+                    if badge_x + 50.0 < max_wip_x {
+                        let label_text = format!("Uncommitted Changes ({} files modified)", repo.changes);
+                        let text_painter = wip_painter.with_clip_rect(Rect::from_min_max(
+                            pos2(badge_x + 50.0, rect.top()),
+                            pos2(max_wip_x, rect.bottom()),
+                        ));
+                        text_painter.text(pos2(badge_x + 50.0, y_mid), Align2::LEFT_CENTER, &label_text, font_body(), COLOR_TEXT_BRIGHT);
+                    }
 
                     continue;
                 }
@@ -363,29 +371,43 @@ pub fn render_graph_canvas(
                 }
 
                 // --- 4. Right Metadata (Author, Date, SHA) ---
+                let available_w = rect.width();
                 let meta_right_x = rect.right() - 8.0;
+                let mut right_cursor = meta_right_x;
 
-                // Short SHA
-                let short_sha = &row.hash[..7.min(row.hash.len())];
-                painter.text(pos2(meta_right_x, y_mid), Align2::RIGHT_CENTER, short_sha, font_code(), COLOR_TEXT_DIM);
+                let row_painter = painter.with_clip_rect(rect);
 
-                // Date
-                let date_str = chrono::DateTime::from_timestamp(row.date, 0)
-                    .map(|dt| dt.format("%Y-%m-%d").to_string())
-                    .unwrap_or_default();
-                painter.text(pos2(meta_right_x - 72.0, y_mid), Align2::RIGHT_CENTER, &date_str, font_small(), COLOR_TEXT_MUTED);
+                // Short SHA (visible if available width >= 360px)
+                if available_w >= 360.0 {
+                    let short_sha = &row.hash[..7.min(row.hash.len())];
+                    row_painter.text(pos2(right_cursor, y_mid), Align2::RIGHT_CENTER, short_sha, font_code(), COLOR_TEXT_DIM);
+                    right_cursor -= 68.0;
+                }
 
-                // Author (clipped)
-                let author_clip_x = meta_right_x - 170.0;
-                let author_painter = painter.with_clip_rect(Rect::from_min_max(
-                    pos2(author_clip_x - 120.0, rect.top()),
-                    pos2(author_clip_x + 5.0, rect.bottom()),
-                ));
-                author_painter.text(pos2(author_clip_x, y_mid), Align2::RIGHT_CENTER, &row.author, font_small(), COLOR_TEXT_MUTED);
+                // Date (visible if available width >= 500px)
+                if available_w >= 500.0 {
+                    let date_str = chrono::DateTime::from_timestamp(row.date, 0)
+                        .map(|dt| dt.format("%Y-%m-%d").to_string())
+                        .unwrap_or_default();
+                    row_painter.text(pos2(right_cursor, y_mid), Align2::RIGHT_CENTER, &date_str, font_small(), COLOR_TEXT_MUTED);
+                    right_cursor -= 85.0;
+                }
+
+                // Author (visible if available width >= 660px)
+                if available_w >= 660.0 {
+                    let author_w = 120.0;
+                    let author_clip_x = right_cursor;
+                    let author_painter = row_painter.with_clip_rect(Rect::from_min_max(
+                        pos2(author_clip_x - author_w, rect.top()),
+                        pos2(author_clip_x + 5.0, rect.bottom()),
+                    ));
+                    author_painter.text(pos2(author_clip_x, y_mid), Align2::RIGHT_CENTER, &row.author, font_small(), COLOR_TEXT_MUTED);
+                    right_cursor -= author_w + 10.0;
+                }
 
                 // --- 5. Middle Content: Branch Chips + Subject ---
                 let mut content_x = rect.left() + graph_col_width + 4.0;
-                let max_content_x = author_clip_x - 130.0;
+                let max_content_x = (right_cursor - 8.0).max(content_x);
 
                 // Branch Chips
                 if let Some(branches) = state.branches_by_hash.get(row.hash.as_str()) {
@@ -400,11 +422,11 @@ pub fn render_graph_canvas(
 
                         let label_text = if b.current { format!("● {}", b.name) } else { b.name.clone() };
                         let chip_width = label_text.len() as f32 * 7.0 + 14.0;
-                        if content_x + chip_width < max_content_x {
+                        if content_x + chip_width + 30.0 < max_content_x {
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
-                            painter.rect_filled(c_rect, CornerRadius::same(3), chip_color.linear_multiply(0.2));
-                            painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, chip_color), egui::epaint::StrokeKind::Inside);
-                            painter.text(c_rect.center(), Align2::CENTER_CENTER, &label_text, font_small(), Color32::WHITE);
+                            row_painter.rect_filled(c_rect, CornerRadius::same(3), chip_color.linear_multiply(0.2));
+                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, chip_color), egui::epaint::StrokeKind::Inside);
+                            row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &label_text, font_small(), Color32::WHITE);
                             content_x += chip_width + 5.0;
                         }
                     }
@@ -414,11 +436,11 @@ pub fn render_graph_canvas(
                 if let Some(r_branches) = state.remote_branches_by_hash.get(row.hash.as_str()) {
                     for rb in r_branches {
                         let chip_width = rb.name.len() as f32 * 6.5 + 12.0;
-                        if content_x + chip_width < max_content_x {
+                        if content_x + chip_width + 30.0 < max_content_x {
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
-                            painter.rect_filled(c_rect, CornerRadius::same(3), COLOR_TEXT_MUTED.linear_multiply(0.18));
-                            painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_TEXT_MUTED), egui::epaint::StrokeKind::Inside);
-                            painter.text(c_rect.center(), Align2::CENTER_CENTER, &rb.name, font_small(), COLOR_TEXT_PRIMARY);
+                            row_painter.rect_filled(c_rect, CornerRadius::same(3), COLOR_TEXT_MUTED.linear_multiply(0.18));
+                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_TEXT_MUTED), egui::epaint::StrokeKind::Inside);
+                            row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &rb.name, font_small(), COLOR_TEXT_PRIMARY);
                             content_x += chip_width + 5.0;
                         }
                     }
@@ -428,27 +450,29 @@ pub fn render_graph_canvas(
                 if let Some(tags) = state.tags_by_hash.get(row.hash.as_str()) {
                     for t in tags {
                         let chip_width = t.name.len() as f32 * 6.5 + 12.0;
-                        if content_x + chip_width < max_content_x {
+                        if content_x + chip_width + 30.0 < max_content_x {
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
-                            painter.rect_filled(c_rect, CornerRadius::same(3), COLOR_WARNING.linear_multiply(0.2));
-                            painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_WARNING), egui::epaint::StrokeKind::Inside);
-                            painter.text(c_rect.center(), Align2::CENTER_CENTER, &t.name, font_small(), COLOR_WARNING);
+                            row_painter.rect_filled(c_rect, CornerRadius::same(3), COLOR_WARNING.linear_multiply(0.2));
+                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_WARNING), egui::epaint::StrokeKind::Inside);
+                            row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &t.name, font_small(), COLOR_WARNING);
                             content_x += chip_width + 5.0;
                         }
                     }
                 }
 
-                // Subject Text (clipped to available width)
-                let subject_color = if is_selected {
-                    COLOR_TEXT_BRIGHT
-                } else {
-                    COLOR_TEXT_PRIMARY
-                };
-                let subject_painter = painter.with_clip_rect(Rect::from_min_max(
-                    pos2(content_x, rect.top()),
-                    pos2(max_content_x.max(content_x + 10.0), rect.bottom()),
-                ));
-                subject_painter.text(pos2(content_x, y_mid), Align2::LEFT_CENTER, &row.subject, font_body(), subject_color);
+                // Subject Text (strictly clipped to available width without overlapping metadata)
+                if content_x < max_content_x {
+                    let subject_color = if is_selected {
+                        COLOR_TEXT_BRIGHT
+                    } else {
+                        COLOR_TEXT_PRIMARY
+                    };
+                    let subject_painter = row_painter.with_clip_rect(Rect::from_min_max(
+                        pos2(content_x, rect.top()),
+                        pos2(max_content_x, rect.bottom()),
+                    ));
+                    subject_painter.text(pos2(content_x, y_mid), Align2::LEFT_CENTER, &row.subject, font_body(), subject_color);
+                }
             }
         });
 

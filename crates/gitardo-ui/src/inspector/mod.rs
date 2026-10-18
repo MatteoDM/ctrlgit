@@ -1,9 +1,9 @@
 pub mod diff_view;
 pub mod file_tree;
 
-use egui::{vec2, Color32, CornerRadius, CursorIcon, Sense, Ui};
+use egui::{vec2, Color32, CornerRadius, CursorIcon, Sense, Stroke, Ui};
 use gitardo_core::types::{CommitDetail, FileChange, RepoState};
-use crate::inspector::diff_view::{render_diff_viewer, DiffMode};
+use crate::inspector::diff_view::DiffMode;
 use crate::inspector::file_tree::{render_tree_node, TreeNode};
 use crate::theme::*;
 
@@ -98,9 +98,10 @@ pub fn render_inspector(
 
             let selected_path = state.selected_file.as_ref().map(|f| f.path.as_str());
 
-            // Files display
-            ui.allocate_ui(vec2(ui.available_width(), 160.0), |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+            // Files display (takes full available vertical space in right inspector)
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
                     if state.tree_mode {
                         let tree = TreeNode::build_tree(&d.files);
                         for node in tree.values() {
@@ -112,9 +113,9 @@ pub fn render_inspector(
                         for file in &d.files {
                             let is_selected = selected_path == Some(&file.path);
                             let status_color = match file.status.as_str() {
-                                "A" => COLOR_ACCENT_GREEN,
-                                "D" => COLOR_ACCENT_RED,
-                                "M" => COLOR_ACCENT_YELLOW,
+                                "A" => COLOR_SUCCESS,
+                                "D" => COLOR_DANGER,
+                                "M" => COLOR_WARNING,
                                 "R" => COLOR_ACCENT_PURPLE,
                                 _ => COLOR_TEXT_MUTED,
                             };
@@ -122,6 +123,7 @@ pub fn render_inspector(
                             ui.horizontal(|ui| {
                                 let (s_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                                 ui.painter().rect_filled(s_rect, CornerRadius::same(2), status_color.linear_multiply(0.2));
+                                ui.painter().rect_stroke(s_rect, CornerRadius::same(2), Stroke::new(1.0, status_color), egui::epaint::StrokeKind::Inside);
                                 ui.painter().text(s_rect.center(), egui::Align2::CENTER_CENTER, &file.status, font_small(), status_color);
 
                                 let label_text = if is_selected {
@@ -141,15 +143,6 @@ pub fn render_inspector(
                         }
                     }
                 });
-            });
-
-            // Diff Viewer for selected file
-            if let Some(ref selected_file) = state.selected_file {
-                ui.add_space(6.0);
-                ui.separator();
-                let diff_text = state.diff_content.as_deref().unwrap_or("");
-                render_diff_viewer(ui, diff_text, &selected_file.path, &mut state.diff_mode);
-            }
         });
     } else {
         // Working Directory / WIP changes mode

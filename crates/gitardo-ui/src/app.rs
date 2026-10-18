@@ -8,8 +8,9 @@ use gitardo_core::repo::{assemble_repo_state, get_commit_detail};
 use gitardo_core::types::{CommitDetail, DiffSource, FileChange, RepoState};
 use gitardo_core::watcher::{start_watcher, WatcherHandle};
 
+use egui::{vec2, Align2, CornerRadius, Sense, Stroke};
 use crate::graph::{render_graph_canvas, GraphAction, GraphCanvasState};
-use crate::inspector::diff_view::render_diff_viewer;
+use crate::inspector::diff_view::{render_diff_viewer, DiffMode};
 use crate::inspector::{render_inspector, InspectorAction, InspectorState};
 use crate::modals::{
     render_cherry_pick_modal, render_preferences_modal, CherryPickModalItem, CherryPickModalState,
@@ -204,7 +205,10 @@ impl eframe::App for GitardoApp {
             self.refresh_state();
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.selected_hashes.len() > 1 {
+            if self.inspector_state.selected_file.is_some() {
+                self.inspector_state.selected_file = None;
+                self.inspector_state.diff_content = None;
+            } else if self.selected_hashes.len() > 1 {
                 self.selected_hashes.clear();
                 if let Some(ref d) = self.commit_detail {
                     self.selected_hashes.insert(d.hash.clone());
@@ -586,9 +590,53 @@ impl eframe::App for GitardoApp {
                         }
                     });
 
-                // Central Graph View
+                // Central View: Center-Stage Diff Viewer OR Graph Canvas
                 egui::CentralPanel::default().show(ui, |ui| {
-                    if let Some(ref repo) = self.repo_state {
+                    if let (Some(file), Some(diff)) = (&self.inspector_state.selected_file, &self.inspector_state.diff_content) {
+                        let mut close_diff = false;
+                        ui.vertical(|ui| {
+                            // Center-Stage Diff Top Bar
+                            ui.horizontal(|ui| {
+                                if ui.button("← Back to Graph").on_hover_text("Return to commit graph (Esc)").clicked() {
+                                    close_diff = true;
+                                }
+                                ui.separator();
+
+                                let status_color = match file.status.as_str() {
+                                    "A" => COLOR_SUCCESS,
+                                    "D" => COLOR_DANGER,
+                                    "M" => COLOR_WARNING,
+                                    "R" => COLOR_ACCENT_PURPLE,
+                                    _ => COLOR_TEXT_MUTED,
+                                };
+                                let (b_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                ui.painter().rect_filled(b_rect, CornerRadius::same(3), status_color.linear_multiply(0.2));
+                                ui.painter().rect_stroke(b_rect, CornerRadius::same(3), Stroke::new(1.0, status_color), egui::epaint::StrokeKind::Inside);
+                                ui.painter().text(b_rect.center(), Align2::CENTER_CENTER, &file.status, font_small(), status_color);
+
+                                ui.label(egui::RichText::new(&file.path).font(font_heading()).strong());
+
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.button("✕ Close").on_hover_text("Close diff viewer (Esc)").clicked() {
+                                        close_diff = true;
+                                    }
+                                    ui.separator();
+                                    ui.selectable_value(&mut self.inspector_state.diff_mode, DiffMode::SideBySide, "Side-by-Side");
+                                    ui.selectable_value(&mut self.inspector_state.diff_mode, DiffMode::Unified, "Unified");
+                                    ui.label(egui::RichText::new("Mode:").font(font_small()).color(COLOR_TEXT_DIM));
+                                });
+                            });
+                            ui.separator();
+
+                            // Diff Viewer Full Width/Height Body
+                            render_diff_viewer(ui, diff, &file.path, &mut self.inspector_state.diff_mode);
+                        });
+
+                        if close_diff {
+                            self.inspector_state.selected_file = None;
+                            self.inspector_state.diff_content = None;
+                        }
+                    } else if let Some(ref repo) = self.repo_state {
                         let branch_colors = self.config.graph_branch_label_colors;
                         if let Some(action) = render_graph_canvas(
                             ui,

@@ -181,3 +181,24 @@ pub fn render_tree_node(
 
     selected
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_tree_rendering() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let files = vec![
+                FileChange { status: "M".into(), path: "src/main.rs".into(), old_path: None },
+                FileChange { status: "A".into(), path: "crates/ui/src/lib.rs".into(), old_path: None },
+            ];
+            let tree = TreeNode::build_tree(&files);
+            for node in tree.values() {
+                let _ = render_tree_node(ui, node, None);
+            }
+        });
+        output.textures_delta.clear();
+    }
+}
