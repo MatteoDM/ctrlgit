@@ -497,3 +497,26 @@ pub fn merge_abort(root: &str) -> AppResult<()> {
     git_exec(root, &["merge", "--abort"])?;
     Ok(())
 }
+
+pub fn undo(root: &str) -> AppResult<String> {
+    let reflog_out = git_exec(root, &["reflog", "-1", "--format=%gs", "HEAD"]).unwrap_or_default();
+    if reflog_out.starts_with("checkout:") {
+        git_exec(root, &["checkout", "@{-1}"])?;
+        Ok("Undid branch checkout".to_string())
+    } else {
+        git_exec(root, &["reset", "--mixed", "HEAD@{1}"])?;
+        Ok("Undid commit / reset to previous HEAD".to_string())
+    }
+}
+
+pub fn reword_commit(root: &str, hash: &str, message: &str) -> AppResult<()> {
+    let head = git_exec(root, &["rev-parse", "HEAD"]).unwrap_or_default().trim().to_string();
+    if head.starts_with(hash) || hash.starts_with(&head) {
+        git_exec(root, &["commit", "--amend", "-m", message])?;
+        Ok(())
+    } else {
+        Err(crate::error::AppError::GitError(
+            "Only HEAD commit can be reworded directly. For older commits, use Interactive Rebase.".to_string(),
+        ))
+    }
+}

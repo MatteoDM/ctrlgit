@@ -1,11 +1,14 @@
-use egui::{vec2, CornerRadius, CursorIcon, Sense, Stroke, Ui};
+use egui::{pos2, vec2, Align2, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui};
 use gitardo_core::types::RepoState;
 use crate::theme::*;
 
 pub enum SidebarAction {
     CheckoutBranch(String),
     DeleteBranch(String),
-    RenameBranch { old: String, new: String },
+    RenameBranchPrompt(String),
+    CreateBranchPrompt(String),
+    CreateTagPrompt(String),
+    SoloBranch(String),
     MergeBranch(String),
     RebaseOnto(String),
     PullBranch,
@@ -14,10 +17,13 @@ pub enum SidebarAction {
     DeleteRemoteBranch(String),
     CheckoutTag(String),
     DeleteTag(String),
+    PushTag(String),
     CopyTagName(String),
     UpdateSubmodule { path: String, recursive: bool },
     OpenSubmodule(String),
     OpenParentRepo(String),
+    RevealPath(String),
+    TerminalPath(String),
     ApplyStash(String),
     PopStash(String),
     DropStash(String),
@@ -107,42 +113,64 @@ pub fn render_sidebar(
 
                 let is_current = b.current;
                 let text_color = if is_current { COLOR_ACCENT_GREEN } else { COLOR_TEXT_PRIMARY };
-
-                let row_resp = ui.horizontal(|ui| {
-                    let icon = if is_current { "✓" } else { " " };
-                    ui.label(egui::RichText::new(icon).color(COLOR_ACCENT_GREEN).strong());
-                    
-                    let label = ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&b.name).color(text_color).strong(),
-                        )
-                        .sense(Sense::click()),
-                    );
-
-                    if label.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-
-                    if label.double_clicked() && !is_current {
-                        requested_action = Some(SidebarAction::CheckoutBranch(b.name.clone()));
-                    }
-
-                    // Upstream status
-                    if let Some(ref up) = b.upstream {
-                        if up.ahead > 0 || up.behind > 0 {
-                            let status = format!("↑{} ↓{}", up.ahead, up.behind);
-                            ui.label(egui::RichText::new(status).font(font_small()).color(COLOR_ACCENT_YELLOW));
-                        }
-                    }
-
-                    label
-                });
-
                 let branch_name = b.name.clone();
                 let current_branch = repo.branch.clone();
 
-                row_resp.inner.context_menu(|ui| {
-                    ui.set_min_width(210.0);
+                let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+
+                if resp.double_clicked() && !is_current {
+                    requested_action = Some(SidebarAction::CheckoutBranch(branch_name.clone()));
+                }
+
+                // Render row content
+                let icon = if is_current { "✓ " } else { "  " };
+                let painter = ui.painter();
+                painter.text(
+                    pos2(row_rect.left() + 4.0, row_rect.center().y),
+                    Align2::LEFT_CENTER,
+                    icon,
+                    font_body(),
+                    COLOR_ACCENT_GREEN,
+                );
+
+                let text_x = row_rect.left() + 20.0;
+                let mut text_max_x = row_rect.right() - 8.0;
+
+                // Upstream status indicator
+                if let Some(ref up) = b.upstream {
+                    if up.ahead > 0 || up.behind > 0 {
+                        let status_str = format!("↑{} ↓{}", up.ahead, up.behind);
+                        let up_w = status_str.len() as f32 * 7.0;
+                        text_max_x -= up_w + 4.0;
+                        painter.text(
+                            pos2(row_rect.right() - 4.0, row_rect.center().y),
+                            Align2::RIGHT_CENTER,
+                            &status_str,
+                            font_small(),
+                            COLOR_ACCENT_YELLOW,
+                        );
+                    }
+                }
+
+                let text_clip = painter.with_clip_rect(Rect::from_min_max(
+                    pos2(text_x, row_rect.top()),
+                    pos2(text_max_x, row_rect.bottom()),
+                ));
+                text_clip.text(
+                    pos2(text_x, row_rect.center().y),
+                    Align2::LEFT_CENTER,
+                    &branch_name,
+                    font_body(),
+                    text_color,
+                );
+
+                // Context Menu on ENTIRE row
+                resp.context_menu(|ui| {
+                    ui.set_min_width(220.0);
                     if is_current {
                         if ui.button("⬇ Pull (fast-forward)").clicked() {
                             requested_action = Some(SidebarAction::PullBranch);
@@ -153,12 +181,29 @@ pub fn render_sidebar(
                             ui.close();
                         }
                         ui.separator();
-                        if ui.button("Copy Branch Name").clicked() {
+                        if ui.button("+ Create Branch Here...").clicked() {
+                            requested_action = Some(SidebarAction::CreateBranchPrompt(branch_name.clone()));
+                            ui.close();
+                        }
+                        if ui.button("🏷 Create Tag Here...").clicked() {
+                            requested_action = Some(SidebarAction::CreateTagPrompt(branch_name.clone()));
+                            ui.close();
+                        }
+                        if ui.button("🎯 Solo this Branch in Graph").clicked() {
+                            requested_action = Some(SidebarAction::SoloBranch(branch_name.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("✏ Rename Branch...").clicked() {
+                            requested_action = Some(SidebarAction::RenameBranchPrompt(branch_name.clone()));
+                            ui.close();
+                        }
+                        if ui.button("📋 Copy Branch Name").clicked() {
                             requested_action = Some(SidebarAction::CopyBranchName(branch_name.clone()));
                             ui.close();
                         }
                     } else {
-                        if ui.button("Checkout Branch").clicked() {
+                        if ui.button("✓ Checkout Branch").clicked() {
                             requested_action = Some(SidebarAction::CheckoutBranch(branch_name.clone()));
                             ui.close();
                         }
@@ -174,11 +219,28 @@ pub fn render_sidebar(
                             }
                         }
                         ui.separator();
-                        if ui.button("Delete Branch").clicked() {
+                        if ui.button("+ Create Branch Here...").clicked() {
+                            requested_action = Some(SidebarAction::CreateBranchPrompt(branch_name.clone()));
+                            ui.close();
+                        }
+                        if ui.button("🏷 Create Tag Here...").clicked() {
+                            requested_action = Some(SidebarAction::CreateTagPrompt(branch_name.clone()));
+                            ui.close();
+                        }
+                        if ui.button("🎯 Solo this Branch in Graph").clicked() {
+                            requested_action = Some(SidebarAction::SoloBranch(branch_name.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("✏ Rename Branch...").clicked() {
+                            requested_action = Some(SidebarAction::RenameBranchPrompt(branch_name.clone()));
+                            ui.close();
+                        }
+                        if ui.button("🗑 Delete Branch").clicked() {
                             requested_action = Some(SidebarAction::DeleteBranch(branch_name.clone()));
                             ui.close();
                         }
-                        if ui.button("Copy Branch Name").clicked() {
+                        if ui.button("📋 Copy Branch Name").clicked() {
                             requested_action = Some(SidebarAction::CopyBranchName(branch_name.clone()));
                             ui.close();
                         }
@@ -203,27 +265,31 @@ pub fn render_sidebar(
                         continue;
                     }
 
-                    let label = ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&rb.name).font(font_small()).color(COLOR_TEXT_MUTED),
-                        )
-                        .sense(Sense::click()),
-                    );
-
-                    if label.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-
-                    if label.double_clicked() {
-                        requested_action = Some(SidebarAction::CheckoutBranch(rb.name.clone()));
-                    }
-
                     let rb_name = rb.name.clone();
                     let current_branch = repo.branch.clone();
 
-                    label.context_menu(|ui| {
-                        ui.set_min_width(210.0);
-                        if ui.button("Checkout as Local Branch").clicked() {
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+
+                    if resp.double_clicked() {
+                        requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
+                    }
+
+                    let painter = ui.painter().with_clip_rect(row_rect);
+                    painter.text(
+                        pos2(row_rect.left() + 6.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        &rb_name,
+                        font_small(),
+                        COLOR_TEXT_MUTED,
+                    );
+
+                    resp.context_menu(|ui| {
+                        ui.set_min_width(220.0);
+                        if ui.button("✓ Checkout as Local Branch").clicked() {
                             requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
                             ui.close();
                         }
@@ -239,11 +305,16 @@ pub fn render_sidebar(
                             }
                         }
                         ui.separator();
-                        if ui.button("Delete Remote Branch").clicked() {
+                        if ui.button("🎯 Solo this Branch in Graph").clicked() {
+                            requested_action = Some(SidebarAction::SoloBranch(rb_name.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("🗑 Delete Remote Branch").clicked() {
                             requested_action = Some(SidebarAction::DeleteRemoteBranch(rb_name.clone()));
                             ui.close();
                         }
-                        if ui.button("Copy Branch Name").clicked() {
+                        if ui.button("📋 Copy Branch Name").clicked() {
                             requested_action = Some(SidebarAction::CopyBranchName(rb_name.clone()));
                             ui.close();
                         }
@@ -275,40 +346,64 @@ pub fn render_sidebar(
                         "synced".to_string()
                     };
 
-                    ui.horizontal(|ui| {
-                        let label = ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&sub.name).font(font_body()).strong(),
-                            )
-                            .sense(Sense::click()),
-                        );
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
 
-                        if label.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    let sub_full_path = std::path::Path::new(&repo.root).join(&sub.path).to_string_lossy().to_string();
+                    if resp.double_clicked() {
+                        requested_action = Some(SidebarAction::OpenSubmodule(sub_full_path.clone()));
+                    }
+
+                    let painter = ui.painter();
+                    let badge_w = badge_text.len() as f32 * 6.5 + 10.0;
+                    let b_rect = Rect::from_min_size(
+                        pos2(row_rect.right() - badge_w - 4.0, row_rect.center().y - 8.0),
+                        vec2(badge_w, 16.0),
+                    );
+                    painter.rect_filled(b_rect, CornerRadius::same(3), badge_color.linear_multiply(0.2));
+                    painter.rect_stroke(b_rect, CornerRadius::same(3), Stroke::new(1.0, badge_color), egui::epaint::StrokeKind::Inside);
+                    painter.text(b_rect.center(), Align2::CENTER_CENTER, &badge_text, font_small(), badge_color);
+
+                    let text_clip = painter.with_clip_rect(Rect::from_min_max(
+                        pos2(row_rect.left() + 6.0, row_rect.top()),
+                        pos2(b_rect.left() - 4.0, row_rect.bottom()),
+                    ));
+                    text_clip.text(
+                        pos2(row_rect.left() + 6.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        &sub.name,
+                        font_body(),
+                        COLOR_TEXT_PRIMARY,
+                    );
+
+                    let sub_path = sub.path.clone();
+                    resp.context_menu(|ui| {
+                        ui.set_min_width(220.0);
+                        if ui.button("Open Submodule in Gitardo").clicked() {
+                            requested_action = Some(SidebarAction::OpenSubmodule(sub_full_path.clone()));
+                            ui.close();
                         }
-
-                        if label.double_clicked() {
-                            let sub_full_path = std::path::Path::new(&repo.root).join(&sub.path).to_string_lossy().to_string();
-                            requested_action = Some(SidebarAction::OpenSubmodule(sub_full_path));
+                        if ui.button("Update Submodule (Recursive)").clicked() {
+                            requested_action = Some(SidebarAction::UpdateSubmodule { path: sub_path.clone(), recursive: true });
+                            ui.close();
                         }
-
-                        // Status badge
-                        let (b_rect, _) = ui.allocate_exact_size(vec2(badge_text.len() as f32 * 6.5 + 10.0, 16.0), Sense::hover());
-                        ui.painter().rect_filled(b_rect, CornerRadius::same(3), badge_color.linear_multiply(0.2));
-                        ui.painter().rect_stroke(b_rect, CornerRadius::same(3), Stroke::new(1.0, badge_color), egui::epaint::StrokeKind::Inside);
-                        ui.painter().text(b_rect.center(), egui::Align2::CENTER_CENTER, &badge_text, font_small(), badge_color);
-
-                        label.context_menu(|ui| {
-                            if ui.button("Open Submodule in Gitardo").clicked() {
-                                let sub_full_path = std::path::Path::new(&repo.root).join(&sub.path).to_string_lossy().to_string();
-                                requested_action = Some(SidebarAction::OpenSubmodule(sub_full_path));
-                                ui.close();
-                            }
-                            if ui.button("Update Submodule (Recursive)").clicked() {
-                                requested_action = Some(SidebarAction::UpdateSubmodule { path: sub.path.clone(), recursive: true });
-                                ui.close();
-                            }
-                        });
+                        ui.separator();
+                        if ui.button("Show in File Manager").clicked() {
+                            requested_action = Some(SidebarAction::RevealPath(sub_full_path.clone()));
+                            ui.close();
+                        }
+                        if ui.button("Open in Terminal").clicked() {
+                            requested_action = Some(SidebarAction::TerminalPath(sub_full_path.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Copy Relative Path").clicked() {
+                            requested_action = Some(SidebarAction::CopyBranchName(sub_path.clone()));
+                            ui.close();
+                        }
                     });
                 }
             });
@@ -329,34 +424,48 @@ pub fn render_sidebar(
                         continue;
                     }
 
-                    let label = ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&t.name).font(font_small()).color(COLOR_ACCENT_YELLOW),
-                        )
-                        .sense(Sense::click()),
-                    );
-
-                    if label.hovered() {
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
-                    if label.clicked() {
+                    if resp.clicked() {
                         requested_action = Some(SidebarAction::CheckoutTag(t.hash.clone()));
                     }
 
+                    let painter = ui.painter().with_clip_rect(row_rect);
+                    painter.text(
+                        pos2(row_rect.left() + 6.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        &t.name,
+                        font_small(),
+                        COLOR_ACCENT_YELLOW,
+                    );
+
                     let tag_name = t.name.clone();
-                    label.context_menu(|ui| {
-                        ui.set_min_width(180.0);
-                        if ui.button("Checkout Tag").clicked() {
-                            requested_action = Some(SidebarAction::CheckoutTag(t.hash.clone()));
+                    let tag_hash = t.hash.clone();
+                    resp.context_menu(|ui| {
+                        ui.set_min_width(200.0);
+                        if ui.button("✓ Checkout Tag (detached)").clicked() {
+                            requested_action = Some(SidebarAction::CheckoutTag(tag_hash.clone()));
+                            ui.close();
+                        }
+                        if ui.button("+ Create Branch Here...").clicked() {
+                            requested_action = Some(SidebarAction::CreateBranchPrompt(tag_hash.clone()));
                             ui.close();
                         }
                         ui.separator();
-                        if ui.button("Delete Tag").clicked() {
+                        if ui.button("⬆ Push Tag to Remote").clicked() {
+                            requested_action = Some(SidebarAction::PushTag(tag_name.clone()));
+                            ui.close();
+                        }
+                        if ui.button("🗑 Delete Tag").clicked() {
                             requested_action = Some(SidebarAction::DeleteTag(tag_name.clone()));
                             ui.close();
                         }
-                        if ui.button("Copy Tag Name").clicked() {
+                        ui.separator();
+                        if ui.button("📋 Copy Tag Name").clicked() {
                             requested_action = Some(SidebarAction::CopyTagName(tag_name.clone()));
                             ui.close();
                         }

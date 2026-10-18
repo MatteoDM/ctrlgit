@@ -12,7 +12,9 @@ pub enum InspectorAction {
     StageFiles(Vec<String>),
     UnstageFiles(Vec<String>),
     DiscardFiles(Vec<String>),
+    DiscardAll,
     Commit { message: String, amend: bool },
+    RewordCommitPrompt { hash: String, current_msg: String },
     CopyHash(String),
 }
 
@@ -55,6 +57,16 @@ pub fn render_inspector(
                     let short_sha = &d.hash[..7.min(d.hash.len())];
                     if ui.button(format!("📋 {}", short_sha)).on_hover_text("Copy full SHA").clicked() {
                         requested_action = Some(InspectorAction::CopyHash(d.hash.clone()));
+                    }
+
+                    // Reword button if this is HEAD
+                    if repo.head.as_deref() == Some(&d.hash) {
+                        if ui.button("✏ Reword").on_hover_text("Edit commit message").clicked() {
+                            requested_action = Some(InspectorAction::RewordCommitPrompt {
+                                hash: d.hash.clone(),
+                                current_msg: d.subject.clone(),
+                            });
+                        }
                     }
                 });
             });
@@ -120,26 +132,38 @@ pub fn render_inspector(
                                 _ => COLOR_TEXT_MUTED,
                             };
 
-                            ui.horizontal(|ui| {
-                                let (s_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                ui.painter().rect_filled(s_rect, CornerRadius::same(2), status_color.linear_multiply(0.2));
-                                ui.painter().rect_stroke(s_rect, CornerRadius::same(2), Stroke::new(1.0, status_color), egui::epaint::StrokeKind::Inside);
-                                ui.painter().text(s_rect.center(), egui::Align2::CENTER_CENTER, &file.status, font_small(), status_color);
+                            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+                            if is_selected {
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_SELECTED);
+                            } else if resp.hovered() {
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
 
-                                let label_text = if is_selected {
-                                    egui::RichText::new(&file.path).strong().color(Color32::WHITE)
-                                } else {
-                                    egui::RichText::new(&file.path).color(COLOR_TEXT_PRIMARY)
-                                };
+                            if resp.clicked() {
+                                requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                            }
 
-                                let resp = ui.add(egui::Label::new(label_text).sense(Sense::click()));
-                                if resp.hovered() {
-                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                }
-                                if resp.clicked() {
-                                    requested_action = Some(InspectorAction::SelectFile(file.clone()));
-                                }
-                            });
+                            let s_rect = egui::Rect::from_min_size(
+                                egui::pos2(row_rect.left() + 2.0, row_rect.center().y - 8.0),
+                                vec2(16.0, 16.0),
+                            );
+                            ui.painter().rect_filled(s_rect, CornerRadius::same(2), status_color.linear_multiply(0.2));
+                            ui.painter().rect_stroke(s_rect, CornerRadius::same(2), Stroke::new(1.0, status_color), egui::epaint::StrokeKind::Inside);
+                            ui.painter().text(s_rect.center(), egui::Align2::CENTER_CENTER, &file.status, font_small(), status_color);
+
+                            let text_clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
+                                egui::pos2(row_rect.left() + 24.0, row_rect.top()),
+                                row_rect.max,
+                            ));
+                            let text_color = if is_selected { Color32::WHITE } else { COLOR_TEXT_PRIMARY };
+                            text_clip.text(
+                                egui::pos2(row_rect.left() + 24.0, row_rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                &file.path,
+                                font_small(),
+                                text_color,
+                            );
                         }
                     }
                 });
@@ -184,7 +208,9 @@ pub fn render_inspector(
 
             ui.add_space(6.0);
 
-            // Staged Files
+            let selected_path = state.selected_file.as_ref().map(|f| f.path.as_str());
+
+            // Staged Files Header
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(format!("Staged Changes ({})", repo.working.staged.len()))
@@ -202,22 +228,79 @@ pub fn render_inspector(
                 });
             });
 
-            for file in &repo.working.staged {
-                ui.horizontal(|ui| {
-                    ui.colored_label(COLOR_ACCENT_GREEN, &file.status);
-                    ui.label(egui::RichText::new(&file.path).font(font_small()));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("-").on_hover_text("Unstage file").clicked() {
+            egui::ScrollArea::vertical()
+                .id_salt("inspector_staged_scroll")
+                .max_height(160.0)
+                .show(ui, |ui| {
+                    for file in &repo.working.staged {
+                        let is_selected = selected_path == Some(&file.path);
+                        let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+                        if is_selected {
+                            ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_SELECTED);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+
+                        if resp.clicked() {
+                            requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                        }
+
+                        let f_path = file.path.clone();
+                        resp.context_menu(|ui| {
+                            if ui.button("Unstage File").clicked() {
+                                requested_action = Some(InspectorAction::UnstageFiles(vec![f_path.clone()]));
+                                ui.close();
+                            }
+                            if ui.button("Copy File Path").clicked() {
+                                ui.ctx().copy_text(f_path.clone());
+                                ui.close();
+                            }
+                        });
+
+                        // Badge
+                        let s_rect = egui::Rect::from_min_size(
+                            egui::pos2(row_rect.left() + 2.0, row_rect.center().y - 8.0),
+                            vec2(16.0, 16.0),
+                        );
+                        ui.painter().rect_filled(s_rect, CornerRadius::same(2), COLOR_SUCCESS.linear_multiply(0.2));
+                        ui.painter().rect_stroke(s_rect, CornerRadius::same(2), Stroke::new(1.0, COLOR_SUCCESS), egui::epaint::StrokeKind::Inside);
+                        ui.painter().text(s_rect.center(), egui::Align2::CENTER_CENTER, &file.status, font_small(), COLOR_SUCCESS);
+
+                        // File path text
+                        let text_clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
+                            egui::pos2(row_rect.left() + 24.0, row_rect.top()),
+                            egui::pos2(row_rect.right() - 24.0, row_rect.bottom()),
+                        ));
+                        text_clip.text(
+                            egui::pos2(row_rect.left() + 24.0, row_rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            &file.path,
+                            font_small(),
+                            if is_selected { Color32::WHITE } else { COLOR_TEXT_PRIMARY },
+                        );
+
+                        // Unstage button
+                        let btn_rect = egui::Rect::from_min_size(
+                            egui::pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0),
+                            vec2(16.0, 16.0),
+                        );
+                        let btn_resp = ui.allocate_rect(btn_rect, Sense::click());
+                        if btn_resp.hovered() {
+                            ui.painter().rect_filled(btn_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        ui.painter().text(btn_rect.center(), egui::Align2::CENTER_CENTER, "−", font_small(), COLOR_TEXT_MUTED);
+                        if btn_resp.clicked() {
                             requested_action = Some(InspectorAction::UnstageFiles(vec![file.path.clone()]));
                         }
-                    });
+                    }
                 });
-            }
 
             ui.add_space(6.0);
             ui.separator();
 
-            // Unstaged Files
+            // Unstaged Files Header
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(format!("Unstaged Changes ({})", repo.working.unstaged.len()))
@@ -231,21 +314,99 @@ pub fn render_inspector(
                         if ui.button("Stage All").clicked() {
                             requested_action = Some(InspectorAction::StageFiles(all_unstaged));
                         }
+                        if ui.button("Discard All").on_hover_text("Discard all working tree modifications").clicked() {
+                            requested_action = Some(InspectorAction::DiscardAll);
+                        }
                     }
                 });
             });
 
-            for file in &repo.working.unstaged {
-                ui.horizontal(|ui| {
-                    ui.colored_label(COLOR_ACCENT_YELLOW, &file.status);
-                    ui.label(egui::RichText::new(&file.path).font(font_small()));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("+").on_hover_text("Stage file").clicked() {
+            egui::ScrollArea::vertical()
+                .id_salt("inspector_unstaged_scroll")
+                .show(ui, |ui| {
+                    for file in &repo.working.unstaged {
+                        let is_selected = selected_path == Some(&file.path);
+                        let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+                        if is_selected {
+                            ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_SELECTED);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+
+                        if resp.clicked() {
+                            requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                        }
+
+                        let f_path = file.path.clone();
+                        resp.context_menu(|ui| {
+                            if ui.button("Stage File").clicked() {
+                                requested_action = Some(InspectorAction::StageFiles(vec![f_path.clone()]));
+                                ui.close();
+                            }
+                            if ui.button("Discard Changes...").clicked() {
+                                requested_action = Some(InspectorAction::DiscardFiles(vec![f_path.clone()]));
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Copy File Path").clicked() {
+                                ui.ctx().copy_text(f_path.clone());
+                                ui.close();
+                            }
+                        });
+
+                        // Badge
+                        let s_rect = egui::Rect::from_min_size(
+                            egui::pos2(row_rect.left() + 2.0, row_rect.center().y - 8.0),
+                            vec2(16.0, 16.0),
+                        );
+                        ui.painter().rect_filled(s_rect, CornerRadius::same(2), COLOR_WARNING.linear_multiply(0.2));
+                        ui.painter().rect_stroke(s_rect, CornerRadius::same(2), Stroke::new(1.0, COLOR_WARNING), egui::epaint::StrokeKind::Inside);
+                        ui.painter().text(s_rect.center(), egui::Align2::CENTER_CENTER, &file.status, font_small(), COLOR_WARNING);
+
+                        // File path text
+                        let text_clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
+                            egui::pos2(row_rect.left() + 24.0, row_rect.top()),
+                            egui::pos2(row_rect.right() - 44.0, row_rect.bottom()),
+                        ));
+                        text_clip.text(
+                            egui::pos2(row_rect.left() + 24.0, row_rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            &file.path,
+                            font_small(),
+                            if is_selected { Color32::WHITE } else { COLOR_TEXT_PRIMARY },
+                        );
+
+                        // Discard (✕) and Stage (+) buttons
+                        let disc_rect = egui::Rect::from_min_size(
+                            egui::pos2(row_rect.right() - 38.0, row_rect.center().y - 8.0),
+                            vec2(16.0, 16.0),
+                        );
+                        let disc_resp = ui.allocate_rect(disc_rect, Sense::click());
+                        if disc_resp.hovered() {
+                            ui.painter().rect_filled(disc_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        ui.painter().text(disc_rect.center(), egui::Align2::CENTER_CENTER, "✕", font_small(), COLOR_DANGER);
+                        if disc_resp.clicked() {
+                            requested_action = Some(InspectorAction::DiscardFiles(vec![file.path.clone()]));
+                        }
+
+                        let plus_rect = egui::Rect::from_min_size(
+                            egui::pos2(row_rect.right() - 18.0, row_rect.center().y - 8.0),
+                            vec2(16.0, 16.0),
+                        );
+                        let plus_resp = ui.allocate_rect(plus_rect, Sense::click());
+                        if plus_resp.hovered() {
+                            ui.painter().rect_filled(plus_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        ui.painter().text(plus_rect.center(), egui::Align2::CENTER_CENTER, "+", font_small(), COLOR_SUCCESS);
+                        if plus_resp.clicked() {
                             requested_action = Some(InspectorAction::StageFiles(vec![file.path.clone()]));
                         }
-                    });
+                    }
                 });
-            }
         });
     }
 

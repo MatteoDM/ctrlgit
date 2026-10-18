@@ -14,8 +14,8 @@ pub enum GraphAction {
     ToggleSelectCommit(String),
     SelectRange(String),
     Checkout(String),
-    CreateBranch(String),
-    CreateTag(String),
+    CreateBranchPrompt(String),
+    CreateTagPrompt(String),
     Merge(String),
     Rebase(String),
     Reset { hash: String, mode: String },
@@ -23,9 +23,15 @@ pub enum GraphAction {
     BisectBad(String),
     CherryPick(Vec<String>),
     Revert(Vec<String>),
+    CompareCommits { from: String, to: String },
     CopySha(String),
     CopySubject(String),
     OpenWorkingChanges,
+    StashChanges,
+    StashStaged,
+    StageAll,
+    UnstageAll,
+    DiscardAll,
     LoadMore,
 }
 
@@ -147,6 +153,41 @@ pub fn render_graph_canvas(
                         requested_action = Some(GraphAction::OpenWorkingChanges);
                     }
 
+                    // WIP Row Context Menu
+                    resp.context_menu(|ui| {
+                        ui.set_min_width(210.0);
+                        if ui.button("📦 Stash changes...").clicked() {
+                            requested_action = Some(GraphAction::StashChanges);
+                            ui.close();
+                        }
+                        if !repo.working.staged.is_empty() {
+                            if ui.button("📦 Stash staged changes...").clicked() {
+                                requested_action = Some(GraphAction::StashStaged);
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        if !repo.working.unstaged.is_empty() {
+                            if ui.button("➕ Stage all changes").clicked() {
+                                requested_action = Some(GraphAction::StageAll);
+                                ui.close();
+                            }
+                        }
+                        if !repo.working.staged.is_empty() {
+                            if ui.button("➖ Unstage all changes").clicked() {
+                                requested_action = Some(GraphAction::UnstageAll);
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        if repo.changes > 0 {
+                            if ui.button("🗑 Discard all changes...").clicked() {
+                                requested_action = Some(GraphAction::DiscardAll);
+                                ui.close();
+                            }
+                        }
+                    });
+
                     // Paint WIP Node on first lane
                     let painter = ui.painter();
                     let y_mid = rect.center().y;
@@ -234,12 +275,12 @@ pub fn render_graph_canvas(
                         requested_action = Some(GraphAction::Checkout(row.hash.clone()));
                         ui.close();
                     }
-                    if ui.button("Create Branch Here...").clicked() {
-                        requested_action = Some(GraphAction::CreateBranch(row.hash.clone()));
+                    if ui.button("+ Create Branch Here...").clicked() {
+                        requested_action = Some(GraphAction::CreateBranchPrompt(row.hash.clone()));
                         ui.close();
                     }
-                    if ui.button("Create Tag Here...").clicked() {
-                        requested_action = Some(GraphAction::CreateTag(row.hash.clone()));
+                    if ui.button("🏷 Create Tag Here...").clicked() {
+                        requested_action = Some(GraphAction::CreateTagPrompt(row.hash.clone()));
                         ui.close();
                     }
                     ui.separator();
@@ -278,8 +319,18 @@ pub fn render_graph_canvas(
                         ui.close();
                     }
                     if ui.button(format!("Revert {} commit(s)...", selection.len())).clicked() {
-                        requested_action = Some(GraphAction::Revert(selection));
+                        requested_action = Some(GraphAction::Revert(selection.clone()));
                         ui.close();
+                    }
+                    if selected_hashes.len() == 2 {
+                        let list: Vec<String> = selected_hashes.iter().cloned().collect();
+                        if ui.button("⇄ Compare these two commits").clicked() {
+                            requested_action = Some(GraphAction::CompareCommits {
+                                from: list[0].clone(),
+                                to: list[1].clone(),
+                            });
+                            ui.close();
+                        }
                     }
                     ui.separator();
                     ui.menu_button("Git Bisect", |ui| {

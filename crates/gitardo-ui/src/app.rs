@@ -5,7 +5,7 @@ use crossbeam_channel::{unbounded, Receiver};
 use gitardo_core::config::{load_config, GitardoConfig};
 use gitardo_core::ops::*;
 use gitardo_core::repo::{assemble_repo_state, get_commit_detail};
-use gitardo_core::types::{CommitDetail, DiffSource, FileChange, RepoState};
+use gitardo_core::types::{CommitDetail, DiffSource, FileChange, Filter, RepoState, Scope};
 use gitardo_core::watcher::{start_watcher, WatcherHandle};
 
 use egui::{vec2, Align2, CornerRadius, Sense, Stroke};
@@ -27,6 +27,14 @@ pub enum AppTab {
     Blame,
 }
 
+#[derive(Debug, Clone)]
+pub enum PromptModal {
+    CreateBranch { at: String, name: String },
+    CreateTag { at: String, name: String },
+    RenameBranch { old: String, new: String },
+    RewordCommit { hash: String, message: String },
+}
+
 pub struct GitardoApp {
     pub repo_root: String,
     pub repo_state: Option<RepoState>,
@@ -35,9 +43,11 @@ pub struct GitardoApp {
     pub selected_hashes: HashSet<String>,
     pub commit_detail: Option<CommitDetail>,
 
-    // Tab Navigation
+    // Tab Navigation & Filtering
     pub active_tab: AppTab,
     pub search_query: String,
+    pub solo_branch: Option<String>,
+    pub prompt_modal: Option<PromptModal>,
 
     // Compare tab state
     pub compare_base: String,
@@ -105,6 +115,8 @@ impl GitardoApp {
 
             active_tab: AppTab::Graph,
             search_query: String::new(),
+            solo_branch: None,
+            prompt_modal: None,
 
             compare_base: "HEAD~1".to_string(),
             compare_target: "HEAD".to_string(),
@@ -143,10 +155,23 @@ impl GitardoApp {
         let config = self.config.clone();
         let tx = self.refresh_tx.clone();
 
+        let scope = self.solo_branch.as_ref().map(|b| {
+            Scope::Refs {
+                refs: vec![format!("refs/heads/{}", b)],
+            }
+        });
+        let filter = if !self.search_query.trim().is_empty() {
+            Some(Filter::Message {
+                query: self.search_query.trim().to_string(),
+            })
+        } else {
+            None
+        };
+
         std::thread::Builder::new()
             .name("gitardo-bg-refresh".into())
             .spawn(move || {
-                if let Ok(state) = assemble_repo_state(&root, limit, None, None, &config) {
+                if let Ok(state) = assemble_repo_state(&root, limit, filter.as_ref(), scope.as_ref(), &config) {
                     let _ = tx.send(state);
                 }
             })
@@ -201,11 +226,20 @@ impl eframe::App for GitardoApp {
         let ctx = ui.ctx().clone();
 
         // Keyboard Shortcuts
+        if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Z)) {
+            match undo(&self.repo_root) {
+                Ok(msg) => self.set_status(msg),
+                Err(e) => self.set_status(format!("Undo failed: {}", e)),
+            }
+            self.refresh_state();
+        }
         if ui.input(|i| i.key_pressed(egui::Key::F5)) {
             self.refresh_state();
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.inspector_state.selected_file.is_some() {
+            if self.prompt_modal.is_some() {
+                self.prompt_modal = None;
+            } else if self.inspector_state.selected_file.is_some() {
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
             } else if self.selected_hashes.len() > 1 {
@@ -282,13 +316,16 @@ impl eframe::App for GitardoApp {
                     self.active_tab = AppTab::Blame;
                 }
 
-                // Search Box
+                // Search Box with instant enter/refresh
                 ui.add_space(8.0);
-                ui.add(
+                let search_resp = ui.add(
                     egui::TextEdit::singleline(&mut self.search_query)
                         .desired_width(180.0)
                         .hint_text("🔍 Filter commits..."),
                 );
+                if search_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    self.refresh_state();
+                }
 
                 // Right-aligned Git Action Buttons
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -299,6 +336,13 @@ impl eframe::App for GitardoApp {
                         self.refresh_state();
                     }
                     ui.separator();
+                    if ui.button("↩ Undo").on_hover_text("Undo last git action (checkout / commit) (Ctrl+Z)").clicked() {
+                        match undo(&self.repo_root) {
+                            Ok(msg) => self.set_status(msg),
+                            Err(e) => self.set_status(format!("Undo failed: {}", e)),
+                        }
+                        self.refresh_state();
+                    }
                     if ui.button("📦 Stash").on_hover_text("Quick Stash All").clicked() {
                         let _ = stash_push(&self.repo_root, None, false, Some("Gitardo quick stash"));
                         self.set_status("Stashed working directory");
@@ -318,9 +362,42 @@ impl eframe::App for GitardoApp {
                         }
                         self.refresh_state();
                     }
+                    if ui.button("⬇ Fetch").on_hover_text("Fetch all remotes").clicked() {
+                        match fetch(&self.repo_root) {
+                            Ok(_) => self.set_status("Fetched all remotes"),
+                            Err(e) => self.set_status(format!("Fetch failed: {}", e)),
+                        }
+                        self.refresh_state();
+                    }
                 });
             });
         });
+
+        // Solo Mode & Filter Banner
+        if self.solo_branch.is_some() || !self.search_query.trim().is_empty() {
+            egui::Panel::top("filter_banner").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(ref solo) = self.solo_branch {
+                        ui.label(egui::RichText::new("🎯 Solo Mode:").strong().color(COLOR_ACCENT_CYAN));
+                        ui.label(egui::RichText::new(format!("Only history of '{}'", solo)).color(COLOR_TEXT_PRIMARY));
+                        if ui.small_button("✕ Exit Solo Mode").clicked() {
+                            self.solo_branch = None;
+                            self.refresh_state();
+                        }
+                        ui.separator();
+                    }
+                    if !self.search_query.trim().is_empty() {
+                        ui.label(egui::RichText::new("🔍 Filter:").strong().color(COLOR_ACCENT_YELLOW));
+                        let count = self.repo_state.as_ref().map(|r| r.rows.len()).unwrap_or(0);
+                        ui.label(egui::RichText::new(format!("\"{}\" ({} commits)", self.search_query.trim(), count)).color(COLOR_TEXT_PRIMARY));
+                        if ui.small_button("✕ Clear Filter").clicked() {
+                            self.search_query.clear();
+                            self.refresh_state();
+                        }
+                    }
+                });
+            });
+        }
 
         // Git Bisect Banner
         enum BisectBannerAction {
@@ -430,8 +507,17 @@ impl eframe::App for GitardoApp {
                                 let _ = delete_branch(&self.repo_root, &name, false);
                                 self.refresh_state();
                             }
-                            SidebarAction::RenameBranch { old, new } => {
-                                let _ = rename_branch(&self.repo_root, &old, &new);
+                            SidebarAction::RenameBranchPrompt(old) => {
+                                self.prompt_modal = Some(PromptModal::RenameBranch { old, new: String::new() });
+                            }
+                            SidebarAction::CreateBranchPrompt(at) => {
+                                self.prompt_modal = Some(PromptModal::CreateBranch { at, name: String::new() });
+                            }
+                            SidebarAction::CreateTagPrompt(at) => {
+                                self.prompt_modal = Some(PromptModal::CreateTag { at, name: String::new() });
+                            }
+                            SidebarAction::SoloBranch(branch) => {
+                                self.solo_branch = Some(branch);
                                 self.refresh_state();
                             }
                             SidebarAction::DeleteRemoteBranch(name) => {
@@ -445,6 +531,13 @@ impl eframe::App for GitardoApp {
                                 let _ = delete_tag(&self.repo_root, &name);
                                 self.refresh_state();
                             }
+                            SidebarAction::PushTag(name) => {
+                                match push_tag(&self.repo_root, &name) {
+                                    Ok(_) => self.set_status(format!("Pushed tag '{}'", name)),
+                                    Err(e) => self.set_status(format!("Push tag failed: {}", e)),
+                                }
+                                self.refresh_state();
+                            }
                             SidebarAction::UpdateSubmodule { path, recursive } => {
                                 let _ = update_submodules(&self.repo_root, Some(&[path]), recursive);
                                 self.refresh_state();
@@ -454,6 +547,12 @@ impl eframe::App for GitardoApp {
                             }
                             SidebarAction::OpenParentRepo(parent_root) => {
                                 next_open_repo = Some(parent_root);
+                            }
+                            SidebarAction::RevealPath(path) => {
+                                let _ = open::that(&path);
+                            }
+                            SidebarAction::TerminalPath(path) => {
+                                let _ = open::that(&path);
                             }
                             SidebarAction::MergeBranch(branch) => {
                                 match merge(&self.repo_root, &branch) {
@@ -554,7 +653,12 @@ impl eframe::App for GitardoApp {
                                                 parent: d.parents.first().cloned(),
                                             }
                                         } else {
-                                            DiffSource::Worktree
+                                            let is_staged = self.repo_state.as_ref().map(|r| r.working.staged.iter().any(|f| f.path == file.path)).unwrap_or(false);
+                                            if is_staged {
+                                                DiffSource::Staged
+                                            } else {
+                                                DiffSource::Unstaged
+                                            }
                                         };
                                         if let Ok(diff) = get_file_diff(&self.repo_root, &diff_source, &file.path, &file.status) {
                                             self.inspector_state.diff_content = Some(diff);
@@ -572,6 +676,11 @@ impl eframe::App for GitardoApp {
                                         let _ = discard_files(&self.repo_root, &paths);
                                         self.refresh_state();
                                     }
+                                    InspectorAction::DiscardAll => {
+                                        let _ = discard_all(&self.repo_root);
+                                        self.set_status("Discarded all working tree changes");
+                                        self.refresh_state();
+                                    }
                                     InspectorAction::Commit { message, amend } => {
                                         match commit_changes(&self.repo_root, &message, amend) {
                                             Ok(_) => {
@@ -580,6 +689,9 @@ impl eframe::App for GitardoApp {
                                             }
                                             Err(e) => self.set_status(format!("Commit failed: {}", e)),
                                         }
+                                    }
+                                    InspectorAction::RewordCommitPrompt { hash, current_msg } => {
+                                        self.prompt_modal = Some(PromptModal::RewordCommit { hash, message: current_msg });
                                     }
                                     InspectorAction::CopyHash(hash) => {
                                         ui.ctx().copy_text(hash.clone());
@@ -673,12 +785,43 @@ impl eframe::App for GitardoApp {
                                     let _ = checkout(&self.repo_root, &hash, false, false);
                                     self.refresh_state();
                                 }
-                                GraphAction::CreateBranch(hash) => {
-                                    let _ = create_branch(&self.repo_root, "feature-branch", &hash, true);
+                                GraphAction::CreateBranchPrompt(hash) => {
+                                    self.prompt_modal = Some(PromptModal::CreateBranch { at: hash, name: String::new() });
+                                }
+                                GraphAction::CreateTagPrompt(hash) => {
+                                    self.prompt_modal = Some(PromptModal::CreateTag { at: hash, name: String::new() });
+                                }
+                                GraphAction::CompareCommits { from, to } => {
+                                    self.compare_base = from.clone();
+                                    self.compare_target = to.clone();
+                                    self.active_tab = AppTab::Compare;
+                                    if let Ok(diff) = get_compare_diff(&self.repo_root, &from, &to) {
+                                        self.compare_diff = Some(diff);
+                                    }
+                                }
+                                GraphAction::StashChanges => {
+                                    let _ = stash_push(&self.repo_root, None, false, Some("Gitardo quick stash"));
+                                    self.set_status("Stashed uncommitted changes");
                                     self.refresh_state();
                                 }
-                                GraphAction::CreateTag(hash) => {
-                                    let _ = create_tag(&self.repo_root, "new-tag", &hash, None);
+                                GraphAction::StashStaged => {
+                                    let _ = stash_push(&self.repo_root, None, true, Some("Gitardo staged stash"));
+                                    self.set_status("Stashed staged changes");
+                                    self.refresh_state();
+                                }
+                                GraphAction::StageAll => {
+                                    let _ = stage_all(&self.repo_root);
+                                    self.set_status("Staged all changes");
+                                    self.refresh_state();
+                                }
+                                GraphAction::UnstageAll => {
+                                    let _ = unstage_all(&self.repo_root);
+                                    self.set_status("Unstaged all changes");
+                                    self.refresh_state();
+                                }
+                                GraphAction::DiscardAll => {
+                                    let _ = discard_all(&self.repo_root);
+                                    self.set_status("Discarded all working tree changes");
                                     self.refresh_state();
                                 }
                                 GraphAction::CherryPick(hashes) => {
@@ -758,7 +901,11 @@ impl eframe::App for GitardoApp {
                                     self.set_status(format!("Copied {}", hash));
                                 }
                                 GraphAction::OpenWorkingChanges => {
-                                    self.active_tab = AppTab::Changes;
+                                    self.selected_hashes.clear();
+                                    self.selected_hashes.insert("WORKTREE".to_string());
+                                    self.commit_detail = None;
+                                    self.inspector_state.selected_file = None;
+                                    self.inspector_state.diff_content = None;
                                 }
                                 GraphAction::LoadMore => {
                                     if !self.is_refreshing && repo.has_more {
@@ -1020,6 +1167,160 @@ impl eframe::App for GitardoApp {
             }
         }
 
+        if let Some(msg) = render_prompt_modal(&ctx, &mut self.prompt_modal, &self.repo_root) {
+            self.set_status(msg);
+            self.refresh_state();
+        }
+
         render_preferences_modal(&ctx, &mut self.preferences_modal, &mut self.config);
     }
+}
+
+fn render_prompt_modal(
+    ctx: &egui::Context,
+    modal: &mut Option<PromptModal>,
+    repo_root: &str,
+) -> Option<String> {
+    let mut status_update = None;
+    let mut close = false;
+
+    if let Some(m) = modal.as_mut() {
+        let title = match m {
+            PromptModal::CreateBranch { .. } => "Create Branch",
+            PromptModal::CreateTag { .. } => "Create Tag",
+            PromptModal::RenameBranch { .. } => "Rename Branch",
+            PromptModal::RewordCommit { .. } => "Reword Commit",
+        };
+
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.set_min_width(320.0);
+                match m {
+                    PromptModal::CreateBranch { at, name } => {
+                        let short_at = &at[..7.min(at.len())];
+                        ui.label(egui::RichText::new(format!("Create new branch starting at {}", short_at)).color(COLOR_TEXT_DIM));
+                        ui.add_space(6.0);
+                        ui.label("Branch name:");
+                        let text_resp = ui.text_edit_singleline(name);
+                        text_resp.request_focus();
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty() {
+                            match create_branch(repo_root, name.trim(), at, true) {
+                                Ok(_) => status_update = Some(format!("Created and checked out '{}'", name.trim())),
+                                Err(e) => status_update = Some(format!("Error: {}", e)),
+                            }
+                            close = true;
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let valid = !name.trim().is_empty();
+                                if ui.add_enabled(valid, egui::Button::new("Create & Checkout")).clicked() {
+                                    match create_branch(repo_root, name.trim(), at, true) {
+                                        Ok(_) => status_update = Some(format!("Created and checked out '{}'", name.trim())),
+                                        Err(e) => status_update = Some(format!("Error: {}", e)),
+                                    }
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::CreateTag { at, name } => {
+                        let short_at = &at[..7.min(at.len())];
+                        ui.label(egui::RichText::new(format!("Create tag at {}", short_at)).color(COLOR_TEXT_DIM));
+                        ui.add_space(6.0);
+                        ui.label("Tag name:");
+                        let text_resp = ui.text_edit_singleline(name);
+                        text_resp.request_focus();
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty() {
+                            match create_tag(repo_root, name.trim(), at, None) {
+                                Ok(_) => status_update = Some(format!("Created tag '{}'", name.trim())),
+                                Err(e) => status_update = Some(format!("Error: {}", e)),
+                            }
+                            close = true;
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let valid = !name.trim().is_empty();
+                                if ui.add_enabled(valid, egui::Button::new("Create Tag")).clicked() {
+                                    match create_tag(repo_root, name.trim(), at, None) {
+                                        Ok(_) => status_update = Some(format!("Created tag '{}'", name.trim())),
+                                        Err(e) => status_update = Some(format!("Error: {}", e)),
+                                    }
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::RenameBranch { old, new } => {
+                        ui.label(egui::RichText::new(format!("Rename branch '{}'", old)).color(COLOR_TEXT_DIM));
+                        ui.add_space(6.0);
+                        ui.label("New name:");
+                        let text_resp = ui.text_edit_singleline(new);
+                        text_resp.request_focus();
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !new.trim().is_empty() {
+                            match rename_branch(repo_root, old, new.trim()) {
+                                Ok(_) => status_update = Some(format!("Renamed '{}' to '{}'", old, new.trim())),
+                                Err(e) => status_update = Some(format!("Error: {}", e)),
+                            }
+                            close = true;
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let valid = !new.trim().is_empty();
+                                if ui.add_enabled(valid, egui::Button::new("Rename Branch")).clicked() {
+                                    match rename_branch(repo_root, old, new.trim()) {
+                                        Ok(_) => status_update = Some(format!("Renamed '{}' to '{}'", old, new.trim())),
+                                        Err(e) => status_update = Some(format!("Error: {}", e)),
+                                    }
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::RewordCommit { hash, message } => {
+                        let short_hash = &hash[..7.min(hash.len())];
+                        ui.label(egui::RichText::new(format!("Reword HEAD commit {}", short_hash)).color(COLOR_TEXT_DIM));
+                        ui.add_space(6.0);
+                        ui.label("Commit message:");
+                        ui.add(egui::TextEdit::multiline(message).desired_rows(4));
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let valid = !message.trim().is_empty();
+                                if ui.add_enabled(valid, egui::Button::new("Save Message")).clicked() {
+                                    match reword_commit(repo_root, hash, message.trim()) {
+                                        Ok(_) => status_update = Some("Reworded commit message".to_string()),
+                                        Err(e) => status_update = Some(format!("Reword failed: {}", e)),
+                                    }
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                }
+            });
+    }
+
+    if close {
+        *modal = None;
+    }
+
+    status_update
 }
