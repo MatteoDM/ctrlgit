@@ -1092,10 +1092,12 @@ impl eframe::App for GitardoApp {
                                         close_diff = true;
                                     }
                                     ui.separator();
-                                    if codicon_icon_button(ui, Codicon::DiffSplit, 14.0, "Side-by-Side Diff").clicked() {
+                                    let is_split = self.inspector_state.diff_mode == DiffMode::SideBySide;
+                                    let is_unified = self.inspector_state.diff_mode == DiffMode::Unified;
+                                    if codicon_icon_toggle_button(ui, Codicon::DiffSplit, 14.0, is_split, "Side-by-Side Diff").clicked() {
                                         self.inspector_state.diff_mode = DiffMode::SideBySide;
                                     }
-                                    if codicon_icon_button(ui, Codicon::DiffUnified, 14.0, "Unified Diff").clicked() {
+                                    if codicon_icon_toggle_button(ui, Codicon::DiffUnified, 14.0, is_unified, "Unified Diff").clicked() {
                                         self.inspector_state.diff_mode = DiffMode::Unified;
                                     }
                                     ui.label(egui::RichText::new("Diff:").font(font_small()).color(COLOR_TEXT_DIM));
@@ -1521,6 +1523,15 @@ impl eframe::App for GitardoApp {
                                             );
 
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                let is_split = self.inspector_state.diff_mode == DiffMode::SideBySide;
+                                                let is_unified = self.inspector_state.diff_mode == DiffMode::Unified;
+                                                if codicon_icon_toggle_button(ui, Codicon::DiffSplit, 14.0, is_split, "Side-by-Side Diff").clicked() {
+                                                    self.inspector_state.diff_mode = DiffMode::SideBySide;
+                                                }
+                                                if codicon_icon_toggle_button(ui, Codicon::DiffUnified, 14.0, is_unified, "Unified Diff").clicked() {
+                                                    self.inspector_state.diff_mode = DiffMode::Unified;
+                                                }
+                                                ui.separator();
                                                 if ui.button(egui::RichText::new("Collapse All").font(font_small())).clicked() {
                                                     for f in &self.compare_files {
                                                         self.compare_collapsed_files.insert(f.path.clone());

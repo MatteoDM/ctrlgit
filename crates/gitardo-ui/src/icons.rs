@@ -509,3 +509,35 @@ pub fn codicon_icon_button(ui: &mut Ui, icon: Codicon, size: f32, tooltip: &str)
         resp
     }
 }
+
+/// Icon-only clickable square button with active/selected highlight state
+pub fn codicon_icon_toggle_button(ui: &mut Ui, icon: Codicon, size: f32, active: bool, tooltip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(size + 6.0, size + 6.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let (bg, fg) = if active {
+            (Some(Color32::from_rgb(4, 57, 94)), Color32::from_rgb(88, 166, 255))
+        } else if resp.is_pointer_button_down_on() {
+            (Some(ui.visuals().widgets.active.bg_fill), ui.visuals().widgets.active.fg_stroke.color)
+        } else if resp.hovered() {
+            (Some(ui.visuals().widgets.hovered.bg_fill), ui.visuals().widgets.hovered.fg_stroke.color)
+        } else {
+            (None, ui.visuals().widgets.inactive.fg_stroke.color)
+        };
+
+        if let Some(bg_color) = bg {
+            ui.painter().rect_filled(rect, CornerRadius::same(3), bg_color);
+            if active {
+                ui.painter().rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, Color32::from_rgb(0, 122, 204)), egui::epaint::StrokeKind::Inside);
+            }
+        }
+
+        let icon_rect = Rect::from_center_size(rect.center(), vec2(size, size));
+        paint_codicon(ui.painter(), icon_rect, icon, fg);
+    }
+    if !tooltip.is_empty() {
+        resp.on_hover_text(tooltip)
+    } else {
+        resp
+    }
+}
+

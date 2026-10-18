@@ -10,7 +10,7 @@ pub enum DiffMode {
 pub fn render_diff_viewer(
     ui: &mut Ui,
     diff_text: &str,
-    _file_path: &str,
+    file_path: &str,
     mode: &mut DiffMode,
 ) {
     if diff_text.trim().is_empty() {
@@ -21,11 +21,22 @@ pub fn render_diff_viewer(
         return;
     }
 
-    egui::ScrollArea::both()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            render_diff_content(ui, diff_text, *mode);
-        });
+    let hunks = parse_diff(diff_text);
+    match *mode {
+        DiffMode::Unified => {
+            let salt = ui.make_persistent_id(("unified_diff_viewer", file_path));
+            egui::ScrollArea::both()
+                .id_salt(salt)
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                .show(ui, |ui| {
+                    render_unified(ui, &hunks);
+                });
+        }
+        DiffMode::SideBySide => {
+            render_side_by_side_viewer(ui, &hunks, file_path);
+        }
+    }
 }
 
 pub fn render_diff_content(
@@ -44,22 +55,29 @@ pub fn render_diff_content(
     let hunks = parse_diff(diff_text);
     match mode {
         DiffMode::Unified => render_unified(ui, &hunks),
-        DiffMode::SideBySide => render_side_by_side(ui, &hunks),
+        DiffMode::SideBySide => {
+            let avail_h = ui.available_height();
+            if avail_h.is_finite() && avail_h < 50_000.0 {
+                render_side_by_side_viewer(ui, &hunks, "");
+            } else {
+                render_side_by_side_embedded(ui, &hunks);
+            }
+        }
     }
 }
 
-struct ParsedHunk<'a> {
-    header: &'a str,
-    lines: Vec<DiffLine<'a>>,
+pub struct ParsedHunk<'a> {
+    pub header: &'a str,
+    pub lines: Vec<DiffLine<'a>>,
 }
 
-enum DiffLine<'a> {
+pub enum DiffLine<'a> {
     Context { old_num: usize, new_num: usize, text: &'a str },
     Add { new_num: usize, text: &'a str },
     Del { old_num: usize, text: &'a str },
 }
 
-fn parse_diff(diff_text: &str) -> Vec<ParsedHunk<'_>> {
+pub fn parse_diff(diff_text: &str) -> Vec<ParsedHunk<'_>> {
     let mut hunks = Vec::new();
     let mut current_hunk: Option<ParsedHunk<'_>> = None;
     let mut old_line = 0;
@@ -140,7 +158,7 @@ const COLOR_HUNK_BG: Color32 = Color32::from_rgb(26, 35, 52);
 const COLOR_HUNK_BORDER: Color32 = Color32::from_rgb(42, 58, 82);
 const COLOR_HUNK_TEXT: Color32 = Color32::from_rgb(88, 166, 255);
 
-fn render_unified(ui: &mut Ui, hunks: &[ParsedHunk]) {
+pub fn render_unified(ui: &mut Ui, hunks: &[ParsedHunk]) {
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
     let row_height = 22.0;
@@ -152,7 +170,8 @@ fn render_unified(ui: &mut Ui, hunks: &[ParsedHunk]) {
         })
         .max()
         .unwrap_or(40);
-    let min_width = (max_line_len as f32 * 7.6 + 130.0).max(ui.available_width());
+    let gutter_w = 96.0;
+    let min_width = (max_line_len as f32 * 8.0 + gutter_w + 60.0).max(ui.available_width());
 
     for (hunk_idx, hunk) in hunks.iter().enumerate() {
         if hunk_idx > 0 {
@@ -163,10 +182,18 @@ fn render_unified(ui: &mut Ui, hunks: &[ParsedHunk]) {
 
         // Hunk Header Banner
         let (h_rect, _) = ui.allocate_exact_size(vec2(min_width, 24.0), Sense::hover());
-        ui.painter().rect_filled(h_rect, CornerRadius::same(3), COLOR_HUNK_BG);
-        ui.painter().rect_stroke(h_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_HUNK_BORDER), egui::epaint::StrokeKind::Inside);
+        let view_left = ui.clip_rect().left();
+        let view_right = ui.clip_rect().right();
+        let h_draw_rect = Rect::from_min_max(pos2(view_left, h_rect.top()), pos2(view_right, h_rect.bottom()));
+        ui.painter().rect_filled(h_draw_rect, CornerRadius::same(3), COLOR_HUNK_BG);
+        ui.painter().rect_stroke(
+            h_draw_rect,
+            CornerRadius::same(3),
+            Stroke::new(1.0, COLOR_HUNK_BORDER),
+            egui::epaint::StrokeKind::Inside,
+        );
         ui.painter().text(
-            pos2(h_rect.left() + 10.0, h_rect.center().y),
+            pos2(view_left + 10.0, h_rect.center().y),
             Align2::LEFT_CENTER,
             hunk.header,
             font_code(),
@@ -211,25 +238,41 @@ fn render_unified(ui: &mut Ui, hunks: &[ParsedHunk]) {
             };
 
             let (row_rect, _) = ui.allocate_exact_size(vec2(min_width, row_height), Sense::hover());
-            let gutter_w = 92.0;
             let draw_bottom = row_rect.bottom() + 0.5;
-            let gutter_rect = Rect::from_min_max(row_rect.min, pos2(row_rect.left() + gutter_w, draw_bottom));
-            let code_rect = Rect::from_min_max(pos2(row_rect.left() + gutter_w, row_rect.top()), pos2(row_rect.right(), draw_bottom));
+            let view_left = ui.clip_rect().left();
+            let view_right = ui.clip_rect().right();
 
-            // Paint backgrounds
+            // 1. Paint entire code background across content width
+            let full_row = Rect::from_min_max(row_rect.min, pos2(row_rect.right(), draw_bottom));
+            ui.painter().rect_filled(full_row, CornerRadius::ZERO, code_bg);
+
+            // 2. Draw code text in content coordinates (scrolled)
+            let code_start_x = row_rect.left() + gutter_w + 14.0;
+            let code_clip = Rect::from_min_max(pos2(view_left + gutter_w, row_rect.top()), pos2(view_right, draw_bottom));
+            let text_painter = ui.painter().with_clip_rect(code_clip);
+            let clean_text = text.replace('\t', "    ");
+            text_painter.text(
+                pos2(code_start_x, row_rect.center().y),
+                Align2::LEFT_CENTER,
+                clean_text,
+                font_code(),
+                text_color,
+            );
+
+            // 3. Paint sticky gutter background pinned at view_left
+            let gutter_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + gutter_w, draw_bottom));
             ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, gutter_bg);
-            ui.painter().rect_filled(code_rect, CornerRadius::ZERO, code_bg);
 
-            // Left accent stripe on changed rows
+            // 4. Accent stripe on left edge of changed rows
             if let Some(stripe) = stripe_color {
-                let stripe_rect = Rect::from_min_max(row_rect.min, pos2(row_rect.left() + 3.0, draw_bottom));
+                let stripe_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + 3.0, draw_bottom));
                 ui.painter().rect_filled(stripe_rect, CornerRadius::ZERO, stripe);
             }
 
-            // Gutter Line Numbers
+            // 5. Gutter Line Numbers (old line number, new line number)
             if !l_old.is_empty() {
                 ui.painter().text(
-                    pos2(row_rect.left() + 40.0, row_rect.center().y),
+                    pos2(view_left + 38.0, row_rect.center().y),
                     Align2::RIGHT_CENTER,
                     &l_old,
                     font_code(),
@@ -238,7 +281,7 @@ fn render_unified(ui: &mut Ui, hunks: &[ParsedHunk]) {
             }
             if !l_new.is_empty() {
                 ui.painter().text(
-                    pos2(row_rect.left() + 84.0, row_rect.center().y),
+                    pos2(view_left + 80.0, row_rect.center().y),
                     Align2::RIGHT_CENTER,
                     &l_new,
                     font_code(),
@@ -246,13 +289,13 @@ fn render_unified(ui: &mut Ui, hunks: &[ParsedHunk]) {
                 );
             }
 
-            // Continuous vertical divider line between gutter and code
+            // 6. Gutter vertical divider line
             ui.painter().line_segment(
-                [pos2(row_rect.left() + gutter_w, row_rect.top()), pos2(row_rect.left() + gutter_w, draw_bottom)],
+                [pos2(view_left + gutter_w, row_rect.top()), pos2(view_left + gutter_w, draw_bottom)],
                 Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
             );
 
-            // Margin Marker (+ / -)
+            // 7. Margin Marker (+ / -)
             let sign_color = if prefix == "+" {
                 COLOR_DIFF_ADD_SIGN
             } else if prefix == "-" {
@@ -262,41 +305,29 @@ fn render_unified(ui: &mut Ui, hunks: &[ParsedHunk]) {
             };
             if prefix != " " {
                 ui.painter().text(
-                    pos2(row_rect.left() + 102.0, row_rect.center().y),
+                    pos2(view_left + 88.0, row_rect.center().y),
                     Align2::CENTER_CENTER,
                     prefix,
                     font_code(),
                     sign_color,
                 );
             }
-
-            // Code text
-            let text_x = row_rect.left() + 114.0;
-            let text_painter = ui.painter().with_clip_rect(Rect::from_min_max(pos2(text_x, row_rect.top()), row_rect.max));
-            let clean_text = text.replace('\t', "    ");
-            text_painter.text(
-                pos2(text_x, row_rect.center().y),
-                Align2::LEFT_CENTER,
-                clean_text,
-                font_code(),
-                text_color,
-            );
         }
     }
 }
 
-struct SplitSide<'a> {
-    num: usize,
-    text: &'a str,
-    is_change: bool,
+pub struct SplitSide<'a> {
+    pub num: usize,
+    pub text: &'a str,
+    pub is_change: bool,
 }
 
-struct SplitRow<'a> {
-    left: Option<SplitSide<'a>>,
-    right: Option<SplitSide<'a>>,
+pub struct SplitRow<'a> {
+    pub left: Option<SplitSide<'a>>,
+    pub right: Option<SplitSide<'a>>,
 }
 
-fn build_split_rows<'a>(lines: &[DiffLine<'a>]) -> Vec<SplitRow<'a>> {
+pub fn build_split_rows<'a>(lines: &[DiffLine<'a>]) -> Vec<SplitRow<'a>> {
     let mut rows = Vec::new();
     let mut i = 0;
 
@@ -357,15 +388,192 @@ fn build_split_rows<'a>(lines: &[DiffLine<'a>]) -> Vec<SplitRow<'a>> {
     rows
 }
 
-fn render_side_by_side(ui: &mut Ui, hunks: &[ParsedHunk]) {
-    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+/// Dedicated Side-by-Side viewer with two synchronized panes, independent horizontal scrolling per column,
+/// and a resizable central divider.
+fn render_side_by_side_viewer(ui: &mut Ui, hunks: &[ParsedHunk], file_path: &str) {
+    let avail_w = ui.available_width().max(300.0);
+    let avail_h = ui.available_height().max(100.0);
 
-    let row_height = 22.0;
-    let avail_w = ui.available_width();
-    let total_width = avail_w.max(680.0);
+    let split_id = ui.scope_id().with("diff_split_ratio").with(file_path);
+    let mut split_ratio: f32 = ui.data(|d| d.get_temp(split_id)).unwrap_or(0.5);
+
+    let divider_w = 6.0;
+    let content_w = (avail_w - divider_w).max(200.0);
+    let left_col_w = (content_w * split_ratio).round().clamp(80.0, content_w - 80.0);
+    let right_col_w = (content_w - left_col_w).max(80.0);
+
+    let all_split_rows: Vec<Vec<SplitRow>> = hunks.iter().map(|h| build_split_rows(&h.lines)).collect();
+    let left_max_len = all_split_rows
+        .iter()
+        .flat_map(|rows| rows.iter())
+        .filter_map(|r| r.left.as_ref().map(|l| l.text.len()))
+        .max()
+        .unwrap_or(30);
+    let right_max_len = all_split_rows
+        .iter()
+        .flat_map(|rows| rows.iter())
+        .filter_map(|r| r.right.as_ref().map(|l| l.text.len()))
+        .max()
+        .unwrap_or(30);
+
+    let gutter_w = 58.0;
+    let left_content_w = (left_max_len as f32 * 8.0 + gutter_w + 50.0).max(left_col_w);
+    let right_content_w = (right_max_len as f32 * 8.0 + gutter_w + 50.0).max(right_col_w);
+
+    let v_sync_id = ui.scope_id().with("diff_v_sync").with(file_path);
+    let mut sync_v: f32 = ui.data(|d| d.get_temp(v_sync_id)).unwrap_or(0.0);
+
+    let left_id = ui.make_persistent_id(("split_left_pane", file_path));
+    let right_id = ui.make_persistent_id(("split_right_pane", file_path));
+
+    let last_right_id = ui.scope_id().with("diff_last_right_y").with(file_path);
+    let last_right_y: f32 = ui.data(|d| d.get_temp(last_right_id)).unwrap_or(0.0);
+    if let Some(right_state) = egui::scroll_area::State::load(ui.ctx(), right_id) {
+        let right_y = right_state.clamped_offset().y;
+        if (right_y - last_right_y).abs() > 0.01 {
+            sync_v = right_y;
+            ui.data_mut(|d| d.insert_temp(last_right_id, right_y));
+        }
+    }
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+
+        // Left Pane (independent horizontal scroll, synchronized vertical scroll)
+        let left_out = egui::ScrollArea::both()
+            .id_salt(left_id)
+            .auto_shrink([false, false])
+            .max_width(left_col_w)
+            .max_height(avail_h)
+            .vertical_scroll_offset(sync_v)
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .show(ui, |ui| {
+                render_column_content(ui, hunks, &all_split_rows, true, left_content_w, gutter_w);
+            });
+
+        let left_v = left_out.state.clamped_offset().y;
+        if (left_v - sync_v).abs() > 0.01 {
+            sync_v = left_v;
+        }
+
+        // Draggable Resizable Divider
+        let (div_rect, div_resp) = ui.allocate_exact_size(vec2(divider_w, avail_h), Sense::click_and_drag());
+        if div_resp.hovered() || div_resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
+        }
+        if div_resp.dragged() {
+            let delta = div_resp.drag_delta().x;
+            split_ratio = ((left_col_w + delta) / content_w).clamp(0.15, 0.85);
+            ui.data_mut(|d| d.insert_temp(split_id, split_ratio));
+        }
+        let div_color = if div_resp.hovered() || div_resp.dragged() {
+            COLOR_ACCENT
+        } else {
+            COLOR_DIFF_GUTTER_SEP
+        };
+        ui.painter().rect_filled(div_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+        ui.painter().line_segment(
+            [pos2(div_rect.center().x, div_rect.top()), pos2(div_rect.center().x, div_rect.bottom())],
+            Stroke::new(1.0, div_color),
+        );
+
+        // Right Pane (independent horizontal scroll, synchronized vertical scroll)
+        let right_out = egui::ScrollArea::both()
+            .id_salt(right_id)
+            .auto_shrink([false, false])
+            .max_width(right_col_w)
+            .max_height(avail_h)
+            .vertical_scroll_offset(sync_v)
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .show(ui, |ui| {
+                render_column_content(ui, hunks, &all_split_rows, false, right_content_w, gutter_w);
+            });
+
+        let right_v = right_out.state.clamped_offset().y;
+        ui.data_mut(|d| d.insert_temp(last_right_id, right_v));
+        if (right_v - sync_v).abs() > 0.01 {
+            sync_v = right_v;
+            ui.ctx().request_repaint();
+        }
+
+        ui.data_mut(|d| d.insert_temp(v_sync_id, sync_v));
+    });
+}
+
+/// Embedded Side-by-Side renderer for use inside outer vertical scroll areas (e.g. Compare View consecutive diffs).
+/// Each column has its own horizontal scrollbar with sticky line numbers.
+fn render_side_by_side_embedded(ui: &mut Ui, hunks: &[ParsedHunk]) {
+    let all_split_rows: Vec<Vec<SplitRow>> = hunks.iter().map(|h| build_split_rows(&h.lines)).collect();
+    let left_max_len = all_split_rows
+        .iter()
+        .flat_map(|rows| rows.iter())
+        .filter_map(|r| r.left.as_ref().map(|l| l.text.len()))
+        .max()
+        .unwrap_or(30);
+    let right_max_len = all_split_rows
+        .iter()
+        .flat_map(|rows| rows.iter())
+        .filter_map(|r| r.right.as_ref().map(|l| l.text.len()))
+        .max()
+        .unwrap_or(30);
+
+    let avail_w = ui.available_width().max(300.0);
     let divider_w = 4.0;
-    let half_width = (total_width - divider_w) * 0.5;
-    let gutter_w = 46.0;
+    let half_w = ((avail_w - divider_w) * 0.5).max(120.0);
+    let gutter_w = 58.0;
+
+    let left_content_w = (left_max_len as f32 * 8.0 + gutter_w + 50.0).max(half_w);
+    let right_content_w = (right_max_len as f32 * 8.0 + gutter_w + 50.0).max(half_w);
+
+    let total_rows: usize = all_split_rows.iter().map(|r| r.len()).sum();
+    let total_hunks = hunks.len();
+    let total_content_h = (total_rows as f32 * 22.0) + (total_hunks as f32 * (24.0 + 2.0 + 10.0)).max(22.0);
+
+    let salt_base = ui.scope_id().with("embedded_split_diff");
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+
+        // Left Pane (horizontal scroll only)
+        egui::ScrollArea::horizontal()
+            .id_salt(salt_base.with("left"))
+            .auto_shrink([false, true])
+            .max_width(half_w)
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .show(ui, |ui| {
+                render_column_content(ui, hunks, &all_split_rows, true, left_content_w, gutter_w);
+            });
+
+        // Center divider line
+        let (div_rect, _) = ui.allocate_exact_size(vec2(divider_w, total_content_h), Sense::hover());
+        ui.painter().rect_filled(div_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+        ui.painter().line_segment(
+            [pos2(div_rect.center().x, div_rect.top()), pos2(div_rect.center().x, div_rect.bottom())],
+            Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+        );
+
+        // Right Pane (horizontal scroll only)
+        egui::ScrollArea::horizontal()
+            .id_salt(salt_base.with("right"))
+            .auto_shrink([false, true])
+            .max_width(half_w)
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .show(ui, |ui| {
+                render_column_content(ui, hunks, &all_split_rows, false, right_content_w, gutter_w);
+            });
+    });
+}
+
+fn render_column_content(
+    ui: &mut Ui,
+    hunks: &[ParsedHunk],
+    all_split_rows: &[Vec<SplitRow>],
+    is_left: bool,
+    content_w: f32,
+    gutter_w: f32,
+) {
+    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+    let row_height = 22.0;
 
     for (hunk_idx, hunk) in hunks.iter().enumerate() {
         if hunk_idx > 0 {
@@ -374,12 +582,20 @@ fn render_side_by_side(ui: &mut Ui, hunks: &[ParsedHunk]) {
             ui.add_space(4.0);
         }
 
-        // Hunk Header
-        let (h_rect, _) = ui.allocate_exact_size(vec2(total_width, 24.0), Sense::hover());
-        ui.painter().rect_filled(h_rect, CornerRadius::same(3), COLOR_HUNK_BG);
-        ui.painter().rect_stroke(h_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_HUNK_BORDER), egui::epaint::StrokeKind::Inside);
+        // Hunk Header Banner (allocated content_w, pinned across visible view)
+        let (h_rect, _) = ui.allocate_exact_size(vec2(content_w, 24.0), Sense::hover());
+        let view_left = ui.clip_rect().left();
+        let view_right = ui.clip_rect().right();
+        let h_draw_rect = Rect::from_min_max(pos2(view_left, h_rect.top()), pos2(view_right, h_rect.bottom()));
+        ui.painter().rect_filled(h_draw_rect, CornerRadius::same(3), COLOR_HUNK_BG);
+        ui.painter().rect_stroke(
+            h_draw_rect,
+            CornerRadius::same(3),
+            Stroke::new(1.0, COLOR_HUNK_BORDER),
+            egui::epaint::StrokeKind::Inside,
+        );
         ui.painter().text(
-            pos2(h_rect.left() + 10.0, h_rect.center().y),
+            pos2(view_left + 10.0, h_rect.center().y),
             Align2::LEFT_CENTER,
             hunk.header,
             font_code(),
@@ -388,138 +604,110 @@ fn render_side_by_side(ui: &mut Ui, hunks: &[ParsedHunk]) {
 
         ui.add_space(2.0);
 
-        let split_rows = build_split_rows(&hunk.lines);
-
+        let split_rows = &all_split_rows[hunk_idx];
         for row in split_rows {
-            let (row_rect, _) = ui.allocate_exact_size(vec2(total_width, row_height), Sense::hover());
-            let painter = ui.painter();
+            let side_opt = if is_left { &row.left } else { &row.right };
+            let (row_rect, _) = ui.allocate_exact_size(vec2(content_w, row_height), Sense::hover());
             let draw_bottom = row_rect.bottom() + 0.5;
 
-            // Left Column (Before)
-            let left_rect = Rect::from_min_max(row_rect.min, pos2(row_rect.left() + half_width, draw_bottom));
-            let left_gutter_rect = Rect::from_min_max(left_rect.min, pos2(left_rect.left() + gutter_w, draw_bottom));
-            let left_code_rect = Rect::from_min_max(pos2(left_rect.left() + gutter_w, left_rect.top()), pos2(left_rect.right(), draw_bottom));
+            let view_left = ui.clip_rect().left();
+            let view_right = ui.clip_rect().right();
 
-            if let Some(left) = row.left {
-                if left.is_change {
-                    painter.rect_filled(left_gutter_rect, CornerRadius::ZERO, COLOR_DIFF_DEL_GUTTER_BG);
-                    painter.rect_filled(left_code_rect, CornerRadius::ZERO, COLOR_DIFF_DEL_CODE_BG);
-                    let stripe = Rect::from_min_max(left_rect.min, pos2(left_rect.left() + 3.0, draw_bottom));
-                    painter.rect_filled(stripe, CornerRadius::ZERO, COLOR_DIFF_DEL_STRIPE);
+            if let Some(side) = side_opt {
+                let (gutter_bg, code_bg, stripe_color, text_color, sign, sign_color) = if side.is_change {
+                    if is_left {
+                        (
+                            COLOR_DIFF_DEL_GUTTER_BG,
+                            COLOR_DIFF_DEL_CODE_BG,
+                            Some(COLOR_DIFF_DEL_STRIPE),
+                            COLOR_DIFF_DEL_TEXT,
+                            "-",
+                            COLOR_DIFF_DEL_SIGN,
+                        )
+                    } else {
+                        (
+                            COLOR_DIFF_ADD_GUTTER_BG,
+                            COLOR_DIFF_ADD_CODE_BG,
+                            Some(COLOR_DIFF_ADD_STRIPE),
+                            COLOR_DIFF_ADD_TEXT,
+                            "+",
+                            COLOR_DIFF_ADD_SIGN,
+                        )
+                    }
                 } else {
-                    painter.rect_filled(left_gutter_rect, CornerRadius::ZERO, COLOR_DIFF_BG_GUTTER);
-                    painter.rect_filled(left_code_rect, CornerRadius::ZERO, COLOR_DIFF_BG_CODE);
-                }
+                    (
+                        COLOR_DIFF_BG_GUTTER,
+                        COLOR_DIFF_BG_CODE,
+                        None,
+                        COLOR_DIFF_CTX_TEXT,
+                        "",
+                        Color32::TRANSPARENT,
+                    )
+                };
 
-                // Line Number
-                painter.text(
-                    pos2(left_rect.left() + 40.0, row_rect.center().y),
-                    Align2::RIGHT_CENTER,
-                    left.num.to_string(),
-                    font_code(),
-                    COLOR_DIFF_LINENUM,
-                );
+                // 1. Paint row background across entire content width
+                let full_row = Rect::from_min_max(row_rect.min, pos2(row_rect.right(), draw_bottom));
+                ui.painter().rect_filled(full_row, CornerRadius::ZERO, code_bg);
 
-                // Gutter divider
-                painter.line_segment(
-                    [pos2(left_rect.left() + gutter_w, left_rect.top()), pos2(left_rect.left() + gutter_w, draw_bottom)],
-                    Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
-                );
-
-                // Sign '-' on changed lines
-                if left.is_change {
-                    painter.text(
-                        pos2(left_rect.left() + 54.0, row_rect.center().y),
-                        Align2::CENTER_CENTER,
-                        "-",
-                        font_code(),
-                        COLOR_DIFF_DEL_SIGN,
-                    );
-                }
-
-                // Text
-                let text_x = left_rect.left() + if left.is_change { 64.0 } else { 54.0 };
-                let text_color = if left.is_change { COLOR_DIFF_DEL_TEXT } else { COLOR_DIFF_CTX_TEXT };
-                let text_painter = painter.with_clip_rect(Rect::from_min_max(pos2(text_x, row_rect.top()), row_rect.max));
-                let clean_text = left.text.replace('\t', "    ");
+                // 2. Draw code text starting after gutter in content coordinates
+                let code_start_x = row_rect.left() + gutter_w + 14.0;
+                let code_clip = Rect::from_min_max(pos2(view_left + gutter_w, row_rect.top()), pos2(view_right, draw_bottom));
+                let text_painter = ui.painter().with_clip_rect(code_clip);
+                let clean_text = side.text.replace('\t', "    ");
                 text_painter.text(
-                    pos2(text_x, row_rect.center().y),
+                    pos2(code_start_x, row_rect.center().y),
                     Align2::LEFT_CENTER,
                     clean_text,
                     font_code(),
                     text_color,
                 );
-            } else {
-                // Empty left side (addition in right)
-                painter.rect_filled(left_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
-            }
 
-            // Center Column Divider
-            let divider_x = row_rect.left() + half_width;
-            let divider_rect = Rect::from_min_max(pos2(divider_x, row_rect.top()), pos2(divider_x + divider_w, draw_bottom));
-            painter.rect_filled(divider_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
-            painter.line_segment(
-                [pos2(divider_x + 2.0, row_rect.top()), pos2(divider_x + 2.0, draw_bottom)],
-                Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
-            );
+                // 3. Draw sticky gutter background pinned at view_left
+                let gutter_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + gutter_w, draw_bottom));
+                ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, gutter_bg);
 
-            // Right Column (After)
-            let right_rect = Rect::from_min_max(pos2(divider_x + divider_w, row_rect.top()), pos2(row_rect.right(), draw_bottom));
-            let right_gutter_rect = Rect::from_min_max(right_rect.min, pos2(right_rect.left() + gutter_w, draw_bottom));
-            let right_code_rect = Rect::from_min_max(pos2(right_rect.left() + gutter_w, right_rect.top()), pos2(right_rect.right(), draw_bottom));
-
-            if let Some(right) = row.right {
-                if right.is_change {
-                    painter.rect_filled(right_gutter_rect, CornerRadius::ZERO, COLOR_DIFF_ADD_GUTTER_BG);
-                    painter.rect_filled(right_code_rect, CornerRadius::ZERO, COLOR_DIFF_ADD_CODE_BG);
-                    let stripe = Rect::from_min_max(right_rect.min, pos2(right_rect.left() + 3.0, draw_bottom));
-                    painter.rect_filled(stripe, CornerRadius::ZERO, COLOR_DIFF_ADD_STRIPE);
-                } else {
-                    painter.rect_filled(right_gutter_rect, CornerRadius::ZERO, COLOR_DIFF_BG_GUTTER);
-                    painter.rect_filled(right_code_rect, CornerRadius::ZERO, COLOR_DIFF_BG_CODE);
+                // 4. Accent stripe on left border of changed lines
+                if let Some(stripe) = stripe_color {
+                    let stripe_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + 3.0, draw_bottom));
+                    ui.painter().rect_filled(stripe_rect, CornerRadius::ZERO, stripe);
                 }
 
-                // Line Number
-                painter.text(
-                    pos2(right_rect.left() + 40.0, row_rect.center().y),
+                // 5. Line number
+                ui.painter().text(
+                    pos2(view_left + 38.0, row_rect.center().y),
                     Align2::RIGHT_CENTER,
-                    right.num.to_string(),
+                    side.num.to_string(),
                     font_code(),
                     COLOR_DIFF_LINENUM,
                 );
 
-                // Gutter divider
-                painter.line_segment(
-                    [pos2(right_rect.left() + gutter_w, right_rect.top()), pos2(right_rect.left() + gutter_w, draw_bottom)],
-                    Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
-                );
-
-                // Sign '+' on changed lines
-                if right.is_change {
-                    painter.text(
-                        pos2(right_rect.left() + 54.0, row_rect.center().y),
+                // 6. Sign marker (+ / -)
+                if !sign.is_empty() {
+                    ui.painter().text(
+                        pos2(view_left + 48.0, row_rect.center().y),
                         Align2::CENTER_CENTER,
-                        "+",
+                        sign,
                         font_code(),
-                        COLOR_DIFF_ADD_SIGN,
+                        sign_color,
                     );
                 }
 
-                // Text
-                let text_x = right_rect.left() + if right.is_change { 64.0 } else { 54.0 };
-                let text_color = if right.is_change { COLOR_DIFF_ADD_TEXT } else { COLOR_DIFF_CTX_TEXT };
-                let text_painter = painter.with_clip_rect(Rect::from_min_max(pos2(text_x, row_rect.top()), row_rect.max));
-                let clean_text = right.text.replace('\t', "    ");
-                text_painter.text(
-                    pos2(text_x, row_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    clean_text,
-                    font_code(),
-                    text_color,
+                // 7. Gutter vertical divider line
+                ui.painter().line_segment(
+                    [pos2(view_left + gutter_w, row_rect.top()), pos2(view_left + gutter_w, draw_bottom)],
+                    Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
                 );
             } else {
-                // Empty right side (deletion in left)
-                painter.rect_filled(right_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+                // Empty row on this side
+                let full_row = Rect::from_min_max(row_rect.min, pos2(row_rect.right(), draw_bottom));
+                ui.painter().rect_filled(full_row, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+
+                let gutter_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + gutter_w, draw_bottom));
+                ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+                ui.painter().line_segment(
+                    [pos2(view_left + gutter_w, row_rect.top()), pos2(view_left + gutter_w, draw_bottom)],
+                    Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+                );
             }
         }
     }
@@ -541,3 +729,55 @@ fn parse_hunk_numbers(line: &str, old_num: &mut usize, new_num: &mut usize) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_diff_and_split_rows() {
+        let diff = r#"diff --git a/src/main.rs b/src/main.rs
+index 1234567..89abcdef 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,4 +1,5 @@
+ fn main() {
+-    let old_var = 42;
++    let new_var = 100;
++    let extra_line = "this is a very long line of code that requires horizontal scrolling to be fully readable";
+ }
+"#;
+
+        let hunks = parse_diff(diff);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].lines.len(), 5);
+
+        let split_rows = build_split_rows(&hunks[0].lines);
+        assert_eq!(split_rows.len(), 4);
+
+        // Row 0: Context `fn main() {`
+        assert!(split_rows[0].left.is_some());
+        assert!(split_rows[0].right.is_some());
+        assert_eq!(split_rows[0].left.as_ref().unwrap().is_change, false);
+
+        // Row 1: Modified line (old_var on left, new_var on right)
+        assert!(split_rows[1].left.is_some());
+        assert!(split_rows[1].right.is_some());
+        assert_eq!(split_rows[1].left.as_ref().unwrap().is_change, true);
+        assert_eq!(split_rows[1].right.as_ref().unwrap().is_change, true);
+        assert_eq!(split_rows[1].left.as_ref().unwrap().text, "    let old_var = 42;");
+        assert_eq!(split_rows[1].right.as_ref().unwrap().text, "    let new_var = 100;");
+
+        // Row 2: Addition (extra_line on right, empty on left)
+        assert!(split_rows[2].left.is_none());
+        assert!(split_rows[2].right.is_some());
+        assert_eq!(split_rows[2].right.as_ref().unwrap().is_change, true);
+        assert!(split_rows[2].right.as_ref().unwrap().text.contains("horizontal scrolling"));
+
+        // Row 3: Context `}`
+        assert!(split_rows[3].left.is_some());
+        assert!(split_rows[3].right.is_some());
+        assert_eq!(split_rows[3].left.as_ref().unwrap().is_change, false);
+    }
+}
+
