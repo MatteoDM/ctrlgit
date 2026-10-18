@@ -2,6 +2,7 @@ use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, S
 use gitardo_core::config::GitardoConfig;
 use gitardo_core::types::RepoState;
 use crate::icons::*;
+use crate::inspector::file_tree::{render_repo_tree_node, TreeNode};
 use crate::theme::*;
 
 pub enum SidebarAction {
@@ -40,9 +41,18 @@ pub enum SidebarAction {
     LockWorktreePrompt(String),
     UnlockWorktree(String),
     PruneWorktrees,
+    // File Explorer Actions
+    OpenFile(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarTab {
+    Refs,
+    Explorer,
 }
 
 pub struct SidebarState {
+    pub tab: SidebarTab,
     pub filter: String,
     pub branches_open: bool,
     pub remotes_open: bool,
@@ -55,11 +65,16 @@ pub struct SidebarState {
     pub edit_group_buffer: String,
     pub new_group_buffer: String,
     pub show_new_group_row: bool,
+    // File tree caching
+    pub repo_files: Vec<String>,
+    pub last_repo_root: String,
+    pub selected_file: Option<String>,
 }
 
 impl Default for SidebarState {
     fn default() -> Self {
         Self {
+            tab: SidebarTab::Refs,
             filter: String::new(),
             branches_open: true,
             remotes_open: true,
@@ -72,9 +87,13 @@ impl Default for SidebarState {
             edit_group_buffer: String::new(),
             new_group_buffer: String::new(),
             show_new_group_row: false,
+            repo_files: Vec::new(),
+            last_repo_root: String::new(),
+            selected_file: None,
         }
     }
 }
+
 
 pub fn render_sidebar(
     ui: &mut Ui,
@@ -355,10 +374,97 @@ pub fn render_sidebar(
         return requested_action;
     }
 
-    ui.add_space(6.0);
+    // Mode switcher: Git Refs vs Files (VS Code style)
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
+        let is_refs = state.tab == SidebarTab::Refs;
+        let is_explorer = state.tab == SidebarTab::Explorer;
+
+        if codicon_icon_toggle_button(ui, Codicon::GitBranch, 14.0, is_refs, "Source Control & Refs").clicked() {
+            state.tab = SidebarTab::Refs;
+        }
+        let r_btn = ui.add(egui::Button::new(
+            egui::RichText::new("Git Refs").font(font_small()).color(if is_refs { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_MUTED })
+        ).fill(if is_refs { COLOR_BG_SELECTED } else { Color32::TRANSPARENT }));
+        if r_btn.clicked() {
+            state.tab = SidebarTab::Refs;
+        }
+
+        if codicon_icon_toggle_button(ui, Codicon::Folder, 14.0, is_explorer, "Files (Repository Explorer)").clicked() {
+            state.tab = SidebarTab::Explorer;
+        }
+        let e_btn = ui.add(egui::Button::new(
+            egui::RichText::new("Files").font(font_small()).color(if is_explorer { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_MUTED })
+        ).fill(if is_explorer { COLOR_BG_SELECTED } else { Color32::TRANSPARENT }));
+        if e_btn.clicked() {
+            state.tab = SidebarTab::Explorer;
+        }
+    });
+
+    if state.tab == SidebarTab::Explorer {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+            paint_codicon(ui.painter(), icon_rect, Codicon::Search, COLOR_TEXT_MUTED);
+
+            let clear_w = if state.filter.is_empty() { 0.0 } else { 22.0 };
+            let input_w = (ui.available_width() - 26.0 - clear_w).max(40.0);
+            ui.add(egui::TextEdit::singleline(&mut state.filter).desired_width(input_w).hint_text("Filter files..."));
+
+            if !state.filter.is_empty() {
+                if ui.small_button("✕").clicked() {
+                    state.filter.clear();
+                }
+            }
+
+            if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Reload files").clicked() {
+                state.repo_files = gitardo_core::get_repo_files(&repo.root).unwrap_or_default();
+                state.last_repo_root = repo.root.clone();
+            }
+        });
+
+        ui.add_space(4.0);
+        ui.separator();
+
+        if state.repo_files.is_empty() || state.last_repo_root != repo.root {
+            state.repo_files = gitardo_core::get_repo_files(&repo.root).unwrap_or_default();
+            state.last_repo_root = repo.root.clone();
+        }
+
+        let filter_lower = state.filter.to_lowercase();
+        let matched_files: Vec<String> = state.repo_files
+            .iter()
+            .filter(|f| filter_lower.is_empty() || f.to_lowercase().contains(&filter_lower))
+            .cloned()
+            .collect();
+
+        let tree = TreeNode::build_tree_from_paths(&matched_files);
+
+        egui::ScrollArea::vertical().id_salt("sidebar_explorer_scroll").show(ui, |ui| {
+            if matched_files.is_empty() {
+                ui.add_space(20.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new("No files found").color(COLOR_TEXT_DIM).font(font_small()));
+                });
+            } else {
+                for node in tree.values() {
+                    if let Some(path) = render_repo_tree_node(ui, node, state.selected_file.as_deref()) {
+                        state.selected_file = Some(path.clone());
+                        requested_action = Some(SidebarAction::OpenFile(path));
+                    }
+                }
+            }
+        });
+
+        return requested_action;
+    }
+
+    ui.add_space(4.0);
 
     // Search filter & Collapse All / Expand All toggle
     let mut toggle_all: Option<bool> = None;
+
     ui.horizontal(|ui| {
         let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
         paint_codicon(ui.painter(), icon_rect, Codicon::Search, COLOR_TEXT_MUTED);

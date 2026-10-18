@@ -1,5 +1,6 @@
 pub mod diff_view;
 pub mod file_tree;
+pub mod blame_view;
 
 use std::collections::HashSet;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui};

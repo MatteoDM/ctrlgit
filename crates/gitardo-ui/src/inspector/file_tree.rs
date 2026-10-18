@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use egui::{vec2, Color32, CornerRadius, CursorIcon, Sense, Stroke, Ui};
+use egui::{pos2, vec2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui};
 use gitardo_core::types::FileChange;
 use crate::icons::*;
 use crate::theme::*;
@@ -55,7 +55,95 @@ impl TreeNode {
             }
         }
     }
+
+    pub fn build_tree_from_paths(paths: &[String]) -> BTreeMap<String, TreeNode> {
+        let files: Vec<FileChange> = paths
+            .iter()
+            .map(|p| FileChange {
+                path: p.clone(),
+                status: String::new(),
+                old_path: None,
+            })
+            .collect();
+        Self::build_tree(&files)
+    }
 }
+
+pub fn render_repo_tree_node(
+    ui: &mut Ui,
+    node: &TreeNode,
+    selected_file_path: Option<&str>,
+) -> Option<String> {
+    let mut selected = None;
+
+    match node {
+        TreeNode::Folder { name, children, file_count } => {
+            ui.push_id(name, |ui| {
+                let id = ui.make_persistent_id("repo_folder_state");
+                let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+                let is_open = state.is_open();
+
+                let collapsing_resp = state.show_header(ui, |ui| {
+                    let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 14.0), Sense::hover());
+                    paint_folder_icon(ui.painter(), icon_rect, is_open);
+                    ui.label(egui::RichText::new(name).font(font_body()).color(COLOR_TEXT_PRIMARY).strong());
+                    ui.label(egui::RichText::new(format!("({})", file_count)).font(font_small()).color(COLOR_TEXT_MUTED));
+                });
+
+                collapsing_resp.body(|ui| {
+                    for child in children.values() {
+                        if let Some(path) = render_repo_tree_node(ui, child, selected_file_path) {
+                            selected = Some(path);
+                        }
+                    }
+                });
+            });
+        }
+        TreeNode::File { name, file } => {
+            let is_selected = selected_file_path == Some(&file.path);
+            let row_h = 22.0;
+            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+
+            if is_selected {
+                ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_SELECTED);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+
+            // File icon based on extension
+            let icon_rect = Rect::from_center_size(
+                pos2(row_rect.left() + 10.0, row_rect.center().y),
+                vec2(14.0, 14.0),
+            );
+            paint_file_icon(ui.painter(), icon_rect, name);
+
+            // File name
+            let text_color = if is_selected { Color32::WHITE } else { COLOR_TEXT_PRIMARY };
+            ui.painter().text(
+                pos2(row_rect.left() + 24.0, row_rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                name,
+                font_body(),
+                text_color,
+            );
+
+            if resp.clicked() {
+                selected = Some(file.path.clone());
+            }
+
+            resp.context_menu(|ui| {
+                if ui.button("Open in Gitardo").clicked() {
+                    selected = Some(file.path.clone());
+                    ui.close();
+                }
+            });
+        }
+    }
+
+    selected
+}
+
 
 fn paint_folder_icon(painter: &egui::Painter, rect: egui::Rect, is_open: bool) {
     let folder_color = Color32::from_rgb(220, 180, 100);

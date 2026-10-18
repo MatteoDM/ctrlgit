@@ -13,9 +13,11 @@ use egui::{pos2, vec2, Align2, CornerRadius, Rect, Sense, Stroke};
 use crate::console::{render_console_drawer, ConsoleDrawerState};
 use crate::graph::{render_graph_canvas, GraphAction, GraphCanvasState};
 use crate::icons::*;
+use crate::inspector::blame_view::{render_file_editor_view, render_interactive_blame};
 use crate::inspector::diff_view::{render_diff_content, render_diff_viewer, DiffMode};
 use crate::inspector::{render_inspector, InspectorAction, InspectorState};
-use crate::dialog::{spawn_safe_file_dialog, spawn_safe_folder_dialog};
+use crate::dialog::spawn_safe_folder_dialog;
+use gitardo_core::types::FileBlameResult;
 use crate::modals::{
     render_cherry_pick_modal, render_preferences_modal, CherryPickModalItem, CherryPickModalState,
     OpenRepoModal, PreferencesModalState,
@@ -28,7 +30,6 @@ pub enum AppTab {
     Graph,
     Changes,
     Compare,
-    Blame,
 }
 
 #[derive(Debug, Clone)]
@@ -74,9 +75,14 @@ pub struct GitardoApp {
     pub compare_stream_files: Vec<String>,
     pub compare_scroll_to_file: Option<String>,
 
-    // Blame tab state
-    pub blame_file: String,
-    pub blame_output: Option<String>,
+    // Editor & Blame State
+    pub editor_file_path: Option<String>,
+    pub editor_file_content: Option<String>,
+    pub editor_blame_result: Option<FileBlameResult>,
+    pub editor_blame_active: bool,
+    pub diff_blame_active: bool,
+    pub diff_blame_result: Option<FileBlameResult>,
+    pub blame_jump_commit: Option<String>,
 
     // View states
     pub graph_state: GraphCanvasState,
@@ -174,8 +180,13 @@ impl GitardoApp {
             compare_stream_files: Vec::new(),
             compare_scroll_to_file: None,
 
-            blame_file: String::new(),
-            blame_output: None,
+            editor_file_path: None,
+            editor_file_content: None,
+            editor_blame_result: None,
+            editor_blame_active: false,
+            diff_blame_active: false,
+            diff_blame_result: None,
+            blame_jump_commit: None,
 
             graph_state,
             sidebar_state: SidebarState::default(),
@@ -200,6 +211,26 @@ impl GitardoApp {
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
         self.status_message = Some((msg.into(), Instant::now()));
+    }
+
+    pub fn open_editor_file(&mut self, path: String) {
+        self.active_tab = AppTab::Graph;
+        self.inspector_state.selected_file = None;
+        self.inspector_state.diff_content = None;
+        self.diff_blame_active = false;
+        self.diff_blame_result = None;
+        self.editor_file_path = Some(path.clone());
+        match get_file_content(&self.repo_root, &path) {
+            Ok(content) => self.editor_file_content = Some(content),
+            Err(e) => self.editor_file_content = Some(format!("Error reading file: {}", e)),
+        }
+        self.editor_blame_result = None;
+        if self.editor_blame_active {
+            match get_file_blame(&self.repo_root, &path) {
+                Ok(res) => self.editor_blame_result = Some(res),
+                Err(e) => self.set_status(format!("Blame failed: {}", e)),
+            }
+        }
     }
 
     pub fn refresh_state(&mut self) {
@@ -362,9 +393,9 @@ impl eframe::App for GitardoApp {
                 self.open_repository(path.to_string_lossy().to_string());
             } else if path.is_file() {
                 if let Ok(rel) = path.strip_prefix(&self.repo_root) {
-                    self.blame_file = rel.to_string_lossy().to_string();
+                    self.open_editor_file(rel.to_string_lossy().to_string());
                 } else {
-                    self.blame_file = path.to_string_lossy().to_string();
+                    self.open_editor_file(path.to_string_lossy().to_string());
                 }
             }
             ctx.request_repaint();
@@ -412,6 +443,13 @@ impl eframe::App for GitardoApp {
             } else if self.inspector_state.selected_file.is_some() {
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
+                self.diff_blame_active = false;
+                self.diff_blame_result = None;
+            } else if self.editor_file_path.is_some() {
+                self.editor_file_path = None;
+                self.editor_file_content = None;
+                self.editor_blame_result = None;
+                self.editor_blame_active = false;
             } else if self.selected_hashes.len() > 1 {
                 self.selected_hashes.clear();
                 if let Some(ref d) = self.commit_detail {
@@ -471,16 +509,31 @@ impl eframe::App for GitardoApp {
                 let left_w = (total_avail_w - right_w - 10.0).max(60.0);
 
                 ui.allocate_ui_with_layout(vec2(left_w, ui.available_height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    if render_tab_item(ui, self.active_tab == AppTab::Graph, Codicon::GitCommit, "Graph", None) {
+                    let is_graph = self.active_tab == AppTab::Graph && self.editor_file_path.is_none();
+                    if render_tab_item(ui, is_graph, Codicon::GitCommit, "Graph", None) {
                         self.active_tab = AppTab::Graph;
                         self.inspector_state.selected_file = None;
                         self.inspector_state.diff_content = None;
+                        self.editor_file_path = None;
                     }
                     if render_tab_item(ui, self.active_tab == AppTab::Compare, Codicon::GitCompare, "Compare", None) {
                         self.active_tab = AppTab::Compare;
                     }
-                    if render_tab_item(ui, self.active_tab == AppTab::Blame, Codicon::Search, "Blame", None) {
-                        self.active_tab = AppTab::Blame;
+
+                    // Open Repository in OS File Manager (Explorer)
+                    ui.add_space(2.0);
+                    if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Open in System File Manager (Explorer)").clicked() {
+                        let _ = open::that(&self.repo_root);
+                    }
+
+                    // Active Editor File Tab
+                    if let Some(ref path) = self.editor_file_path {
+                        let base_name = path.rsplit('/').next().unwrap_or(path.as_str());
+                        let tab_label = format!("{} ✕", base_name);
+                        let is_ed_active = self.active_tab == AppTab::Graph;
+                        if render_tab_item(ui, is_ed_active, Codicon::File, &tab_label, None) {
+                            self.editor_file_path = None;
+                        }
                     }
 
                     let changes_label = if is_compact_topbar { "Changes" } else { "Working Changes" };
@@ -706,6 +759,26 @@ impl eframe::App for GitardoApp {
 
                     ui.separator();
 
+                    // Generic System Terminal Button
+                    let term_btn = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new("Terminal")
+                                .font(font_small())
+                                .color(COLOR_TEXT_MUTED)
+                                .strong(),
+                        )
+                        .fill(egui::Color32::TRANSPARENT)
+                    );
+                    if term_btn.on_hover_text("Open System Terminal at repository root").clicked() {
+                        if let Err(e) = open_terminal(&self.repo_root) {
+                            self.set_status(format!("Failed to open terminal: {}", e));
+                        }
+                    }
+                    let (t_icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                    paint_codicon(ui.painter(), t_icon_rect, Codicon::Terminal, COLOR_TEXT_MUTED);
+
+                    ui.separator();
+
                     if let Some((ref msg, time)) = self.status_message {
                         if time.elapsed() < Duration::from_secs(5) {
                             ui.label(egui::RichText::new(msg).font(font_small()).color(COLOR_INFO));
@@ -807,7 +880,9 @@ impl eframe::App for GitardoApp {
                                 let _ = open::that(&path);
                             }
                             SidebarAction::TerminalPath(path) => {
-                                let _ = open::that(&path);
+                                if let Err(e) = open_terminal(&path) {
+                                    self.set_status(format!("Error opening terminal: {}", e));
+                                }
                             }
                             SidebarAction::MergeBranch(branch) => {
                                 match merge(&self.repo_root, &branch) {
@@ -913,6 +988,9 @@ impl eframe::App for GitardoApp {
                                     }
                                     Err(e) => self.set_status(format!("Error pruning worktrees: {}", e)),
                                 }
+                            }
+                            SidebarAction::OpenFile(path) => {
+                                self.open_editor_file(path);
                             }
                         }
                     }
@@ -1058,12 +1136,12 @@ impl eframe::App for GitardoApp {
 
                 // Central View: Center-Stage Diff Viewer OR Graph Canvas
                 egui::CentralPanel::default().show(ui, |ui| {
-                    if let (Some(file), Some(diff)) = (&self.inspector_state.selected_file, &self.inspector_state.diff_content) {
+                    if let (Some(file), Some(diff)) = (&self.inspector_state.selected_file.clone(), &self.inspector_state.diff_content.clone()) {
                         let mut close_diff = false;
                         ui.vertical(|ui| {
                             // Center-Stage Diff Top Bar (GitKraken Tabbed Editor)
                             let total_w = ui.available_width();
-                            let right_w = 130.0;
+                            let right_w = 210.0;
                             let left_w = (total_w - right_w - 10.0).max(60.0);
 
                             ui.horizontal(|ui| {
@@ -1100,18 +1178,70 @@ impl eframe::App for GitardoApp {
                                     if codicon_icon_toggle_button(ui, Codicon::DiffUnified, 14.0, is_unified, "Unified Diff").clicked() {
                                         self.inspector_state.diff_mode = DiffMode::Unified;
                                     }
-                                    ui.label(egui::RichText::new("Diff:").font(font_small()).color(COLOR_TEXT_DIM));
+                                    ui.separator();
+                                    let is_blame = self.diff_blame_active;
+                                    if codicon_icon_toggle_button(ui, Codicon::Search, 14.0, is_blame, "Toggle Git Blame").clicked() {
+                                        self.diff_blame_active = !self.diff_blame_active;
+                                        if self.diff_blame_active && self.diff_blame_result.is_none() {
+                                            if let Ok(res) = get_file_blame(&self.repo_root, &file.path) {
+                                                self.diff_blame_result = Some(res);
+                                            }
+                                        }
+                                    }
+                                    ui.label(egui::RichText::new(if self.diff_blame_active { "Blame" } else { "Diff:" }).font(font_small()).color(if self.diff_blame_active { COLOR_ACCENT_CYAN } else { COLOR_TEXT_DIM }));
                                 });
                             });
                             ui.separator();
 
-                            // Diff Viewer Full Width/Height Body
-                            render_diff_viewer(ui, diff, &file.path, &mut self.inspector_state.diff_mode);
+                            // Diff Viewer Full Width/Height Body or Blame
+                            if self.diff_blame_active {
+                                if let Some(ref blame) = self.diff_blame_result {
+                                    render_interactive_blame(ui, &file.path, blame, &mut self.blame_jump_commit);
+                                } else {
+                                    ui.centered_and_justified(|ui| {
+                                        ui.spinner();
+                                    });
+                                }
+                            } else {
+                                render_diff_viewer(ui, diff, &file.path, &mut self.inspector_state.diff_mode);
+                            }
                         });
 
                         if close_diff {
                             self.inspector_state.selected_file = None;
                             self.inspector_state.diff_content = None;
+                            self.diff_blame_active = false;
+                            self.diff_blame_result = None;
+                        }
+                    } else if let (Some(file_path), Some(content)) = (&self.editor_file_path.clone(), &self.editor_file_content.clone()) {
+                        let mut toggle_blame = false;
+                        let mut close_editor = false;
+                        render_file_editor_view(
+                            ui,
+                            &self.repo_root,
+                            file_path,
+                            content,
+                            self.editor_blame_result.as_ref(),
+                            self.editor_blame_active,
+                            &mut toggle_blame,
+                            &mut close_editor,
+                            &mut self.blame_jump_commit,
+                        );
+
+                        if toggle_blame {
+                            self.editor_blame_active = !self.editor_blame_active;
+                            if self.editor_blame_active && self.editor_blame_result.is_none() {
+                                if let Ok(res) = get_file_blame(&self.repo_root, file_path) {
+                                    self.editor_blame_result = Some(res);
+                                }
+                            }
+                        }
+
+                        if close_editor {
+                            self.editor_file_path = None;
+                            self.editor_file_content = None;
+                            self.editor_blame_result = None;
+                            self.editor_blame_active = false;
                         }
                     } else if let Some(ref repo) = self.repo_state {
                         let branch_colors = self.config.graph_branch_label_colors;
@@ -1370,6 +1500,19 @@ impl eframe::App for GitardoApp {
                         });
                     }
                 });
+
+                if let Some(hash) = self.blame_jump_commit.take() {
+                    self.editor_file_path = None;
+                    self.editor_file_content = None;
+                    self.editor_blame_result = None;
+                    self.editor_blame_active = false;
+                    self.inspector_state.selected_file = None;
+                    self.inspector_state.diff_content = None;
+                    self.diff_blame_active = false;
+                    self.diff_blame_result = None;
+                    self.select_commit(hash);
+                    self.active_tab = AppTab::Graph;
+                }
             }
             AppTab::Changes => {
                 // Working Changes seamlessly integrates into the Right Toolbar & Central Diff View (GitKraken-Style)
@@ -1826,42 +1969,6 @@ impl eframe::App for GitardoApp {
                     });
                 });
             }
-            AppTab::Blame => {
-                // Interactive Git Blame View
-                egui::CentralPanel::default().show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("File Path:");
-                            ui.text_edit_singleline(&mut self.blame_file);
-                            if ui.button("Browse...").clicked() {
-                                spawn_safe_file_dialog(
-                                    self.folder_pick_tx.clone(),
-                                    Some(PathBuf::from(&self.repo_root)),
-                                    "Select File for Blame",
-                                );
-                            }
-                            if ui.button("Run Blame").clicked() && !self.blame_file.is_empty() {
-                                match get_blame(&self.repo_root, &self.blame_file) {
-                                    Ok(out) => self.blame_output = Some(out),
-                                    Err(e) => self.set_status(format!("Blame failed: {}", e)),
-                                }
-                            }
-                        });
-
-                        ui.separator();
-
-                        if let Some(ref blame) = self.blame_output {
-                            egui::ScrollArea::both().show(ui, |ui| {
-                                ui.label(egui::RichText::new(blame).font(font_code()));
-                            });
-                        } else {
-                            ui.centered_and_justified(|ui| {
-                                ui.label(egui::RichText::new("Enter a file path and click Run Blame").color(COLOR_TEXT_DIM));
-                            });
-                        }
-                    });
-                });
-            }
         }
 
         // Modals
@@ -2116,7 +2223,7 @@ fn render_prompt_modal(
     status_update
 }
 
-fn render_tab_item(ui: &mut egui::Ui, active: bool, icon: Codicon, label: &str, badge: Option<usize>) -> bool {
+pub(crate) fn render_tab_item(ui: &mut egui::Ui, active: bool, icon: Codicon, label: &str, badge: Option<usize>) -> bool {
     let padding = vec2(8.0, 4.0);
     let icon_size = 14.0;
     let font = font_body();

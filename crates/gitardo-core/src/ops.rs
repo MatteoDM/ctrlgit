@@ -585,3 +585,128 @@ pub fn worktree_prune(root: &str) -> AppResult<()> {
     git_exec(root, &["worktree", "prune"])?;
     Ok(())
 }
+
+pub fn get_file_blame(root: &str, file_path: &str) -> AppResult<FileBlameResult> {
+    let raw = git_exec(root, &["blame", "--line-porcelain", "--", file_path])?;
+    let lines = parse_blame(&raw);
+    let full_path = std::path::Path::new(root).join(file_path);
+    let content = if full_path.exists() {
+        std::fs::read_to_string(&full_path)
+            .unwrap_or_default()
+            .lines()
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        git_exec(root, &["show", &format!("HEAD:{}", file_path)])
+            .unwrap_or_default()
+            .lines()
+            .map(|s| s.to_string())
+            .collect()
+    };
+    Ok(FileBlameResult {
+        path: file_path.to_string(),
+        revision: None,
+        lines,
+        content,
+    })
+}
+
+pub fn get_repo_files(root: &str) -> AppResult<Vec<String>> {
+    let output = git_exec(root, &["ls-files"])?;
+    Ok(output.lines().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+}
+
+pub fn get_file_content(root: &str, file_path: &str) -> AppResult<String> {
+    let p = std::path::Path::new(root).join(file_path);
+    if p.exists() {
+        match std::fs::read_to_string(&p) {
+            Ok(s) => return Ok(s),
+            Err(_) => {
+                // Return notice for binary files or UTF-8 decode issues
+            }
+        }
+    }
+    let output = git_exec(root, &["show", &format!("HEAD:{}", file_path)])?;
+    Ok(output)
+}
+
+pub fn open_terminal(path: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        if std::process::Command::new("wt.exe")
+            .arg("-d")
+            .arg(path)
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+        std::process::Command::new("cmd.exe")
+            .args(["/c", "start", "cmd.exe"])
+            .current_dir(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-a", "Terminal", path])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(term) = std::env::var("TERMINAL") {
+            if !term.trim().is_empty() {
+                if std::process::Command::new(&term)
+                    .current_dir(path)
+                    .spawn()
+                    .is_ok()
+                {
+                    return Ok(());
+                }
+            }
+        }
+
+        if std::process::Command::new("xdg-terminal-exec")
+            .current_dir(path)
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+
+        let candidates = [
+            "foot",
+            "x-terminal-emulator",
+            "gnome-terminal",
+            "ptyxis",
+            "alacritty",
+            "kitty",
+            "konsole",
+            "wezterm",
+            "xfce4-terminal",
+            "xterm",
+        ];
+
+        for &cand in &candidates {
+            if which::which(cand).is_ok() {
+                let mut cmd = std::process::Command::new(cand);
+                cmd.current_dir(path);
+                if cand == "gnome-terminal" || cand == "xfce4-terminal" || cand == "ptyxis" {
+                    cmd.arg(format!("--working-directory={}", path));
+                }
+                if cmd.spawn().is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+
+        Err("No terminal emulator found. Set $TERMINAL or install foot/xterm.".to_string())
+    }
+}
+
