@@ -107,32 +107,43 @@ pub fn render_sidebar(
 
     // Repository header
     ui.horizontal(|ui| {
-        let title_label = if state.show_repo_manager {
-            egui::RichText::new("📁 Repositories").font(font_heading()).strong().color(COLOR_ACCENT)
-        } else {
-            egui::RichText::new(&repo.name).font(font_heading()).strong()
-        };
-        let title_resp = ui.add(egui::Button::new(title_label).frame(false));
-        if title_resp.on_hover_text(if state.show_repo_manager { "Back to repository view" } else { "Switch repository / Manage projects" }).clicked() {
-            state.show_repo_manager = !state.show_repo_manager;
-        }
+        let avail_w = ui.available_width();
+        let has_right_btn = state.show_repo_manager || repo.parent_repo.is_some();
+        let right_w = if has_right_btn { 70.0 } else { 0.0 };
+        let add_btn_w = 26.0;
+        let title_w = (avail_w - right_w - add_btn_w - 6.0).max(10.0);
+
+        ui.allocate_ui_with_layout(vec2(title_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_clip_rect(ui.max_rect());
+            let title_label = if state.show_repo_manager {
+                egui::RichText::new("📁 Repositories").font(font_heading()).strong().color(COLOR_ACCENT)
+            } else {
+                egui::RichText::new(&repo.name).font(font_heading()).strong()
+            };
+            let title_resp = ui.add(egui::Label::new(title_label).sense(Sense::click()).truncate());
+            if title_resp.on_hover_text(if state.show_repo_manager { "Back to repository view" } else { "Switch repository / Manage projects" }).clicked() {
+                state.show_repo_manager = !state.show_repo_manager;
+            }
+        });
 
         // [+] button to add/link other repositories
         if codicon_icon_button(ui, Codicon::Add, 14.0, "Add or Link Repository").clicked() {
             requested_action = Some(SidebarAction::AddRepoPrompt);
         }
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if state.show_repo_manager {
-                if ui.small_button("← Back").on_hover_text("Return to repository view").clicked() {
-                    state.show_repo_manager = false;
+        if has_right_btn {
+            ui.allocate_ui_with_layout(vec2(right_w, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if state.show_repo_manager {
+                    if ui.small_button("← Back").on_hover_text("Return to repository view").clicked() {
+                        state.show_repo_manager = false;
+                    }
+                } else if let Some(ref parent) = repo.parent_repo {
+                    if ui.small_button("↖ Super").on_hover_text("Return to superproject").clicked() {
+                        requested_action = Some(SidebarAction::OpenParentRepo(parent.root.clone()));
+                    }
                 }
-            } else if let Some(ref parent) = repo.parent_repo {
-                if ui.button("↖ Main Repo").on_hover_text("Return to superproject").clicked() {
-                    requested_action = Some(SidebarAction::OpenParentRepo(parent.root.clone()));
-                }
-            }
-        });
+            });
+        }
     });
 
     // If Repo Manager mode is active, render Projects & Repositories Manager
@@ -216,12 +227,19 @@ pub fn render_sidebar(
                             state.editing_group = None;
                         }
                     } else {
-                        let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                        paint_codicon(ui.painter(), icon_rect, Codicon::Folder, COLOR_ACCENT_CYAN);
-                        ui.label(egui::RichText::new(&group.name).font(font_body()).strong().color(Color32::WHITE));
-                        ui.label(egui::RichText::new(format!("({})", group.repos.len())).font(font_small()).color(COLOR_TEXT_MUTED));
+                        let avail_w = ui.available_width();
+                        let right_w = 20.0;
+                        let left_w = (avail_w - right_w - 4.0).max(10.0);
 
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.allocate_ui_with_layout(vec2(left_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.set_clip_rect(ui.max_rect());
+                            let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                            paint_codicon(ui.painter(), icon_rect, Codicon::Folder, COLOR_ACCENT_CYAN);
+                            ui.add(egui::Label::new(egui::RichText::new(&group.name).font(font_body()).strong().color(Color32::WHITE)).truncate());
+                            ui.label(egui::RichText::new(format!("({})", group.repos.len())).font(font_small()).color(COLOR_TEXT_MUTED));
+                        });
+
+                        ui.allocate_ui_with_layout(vec2(right_w, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (opt_rect, opt_resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
                             paint_codicon(ui.painter(), opt_rect, Codicon::Ellipsis, COLOR_TEXT_MUTED);
                             opt_resp.context_menu(|ui| {
@@ -377,27 +395,33 @@ pub fn render_sidebar(
     // Mode switcher: Git Refs vs Files (VS Code style)
     ui.add_space(2.0);
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
+        let avail_w = ui.available_width();
+        let btn_w = ((avail_w - 6.0) * 0.5).max(30.0);
         let is_refs = state.tab == SidebarTab::Refs;
         let is_explorer = state.tab == SidebarTab::Explorer;
 
-        if codicon_icon_toggle_button(ui, Codicon::GitBranch, 14.0, is_refs, "Source Control & Refs").clicked() {
-            state.tab = SidebarTab::Refs;
+        let refs_label = if btn_w < 65.0 { "Refs" } else { "Git Refs" };
+        let (refs_rect, refs_resp) = ui.allocate_exact_size(vec2(btn_w, 22.0), Sense::click());
+        let refs_bg = if is_refs { COLOR_BG_SELECTED } else if refs_resp.hovered() { COLOR_BG_HOVER } else { Color32::TRANSPARENT };
+        ui.painter().rect_filled(refs_rect, CornerRadius::same(3), refs_bg);
+        let icon_rect = Rect::from_min_size(pos2(refs_rect.left() + 6.0, refs_rect.center().y - 7.0), vec2(14.0, 14.0));
+        paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, if is_refs { COLOR_ACCENT } else { COLOR_TEXT_MUTED });
+        if btn_w >= 45.0 {
+            ui.painter().text(pos2(refs_rect.left() + 24.0, refs_rect.center().y), Align2::LEFT_CENTER, refs_label, font_small(), if is_refs { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_MUTED });
         }
-        let r_btn = ui.add(egui::Button::new(
-            egui::RichText::new("Git Refs").font(font_small()).color(if is_refs { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_MUTED })
-        ).fill(if is_refs { COLOR_BG_SELECTED } else { Color32::TRANSPARENT }));
-        if r_btn.clicked() {
+        if refs_resp.clicked() {
             state.tab = SidebarTab::Refs;
         }
 
-        if codicon_icon_toggle_button(ui, Codicon::Folder, 14.0, is_explorer, "Files (Repository Explorer)").clicked() {
-            state.tab = SidebarTab::Explorer;
+        let (exp_rect, exp_resp) = ui.allocate_exact_size(vec2(btn_w, 22.0), Sense::click());
+        let exp_bg = if is_explorer { COLOR_BG_SELECTED } else if exp_resp.hovered() { COLOR_BG_HOVER } else { Color32::TRANSPARENT };
+        ui.painter().rect_filled(exp_rect, CornerRadius::same(3), exp_bg);
+        let icon_rect = Rect::from_min_size(pos2(exp_rect.left() + 6.0, exp_rect.center().y - 7.0), vec2(14.0, 14.0));
+        paint_codicon(ui.painter(), icon_rect, Codicon::Folder, if is_explorer { COLOR_ACCENT } else { COLOR_TEXT_MUTED });
+        if btn_w >= 45.0 {
+            ui.painter().text(pos2(exp_rect.left() + 24.0, exp_rect.center().y), Align2::LEFT_CENTER, "Files", font_small(), if is_explorer { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_MUTED });
         }
-        let e_btn = ui.add(egui::Button::new(
-            egui::RichText::new("Files").font(font_small()).color(if is_explorer { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_MUTED })
-        ).fill(if is_explorer { COLOR_BG_SELECTED } else { Color32::TRANSPARENT }));
-        if e_btn.clicked() {
+        if exp_resp.clicked() {
             state.tab = SidebarTab::Explorer;
         }
     });
@@ -965,12 +989,20 @@ pub fn render_sidebar(
                 worktrees_collapsing.set_open(open);
             }
             let (_, _, body_opt) = worktrees_collapsing.show_header(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(format!("Worktrees ({})", repo.worktrees.len()))
-                        .font(font_body())
-                        .strong(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let avail_w = ui.available_width();
+                let right_w = 20.0;
+                let left_w = (avail_w - right_w - 4.0).max(10.0);
+
+                ui.allocate_ui_with_layout(vec2(left_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_clip_rect(ui.max_rect());
+                    ui.add(egui::Label::new(
+                        egui::RichText::new(format!("Worktrees ({})", repo.worktrees.len()))
+                            .font(font_body())
+                            .strong(),
+                    ).truncate());
+                });
+
+                ui.allocate_ui_with_layout(vec2(right_w, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if codicon_icon_button(ui, Codicon::Add, 12.0, "Add Worktree...").clicked() {
                         requested_action = Some(SidebarAction::AddWorktreePrompt);
                     }

@@ -714,24 +714,35 @@ impl eframe::App for GitardoApp {
         // Bottom Status Bar
         egui::Panel::bottom("status_bar").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(&self.repo_root).font(font_small()).color(COLOR_TEXT_DIM));
+                let avail_w = ui.available_width();
+                let right_w = 280.0;
+                let left_w = (avail_w - right_w - 8.0).max(10.0);
 
-                if let Some(ref state) = self.repo_state {
-                    if let Some(ref branch) = state.branch {
-                        ui.separator();
-                        let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                        paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, COLOR_SUCCESS);
-                        ui.label(egui::RichText::new(branch).font(font_small()).color(COLOR_SUCCESS).strong());
-                    }
-                    if let Some(ref parent) = state.parent_repo {
-                        ui.separator();
-                        let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                        paint_codicon(ui.painter(), icon_rect, Codicon::Folder, COLOR_WARNING);
-                        ui.label(egui::RichText::new(format!("Submodule of {}", parent.name)).font(font_small()).color(COLOR_WARNING));
-                    }
-                }
+                ui.allocate_ui_with_layout(vec2(left_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_clip_rect(ui.max_rect());
+                    ui.add(egui::Label::new(egui::RichText::new(&self.repo_root).font(font_small()).color(COLOR_TEXT_DIM)).truncate());
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if left_w >= 160.0 {
+                        if let Some(ref state) = self.repo_state {
+                            if let Some(ref branch) = state.branch {
+                                ui.separator();
+                                let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                                paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, COLOR_SUCCESS);
+                                ui.add(egui::Label::new(egui::RichText::new(branch).font(font_small()).color(COLOR_SUCCESS).strong()).truncate());
+                            }
+                            if left_w >= 280.0 {
+                                if let Some(ref parent) = state.parent_repo {
+                                    ui.separator();
+                                    let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                                    paint_codicon(ui.painter(), icon_rect, Codicon::Folder, COLOR_WARNING);
+                                    ui.add(egui::Label::new(egui::RichText::new(format!("Submodule of {}", parent.name)).font(font_small()).color(COLOR_WARNING)).truncate());
+                                }
+                            }
+                        }
+                    }
+                });
+
+                ui.allocate_ui_with_layout(vec2(right_w, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Console Drawer Toggle Button in Status Bar
                     let logs = gitardo_core::get_git_command_log();
                     let err_count = logs.iter().filter(|e| !e.success || !e.stderr.trim().is_empty()).count();
