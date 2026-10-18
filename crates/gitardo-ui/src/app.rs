@@ -713,8 +713,10 @@ impl eframe::App for GitardoApp {
                                     self.active_tab = AppTab::Changes;
                                 }
                                 GraphAction::LoadMore => {
-                                    self.commit_limit += 100;
-                                    self.refresh_state();
+                                    if !self.is_refreshing && repo.has_more {
+                                        self.commit_limit += 100;
+                                        self.refresh_state();
+                                    }
                                 }
                             }
                         }

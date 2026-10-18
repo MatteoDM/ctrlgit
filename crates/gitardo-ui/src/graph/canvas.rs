@@ -111,7 +111,7 @@ pub fn render_graph_canvas(
         .auto_shrink([false, false])
         .show_rows(ui, ROW_HEIGHT, num_rows, |ui, row_range| {
             // Infinite scroll: auto-load more commits when nearing the end
-            if repo.has_more && row_range.end >= num_rows.saturating_sub(15) {
+            if repo.has_more && num_rows > 15 && row_range.end >= num_rows - 15 {
                 requested_action = Some(GraphAction::LoadMore);
             }
 

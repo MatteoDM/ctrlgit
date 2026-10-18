@@ -62,6 +62,12 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
                 let mut had_events = false;
                 while let Ok(res) = event_rx.try_recv() {
                     if let Ok(event) = res {
+                        // Completely ignore read/access events so inspecting HEAD doesn't trigger loop
+                        match event.kind {
+                            notify::EventKind::Access(_) => continue,
+                            notify::EventKind::Other => continue,
+                            _ => {}
+                        }
                         let is_relevant = event.paths.iter().any(|p| {
                             let p_str = p.to_string_lossy();
                             (p_str.ends_with("HEAD") || p_str.contains("refs")) && !p_str.ends_with(".lock")
