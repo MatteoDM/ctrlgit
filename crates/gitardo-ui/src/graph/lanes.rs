@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use gitardo_core::types::Row;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5,6 +6,7 @@ pub struct GraphLine {
     pub from: usize,
     pub to: usize,
     pub color: usize,
+    pub is_dashed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -25,6 +27,7 @@ pub type LaneConnection = GraphLine;
 pub struct GraphLayout {
     lanes: Vec<Option<String>>,
     colors: Vec<usize>,
+    stash_lanes: Vec<bool>,
     next_color: usize,
 }
 
@@ -39,19 +42,25 @@ impl GraphLayout {
         Self {
             lanes: Vec::new(),
             colors: Vec::new(),
+            stash_lanes: Vec::new(),
             next_color: 0,
         }
     }
 
-    pub fn next(&mut self, hash: &str, parents: &[String]) -> GraphRowLayout {
+    pub fn next(&mut self, hash: &str, parents: &[String], is_stash: bool) -> GraphRowLayout {
         let mut top: Vec<GraphLine> = Vec::new();
         let mut bottom: Vec<GraphLine> = Vec::new();
 
         let existing_col = self.lanes.iter().position(|l| l.as_deref() == Some(hash));
         let is_tip = existing_col.is_none();
         let col = match existing_col {
-            Some(c) => c,
-            None => self.alloc(hash),
+            Some(c) => {
+                if is_stash {
+                    self.stash_lanes[c] = true;
+                }
+                c
+            }
+            None => self.alloc(hash, is_stash),
         };
         let color = self.colors[col];
 
@@ -66,10 +75,12 @@ impl GraphLayout {
                 continue;
             }
 
+            let is_dashed = self.stash_lanes[lane];
             let line = GraphLine {
                 from: lane,
                 to: lane,
                 color: self.colors[lane],
+                is_dashed,
             };
 
             if awaited == hash {
@@ -78,8 +89,10 @@ impl GraphLayout {
                     from: lane,
                     to: col,
                     color: self.colors[lane],
+                    is_dashed,
                 });
                 self.lanes[lane] = None;
+                self.stash_lanes[lane] = false;
             } else {
                 // Pass-through lane continues straight through this row
                 top.push(line);
@@ -90,13 +103,20 @@ impl GraphLayout {
 
         // Process parents
         for (index, parent) in parents.iter().enumerate() {
+            if is_stash && index > 0 {
+                // Stash commits branch solely off their base commit (parent 0)
+                continue;
+            }
+
             if index == 0 {
                 // First parent continues straight down in the same column
                 self.lanes[col] = Some(parent.clone());
+                self.stash_lanes[col] = is_stash;
                 bottom.push(GraphLine {
                     from: col,
                     to: col,
                     color,
+                    is_dashed: is_stash,
                 });
                 continue;
             }
@@ -104,13 +124,14 @@ impl GraphLayout {
             // Secondary parents (for merge commits)
             let parent_lane = match self.lanes.iter().position(|l| l.as_deref() == Some(parent)) {
                 Some(l) => l,
-                None => self.alloc(parent),
+                None => self.alloc(parent, false),
             };
 
             bottom.push(GraphLine {
                 from: col,
                 to: parent_lane,
                 color: self.colors[parent_lane],
+                is_dashed: false,
             });
         }
 
@@ -118,28 +139,31 @@ impl GraphLayout {
         while let Some(None) = self.lanes.last() {
             self.lanes.pop();
             self.colors.pop();
+            self.stash_lanes.pop();
         }
 
         GraphRowLayout {
             col,
             color,
-            is_merge: parents.len() > 1,
+            is_merge: parents.len() > 1 && !is_stash,
             top,
             bottom,
         }
     }
 
-    fn alloc(&mut self, hash: &str) -> usize {
+    fn alloc(&mut self, hash: &str, is_stash: bool) -> usize {
         let lane = match self.lanes.iter().position(|l| l.is_none()) {
             Some(idx) => {
                 self.lanes[idx] = Some(hash.to_string());
                 self.colors[idx] = self.next_color;
+                self.stash_lanes[idx] = is_stash;
                 idx
             }
             None => {
                 let idx = self.lanes.len();
                 self.lanes.push(Some(hash.to_string()));
                 self.colors.push(self.next_color);
+                self.stash_lanes.push(is_stash);
                 idx
             }
         };
@@ -148,9 +172,26 @@ impl GraphLayout {
     }
 }
 
-pub fn compute_graph_lanes(rows: &[Row]) -> Vec<GraphRowLayout> {
+pub fn compute_graph_lanes(
+    rows: &[Row],
+    head: Option<&str>,
+    has_wip: bool,
+    stash_hashes: &HashSet<String>,
+) -> Vec<GraphRowLayout> {
     let mut layout = GraphLayout::new();
-    rows.iter().map(|row| layout.next(&row.hash, &row.parents)).collect()
+    let mut layouts = Vec::with_capacity(rows.len() + if has_wip { 1 } else { 0 });
+    if has_wip {
+        let parents = match head {
+            Some(h) if rows.iter().any(|r| r.hash == h) => vec![h.to_string()],
+            _ => Vec::new(),
+        };
+        layouts.push(layout.next("WORKTREE", &parents, false));
+    }
+    for row in rows {
+        let is_stash = stash_hashes.contains(&row.hash);
+        layouts.push(layout.next(&row.hash, &row.parents, is_stash));
+    }
+    layouts
 }
 
 pub fn max_lane_count(layouts: &[GraphRowLayout]) -> usize {
@@ -174,15 +215,15 @@ mod tests {
     #[test]
     fn test_linear_history() {
         let mut layout = GraphLayout::new();
-        let r1 = layout.next("c3", &["c2".into()]);
+        let r1 = layout.next("c3", &["c2".into()], false);
         assert_eq!(r1.col, 0);
         assert_eq!(r1.color, 0);
 
-        let r2 = layout.next("c2", &["c1".into()]);
+        let r2 = layout.next("c2", &["c1".into()], false);
         assert_eq!(r2.col, 0);
         assert_eq!(r2.color, 0);
 
-        let r3 = layout.next("c1", &[]);
+        let r3 = layout.next("c1", &[], false);
         assert_eq!(r3.col, 0);
     }
 
@@ -190,7 +231,7 @@ mod tests {
     fn test_merge_and_convergence() {
         let mut layout = GraphLayout::new();
         // Merge commit m1 with parents c2 and f1
-        let rm = layout.next("m1", &["c2".into(), "f1".into()]);
+        let rm = layout.next("m1", &["c2".into(), "f1".into()], false);
         assert_eq!(rm.col, 0);
         assert!(rm.is_merge);
         assert_eq!(rm.bottom.len(), 2);
@@ -199,19 +240,86 @@ mod tests {
         assert_eq!(rm.bottom[1].to, 1);
 
         // Commit c2 on main line
-        let rc2 = layout.next("c2", &["c1".into()]);
+        let rc2 = layout.next("c2", &["c1".into()], false);
         assert_eq!(rc2.col, 0);
 
         // Feature branch commit f1 (converges into lane 1)
-        let rf1 = layout.next("f1", &["c1".into()]);
+        let rf1 = layout.next("f1", &["c1".into()], false);
         assert_eq!(rf1.col, 1);
 
         // Base commit c1 where both branches converge
-        let rc1 = layout.next("c1", &[]);
+        let rc1 = layout.next("c1", &[], false);
         assert_eq!(rc1.col, 0);
         // rc1 should have top lines showing convergence from lane 1 to 0
         let has_convergence = rc1.top.iter().any(|line| line.from == 1 && line.to == 0);
         assert!(has_convergence, "Expected convergence line from lane 1 into col 0 at base commit");
+    }
+
+    #[test]
+    fn test_wip_connection() {
+        let rows = vec![
+            Row {
+                hash: "c2".into(),
+                parents: vec!["c1".into()],
+                author: "".into(),
+                email: "".into(),
+                date: 0,
+                subject: "".into(),
+                graph: gitardo_core::types::GraphRow {
+                    col: 0,
+                    color: 0,
+                    top: Vec::new(),
+                    bottom: Vec::new(),
+                },
+            },
+            Row {
+                hash: "c1".into(),
+                parents: vec![],
+                author: "".into(),
+                email: "".into(),
+                date: 0,
+                subject: "".into(),
+                graph: gitardo_core::types::GraphRow {
+                    col: 0,
+                    color: 0,
+                    top: Vec::new(),
+                    bottom: Vec::new(),
+                },
+            },
+        ];
+        let layouts = compute_graph_lanes(&rows, Some("c2"), true, &HashSet::new());
+        assert_eq!(layouts.len(), 3);
+        // WIP at row 0
+        assert_eq!(layouts[0].col, 0);
+        assert_eq!(layouts[0].bottom.len(), 1);
+        assert_eq!(layouts[0].bottom[0].from, 0);
+        assert_eq!(layouts[0].bottom[0].to, 0);
+
+        // Commit c2 at row 1 connects from WIP at row 0
+        assert_eq!(layouts[1].col, 0);
+        assert_eq!(layouts[1].top.len(), 1);
+        assert_eq!(layouts[1].top[0].from, 0);
+        assert_eq!(layouts[1].top[0].to, 0);
+    }
+
+    #[test]
+    fn test_stash_dashed_lines() {
+        let mut layout = GraphLayout::new();
+        // Stash commit branching off c1
+        let rs = layout.next("s1", &["c1".into(), "index_tree".into()], true);
+        assert!(!rs.is_merge);
+        assert_eq!(rs.bottom.len(), 1);
+        assert!(rs.bottom[0].is_dashed);
+
+        // Regular commit c2 passing by
+        let rc2 = layout.next("c2", &["c1".into()], false);
+        // The pass-through for stash lane must be dashed
+        assert!(rc2.bottom.iter().any(|l| l.is_dashed));
+
+        // Base commit c1
+        let rc1 = layout.next("c1", &[], false);
+        // Top line connecting stash into c1 must be dashed
+        assert!(rc1.top.iter().any(|l| l.is_dashed));
     }
 }
 

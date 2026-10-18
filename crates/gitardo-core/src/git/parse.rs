@@ -4,7 +4,7 @@ use crate::types::*;
 pub const FIELD_SEP: char = '\x1f';
 pub const LOG_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s";
 pub const DETAIL_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%B";
-pub const STASH_FORMAT: &str = "%H%x1f%gd%x1f%gs%x1f%at";
+pub const STASH_FORMAT: &str = "%H%x1f%gd%x1f%gs%x1f%at%x1f%P";
 pub const REF_FORMAT: &str = "%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream)%1f%(upstream:remotename)%1f%(upstream:remoteref)%1f%(upstream:track)%1f%(HEAD)";
 
 /// Parses output from `git log -z --format=LOG_FORMAT` into `Vec<Commit>`.
@@ -249,11 +249,13 @@ pub fn parse_stashes(output: &str) -> Vec<Stash> {
             if parts.len() < 4 {
                 return None;
             }
+            let parent_hash = parts.get(4).and_then(|p| p.split_whitespace().next().map(|s| s.to_string()));
             Some(Stash {
                 hash: parts[0].to_string(),
                 r#ref: parts[1].to_string(),
                 message: parts[2].to_string(),
                 date: parts[3].parse::<i64>().unwrap_or(0),
+                parent_hash,
             })
         })
         .collect()

@@ -76,11 +76,37 @@ pub fn render_sidebar(
 
     ui.add_space(6.0);
 
-    // Search filter
+    // Search filter & Collapse All / Expand All toggle
+    let mut toggle_all: Option<bool> = None;
     ui.horizontal(|ui| {
         let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
         paint_codicon(ui.painter(), icon_rect, Codicon::Search, COLOR_TEXT_MUTED);
-        ui.text_edit_singleline(&mut state.filter);
+
+        let clear_w = if state.filter.is_empty() { 0.0 } else { 22.0 };
+        let input_w = (ui.available_width() - 26.0 - clear_w).max(40.0);
+        ui.add(egui::TextEdit::singleline(&mut state.filter).desired_width(input_w).hint_text("Filter refs..."));
+
+        if !state.filter.is_empty() {
+            if ui.small_button("✕").clicked() {
+                state.filter.clear();
+            }
+        }
+
+        let any_open = state.branches_open || state.remotes_open || state.tags_open || state.submodules_open || state.stashes_open;
+        let (btn_icon, tooltip) = if any_open {
+            (Codicon::CollapseAll, "Collapse all sections")
+        } else {
+            (Codicon::ExpandAll, "Expand all sections")
+        };
+        if codicon_icon_button(ui, btn_icon, 14.0, tooltip).clicked() {
+            let new_state = !any_open;
+            state.branches_open = new_state;
+            state.remotes_open = new_state;
+            state.tags_open = new_state;
+            state.submodules_open = new_state;
+            state.stashes_open = new_state;
+            toggle_all = Some(new_state);
+        }
     });
 
     ui.add_space(6.0);
@@ -104,13 +130,18 @@ pub fn render_sidebar(
         }
 
         // Local Branches
-        egui::CollapsingHeader::new(
-            egui::RichText::new(format!("Branches ({})", repo.branches.len()))
-                .font(font_body())
-                .strong(),
-        )
-        .default_open(state.branches_open)
-        .show(ui, |ui| {
+        let branches_id = ui.make_persistent_id("sidebar_branches_section");
+        let mut branches_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), branches_id, state.branches_open);
+        if let Some(open) = toggle_all {
+            branches_collapsing.set_open(open);
+        }
+        let (_, _, body_opt) = branches_collapsing.show_header(ui, |ui| {
+            ui.label(
+                egui::RichText::new(format!("Branches ({})", repo.branches.len()))
+                    .font(font_body())
+                    .strong(),
+            );
+        }).body(|ui| {
             for b in &repo.branches {
                 if !filter_lower.is_empty() && !b.name.to_lowercase().contains(&filter_lower) {
                     continue;
@@ -258,18 +289,24 @@ pub fn render_sidebar(
                 });
             }
         });
+        state.branches_open = body_opt.is_some();
 
         ui.add_space(6.0);
 
         // Remote Branches
         if !repo.remote_branches.is_empty() {
-            egui::CollapsingHeader::new(
-                egui::RichText::new(format!("Remotes ({})", repo.remote_branches.len()))
-                    .font(font_body())
-                    .strong(),
-            )
-            .default_open(state.remotes_open)
-            .show(ui, |ui| {
+            let remotes_id = ui.make_persistent_id("sidebar_remotes_section");
+            let mut remotes_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), remotes_id, state.remotes_open);
+            if let Some(open) = toggle_all {
+                remotes_collapsing.set_open(open);
+            }
+            let (_, _, body_opt) = remotes_collapsing.show_header(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("Remotes ({})", repo.remote_branches.len()))
+                        .font(font_body())
+                        .strong(),
+                );
+            }).body(|ui| {
                 for rb in &repo.remote_branches {
                     if !filter_lower.is_empty() && !rb.name.to_lowercase().contains(&filter_lower) {
                         continue;
@@ -345,18 +382,24 @@ pub fn render_sidebar(
                     });
                 }
             });
+            state.remotes_open = body_opt.is_some();
             ui.add_space(6.0);
         }
 
         // Submodules with status badges (Green / Yellow)
         if !repo.submodules.is_empty() {
-            egui::CollapsingHeader::new(
-                egui::RichText::new(format!("Submodules ({})", repo.submodules.len()))
-                    .font(font_body())
-                    .strong(),
-            )
-            .default_open(state.submodules_open)
-            .show(ui, |ui| {
+            let submodules_id = ui.make_persistent_id("sidebar_submodules_section");
+            let mut submodules_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), submodules_id, state.submodules_open);
+            if let Some(open) = toggle_all {
+                submodules_collapsing.set_open(open);
+            }
+            let (_, _, body_opt) = submodules_collapsing.show_header(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("Submodules ({})", repo.submodules.len()))
+                        .font(font_body())
+                        .strong(),
+                );
+            }).body(|ui| {
                 for sub in &repo.submodules {
                     if !filter_lower.is_empty() && !sub.path.to_lowercase().contains(&filter_lower) {
                         continue;
@@ -437,18 +480,24 @@ pub fn render_sidebar(
                     });
                 }
             });
+            state.submodules_open = body_opt.is_some();
             ui.add_space(6.0);
         }
 
         // Tags
         if !repo.tags.is_empty() {
-            egui::CollapsingHeader::new(
-                egui::RichText::new(format!("Tags ({})", repo.tags.len()))
-                    .font(font_body())
-                    .strong(),
-            )
-            .default_open(state.tags_open)
-            .show(ui, |ui| {
+            let tags_id = ui.make_persistent_id("sidebar_tags_section");
+            let mut tags_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), tags_id, state.tags_open);
+            if let Some(open) = toggle_all {
+                tags_collapsing.set_open(open);
+            }
+            let (_, _, body_opt) = tags_collapsing.show_header(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("Tags ({})", repo.tags.len()))
+                        .font(font_body())
+                        .strong(),
+                );
+            }).body(|ui| {
                 for t in &repo.tags {
                     if !filter_lower.is_empty() && !t.name.to_lowercase().contains(&filter_lower) {
                         continue;
@@ -516,23 +565,33 @@ pub fn render_sidebar(
                     });
                 }
             });
+            state.tags_open = body_opt.is_some();
             ui.add_space(6.0);
         }
 
         // Stashes
         if !repo.stashes.is_empty() {
-            egui::CollapsingHeader::new(
-                egui::RichText::new(format!("Stashes ({})", repo.stashes.len()))
-                    .font(font_body())
-                    .strong(),
-            )
-            .default_open(state.stashes_open)
-            .show(ui, |ui| {
+            let stashes_id = ui.make_persistent_id("sidebar_stashes_section");
+            let mut stashes_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), stashes_id, state.stashes_open);
+            if let Some(open) = toggle_all {
+                stashes_collapsing.set_open(open);
+            }
+            let (_, _, body_opt) = stashes_collapsing.show_header(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("Stashes ({})", repo.stashes.len()))
+                        .font(font_body())
+                        .strong(),
+                );
+            }).body(|ui| {
                 for s in &repo.stashes {
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
                     if resp.hovered() {
                         ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+
+                    if resp.clicked() {
+                        requested_action = Some(SidebarAction::SelectCommit(s.hash.clone()));
                     }
 
                     let painter = ui.painter();
@@ -570,6 +629,7 @@ pub fn render_sidebar(
                     });
                 }
             });
+            state.stashes_open = body_opt.is_some();
         }
     });
 

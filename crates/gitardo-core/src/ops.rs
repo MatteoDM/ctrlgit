@@ -347,13 +347,11 @@ pub fn get_file_diff(root: &str, source: &DiffSource, file_path: &str, status: &
                 args.push(&parent_ref);
                 hash_ref = hash.clone();
                 args.push(&hash_ref);
-            } else if git_exec(root, &["rev-parse", "--verify", &format!("{}^1", hash)]).is_ok() {
-                parent_ref = format!("{}^1", hash);
-                args.push(&parent_ref);
-                hash_ref = hash.clone();
-                args.push(&hash_ref);
             } else {
-                hash_ref = format!("{}^!", hash);
+                // Root commit: diff against empty tree
+                let empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+                args.push(empty_tree);
+                hash_ref = hash.clone();
                 args.push(&hash_ref);
             }
         }
@@ -423,8 +421,17 @@ pub fn get_blame(root: &str, file_path: &str) -> AppResult<String> {
 }
 
 pub fn get_compare_diff(root: &str, base: &str, target: &str) -> AppResult<String> {
-    let range = format!("{}...{}", base, target);
-    let output = git_exec(root, &["diff", "--stat", "--patch", "--no-color", &range])?;
+    let output = git_exec(root, &["diff", "--stat", "--patch", "--no-color", base, target])?;
+    Ok(output)
+}
+
+pub fn get_compare_files(root: &str, base: &str, target: &str) -> AppResult<Vec<FileChange>> {
+    let output = git_exec(root, &["diff", "--name-status", "-z", base, target])?;
+    Ok(parse_diff_stat(&output))
+}
+
+pub fn get_compare_file_diff(root: &str, base: &str, target: &str, path: &str) -> AppResult<String> {
+    let output = git_exec(root, &["diff", "--no-color", base, target, "--", path])?;
     Ok(output)
 }
 

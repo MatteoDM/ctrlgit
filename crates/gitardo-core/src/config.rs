@@ -115,9 +115,44 @@ pub struct AppConfig {
 
     #[serde(rename = "gitardo.graph.initialLoadCommits", default = "default_load_commits")]
     pub initial_load_commits: u32,
+
+    #[serde(rename = "gitardo.sidebarWidth", default = "default_sidebar_width")]
+    pub sidebar_width: f32,
+
+    #[serde(rename = "gitardo.inspectorWidth", default = "default_inspector_width")]
+    pub inspector_width: f32,
+
+    #[serde(rename = "gitardo.graph.graphWidth", default)]
+    pub graph_width: Option<f32>,
+
+    #[serde(rename = "gitardo.graph.authorWidth", default = "default_author_width")]
+    pub author_width: f32,
+
+    #[serde(rename = "gitardo.graph.dateWidth", default = "default_date_width")]
+    pub date_width: f32,
+
+    #[serde(rename = "gitardo.graph.shaWidth", default = "default_sha_width")]
+    pub sha_width: f32,
+
+    #[serde(rename = "gitardo.graph.showAuthor", default = "default_true")]
+    pub show_author: bool,
+
+    #[serde(rename = "gitardo.graph.showDate", default = "default_true")]
+    pub show_date: bool,
+
+    #[serde(rename = "gitardo.graph.showSha", default = "default_true")]
+    pub show_sha: bool,
+
+    #[serde(rename = "gitardo.recentRepos", default)]
+    pub recent_repos: Vec<String>,
 }
 
-fn default_load_commits() -> u32 { 100 }
+fn default_load_commits() -> u32 { 1000 }
+fn default_sidebar_width() -> f32 { 240.0 }
+fn default_inspector_width() -> f32 { 340.0 }
+fn default_author_width() -> f32 { 130.0 }
+fn default_date_width() -> f32 { 85.0 }
+fn default_sha_width() -> f32 { 68.0 }
 
 fn default_true() -> bool { true }
 fn default_false() -> bool { false }
@@ -168,6 +203,16 @@ impl Default for AppConfig {
             diff_style: default_diff_style(),
             cherry_pick_prompt_confirmation: default_true(),
             initial_load_commits: default_load_commits(),
+            sidebar_width: default_sidebar_width(),
+            inspector_width: default_inspector_width(),
+            graph_width: None,
+            author_width: default_author_width(),
+            date_width: default_date_width(),
+            sha_width: default_sha_width(),
+            show_author: default_true(),
+            show_date: default_true(),
+            show_sha: default_true(),
+            recent_repos: Vec::new(),
         }
     }
 }

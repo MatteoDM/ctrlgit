@@ -70,6 +70,8 @@ pub struct Stash {
     #[serde(rename = "ref")]
     pub r#ref: String,
     pub hash: String,
+    #[serde(default)]
+    pub parent_hash: Option<String>,
     pub message: String,
     pub date: i64,
 }

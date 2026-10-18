@@ -31,8 +31,13 @@ pub enum Codicon {
     Settings,
     ChevronRight,
     ChevronDown,
+    ChevronUp,
     Plus,
     Minus,
+    CollapseAll,
+    ExpandAll,
+    Terminal,
+    Error,
 }
 
 pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: Color32) {
@@ -111,43 +116,50 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
         }
 
         Codicon::Folder => {
-            // Tab at top-left
-            let tab_pts = vec![
-                pt(2.0, 4.5),
-                pt(6.0, 4.5),
-                pt(7.5, 6.0),
-                pt(14.0, 6.0),
-                pt(14.0, 13.0),
-                pt(2.0, 13.0),
+            // Authentic VS Code Folder geometry
+            let folder_pts = vec![
+                pt(1.5, 3.5),
+                pt(5.5, 3.5),
+                pt(7.0, 5.2),
+                pt(14.5, 5.2),
+                pt(14.5, 13.5),
+                pt(1.5, 13.5),
             ];
-            painter.add(egui::epaint::PathShape::closed_line(tab_pts, stroke));
-            // Subtle fill
-            let body_rect = Rect::from_min_max(pt(2.0, 6.0), pt(14.0, 13.0));
-            painter.rect_filled(body_rect, CornerRadius::same(1), color.linear_multiply(0.12));
+            painter.add(egui::epaint::PathShape::convex_polygon(
+                folder_pts.clone(),
+                color.linear_multiply(0.22),
+                stroke,
+            ));
+            // Subtle folder divider line
+            painter.line_segment([pt(1.5, 5.5), pt(14.5, 5.5)], thin_stroke);
         }
 
         Codicon::FolderOpen => {
             // Back folder tab
-            let tab_pts = vec![
-                pt(2.0, 3.5),
-                pt(6.0, 3.5),
-                pt(7.5, 5.0),
-                pt(13.5, 5.0),
-                pt(13.5, 9.0),
-                pt(2.0, 9.0),
-            ];
-            painter.add(egui::epaint::PathShape::closed_line(tab_pts, thin_stroke));
-
-            // Angled open front flap
-            let flap_pts = vec![
+            let back_tab = vec![
+                pt(1.5, 3.0),
+                pt(5.5, 3.0),
+                pt(7.0, 4.8),
+                pt(14.0, 4.8),
+                pt(14.0, 8.0),
                 pt(1.5, 8.0),
-                pt(13.0, 8.0),
-                pt(14.5, 13.5),
-                pt(3.0, 13.5),
             ];
             painter.add(egui::epaint::PathShape::convex_polygon(
-                flap_pts.clone(),
-                color.linear_multiply(0.18),
+                back_tab,
+                color.linear_multiply(0.15),
+                thin_stroke,
+            ));
+
+            // Open front flap
+            let flap_pts = vec![
+                pt(1.2, 6.8),
+                pt(13.2, 6.8),
+                pt(14.8, 13.5),
+                pt(2.8, 13.5),
+            ];
+            painter.add(egui::epaint::PathShape::convex_polygon(
+                flap_pts,
+                color.linear_multiply(0.32),
                 stroke,
             ));
         }
@@ -347,6 +359,11 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
             painter.line_segment([pt(8.0, 9.5), pt(12.0, 5.5)], stroke);
         }
 
+        Codicon::ChevronUp => {
+            painter.line_segment([pt(4.0, 9.5), pt(8.0, 5.5)], stroke);
+            painter.line_segment([pt(8.0, 5.5), pt(12.0, 9.5)], stroke);
+        }
+
         Codicon::Plus => {
             painter.line_segment([pt(8.0, 3.5), pt(8.0, 12.5)], bold_stroke);
             painter.line_segment([pt(3.5, 8.0), pt(12.5, 8.0)], bold_stroke);
@@ -354,6 +371,38 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
 
         Codicon::Minus => {
             painter.line_segment([pt(3.5, 8.0), pt(12.5, 8.0)], bold_stroke);
+        }
+
+        Codicon::CollapseAll => {
+            // Top chevron pointing down
+            painter.line_segment([pt(3.5, 3.5), pt(8.0, 7.0)], stroke);
+            painter.line_segment([pt(8.0, 7.0), pt(12.5, 3.5)], stroke);
+            // Bottom chevron pointing up
+            painter.line_segment([pt(3.5, 12.5), pt(8.0, 9.0)], stroke);
+            painter.line_segment([pt(8.0, 9.0), pt(12.5, 12.5)], stroke);
+        }
+
+        Codicon::ExpandAll => {
+            // Top chevron pointing up
+            painter.line_segment([pt(3.5, 7.0), pt(8.0, 3.5)], stroke);
+            painter.line_segment([pt(8.0, 3.5), pt(12.5, 7.0)], stroke);
+            // Bottom chevron pointing down
+            painter.line_segment([pt(3.5, 9.0), pt(8.0, 12.5)], stroke);
+            painter.line_segment([pt(8.0, 12.5), pt(12.5, 9.0)], stroke);
+        }
+
+        Codicon::Terminal => {
+            // Prompt angle bracket '>_'
+            painter.line_segment([pt(3.0, 4.5), pt(7.0, 8.0)], bold_stroke);
+            painter.line_segment([pt(7.0, 8.0), pt(3.0, 11.5)], bold_stroke);
+            painter.line_segment([pt(8.5, 12.0), pt(13.5, 12.0)], bold_stroke);
+        }
+
+        Codicon::Error => {
+            // Circle with cross
+            painter.circle_stroke(pt(8.0, 8.0), 5.5 * scale, stroke);
+            painter.line_segment([pt(5.5, 5.5), pt(10.5, 10.5)], bold_stroke);
+            painter.line_segment([pt(10.5, 5.5), pt(5.5, 10.5)], bold_stroke);
         }
     }
 }

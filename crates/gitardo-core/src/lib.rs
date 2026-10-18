@@ -8,6 +8,7 @@ pub mod watcher;
 
 pub use config::GitardoConfig;
 pub use error::{AppError, AppResult};
+pub use git::exec::{clear_git_command_log, get_git_command_log, git_exec, git_exec_stdin, GitCommandLogEntry};
 pub use ops::*;
 pub use repo::*;
 pub use types::*;
