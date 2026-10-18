@@ -1,0 +1,207 @@
+use std::fs;
+use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
+use directories::BaseDirs;
+use crate::error::AppResult;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigIdentity {
+    pub name: String,
+    pub email: String,
+    #[serde(rename = "signingKey", skip_serializing_if = "Option::is_none")]
+    pub signing_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(rename = "gitardo.commandPreview", default = "default_command_preview")]
+    pub command_preview: String,
+
+    #[serde(rename = "gitardo.identities", default)]
+    pub identities: Vec<ConfigIdentity>,
+
+    #[serde(rename = "gitardo.blame.enabled", default = "default_true")]
+    pub blame_enabled: bool,
+
+    #[serde(rename = "gitardo.blame.ignoreWhitespaceAndMoves", default = "default_false")]
+    pub blame_ignore_whitespace_and_moves: bool,
+
+    #[serde(rename = "gitardo.fileBlame.everyFile", default = "default_false")]
+    pub file_blame_every_file: bool,
+
+    #[serde(rename = "gitardo.fileBlame.format", default = "default_blame_format")]
+    pub file_blame_format: String,
+
+    #[serde(rename = "gitardo.fileBlame.groupLines", default = "default_true")]
+    pub file_blame_group_lines: bool,
+
+    #[serde(rename = "gitardo.fileBlame.age.enabled", default = "default_true")]
+    pub file_blame_age_enabled: bool,
+
+    #[serde(rename = "gitardo.fileBlame.age.recentColor", default = "default_age_recent_color")]
+    pub file_blame_age_recent_color: String,
+
+    #[serde(rename = "gitardo.fileBlame.age.oldColor", default = "default_age_old_color")]
+    pub file_blame_age_old_color: String,
+
+    #[serde(rename = "gitardo.fileBlame.age.oldAfterDays", default = "default_age_old_after_days")]
+    pub file_blame_age_old_after_days: u32,
+
+    #[serde(rename = "gitardo.scm.stashButtons", default = "default_true")]
+    pub scm_stash_buttons: bool,
+
+    #[serde(rename = "gitardo.pull.autostash", default = "default_true")]
+    pub pull_autostash: bool,
+
+    #[serde(rename = "gitardo.pull.rebase", default = "default_true")]
+    pub pull_rebase: bool,
+
+    #[serde(rename = "gitardo.submodules.updateOnCheckout", default = "default_true")]
+    pub submodules_update_on_checkout: bool,
+
+    #[serde(rename = "gitardo.submodules.updateInBackground", default = "default_true")]
+    pub submodules_update_in_background: bool,
+
+    #[serde(rename = "gitardo.submodules.recurse", default = "default_true")]
+    pub submodules_recurse: bool,
+
+    #[serde(rename = "gitardo.submodules.showStatusBadges", default = "default_true")]
+    pub submodules_show_status_badges: bool,
+
+    #[serde(rename = "gitardo.clone.recurseSubmodules", default = "default_true")]
+    pub clone_recurse_submodules: bool,
+
+    #[serde(rename = "gitardo.clone.inBackground", default = "default_true")]
+    pub clone_in_background: bool,
+
+    #[serde(rename = "gitardo.clone.defaultFolder", default)]
+    pub clone_default_folder: String,
+
+    #[serde(rename = "gitardo.graph.branchLabelColors", default = "default_true")]
+    pub graph_branch_label_colors: bool,
+
+    #[serde(rename = "gitardo.branches.openIn", default = "default_branches_open_in")]
+    pub branches_open_in: String,
+
+    #[serde(rename = "gitardo.branches.format", default)]
+    pub branches_format: String,
+
+    #[serde(rename = "gitardo.branches.inputs", default)]
+    pub branches_inputs: Vec<serde_json::Value>,
+
+    #[serde(rename = "gitardo.worktrees.openIn", default = "default_worktrees_open_in")]
+    pub worktrees_open_in: String,
+
+    #[serde(rename = "gitardo.worktrees.folder", default = "default_worktrees_folder")]
+    pub worktrees_folder: String,
+
+    #[serde(rename = "gitardo.worktrees.linkFolders", default)]
+    pub worktrees_link_folders: Vec<String>,
+
+    #[serde(rename = "gitardo.worktrees.copyFiles", default)]
+    pub worktrees_copy_files: Vec<String>,
+
+    #[serde(rename = "gitardo.conflicts.autoResolve", default = "default_false")]
+    pub conflicts_auto_resolve: bool,
+
+    #[serde(rename = "gitardo.flowDiff.collapseUnchanged", default = "default_true")]
+    pub flow_diff_collapse_unchanged: bool,
+
+    #[serde(rename = "gitardo.diff.style", default = "default_diff_style")]
+    pub diff_style: String,
+
+    #[serde(rename = "gitardo.cherryPick.promptConfirmation", default = "default_true")]
+    pub cherry_pick_prompt_confirmation: bool,
+
+    #[serde(rename = "gitardo.graph.initialLoadCommits", default = "default_load_commits")]
+    pub initial_load_commits: u32,
+}
+
+fn default_load_commits() -> u32 { 100 }
+
+fn default_true() -> bool { true }
+fn default_false() -> bool { false }
+fn default_diff_style() -> String { "unified".to_string() }
+fn default_command_preview() -> String { "off".to_string() }
+fn default_blame_format() -> String { "${date} ${author:20}".to_string() }
+fn default_age_recent_color() -> String { "#e5534b".to_string() }
+fn default_age_old_color() -> String { "#316dca".to_string() }
+fn default_age_old_after_days() -> u32 { 730 }
+fn default_branches_open_in() -> String { "checkout".to_string() }
+fn default_worktrees_open_in() -> String { "window".to_string() }
+fn default_worktrees_folder() -> String { "${repo}.worktrees".to_string() }
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            command_preview: default_command_preview(),
+            identities: Vec::new(),
+            blame_enabled: default_true(),
+            blame_ignore_whitespace_and_moves: default_false(),
+            file_blame_every_file: default_false(),
+            file_blame_format: default_blame_format(),
+            file_blame_group_lines: default_true(),
+            file_blame_age_enabled: default_true(),
+            file_blame_age_recent_color: default_age_recent_color(),
+            file_blame_age_old_color: default_age_old_color(),
+            file_blame_age_old_after_days: default_age_old_after_days(),
+            scm_stash_buttons: default_true(),
+            pull_autostash: default_true(),
+            pull_rebase: default_true(),
+            submodules_update_on_checkout: default_true(),
+            submodules_update_in_background: default_true(),
+            submodules_recurse: default_true(),
+            submodules_show_status_badges: default_true(),
+            clone_recurse_submodules: default_true(),
+            clone_in_background: default_true(),
+            clone_default_folder: String::new(),
+            graph_branch_label_colors: default_true(),
+            branches_open_in: default_branches_open_in(),
+            branches_format: String::new(),
+            branches_inputs: Vec::new(),
+            worktrees_open_in: default_worktrees_open_in(),
+            worktrees_folder: default_worktrees_folder(),
+            worktrees_link_folders: Vec::new(),
+            worktrees_copy_files: Vec::new(),
+            conflicts_auto_resolve: default_false(),
+            flow_diff_collapse_unchanged: default_true(),
+            diff_style: default_diff_style(),
+            cherry_pick_prompt_confirmation: default_true(),
+            initial_load_commits: default_load_commits(),
+        }
+    }
+}
+
+pub fn get_config_path() -> PathBuf {
+    if let Some(base_dirs) = BaseDirs::new() {
+        base_dirs.config_dir().join("gitardo").join("config.json")
+    } else {
+        PathBuf::from(".config/gitardo/config.json")
+    }
+}
+
+pub fn load_config() -> AppConfig {
+    let path = get_config_path();
+    if path.exists() {
+        if let Ok(content) = fs::read_to_string(&path) {
+            if let Ok(config) = serde_json::from_str::<AppConfig>(&content) {
+                return config;
+            }
+        }
+    }
+    let default = AppConfig::default();
+    let _ = save_config(&default);
+    default
+}
+
+pub fn save_config(config: &AppConfig) -> AppResult<()> {
+    let path = get_config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(config)?;
+    fs::write(&path, json)?;
+    Ok(())
+}
+pub type GitardoConfig = AppConfig;
+

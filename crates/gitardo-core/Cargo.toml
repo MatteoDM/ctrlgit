@@ -1,0 +1,19 @@
+[package]
+name = "gitardo-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Core Git engine, command parser, watchers, and domain types for Gitardo"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+notify = { workspace = true }
+thiserror = { workspace = true }
+log = { workspace = true }
+directories = { workspace = true }
+which = { workspace = true }
+open = { workspace = true }
+crossbeam-channel = { workspace = true }

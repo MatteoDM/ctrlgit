@@ -1,0 +1,720 @@
+use std::collections::{HashMap, HashSet};
+use crate::types::*;
+
+pub const FIELD_SEP: char = '\x1f';
+pub const LOG_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s";
+pub const DETAIL_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%B";
+pub const STASH_FORMAT: &str = "%H%x1f%gd%x1f%gs%x1f%at";
+pub const REF_FORMAT: &str = "%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream)%1f%(upstream:remotename)%1f%(upstream:remoteref)%1f%(upstream:track)%1f%(HEAD)";
+
+/// Parses output from `git log -z --format=LOG_FORMAT` into `Vec<Commit>`.
+pub fn parse_log(output: &str) -> Vec<Commit> {
+    output
+        .split('\0')
+        .filter(|rec| !rec.trim().is_empty())
+        .filter_map(|rec| {
+            let parts: Vec<&str> = rec.split(FIELD_SEP).collect();
+            if parts.len() < 5 {
+                return None;
+            }
+            let hash = parts[0].to_string();
+            let parents = if parts[1].is_empty() {
+                Vec::new()
+            } else {
+                parts[1].split(' ').map(|s| s.to_string()).collect()
+            };
+            let author = parts[2].to_string();
+            let email = parts[3].to_string();
+            let date = parts[4].parse::<i64>().unwrap_or(0);
+            let subject = parts.get(5).copied().unwrap_or("").to_string();
+
+            Some(Commit {
+                hash,
+                parents,
+                author,
+                email,
+                date,
+                subject,
+            })
+        })
+        .collect()
+}
+
+/// Parses detailed commit output using `DETAIL_FORMAT`.
+pub fn parse_commit_detail(output: &str, files: Vec<FileChange>) -> Option<CommitDetail> {
+    let parts: Vec<&str> = output.split(FIELD_SEP).collect();
+    if parts.len() < 9 {
+        return None;
+    }
+    let hash = parts[0].to_string();
+    let parents = if parts[1].is_empty() {
+        Vec::new()
+    } else {
+        parts[1].split(' ').map(|s| s.to_string()).collect()
+    };
+    let author = parts[2].to_string();
+    let email = parts[3].to_string();
+    let date = parts[4].parse::<i64>().unwrap_or(0);
+    let committer = parts[5].to_string();
+    let committer_email = parts[6].to_string();
+    let commit_date = parts[7].parse::<i64>().unwrap_or(0);
+    let body = parts[8..].join(&FIELD_SEP.to_string()).trim().to_string();
+    let subject = body.lines().next().unwrap_or("").to_string();
+
+    Some(CommitDetail {
+        hash,
+        parents,
+        author,
+        email,
+        date,
+        subject,
+        committer,
+        committer_email,
+        commit_date,
+        body,
+        files,
+        untracked: None,
+    })
+}
+
+/// Parses `git status --porcelain=v1 -z` into a `WorkingState`.
+pub fn parse_status(output: &str) -> WorkingState {
+    let tokens: Vec<&str> = output.split('\0').collect();
+    let mut staged = Vec::new();
+    let mut unstaged = Vec::new();
+    let mut conflicts = Vec::new();
+
+    let conflict_codes: HashSet<&str> = ["DD", "AU", "UD", "UA", "DU", "AA", "UU"].into_iter().collect();
+
+    let mut i = 0;
+    while i < tokens.len() {
+        let entry = tokens[i];
+        if entry.len() < 3 {
+            i += 1;
+            continue;
+        }
+
+        let index_char = entry.chars().next().unwrap_or(' ');
+        let worktree_char = entry.chars().nth(1).unwrap_or(' ');
+        let path = entry[3..].to_string();
+
+        let mut old_path = None;
+        if (index_char == 'R' || index_char == 'C') && i + 1 < tokens.len() {
+            i += 1;
+            old_path = Some(tokens[i].to_string());
+        }
+
+        let code = format!("{}{}", index_char, worktree_char);
+
+        if index_char == '?' {
+            unstaged.push(FileChange {
+                status: "?".to_string(),
+                path,
+                old_path: None,
+            });
+        } else if conflict_codes.contains(code.as_str()) {
+            conflicts.push(FileChange {
+                status: "U".to_string(),
+                path,
+                old_path: None,
+            });
+        } else {
+            if index_char != ' ' {
+                staged.push(FileChange {
+                    status: index_char.to_string(),
+                    path: path.clone(),
+                    old_path,
+                });
+            }
+            if worktree_char != ' ' {
+                unstaged.push(FileChange {
+                    status: worktree_char.to_string(),
+                    path,
+                    old_path: None,
+                });
+            }
+        }
+
+        i += 1;
+    }
+
+    WorkingState {
+        staged,
+        unstaged,
+        conflicts,
+    }
+}
+
+pub struct ParsedRefs {
+    pub branches: Vec<Branch>,
+    pub remote_branches: Vec<NamedRef>,
+    pub tags: Vec<NamedRef>,
+}
+
+/// Parses `git for-each-ref --format=REF_FORMAT` output.
+pub fn parse_refs(output: &str) -> ParsedRefs {
+    let mut branches = Vec::new();
+    let mut remote_branches = Vec::new();
+    let mut tags = Vec::new();
+
+    for line in output.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split(FIELD_SEP).collect();
+        if parts.is_empty() {
+            continue;
+        }
+
+        let refname = parts[0];
+        let hash = parts.get(1).copied().unwrap_or("").to_string();
+        let peeled = parts.get(2).copied().unwrap_or("");
+        let upstream = parts.get(3).copied().unwrap_or("");
+        let remote = parts.get(4).copied().unwrap_or("");
+        let remote_ref = parts.get(5).copied().unwrap_or("");
+        let track = parts.get(6).copied().unwrap_or("");
+        let head = parts.get(7).copied().unwrap_or("");
+
+        if let Some(branch_name) = refname.strip_prefix("refs/heads/") {
+            let mut upstream_info = None;
+            if !upstream.is_empty() {
+                let ahead = extract_number(track, "ahead");
+                let behind = extract_number(track, "behind");
+                let gone = track.contains("gone");
+
+                let upstream_name = upstream
+                    .trim_start_matches("refs/remotes/")
+                    .trim_start_matches("refs/heads/")
+                    .to_string();
+                let clean_branch = remote_ref.trim_start_matches("refs/heads/").to_string();
+
+                upstream_info = Some(Upstream {
+                    name: upstream_name,
+                    remote: remote.to_string(),
+                    branch: clean_branch,
+                    ahead,
+                    behind,
+                    gone,
+                });
+            }
+
+            branches.push(Branch {
+                name: branch_name.to_string(),
+                hash,
+                current: head == "*",
+                upstream: upstream_info,
+            });
+        } else if let Some(remote_name) = refname.strip_prefix("refs/remotes/") {
+            if !remote_name.ends_with("/HEAD") {
+                remote_branches.push(NamedRef {
+                    name: remote_name.to_string(),
+                    hash,
+                });
+            }
+        } else if let Some(tag_name) = refname.strip_prefix("refs/tags/") {
+            let tag_hash = if !peeled.is_empty() {
+                peeled.to_string()
+            } else {
+                hash
+            };
+            tags.push(NamedRef {
+                name: tag_name.to_string(),
+                hash: tag_hash,
+            });
+        }
+    }
+
+    ParsedRefs {
+        branches,
+        remote_branches,
+        tags,
+    }
+}
+
+pub fn parse_branches(output: &str) -> Vec<Branch> {
+    parse_refs(output).branches
+}
+
+pub fn parse_tags(output: &str) -> Vec<NamedRef> {
+    parse_refs(output).tags
+}
+
+/// Parses `git stash list -z --format=STASH_FORMAT` output.
+pub fn parse_stashes(output: &str) -> Vec<Stash> {
+    output
+        .split('\0')
+        .filter(|s| !s.trim().is_empty())
+        .filter_map(|rec| {
+            let parts: Vec<&str> = rec.split(FIELD_SEP).collect();
+            if parts.len() < 4 {
+                return None;
+            }
+            Some(Stash {
+                hash: parts[0].to_string(),
+                r#ref: parts[1].to_string(),
+                message: parts[2].to_string(),
+                date: parts[3].parse::<i64>().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// Parses `git remote` output into a list of remote names.
+pub fn parse_remotes(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Parses `git worktree list --porcelain`.
+pub fn parse_worktrees(output: &str, current_root: &str) -> Vec<Worktree> {
+    let mut worktrees = Vec::new();
+    let blocks: Vec<&str> = output.split("\n\n").collect();
+
+    for (index, block) in blocks.into_iter().enumerate() {
+        if block.trim().is_empty() {
+            continue;
+        }
+
+        let mut fields = HashMap::new();
+        for line in block.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(pos) = trimmed.find(' ') {
+                fields.insert(&trimmed[..pos], trimmed[pos + 1..].trim());
+            } else {
+                fields.insert(trimmed, "");
+            }
+        }
+
+        let path = match fields.get("worktree") {
+            Some(&p) if !p.is_empty() => p.to_string(),
+            _ => continue,
+        };
+
+        if fields.contains_key("bare") {
+            continue;
+        }
+
+        let hash = fields.get("HEAD").copied().unwrap_or("").to_string();
+        let branch = fields
+            .get("branch")
+            .map(|b| b.trim_start_matches("refs/heads/").to_string());
+        let prunable = fields.contains_key("prunable");
+
+        let current = path.replace('\\', "/").to_lowercase()
+            == current_root.replace('\\', "/").to_lowercase();
+
+        worktrees.push(Worktree {
+            path,
+            hash,
+            branch,
+            current,
+            main: index == 0,
+            prunable,
+            changes: None,
+        });
+    }
+
+    worktrees
+}
+
+/// Parses `--name-status` diff output (supporting both newline and null separated formats).
+pub fn parse_diff_stat(output: &str) -> Vec<FileChange> {
+    let mut results = Vec::new();
+    if output.contains('\0') {
+        let tokens: Vec<&str> = output.split('\0').filter(|s| !s.is_empty()).collect();
+        let mut i = 0;
+        while i < tokens.len() {
+            let status_code = tokens[i];
+            i += 1;
+            if status_code.starts_with('R') || status_code.starts_with('C') {
+                if i + 1 < tokens.len() {
+                    let old_path = tokens[i].to_string();
+                    let new_path = tokens[i + 1].to_string();
+                    i += 2;
+                    results.push(FileChange {
+                        status: status_code[..1].to_string(),
+                        path: new_path,
+                        old_path: Some(old_path),
+                    });
+                }
+            } else if i < tokens.len() {
+                let path = tokens[i].to_string();
+                i += 1;
+                results.push(FileChange {
+                    status: status_code.chars().next().unwrap_or('M').to_string(),
+                    path,
+                    old_path: None,
+                });
+            }
+        }
+    } else {
+        for line in output.lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.is_empty() || parts[0].trim().is_empty() {
+                continue;
+            }
+            let status = parts[0].trim();
+            if (status.starts_with('R') || status.starts_with('C')) && parts.len() >= 3 {
+                results.push(FileChange {
+                    status: status[..1].to_string(),
+                    path: parts[2].trim().to_string(),
+                    old_path: Some(parts[1].trim().to_string()),
+                });
+            } else if parts.len() >= 2 {
+                results.push(FileChange {
+                    status: status[..1].to_string(),
+                    path: parts[1].trim().to_string(),
+                    old_path: None,
+                });
+            }
+        }
+    }
+    results
+}
+
+/// Parses `git blame --incremental` or `--porcelain`.
+pub fn parse_blame(output: &str) -> Vec<BlameLine> {
+    let mut lines = Vec::new();
+    let mut commits: HashMap<String, (String, i64, String, bool)> = HashMap::new();
+    let mut current_hash = String::new();
+
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.is_empty() {
+            continue;
+        }
+
+        // Check for commit hash line: 40/64 hex chars followed by line numbers
+        if parts[0].len() >= 40 && parts.len() >= 4 && parts[1].parse::<usize>().is_ok() {
+            current_hash = parts[0].to_string();
+            let _orig_line = parts[1].parse::<usize>().unwrap_or(0);
+            let final_line = parts[2].parse::<usize>().unwrap_or(1);
+            let num_lines = parts[3].parse::<usize>().unwrap_or(1);
+
+            let is_committed = !current_hash.chars().all(|c| c == '0');
+            commits.entry(current_hash.clone()).or_insert_with(|| {
+                (String::new(), 0, String::new(), is_committed)
+            });
+
+            // Expand lines vector if needed
+            while lines.len() < final_line - 1 + num_lines {
+                lines.push(BlameLine {
+                    hash: String::new(),
+                    author: String::new(),
+                    date: 0,
+                    summary: String::new(),
+                    committed: false,
+                    previous: None,
+                });
+            }
+
+            for idx in (final_line - 1)..(final_line - 1 + num_lines) {
+                if idx < lines.len() {
+                    lines[idx].hash = current_hash.clone();
+                    lines[idx].committed = is_committed;
+                }
+            }
+        } else if !current_hash.is_empty() {
+            if let Some(entry) = commits.get_mut(&current_hash) {
+                if let Some(author) = line.strip_prefix("author ") {
+                    entry.0 = author.trim().to_string();
+                } else if let Some(time_str) = line.strip_prefix("author-time ") {
+                    entry.1 = time_str.trim().parse::<i64>().unwrap_or(0);
+                } else if let Some(summary) = line.strip_prefix("summary ") {
+                    entry.2 = summary.trim().to_string();
+                }
+            }
+        }
+    }
+
+    // Fill in author, date, and summary for all lines
+    for item in &mut lines {
+        if let Some(meta) = commits.get(&item.hash) {
+            item.author = meta.0.clone();
+            item.date = meta.1;
+            item.summary = meta.2.clone();
+            item.committed = meta.3;
+        }
+    }
+
+    lines
+}
+
+/// Parses the unified diff of a single file into `FileHunks`.
+pub fn parse_hunks(output: &str) -> FileHunks {
+    let mut lines: Vec<&str> = output.lines().collect();
+    if lines.last().map(|l| l.is_empty()).unwrap_or(false) {
+        lines.pop();
+    }
+
+    let first_hunk = lines.iter().position(|l| l.starts_with("@@"));
+    let (header_lines, hunk_lines) = match first_hunk {
+        Some(idx) => (&lines[..idx], &lines[idx..]),
+        None => (lines.as_slice(), [].as_slice()),
+    };
+
+    let prelude = if !header_lines.is_empty() {
+        format!("{}\n", header_lines.join("\n"))
+    } else {
+        String::new()
+    };
+
+    let binary = header_lines.iter().any(|l| {
+        l.starts_with("Binary files") || l.starts_with("GIT binary patch")
+    });
+
+    let mut hunks = Vec::new();
+    let mut current_hunk: Option<Hunk> = None;
+
+    for line in hunk_lines {
+        if line.starts_with("@@") {
+            if let Some(hunk) = current_hunk.take() {
+                hunks.push(hunk);
+            }
+            current_hunk = Some(Hunk {
+                header: line.to_string(),
+                lines: Vec::new(),
+            });
+        } else if let Some(ref mut hunk) = current_hunk {
+            hunk.lines.push(line.to_string());
+        }
+    }
+    if let Some(hunk) = current_hunk {
+        hunks.push(hunk);
+    }
+
+    FileHunks {
+        prelude,
+        hunks,
+        binary,
+    }
+}
+
+/// Parses multiple file patches from `git diff` output.
+pub fn parse_patch(files: &[FileChange], output: &str, limit: usize) -> Option<Vec<FilePatch>> {
+    let parts: Vec<&str> = output
+        .split("diff --git ")
+        .filter(|p| !p.trim().is_empty())
+        .collect();
+
+    let mut patches = Vec::new();
+    let mut sent = 0;
+
+    for (i, file) in files.iter().enumerate() {
+        if i >= parts.len() {
+            break;
+        }
+        let diff_part = format!("diff --git {}", parts[i]);
+        let file_hunks = parse_hunks(&diff_part);
+
+        let mut added = 0;
+        let mut removed = 0;
+        let mut total_lines = file_hunks.hunks.len();
+
+        for hunk in &file_hunks.hunks {
+            total_lines += hunk.lines.len();
+            for l in &hunk.lines {
+                if l.starts_with('+') {
+                    added += 1;
+                } else if l.starts_with('-') {
+                    removed += 1;
+                }
+            }
+        }
+
+        let fits = sent + total_lines <= limit;
+        if fits {
+            sent += total_lines;
+        }
+
+        patches.push(FilePatch {
+            file: file.clone(),
+            added,
+            removed,
+            binary: file_hunks.binary,
+            hunks: if fits { Some(file_hunks.hunks) } else { None },
+        });
+    }
+
+    Some(patches)
+}
+
+/// Parses `git config --get-regexp ^user\.(name|email)$` into `Identity`.
+pub fn parse_identity(output: &str) -> Identity {
+    let mut identity = Identity::default();
+    for line in output.lines() {
+        if let Some(rest) = line.strip_prefix("user.name ") {
+            identity.name = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("user.email ") {
+            identity.email = rest.trim().to_string();
+        }
+    }
+    identity
+}
+
+/// Parses `git for-each-ref refs/bisect` into (good, bad, skipped).
+pub fn parse_bisect_refs(output: &str) -> (Vec<String>, Option<String>, Vec<String>) {
+    let mut good = Vec::new();
+    let mut bad = None;
+    let mut skipped = Vec::new();
+
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let refname = parts[0];
+        let hash = parts[1].to_string();
+
+        if refname == "refs/bisect/bad" {
+            bad = Some(hash);
+        } else if refname.starts_with("refs/bisect/good-") {
+            good.push(hash);
+        } else if refname.starts_with("refs/bisect/skip-") {
+            skipped.push(hash);
+        }
+    }
+
+    (good, bad, skipped)
+}
+
+fn extract_number(text: &str, keyword: &str) -> i32 {
+    let pattern = format!("{} ", keyword);
+    if let Some(idx) = text.find(&pattern) {
+        let rest = &text[idx + pattern.len()..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse::<i32>().unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+pub fn detect_submodules(root: &str) -> Vec<Submodule> {
+    use std::path::Path;
+    let gitmodules_path = Path::new(root).join(".gitmodules");
+    if !gitmodules_path.exists() {
+        return Vec::new();
+    }
+
+    // Read .gitmodules with git config
+    let config_out = crate::git::exec::git_exec(
+        root,
+        &["config", "--file", ".gitmodules", "--get-regexp", "^submodule\\."],
+    ).unwrap_or_default();
+
+    // Map: name -> (path, url, branch)
+    let mut names_to_props: HashMap<String, (String, String, Option<String>)> = HashMap::new();
+    for line in config_out.lines() {
+        let line = line.trim();
+        if let Some(space_idx) = line.find(' ') {
+            let key = &line[..space_idx];
+            let val = line[space_idx + 1..].trim();
+            let key_parts: Vec<&str> = key.split('.').collect();
+            if key_parts.len() >= 3 && key_parts[0] == "submodule" {
+                let prop = key_parts[key_parts.len() - 1];
+                let name = key_parts[1..key_parts.len() - 1].join(".");
+                let entry = names_to_props.entry(name).or_insert_with(|| (String::new(), String::new(), None));
+                match prop {
+                    "path" => entry.0 = val.to_string(),
+                    "url" => entry.1 = val.to_string(),
+                    "branch" => entry.2 = Some(val.to_string()),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // Run git submodule status
+    let status_out = crate::git::exec::git_exec(root, &["submodule", "status"]).unwrap_or_default();
+    let mut status_map: HashMap<String, (String, Option<String>)> = HashMap::new();
+    for line in status_out.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() >= 2 {
+            let hash = parts[0].trim_start_matches(|c| c == '-' || c == '+' || c == 'U').to_string();
+            let path = parts[1].to_string();
+            let describe = if parts.len() > 2 {
+                Some(parts[2].trim_matches(|c| c == '(' || c == ')').to_string())
+            } else {
+                None
+            };
+            status_map.insert(path, (hash, describe));
+        }
+    }
+
+    let mut result = Vec::new();
+    for (name, (path, url, branch)) in names_to_props {
+        if path.is_empty() {
+            continue;
+        }
+        let (status_hash, describe) = status_map.get(&path).cloned().unwrap_or((String::new(), None));
+        let sub_git = Path::new(root).join(&path).join(".git");
+        let head = if sub_git.exists() {
+            crate::git::exec::git_exec(root, &["-C", &path, "rev-parse", "--verify", "--quiet", "HEAD"])
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        let head_branch = if sub_git.exists() {
+            crate::git::exec::git_exec(root, &["-C", &path, "symbolic-ref", "--quiet", "HEAD"])
+                .ok()
+                .map(|s| s.trim().replace("refs/heads/", ""))
+                .filter(|s| !s.is_empty())
+                .or(describe)
+        } else {
+            describe
+        };
+        let recorded_opt = if status_hash.is_empty() { None } else { Some(status_hash) };
+        let (ahead, behind) = if let (Some(rec), Some(h)) = (&recorded_opt, &head) {
+            if rec == h {
+                (Some(0), Some(0))
+            } else {
+                let rev_list = crate::git::exec::git_exec(root, &["-C", &path, "rev-list", "--left-right", "--count", &format!("{}...{}", rec, h), "--"]).unwrap_or_default();
+                let parts: Vec<&str> = rev_list.split_whitespace().collect();
+                if parts.len() >= 2 {
+                    (parts[1].parse::<i32>().ok(), parts[0].parse::<i32>().ok())
+                } else {
+                    (None, None)
+                }
+            }
+        } else {
+            (None, None)
+        };
+
+        let changes = if sub_git.exists() {
+            let status = crate::git::exec::git_exec(root, &["-C", &path, "status", "--porcelain"]).unwrap_or_default();
+            Some(status.lines().filter(|l| !l.trim().is_empty()).count() as i32)
+        } else {
+            None
+        };
+
+        result.push(Submodule {
+            path: path.clone(),
+            parent: String::new(),
+            name,
+            url,
+            branch,
+            recorded: recorded_opt,
+            staged: None,
+            head,
+            head_branch,
+            ahead,
+            behind,
+            changes,
+        });
+    }
+
+    result.sort_by(|a, b| a.path.cmp(&b.path));
+    result
+}

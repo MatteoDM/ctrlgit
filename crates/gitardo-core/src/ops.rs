@@ -1,0 +1,403 @@
+use crate::error::AppResult;
+use crate::git::exec::git_exec;
+use crate::git::parse::*;
+use crate::types::*;
+
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone)]
+pub struct InteractiveCherryPickItem {
+    pub hash: String,
+    pub action: String, // "pick" | "reword" | "drop"
+    pub message: Option<String>,
+}
+
+pub fn fetch(root: &str) -> AppResult<()> {
+    git_exec(root, &["fetch", "--all", "--prune"])?;
+    Ok(())
+}
+
+pub fn pull(root: &str, action: Option<&str>) -> AppResult<()> {
+    let args: Vec<&str> = match action.unwrap_or("pull") {
+        "pullRebase" => vec!["pull", "--rebase"],
+        "pullAutostash" => vec!["pull", "--autostash"],
+        "pullRebaseAutostash" => vec!["pull", "--rebase", "--autostash"],
+        _ => vec!["pull"],
+    };
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
+    let mut args = vec!["push"];
+    match force {
+        Some("force") | Some("--force") => args.push("--force"),
+        Some("forceWithLease") | Some("--force-with-lease") => args.push("--force-with-lease"),
+        _ => {}
+    }
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+pub fn checkout(root: &str, ref_name: &str, update_submodules: bool, recurse_submodules: bool) -> AppResult<()> {
+    // If ref starts with origin/, checkout a tracking local branch if needed
+    if ref_name.starts_with("origin/") {
+        let branch_name = &ref_name["origin/".len()..];
+        if git_exec(root, &["checkout", branch_name]).is_err() {
+            let _ = git_exec(root, &["checkout", "-b", branch_name, "--track", ref_name]);
+        }
+    } else {
+        git_exec(root, &["checkout", ref_name])?;
+    }
+
+    if update_submodules {
+        let mut sub_args = vec!["submodule", "update", "--init"];
+        if recurse_submodules {
+            sub_args.push("--recursive");
+        }
+        let root_owned = root.to_string();
+        std::thread::spawn(move || {
+            let _ = git_exec(&root_owned, &sub_args);
+        });
+    }
+
+    Ok(())
+}
+
+pub fn create_branch(root: &str, name: &str, at: &str, checkout_after: bool) -> AppResult<()> {
+    if checkout_after {
+        git_exec(root, &["checkout", "-b", name, at])?;
+    } else {
+        git_exec(root, &["branch", name, at])?;
+    }
+    Ok(())
+}
+
+pub fn delete_branch(root: &str, name: &str, force: bool) -> AppResult<()> {
+    let flag = if force { "-D" } else { "-d" };
+    git_exec(root, &["branch", flag, name])?;
+    Ok(())
+}
+
+pub fn rename_branch(root: &str, old_name: &str, new_name: &str) -> AppResult<()> {
+    git_exec(root, &["branch", "-m", old_name, new_name])?;
+    Ok(())
+}
+
+pub fn delete_remote_branch(root: &str, remote_branch: &str) -> AppResult<()> {
+    let parts: Vec<&str> = remote_branch.splitn(2, '/').collect();
+    let (remote, branch) = if parts.len() == 2 {
+        (parts[0], parts[1])
+    } else {
+        ("origin", remote_branch)
+    };
+    if !branch.is_empty() {
+        git_exec(root, &["push", remote, "--delete", branch])?;
+    }
+    Ok(())
+}
+
+pub fn create_tag(root: &str, name: &str, at: &str, message: Option<&str>) -> AppResult<()> {
+    if let Some(msg) = message {
+        git_exec(root, &["tag", "-a", name, "-m", msg, at])?;
+    } else {
+        git_exec(root, &["tag", name, at])?;
+    }
+    Ok(())
+}
+
+pub fn delete_tag(root: &str, name: &str) -> AppResult<()> {
+    git_exec(root, &["tag", "-d", name])?;
+    Ok(())
+}
+
+pub fn push_tag(root: &str, name: &str) -> AppResult<()> {
+    git_exec(root, &["push", "origin", name])?;
+    Ok(())
+}
+
+pub fn merge(root: &str, ref_name: &str) -> AppResult<()> {
+    git_exec(root, &["merge", ref_name])?;
+    Ok(())
+}
+
+pub fn rebase(root: &str, onto: &str, branch: Option<&str>) -> AppResult<()> {
+    let mut args = vec!["rebase", onto];
+    if let Some(b) = branch {
+        args.push(b);
+    }
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+pub fn reset(root: &str, hash: &str, mode: &str) -> AppResult<()> {
+    let mode_flag = format!("--{}", mode);
+    git_exec(root, &["reset", &mode_flag, hash])?;
+    Ok(())
+}
+
+pub fn cherry_pick(root: &str, hash: &str) -> AppResult<()> {
+    git_exec(root, &["cherry-pick", hash])?;
+    Ok(())
+}
+
+pub fn cherry_pick_multiple(root: &str, hashes: &[String]) -> AppResult<()> {
+    if hashes.is_empty() {
+        return Ok(());
+    }
+    let mut rev_list_args = vec!["rev-list", "--no-walk=sorted", "--reverse"];
+    let hash_slices: Vec<&str> = hashes.iter().map(|s| s.as_str()).collect();
+    rev_list_args.extend_from_slice(&hash_slices);
+
+    let sorted_hashes: Vec<String> = match git_exec(root, &rev_list_args) {
+        Ok(output) => {
+            let list: Vec<String> = output.lines().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            if list.is_empty() { hashes.to_vec() } else { list }
+        }
+        Err(_) => hashes.to_vec(),
+    };
+
+    let mut cp_args = vec!["cherry-pick"];
+    for h in &sorted_hashes {
+        cp_args.push(h.as_str());
+    }
+    git_exec(root, &cp_args)?;
+    Ok(())
+}
+
+pub fn interactive_cherry_pick(root: &str, items: &[InteractiveCherryPickItem]) -> AppResult<()> {
+    for item in items {
+        if item.action == "drop" {
+            continue;
+        }
+        if item.action == "reword" {
+            git_exec(root, &["cherry-pick", &item.hash])?;
+            if let Some(ref msg) = item.message {
+                if !msg.trim().is_empty() {
+                    git_exec(root, &["commit", "--amend", "-m", msg])?;
+                }
+            }
+        } else {
+            git_exec(root, &["cherry-pick", &item.hash])?;
+        }
+    }
+    Ok(())
+}
+
+pub fn revert(root: &str, hash: &str) -> AppResult<()> {
+    git_exec(root, &["revert", "--no-edit", hash])?;
+    Ok(())
+}
+
+pub fn revert_multiple(root: &str, hashes: &[String]) -> AppResult<()> {
+    if hashes.is_empty() {
+        return Ok(());
+    }
+    let mut rev_list_args = vec!["rev-list", "--no-walk=sorted"];
+    let hash_slices: Vec<&str> = hashes.iter().map(|s| s.as_str()).collect();
+    rev_list_args.extend_from_slice(&hash_slices);
+
+    let sorted_hashes: Vec<String> = match git_exec(root, &rev_list_args) {
+        Ok(output) => {
+            let list: Vec<String> = output.lines().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            if list.is_empty() { hashes.to_vec() } else { list }
+        }
+        Err(_) => hashes.to_vec(),
+    };
+
+    let mut rev_args = vec!["revert", "--no-edit"];
+    for h in &sorted_hashes {
+        rev_args.push(h.as_str());
+    }
+    git_exec(root, &rev_args)?;
+    Ok(())
+}
+
+pub fn stash_push(
+    root: &str,
+    paths: Option<&[String]>,
+    staged: bool,
+    message: Option<&str>,
+) -> AppResult<()> {
+    let mut args = vec!["stash", "push"];
+    if staged {
+        args.push("--staged");
+    } else {
+        args.push("--include-untracked");
+    }
+
+    if let Some(msg) = message {
+        args.push("-m");
+        args.push(msg);
+    }
+
+    if let Some(p) = paths {
+        if !p.is_empty() {
+            args.push("--");
+            for path in p {
+                args.push(path.as_str());
+            }
+        }
+    }
+
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+pub fn stash_apply(root: &str, ref_name: &str) -> AppResult<()> {
+    git_exec(root, &["stash", "apply", ref_name])?;
+    Ok(())
+}
+
+pub fn stash_pop(root: &str, ref_name: &str) -> AppResult<()> {
+    git_exec(root, &["stash", "pop", ref_name])?;
+    Ok(())
+}
+
+pub fn stash_drop(root: &str, ref_name: &str) -> AppResult<()> {
+    git_exec(root, &["stash", "drop", ref_name])?;
+    Ok(())
+}
+
+pub fn stage_files(root: &str, paths: &[String]) -> AppResult<()> {
+    if !paths.is_empty() {
+        let mut args = vec!["add", "--"];
+        for p in paths {
+            args.push(p.as_str());
+        }
+        git_exec(root, &args)?;
+    }
+    Ok(())
+}
+
+pub fn stage_all(root: &str) -> AppResult<()> {
+    git_exec(root, &["add", "-A"])?;
+    Ok(())
+}
+
+pub fn unstage_files(root: &str, paths: &[String]) -> AppResult<()> {
+    if !paths.is_empty() {
+        let mut args = vec!["reset", "HEAD", "--"];
+        for p in paths {
+            args.push(p.as_str());
+        }
+        git_exec(root, &args)?;
+    }
+    Ok(())
+}
+
+pub fn unstage_all(root: &str) -> AppResult<()> {
+    git_exec(root, &["reset", "HEAD"])?;
+    Ok(())
+}
+
+pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
+    if !paths.is_empty() {
+        let mut args = vec!["checkout", "--"];
+        for p in paths {
+            args.push(p.as_str());
+        }
+        let _ = git_exec(root, &args);
+
+        let mut clean_args = vec!["clean", "-fd", "--"];
+        for p in paths {
+            clean_args.push(p.as_str());
+        }
+        let _ = git_exec(root, &clean_args);
+    }
+    Ok(())
+}
+
+pub fn discard_all(root: &str) -> AppResult<()> {
+    git_exec(root, &["checkout", "--", "."])?;
+    git_exec(root, &["clean", "-fd"])?;
+    Ok(())
+}
+
+pub fn commit_changes(root: &str, message: &str, amend: bool) -> AppResult<()> {
+    let mut args = vec!["commit", "-m", message];
+    if amend {
+        args.push("--amend");
+    }
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+pub fn update_submodules(root: &str, paths: Option<&[String]>, recursive: bool) -> AppResult<()> {
+    let mut args = vec!["submodule", "update", "--init"];
+    if recursive {
+        args.push("--recursive");
+    }
+    if let Some(p) = paths {
+        for path in p {
+            args.push(path.as_str());
+        }
+    }
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+pub fn get_file_diff(root: &str, source: &DiffSource, file_path: &str, status: &str) -> AppResult<String> {
+    let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--submodule=short"];
+
+    let hash_ref;
+    let parent_ref;
+    match source {
+        DiffSource::Commit { hash, parent } => {
+            if let Some(p) = parent {
+                parent_ref = p.clone();
+                args.push(&parent_ref);
+                hash_ref = hash.clone();
+                args.push(&hash_ref);
+            } else if git_exec(root, &["rev-parse", "--verify", &format!("{}^1", hash)]).is_ok() {
+                parent_ref = format!("{}^1", hash);
+                args.push(&parent_ref);
+                hash_ref = hash.clone();
+                args.push(&hash_ref);
+            } else {
+                hash_ref = format!("{}^!", hash);
+                args.push(&hash_ref);
+            }
+        }
+        DiffSource::Worktree => {
+            args.push("HEAD");
+        }
+        DiffSource::Staged => {
+            args.push("--cached");
+        }
+        DiffSource::Unstaged | DiffSource::Conflict => {
+            // standard diff against working tree
+        }
+        DiffSource::Compare { from, to } => {
+            args.push(from.as_str());
+            args.push(to.as_str());
+        }
+    }
+
+    args.push("--");
+    args.push(file_path);
+
+    if status == "?" {
+        if let Ok(untracked_diff) = git_exec(root, &["diff", "--no-color", "--no-index", "/dev/null", file_path]) {
+            return Ok(untracked_diff);
+        }
+    }
+
+    let output = git_exec(root, &args).unwrap_or_default();
+    Ok(output)
+}
+
+pub fn get_commit_diff(root: &str, hash: &str) -> AppResult<Vec<FilePatch>> {
+    let files_out = git_exec(
+        root,
+        &["diff-tree", "-r", "--root", "--no-commit-id", "--name-status", "-z", "-m", "--first-parent", hash],
+    )?;
+
+    let files = parse_diff_stat(&files_out);
+
+    let patch_out = git_exec(
+        root,
+        &["show", "--patch", "-m", "--first-parent", "--no-color", "--submodule=short", hash],
+    )?;
+
+    let patches = parse_patch(&files, &patch_out, 5000).unwrap_or_default();
+    Ok(patches)
+}

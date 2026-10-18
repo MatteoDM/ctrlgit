@@ -1,0 +1,34 @@
+use std::path::PathBuf;
+use eframe::egui::{vec2, ViewportBuilder};
+use gitardo_ui::GitardoApp;
+
+fn load_app_icon() -> Option<egui::IconData> {
+    let png_bytes = include_bytes!("../assets/icon.png");
+    eframe::icon_data::from_png_bytes(png_bytes).ok()
+}
+
+fn main() -> eframe::Result {
+    env_logger::init();
+
+    let repo_arg = std::env::args().nth(1).map(PathBuf::from);
+
+    let mut viewport = ViewportBuilder::default()
+        .with_title("Gitardo")
+        .with_inner_size(vec2(1280.0, 820.0))
+        .with_min_inner_size(vec2(800.0, 500.0));
+
+    if let Some(icon) = load_app_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+
+    let native_options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Gitardo",
+        native_options,
+        Box::new(move |cc| Ok(Box::new(GitardoApp::new(cc, repo_arg)))),
+    )
+}
