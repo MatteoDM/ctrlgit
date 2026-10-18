@@ -400,19 +400,212 @@ pub fn get_commit_diff(root: &str, hash: &str) -> AppResult<Vec<FilePatch>> {
     Ok(patches)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectedPatchMode {
+    Stage,
+    Unstage,
+    Discard,
+}
+
 pub fn stage_hunk(root: &str, patch: &str) -> AppResult<()> {
-    git_exec_stdin(root, &["apply", "--cached", "-"], patch)?;
+    git_exec_stdin(root, &["apply", "--cached", "--recount", "-"], patch)?;
     Ok(())
 }
 
 pub fn unstage_hunk(root: &str, patch: &str) -> AppResult<()> {
-    git_exec_stdin(root, &["apply", "--cached", "--reverse", "-"], patch)?;
+    git_exec_stdin(root, &["apply", "--cached", "--reverse", "--recount", "-"], patch)?;
     Ok(())
 }
 
 pub fn discard_hunk(root: &str, patch: &str) -> AppResult<()> {
-    git_exec_stdin(root, &["apply", "--reverse", "-"], patch)?;
+    git_exec_stdin(root, &["apply", "--reverse", "--recount", "-"], patch)?;
     Ok(())
+}
+
+pub fn stage_selected_patch(root: &str, patch: &str) -> AppResult<()> {
+    git_exec_stdin(root, &["apply", "--cached", "--recount", "-"], patch)?;
+    Ok(())
+}
+
+pub fn unstage_selected_patch(root: &str, patch: &str) -> AppResult<()> {
+    git_exec_stdin(root, &["apply", "--cached", "--reverse", "--recount", "-"], patch)?;
+    Ok(())
+}
+
+pub fn discard_selected_patch(root: &str, patch: &str) -> AppResult<()> {
+    git_exec_stdin(root, &["apply", "--reverse", "--recount", "-"], patch)?;
+    Ok(())
+}
+
+fn parse_hunk_header_starts(header: &str) -> (usize, usize) {
+    let mut old_start = 1;
+    let mut new_start = 1;
+    if let Some(minus_pos) = header.find('-') {
+        let after_minus = &header[minus_pos + 1..];
+        let num_str: String = after_minus.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(n) = num_str.parse::<usize>() {
+            old_start = n;
+        }
+    }
+    if let Some(plus_pos) = header.find('+') {
+        let after_plus = &header[plus_pos + 1..];
+        let num_str: String = after_plus.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(n) = num_str.parse::<usize>() {
+            new_start = n;
+        }
+    }
+    (old_start, new_start)
+}
+
+pub fn build_selected_patch(
+    diff_text: &str,
+    file_path: &str,
+    selected_lines: &std::collections::HashSet<(usize, usize)>,
+    mode: SelectedPatchMode,
+) -> Option<String> {
+    if selected_lines.is_empty() {
+        return None;
+    }
+
+    let is_new_file = diff_text.lines().any(|l| l.starts_with("--- /dev/null"));
+
+    let mut hunks_data: Vec<(String, usize, usize, Vec<String>)> = Vec::new();
+    let mut current_header = String::new();
+    let mut current_old_start = 0usize;
+    let mut current_new_start = 0usize;
+    let mut current_lines = Vec::new();
+    let mut in_hunk = false;
+
+    for line in diff_text.lines() {
+        if line.starts_with("diff --git")
+            || line.starts_with("index ")
+            || line.starts_with("--- ")
+            || line.starts_with("+++ ")
+        {
+            continue;
+        }
+
+        if line.starts_with("@@") {
+            if in_hunk {
+                hunks_data.push((current_header, current_old_start, current_new_start, current_lines));
+                current_lines = Vec::new();
+            }
+            in_hunk = true;
+            current_header = line.to_string();
+            let (old_s, new_s) = parse_hunk_header_starts(line);
+            current_old_start = old_s;
+            current_new_start = new_s;
+        } else if in_hunk {
+            current_lines.push(line.to_string());
+        }
+    }
+    if in_hunk {
+        hunks_data.push((current_header, current_old_start, current_new_start, current_lines));
+    }
+
+    let mut patch_hunks = Vec::new();
+    let mut cumulative_delta: isize = 0;
+
+    for (hunk_idx, (_header, orig_old_start, _orig_new_start, lines)) in hunks_data.into_iter().enumerate() {
+        let mut out_lines: Vec<String> = Vec::new();
+        let mut has_changes = false;
+
+        for (line_idx, line) in lines.iter().enumerate() {
+            let is_sel = selected_lines.contains(&(hunk_idx, line_idx));
+
+            if line.starts_with('+') {
+                match mode {
+                    SelectedPatchMode::Stage => {
+                        if is_sel {
+                            out_lines.push(line.clone());
+                            has_changes = true;
+                        }
+                    }
+                    SelectedPatchMode::Unstage | SelectedPatchMode::Discard => {
+                        if is_sel {
+                            out_lines.push(line.clone());
+                            has_changes = true;
+                        } else {
+                            out_lines.push(format!(" {}", &line[1..]));
+                        }
+                    }
+                }
+            } else if line.starts_with('-') {
+                match mode {
+                    SelectedPatchMode::Stage => {
+                        if is_sel {
+                            out_lines.push(line.clone());
+                            has_changes = true;
+                        } else {
+                            out_lines.push(format!(" {}", &line[1..]));
+                        }
+                    }
+                    SelectedPatchMode::Unstage | SelectedPatchMode::Discard => {
+                        if is_sel {
+                            out_lines.push(line.clone());
+                            has_changes = true;
+                        }
+                    }
+                }
+            } else if line.starts_with('\\') {
+                out_lines.push(line.clone());
+            } else {
+                let formatted = if line.starts_with(' ') {
+                    line.clone()
+                } else {
+                    format!(" {}", line)
+                };
+                out_lines.push(formatted);
+            }
+        }
+
+        if !has_changes {
+            continue;
+        }
+
+        let old_count = out_lines.iter().filter(|l| l.starts_with(' ') || l.starts_with('-')).count();
+        let new_count = out_lines.iter().filter(|l| l.starts_with(' ') || l.starts_with('+')).count();
+
+        let hunk_old_start = if is_new_file && orig_old_start == 0 {
+            0
+        } else {
+            orig_old_start
+        };
+        let hunk_new_start = (orig_old_start as isize + cumulative_delta).max(1) as usize;
+        cumulative_delta += new_count as isize - old_count as isize;
+
+        let hunk_header = if hunk_old_start == 0 {
+            format!("@@ -0,0 +{},{} @@", hunk_new_start, new_count)
+        } else {
+            format!("@@ -{},{} +{},{} @@", hunk_old_start, old_count, hunk_new_start, new_count)
+        };
+
+        let mut hunk_body = String::new();
+        hunk_body.push_str(&hunk_header);
+        hunk_body.push('\n');
+        for l in out_lines {
+            hunk_body.push_str(&l);
+            hunk_body.push('\n');
+        }
+        patch_hunks.push(hunk_body);
+    }
+
+    if patch_hunks.is_empty() {
+        return None;
+    }
+
+    let mut full_patch = String::new();
+    if is_new_file {
+        full_patch.push_str(&format!("--- /dev/null\n+++ b/{}\n", file_path));
+    } else {
+        full_patch.push_str(&format!("--- a/{}\n+++ b/{}\n", file_path, file_path));
+    }
+
+    for h in patch_hunks {
+        full_patch.push_str(&h);
+    }
+
+    Some(full_patch)
 }
 
 pub fn get_blame(root: &str, file_path: &str) -> AppResult<String> {
@@ -709,4 +902,174 @@ pub fn open_terminal(path: &str) -> Result<(), String> {
         Err("No terminal emulator found. Set $TERMINAL or install foot/xterm.".to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn test_build_selected_patch_stage_partial() {
+        let diff = r#"diff --git a/foo.txt b/foo.txt
+index 84275f9..1913d68 100644
+--- a/foo.txt
++++ b/foo.txt
+@@ -1,4 +1,5 @@
+ line1
+-line2
+-line3
++line2_mod
++line3_mod
+ line4
++line5_add
+"#;
+
+        let mut sel = HashSet::new();
+        // Hunk 0:
+        // line 0: line1
+        // line 1: -line2 (select)
+        // line 2: -line3
+        // line 3: +line2_mod (select)
+        // line 4: +line3_mod
+        // line 5: line4
+        // line 6: +line5_add
+        sel.insert((0, 1));
+        sel.insert((0, 3));
+
+        let patch = build_selected_patch(diff, "foo.txt", &sel, SelectedPatchMode::Stage)
+            .expect("patch should be generated");
+
+        assert!(patch.starts_with("--- a/foo.txt\n+++ b/foo.txt\n@@ -1,4 +1,4 @@\n"));
+        assert!(patch.contains(" line1\n-line2\n line3\n+line2_mod\n line4\n"));
+        assert!(!patch.contains("+line3_mod"));
+        assert!(!patch.contains("+line5_add"));
+    }
+
+    #[test]
+    fn test_build_selected_patch_discard_partial() {
+        let diff = r#"--- a/foo.txt
++++ b/foo.txt
+@@ -1,4 +1,5 @@
+ line1
+-line2
+-line3
++line2_mod
++line3_mod
+ line4
++line5_add
+"#;
+
+        let mut sel = HashSet::new();
+        // Discarding only line2 changes: -line2 and +line2_mod
+        sel.insert((0, 1));
+        sel.insert((0, 3));
+
+        let patch = build_selected_patch(diff, "foo.txt", &sel, SelectedPatchMode::Discard)
+            .expect("patch should be generated");
+
+        assert!(patch.starts_with("--- a/foo.txt\n+++ b/foo.txt\n@@ -1,5 +1,5 @@\n"));
+        assert!(patch.contains(" line1\n-line2\n+line2_mod\n line3_mod\n line4\n"));
+        assert!(!patch.contains("-line3"));
+    }
+
+    #[test]
+    fn test_build_selected_patch_empty_or_context_only() {
+        let diff = r#"--- a/foo.txt
++++ b/foo.txt
+@@ -1,4 +1,4 @@
+ line1
+-line2
++line2_mod
+ line3
+"#;
+
+        let sel_empty = HashSet::new();
+        assert!(build_selected_patch(diff, "foo.txt", &sel_empty, SelectedPatchMode::Stage).is_none());
+
+        let mut sel_context_only = HashSet::new();
+        sel_context_only.insert((0, 0)); // line1 is context
+        sel_context_only.insert((0, 3)); // line3 is context
+        assert!(build_selected_patch(diff, "foo.txt", &sel_context_only, SelectedPatchMode::Stage).is_none());
+    }
+
+    #[test]
+    fn test_build_selected_patch_new_file() {
+        let diff = r#"--- /dev/null
++++ b/new_file.txt
+@@ -0,0 +1,3 @@
++first
++second
++third
+"#;
+
+        let mut sel = HashSet::new();
+        sel.insert((0, 0)); // +first
+        sel.insert((0, 2)); // +third
+
+        let patch = build_selected_patch(diff, "new_file.txt", &sel, SelectedPatchMode::Stage)
+            .expect("patch should be generated");
+
+        assert!(patch.starts_with("--- /dev/null\n+++ b/new_file.txt\n@@ -0,0 +1,2 @@\n"));
+        assert!(patch.contains("+first\n+third\n"));
+        assert!(!patch.contains("+second"));
+    }
+
+    #[test]
+    fn test_live_selected_patch_operations() {
+        let tmp = std::env::temp_dir().join(format!("gitardo_selected_patch_test_{}", std::process::id()));
+        if tmp.exists() {
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+        let root = tmp.to_str().unwrap();
+
+        git_exec(root, &["init"]).expect("git init");
+        git_exec(root, &["config", "user.name", "test"]).expect("git config name");
+        git_exec(root, &["config", "user.email", "test@test.com"]).expect("git config email");
+
+        let file_path = tmp.join("foo.txt");
+        std::fs::write(&file_path, "line1\nline2\nline3\nline4\n").expect("write file");
+        git_exec(root, &["add", "foo.txt"]).expect("git add");
+        git_exec(root, &["commit", "-m", "init"]).expect("git commit");
+
+        std::fs::write(&file_path, "line1\nline2_mod\nline3_mod\nline4\nline5_add\n").expect("write file");
+
+        let diff = get_file_diff(root, &DiffSource::Unstaged, "foo.txt", "M").expect("get diff");
+        let mut sel = HashSet::new();
+        // Select only line2 changes: -line2 (idx 1), +line2_mod (idx 3)
+        sel.insert((0, 1));
+        sel.insert((0, 3));
+
+        let stage_patch = build_selected_patch(&diff, "foo.txt", &sel, SelectedPatchMode::Stage)
+            .expect("build stage patch");
+        stage_selected_patch(root, &stage_patch).expect("stage patch");
+
+        let staged_diff = get_file_diff(root, &DiffSource::Staged, "foo.txt", "M").expect("staged diff");
+        assert!(staged_diff.contains("+line2_mod"));
+        assert!(!staged_diff.contains("+line3_mod"));
+        assert!(!staged_diff.contains("+line5_add"));
+
+        // Now unstage line2_mod
+        let unstage_patch = build_selected_patch(&staged_diff, "foo.txt", &sel, SelectedPatchMode::Unstage)
+            .expect("build unstage patch");
+        unstage_selected_patch(root, &unstage_patch).expect("unstage patch");
+
+        let staged_diff_after = get_file_diff(root, &DiffSource::Staged, "foo.txt", "M").unwrap_or_default();
+        assert!(!staged_diff_after.contains("+line2_mod"));
+
+        // Now discard line5_add
+        let unstaged_diff = get_file_diff(root, &DiffSource::Unstaged, "foo.txt", "M").expect("unstaged diff");
+        let mut sel_discard = HashSet::new();
+        sel_discard.insert((0, 6)); // +line5_add
+        let discard_patch = build_selected_patch(&unstaged_diff, "foo.txt", &sel_discard, SelectedPatchMode::Discard)
+            .expect("build discard patch");
+        discard_selected_patch(root, &discard_patch).expect("discard patch");
+
+        let content_after = std::fs::read_to_string(&file_path).expect("read content");
+        assert!(!content_after.contains("line5_add"));
+        assert!(content_after.contains("line2_mod"));
+        assert!(content_after.contains("line3_mod"));
+    }
+}
+
 

@@ -1,10 +1,38 @@
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui};
 use crate::theme::*;
 
+use std::collections::HashSet;
+use egui::CursorIcon;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffMode {
     Unified,
     SideBySide,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DiffSelectionState {
+    pub selected_lines: HashSet<(usize, usize)>, // (hunk_idx, line_idx)
+    pub drag_start: Option<(usize, usize)>,
+    pub is_dragging: bool,
+    pub last_clicked: Option<(usize, usize)>,
+}
+
+impl DiffSelectionState {
+    pub fn clear(&mut self) {
+        self.selected_lines.clear();
+        self.drag_start = None;
+        self.is_dragging = false;
+        self.last_clicked = None;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffAction {
+    StageSelectedLines,
+    DiscardSelectedLines,
+    UnstageSelectedLines,
+    ClearSelection,
 }
 
 pub fn render_diff_viewer(
@@ -12,16 +40,26 @@ pub fn render_diff_viewer(
     diff_text: &str,
     file_path: &str,
     mode: &mut DiffMode,
-) {
+    selection_state: &mut DiffSelectionState,
+    is_working_tree: bool,
+    is_staged: bool,
+) -> Option<DiffAction> {
     if diff_text.trim().is_empty() {
         ui.vertical_centered(|ui| {
             ui.add_space(40.0);
             ui.label(egui::RichText::new("Binary file or no differences.").font(font_heading()).color(COLOR_TEXT_DIM));
         });
-        return;
+        return None;
+    }
+
+    if !ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary)) {
+        selection_state.is_dragging = false;
+        selection_state.drag_start = None;
     }
 
     let hunks = parse_diff(diff_text);
+    let mut requested_action = None;
+
     match *mode {
         DiffMode::Unified => {
             let salt = ui.make_persistent_id(("unified_diff_viewer", file_path));
@@ -30,13 +68,19 @@ pub fn render_diff_viewer(
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                 .show(ui, |ui| {
-                    render_unified(ui, &hunks);
+                    if let Some(act) = render_unified(ui, &hunks, selection_state, is_working_tree, is_staged) {
+                        requested_action = Some(act);
+                    }
                 });
         }
         DiffMode::SideBySide => {
-            render_side_by_side_viewer(ui, &hunks, file_path);
+            if let Some(act) = render_side_by_side_viewer(ui, &hunks, file_path, selection_state, is_working_tree, is_staged) {
+                requested_action = Some(act);
+            }
         }
     }
+
+    requested_action
 }
 
 pub fn render_diff_content(
@@ -53,12 +97,15 @@ pub fn render_diff_content(
     }
 
     let hunks = parse_diff(diff_text);
+    let mut dummy_sel = DiffSelectionState::default();
     match mode {
-        DiffMode::Unified => render_unified(ui, &hunks),
+        DiffMode::Unified => {
+            let _ = render_unified(ui, &hunks, &mut dummy_sel, false, false);
+        }
         DiffMode::SideBySide => {
             let avail_h = ui.available_height();
             if avail_h.is_finite() && avail_h < 50_000.0 {
-                render_side_by_side_viewer(ui, &hunks, "");
+                let _ = render_side_by_side_viewer(ui, &hunks, "", &mut dummy_sel, false, false);
             } else {
                 render_side_by_side_embedded(ui, &hunks);
             }
@@ -158,8 +205,22 @@ const COLOR_HUNK_BG: Color32 = Color32::from_rgb(26, 35, 52);
 const COLOR_HUNK_BORDER: Color32 = Color32::from_rgb(42, 58, 82);
 const COLOR_HUNK_TEXT: Color32 = Color32::from_rgb(88, 166, 255);
 
-pub fn render_unified(ui: &mut Ui, hunks: &[ParsedHunk]) {
+pub fn render_unified(
+    ui: &mut Ui,
+    hunks: &[ParsedHunk],
+    selection_state: &mut DiffSelectionState,
+    is_working_tree: bool,
+    is_staged: bool,
+) -> Option<DiffAction> {
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+    let mut requested_action = None;
+
+    let mut flat_map: Vec<(usize, usize)> = Vec::new();
+    for (h_idx, hunk) in hunks.iter().enumerate() {
+        for (l_idx, _) in hunk.lines.iter().enumerate() {
+            flat_map.push((h_idx, l_idx));
+        }
+    }
 
     let row_height = 22.0;
     let max_line_len = hunks
@@ -202,7 +263,7 @@ pub fn render_unified(ui: &mut Ui, hunks: &[ParsedHunk]) {
 
         ui.add_space(2.0);
 
-        for line in &hunk.lines {
+        for (line_idx, line) in hunk.lines.iter().enumerate() {
             let (gutter_bg, code_bg, stripe_color, text_color, l_old, l_new, prefix) = match line {
                 DiffLine::Add { new_num, .. } => (
                     COLOR_DIFF_ADD_GUTTER_BG,
@@ -237,46 +298,197 @@ pub fn render_unified(ui: &mut Ui, hunks: &[ParsedHunk]) {
                 DiffLine::Add { text, .. } | DiffLine::Del { text, .. } | DiffLine::Context { text, .. } => *text,
             };
 
-            let (row_rect, _) = ui.allocate_exact_size(vec2(min_width, row_height), Sense::hover());
+            let (row_rect, row_resp) = ui.allocate_exact_size(
+                vec2(min_width, row_height),
+                if is_working_tree { Sense::click_and_drag() } else { Sense::hover() },
+            );
             let draw_bottom = row_rect.bottom() + 0.5;
             let view_left = ui.clip_rect().left();
             let view_right = ui.clip_rect().right();
 
+            let is_selected = is_working_tree && selection_state.selected_lines.contains(&(hunk_idx, line_idx));
+
+            if is_working_tree {
+                if row_resp.hovered() && !is_selected {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+
+                if row_resp.clicked() {
+                    let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                    let is_shift = ui.input(|i| i.modifiers.shift);
+                    if is_shift && selection_state.last_clicked.is_some() {
+                        let anchor = selection_state.last_clicked.unwrap();
+                        if let (Some(a_idx), Some(c_idx)) = (
+                            flat_map.iter().position(|&x| x == anchor),
+                            flat_map.iter().position(|&x| x == (hunk_idx, line_idx)),
+                        ) {
+                            let min = a_idx.min(c_idx);
+                            let max = a_idx.max(c_idx);
+                            for idx in min..=max {
+                                selection_state.selected_lines.insert(flat_map[idx]);
+                            }
+                        }
+                    } else if is_ctrl {
+                        if selection_state.selected_lines.contains(&(hunk_idx, line_idx)) {
+                            selection_state.selected_lines.remove(&(hunk_idx, line_idx));
+                        } else {
+                            selection_state.selected_lines.insert((hunk_idx, line_idx));
+                            selection_state.last_clicked = Some((hunk_idx, line_idx));
+                        }
+                    } else {
+                        selection_state.selected_lines.clear();
+                        selection_state.selected_lines.insert((hunk_idx, line_idx));
+                        selection_state.last_clicked = Some((hunk_idx, line_idx));
+                    }
+                }
+
+                if row_resp.drag_started() {
+                    let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                    if !is_ctrl && !selection_state.selected_lines.contains(&(hunk_idx, line_idx)) {
+                        selection_state.selected_lines.clear();
+                    }
+                    selection_state.selected_lines.insert((hunk_idx, line_idx));
+                    selection_state.drag_start = Some((hunk_idx, line_idx));
+                    selection_state.last_clicked = Some((hunk_idx, line_idx));
+                    selection_state.is_dragging = true;
+                }
+
+                if selection_state.is_dragging {
+                    if let Some(hover_pos) = ui.input(|i| i.pointer.hover_pos()) {
+                        if hover_pos.y >= row_rect.top() && hover_pos.y <= row_rect.bottom() {
+                            if let Some(anchor) = selection_state.drag_start {
+                                if let (Some(a_idx), Some(c_idx)) = (
+                                    flat_map.iter().position(|&x| x == anchor),
+                                    flat_map.iter().position(|&x| x == (hunk_idx, line_idx)),
+                                ) {
+                                    let min = a_idx.min(c_idx);
+                                    let max = a_idx.max(c_idx);
+                                    for idx in min..=max {
+                                        selection_state.selected_lines.insert(flat_map[idx]);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if row_resp.secondary_clicked() && !selection_state.selected_lines.contains(&(hunk_idx, line_idx)) {
+                    selection_state.selected_lines.clear();
+                    selection_state.selected_lines.insert((hunk_idx, line_idx));
+                    selection_state.last_clicked = Some((hunk_idx, line_idx));
+                }
+
+                row_resp.context_menu(|ui| {
+                    let sel_changes_count = selection_state
+                        .selected_lines
+                        .iter()
+                        .filter(|&&(h, l)| {
+                            if let Some(hunk) = hunks.get(h) {
+                                if let Some(line) = hunk.lines.get(l) {
+                                    return matches!(line, DiffLine::Add { .. } | DiffLine::Del { .. });
+                                }
+                            }
+                            false
+                        })
+                        .count();
+
+                    if is_staged {
+                        let label = if sel_changes_count > 0 {
+                            format!("Unstage Selected Lines ({})", sel_changes_count)
+                        } else {
+                            "Unstage Selected Lines".to_string()
+                        };
+                        if ui.add_enabled(sel_changes_count > 0, egui::Button::new(label)).clicked() {
+                            requested_action = Some(DiffAction::UnstageSelectedLines);
+                            ui.close();
+                        }
+                    } else {
+                        let stage_label = if sel_changes_count > 0 {
+                            format!("Stage Selected Lines ({})", sel_changes_count)
+                        } else {
+                            "Stage Selected Lines".to_string()
+                        };
+                        if ui.add_enabled(sel_changes_count > 0, egui::Button::new(stage_label)).clicked() {
+                            requested_action = Some(DiffAction::StageSelectedLines);
+                            ui.close();
+                        }
+
+                        let discard_label = if sel_changes_count > 0 {
+                            format!("Discard Selected Lines ({})...", sel_changes_count)
+                        } else {
+                            "Discard Selected Lines...".to_string()
+                        };
+                        if ui.add_enabled(sel_changes_count > 0, egui::Button::new(discard_label)).clicked() {
+                            requested_action = Some(DiffAction::DiscardSelectedLines);
+                            ui.close();
+                        }
+                    }
+
+                    if !selection_state.selected_lines.is_empty() {
+                        ui.separator();
+                        if ui.button("Deselect All (Esc)").clicked() {
+                            requested_action = Some(DiffAction::ClearSelection);
+                            ui.close();
+                        }
+                    }
+                });
+            }
+
             // 1. Paint entire code background across content width
             let full_row = Rect::from_min_max(row_rect.min, pos2(row_rect.right(), draw_bottom));
-            ui.painter().rect_filled(full_row, CornerRadius::ZERO, code_bg);
+            if is_selected {
+                paint_azzurrino_selection(ui.painter(), full_row);
+            } else {
+                ui.painter().rect_filled(full_row, CornerRadius::ZERO, code_bg);
+                if is_working_tree && row_resp.hovered() {
+                    ui.painter().rect_filled(full_row, CornerRadius::ZERO, Color32::from_white_alpha(10));
+                }
+            }
 
             // 2. Draw code text in content coordinates (scrolled)
             let code_start_x = row_rect.left() + gutter_w + 14.0;
             let code_clip = Rect::from_min_max(pos2(view_left + gutter_w, row_rect.top()), pos2(view_right, draw_bottom));
             let text_painter = ui.painter().with_clip_rect(code_clip);
             let clean_text = text.replace('\t', "    ");
+            let effective_text_color = if is_selected { Color32::WHITE } else { text_color };
             text_painter.text(
                 pos2(code_start_x, row_rect.center().y),
                 Align2::LEFT_CENTER,
                 clean_text,
                 font_code(),
-                text_color,
+                effective_text_color,
             );
 
             // 3. Paint sticky gutter background pinned at view_left
             let gutter_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + gutter_w, draw_bottom));
-            ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, gutter_bg);
+            if is_selected {
+                ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, COLOR_SELECTION_AZZURRINO_BG.linear_multiply(0.85));
+            } else {
+                ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, gutter_bg);
+            }
 
             // 4. Accent stripe on left edge of changed rows
-            if let Some(stripe) = stripe_color {
+            if is_selected {
+                let stripe_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + 3.0, draw_bottom));
+                ui.painter().rect_filled(stripe_rect, CornerRadius::ZERO, COLOR_SELECTION_AZZURRINO_STRIPE);
+            } else if let Some(stripe) = stripe_color {
                 let stripe_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + 3.0, draw_bottom));
                 ui.painter().rect_filled(stripe_rect, CornerRadius::ZERO, stripe);
             }
 
             // 5. Gutter Line Numbers (old line number, new line number)
+            let effective_linenum_color = if is_selected {
+                Color32::from_rgb(175, 215, 255)
+            } else {
+                COLOR_DIFF_LINENUM
+            };
             if !l_old.is_empty() {
                 ui.painter().text(
                     pos2(view_left + 38.0, row_rect.center().y),
                     Align2::RIGHT_CENTER,
                     &l_old,
                     font_code(),
-                    COLOR_DIFF_LINENUM,
+                    effective_linenum_color,
                 );
             }
             if !l_new.is_empty() {
@@ -285,7 +497,7 @@ pub fn render_unified(ui: &mut Ui, hunks: &[ParsedHunk]) {
                     Align2::RIGHT_CENTER,
                     &l_new,
                     font_code(),
-                    COLOR_DIFF_LINENUM,
+                    effective_linenum_color,
                 );
             }
 
@@ -296,7 +508,9 @@ pub fn render_unified(ui: &mut Ui, hunks: &[ParsedHunk]) {
             );
 
             // 7. Margin Marker (+ / -)
-            let sign_color = if prefix == "+" {
+            let sign_color = if is_selected {
+                Color32::WHITE
+            } else if prefix == "+" {
                 COLOR_DIFF_ADD_SIGN
             } else if prefix == "-" {
                 COLOR_DIFF_DEL_SIGN
@@ -314,12 +528,16 @@ pub fn render_unified(ui: &mut Ui, hunks: &[ParsedHunk]) {
             }
         }
     }
+
+    requested_action
 }
 
 pub struct SplitSide<'a> {
     pub num: usize,
     pub text: &'a str,
     pub is_change: bool,
+    pub hunk_idx: usize,
+    pub line_idx: usize,
 }
 
 pub struct SplitRow<'a> {
@@ -327,7 +545,7 @@ pub struct SplitRow<'a> {
     pub right: Option<SplitSide<'a>>,
 }
 
-pub fn build_split_rows<'a>(lines: &[DiffLine<'a>]) -> Vec<SplitRow<'a>> {
+pub fn build_split_rows<'a>(hunk_idx: usize, lines: &[DiffLine<'a>]) -> Vec<SplitRow<'a>> {
     let mut rows = Vec::new();
     let mut i = 0;
 
@@ -335,8 +553,8 @@ pub fn build_split_rows<'a>(lines: &[DiffLine<'a>]) -> Vec<SplitRow<'a>> {
         match &lines[i] {
             DiffLine::Context { old_num, new_num, text } => {
                 rows.push(SplitRow {
-                    left: Some(SplitSide { num: *old_num, text, is_change: false }),
-                    right: Some(SplitSide { num: *new_num, text, is_change: false }),
+                    left: Some(SplitSide { num: *old_num, text, is_change: false, hunk_idx, line_idx: i }),
+                    right: Some(SplitSide { num: *new_num, text, is_change: false, hunk_idx, line_idx: i }),
                 });
                 i += 1;
             }
@@ -344,7 +562,7 @@ pub fn build_split_rows<'a>(lines: &[DiffLine<'a>]) -> Vec<SplitRow<'a>> {
                 let mut dels = Vec::new();
                 while i < lines.len() {
                     if let DiffLine::Del { old_num, text } = &lines[i] {
-                        dels.push((*old_num, *text));
+                        dels.push((*old_num, *text, i));
                         i += 1;
                     } else {
                         break;
@@ -353,7 +571,7 @@ pub fn build_split_rows<'a>(lines: &[DiffLine<'a>]) -> Vec<SplitRow<'a>> {
                 let mut adds = Vec::new();
                 while i < lines.len() {
                     if let DiffLine::Add { new_num, text } = &lines[i] {
-                        adds.push((*new_num, *text));
+                        adds.push((*new_num, *text, i));
                         i += 1;
                     } else {
                         break;
@@ -362,15 +580,19 @@ pub fn build_split_rows<'a>(lines: &[DiffLine<'a>]) -> Vec<SplitRow<'a>> {
 
                 let max_len = dels.len().max(adds.len());
                 for k in 0..max_len {
-                    let left = dels.get(k).map(|(num, text)| SplitSide {
+                    let left = dels.get(k).map(|(num, text, l_idx)| SplitSide {
                         num: *num,
                         text,
                         is_change: true,
+                        hunk_idx,
+                        line_idx: *l_idx,
                     });
-                    let right = adds.get(k).map(|(num, text)| SplitSide {
+                    let right = adds.get(k).map(|(num, text, l_idx)| SplitSide {
                         num: *num,
                         text,
                         is_change: true,
+                        hunk_idx,
+                        line_idx: *l_idx,
                     });
                     rows.push(SplitRow { left, right });
                 }
@@ -378,7 +600,7 @@ pub fn build_split_rows<'a>(lines: &[DiffLine<'a>]) -> Vec<SplitRow<'a>> {
             DiffLine::Add { new_num, text } => {
                 rows.push(SplitRow {
                     left: None,
-                    right: Some(SplitSide { num: *new_num, text, is_change: true }),
+                    right: Some(SplitSide { num: *new_num, text, is_change: true, hunk_idx, line_idx: i }),
                 });
                 i += 1;
             }
@@ -390,9 +612,17 @@ pub fn build_split_rows<'a>(lines: &[DiffLine<'a>]) -> Vec<SplitRow<'a>> {
 
 /// Dedicated Side-by-Side viewer with a single unified vertical scroll container,
 /// rock-solid 50/50 scaling with resizable divider, and independent per-column horizontal slides.
-fn render_side_by_side_viewer(ui: &mut Ui, hunks: &[ParsedHunk], file_path: &str) {
+fn render_side_by_side_viewer(
+    ui: &mut Ui,
+    hunks: &[ParsedHunk],
+    file_path: &str,
+    selection_state: &mut DiffSelectionState,
+    is_working_tree: bool,
+    is_staged: bool,
+) -> Option<DiffAction> {
     let avail_w = ui.available_width().max(300.0);
     let avail_h = ui.available_height().max(100.0);
+    let mut requested_action = None;
 
     let split_id = ui.make_persistent_id(("diff_split_ratio", file_path));
     let split_ratio: f32 = ui.data(|d| d.get_temp(split_id)).unwrap_or(0.5);
@@ -403,7 +633,7 @@ fn render_side_by_side_viewer(ui: &mut Ui, hunks: &[ParsedHunk], file_path: &str
     let right_w = (content_w - left_w).max(80.0);
     let gutter_w = 58.0;
 
-    let all_split_rows: Vec<Vec<SplitRow>> = hunks.iter().map(|h| build_split_rows(&h.lines)).collect();
+    let all_split_rows: Vec<Vec<SplitRow>> = hunks.iter().enumerate().map(|(h_idx, h)| build_split_rows(h_idx, &h.lines)).collect();
     let left_max_len = all_split_rows
         .iter()
         .flat_map(|rows| rows.iter())
@@ -474,7 +704,7 @@ fn render_side_by_side_viewer(ui: &mut Ui, hunks: &[ParsedHunk], file_path: &str
             .max_height(scroll_area_h)
             .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
-                render_split_diff_table(
+                if let Some(act) = render_split_diff_table(
                     ui,
                     hunks,
                     &all_split_rows,
@@ -485,7 +715,12 @@ fn render_side_by_side_viewer(ui: &mut Ui, hunks: &[ParsedHunk], file_path: &str
                     gutter_w,
                     left_scroll_x,
                     right_scroll_x,
-                );
+                    selection_state,
+                    is_working_tree,
+                    is_staged,
+                ) {
+                    requested_action = Some(act);
+                }
             });
 
         if show_slides {
@@ -535,6 +770,8 @@ fn render_side_by_side_viewer(ui: &mut Ui, hunks: &[ParsedHunk], file_path: &str
         ui.data_mut(|d| d.insert_temp(split_id, 0.5));
         ui.ctx().request_repaint();
     }
+
+    requested_action
 }
 
 /// Embedded Side-by-Side renderer for use inside outer vertical scroll areas (e.g. Compare View consecutive diffs).
@@ -549,7 +786,7 @@ fn render_side_by_side_embedded(ui: &mut Ui, hunks: &[ParsedHunk]) {
     let right_w = (content_w - left_w).max(80.0);
     let gutter_w = 58.0;
 
-    let all_split_rows: Vec<Vec<SplitRow>> = hunks.iter().map(|h| build_split_rows(&h.lines)).collect();
+    let all_split_rows: Vec<Vec<SplitRow>> = hunks.iter().enumerate().map(|(h_idx, h)| build_split_rows(h_idx, &h.lines)).collect();
     let left_max_len = all_split_rows
         .iter()
         .flat_map(|rows| rows.iter())
@@ -602,7 +839,8 @@ fn render_side_by_side_embedded(ui: &mut Ui, hunks: &[ParsedHunk]) {
         }
     }
 
-    render_split_diff_table(
+    let mut dummy_sel = DiffSelectionState::default();
+    let _ = render_split_diff_table(
         ui,
         hunks,
         &all_split_rows,
@@ -613,6 +851,9 @@ fn render_side_by_side_embedded(ui: &mut Ui, hunks: &[ParsedHunk]) {
         gutter_w,
         left_scroll_x,
         right_scroll_x,
+        &mut dummy_sel,
+        false,
+        false,
     );
 
     let show_slides = left_max_scroll > 0.0 || right_max_scroll > 0.0;
@@ -650,9 +891,20 @@ fn render_split_diff_table(
     gutter_w: f32,
     left_scroll_x: f32,
     right_scroll_x: f32,
-) {
+    selection_state: &mut DiffSelectionState,
+    is_working_tree: bool,
+    is_staged: bool,
+) -> Option<DiffAction> {
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let row_height = 22.0;
+    let mut requested_action = None;
+
+    let mut flat_map: Vec<(usize, usize)> = Vec::new();
+    for (h_idx, hunk) in hunks.iter().enumerate() {
+        for (l_idx, _) in hunk.lines.iter().enumerate() {
+            flat_map.push((h_idx, l_idx));
+        }
+    }
 
     for (hunk_idx, hunk) in hunks.iter().enumerate() {
         if hunk_idx > 0 {
@@ -703,11 +955,144 @@ fn render_split_diff_table(
                 pos2(row_rect.left() + left_w + divider_w + right_w, draw_bottom),
             );
 
-            // Subtle row hover feedback
             let hover_pos = ui.input(|i| i.pointer.hover_pos());
 
             // 1. Render Left Cell
             if let Some(left) = &row.left {
+                let is_selected = is_working_tree && selection_state.selected_lines.contains(&(left.hunk_idx, left.line_idx));
+                let left_id = ui.make_persistent_id(("split_left", left.hunk_idx, left.line_idx));
+                let left_resp = ui.interact(
+                    left_rect,
+                    left_id,
+                    if is_working_tree { Sense::click_and_drag() } else { Sense::hover() },
+                );
+
+                if is_working_tree {
+                    if left_resp.hovered() && !is_selected {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+
+                    if left_resp.clicked() {
+                        let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                        let is_shift = ui.input(|i| i.modifiers.shift);
+                        if is_shift && selection_state.last_clicked.is_some() {
+                            let anchor = selection_state.last_clicked.unwrap();
+                            if let (Some(a_idx), Some(c_idx)) = (
+                                flat_map.iter().position(|&x| x == anchor),
+                                flat_map.iter().position(|&x| x == (left.hunk_idx, left.line_idx)),
+                            ) {
+                                let min = a_idx.min(c_idx);
+                                let max = a_idx.max(c_idx);
+                                for idx in min..=max {
+                                    selection_state.selected_lines.insert(flat_map[idx]);
+                                }
+                            }
+                        } else if is_ctrl {
+                            if selection_state.selected_lines.contains(&(left.hunk_idx, left.line_idx)) {
+                                selection_state.selected_lines.remove(&(left.hunk_idx, left.line_idx));
+                            } else {
+                                selection_state.selected_lines.insert((left.hunk_idx, left.line_idx));
+                                selection_state.last_clicked = Some((left.hunk_idx, left.line_idx));
+                            }
+                        } else {
+                            selection_state.selected_lines.clear();
+                            selection_state.selected_lines.insert((left.hunk_idx, left.line_idx));
+                            selection_state.last_clicked = Some((left.hunk_idx, left.line_idx));
+                        }
+                    }
+
+                    if left_resp.drag_started() {
+                        let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                        if !is_ctrl && !selection_state.selected_lines.contains(&(left.hunk_idx, left.line_idx)) {
+                            selection_state.selected_lines.clear();
+                        }
+                        selection_state.selected_lines.insert((left.hunk_idx, left.line_idx));
+                        selection_state.drag_start = Some((left.hunk_idx, left.line_idx));
+                        selection_state.last_clicked = Some((left.hunk_idx, left.line_idx));
+                        selection_state.is_dragging = true;
+                    }
+
+                    if selection_state.is_dragging {
+                        if let Some(pos) = hover_pos {
+                            if pos.y >= left_rect.top() && pos.y <= left_rect.bottom() && pos.x >= left_rect.left() && pos.x <= left_rect.right() {
+                                if let Some(anchor) = selection_state.drag_start {
+                                    if let (Some(a_idx), Some(c_idx)) = (
+                                        flat_map.iter().position(|&x| x == anchor),
+                                        flat_map.iter().position(|&x| x == (left.hunk_idx, left.line_idx)),
+                                    ) {
+                                        let min = a_idx.min(c_idx);
+                                        let max = a_idx.max(c_idx);
+                                        for idx in min..=max {
+                                            selection_state.selected_lines.insert(flat_map[idx]);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if left_resp.secondary_clicked() && !selection_state.selected_lines.contains(&(left.hunk_idx, left.line_idx)) {
+                        selection_state.selected_lines.clear();
+                        selection_state.selected_lines.insert((left.hunk_idx, left.line_idx));
+                        selection_state.last_clicked = Some((left.hunk_idx, left.line_idx));
+                    }
+
+                    left_resp.context_menu(|ui| {
+                        let sel_changes_count = selection_state
+                            .selected_lines
+                            .iter()
+                            .filter(|&&(h, l)| {
+                                if let Some(hunk) = hunks.get(h) {
+                                    if let Some(line) = hunk.lines.get(l) {
+                                        return matches!(line, DiffLine::Add { .. } | DiffLine::Del { .. });
+                                    }
+                                }
+                                false
+                            })
+                            .count();
+
+                        if is_staged {
+                            let label = if sel_changes_count > 0 {
+                                format!("Unstage Selected Lines ({})", sel_changes_count)
+                            } else {
+                                "Unstage Selected Lines".to_string()
+                            };
+                            if ui.add_enabled(sel_changes_count > 0, egui::Button::new(label)).clicked() {
+                                requested_action = Some(DiffAction::UnstageSelectedLines);
+                                ui.close();
+                            }
+                        } else {
+                            let stage_label = if sel_changes_count > 0 {
+                                format!("Stage Selected Lines ({})", sel_changes_count)
+                            } else {
+                                "Stage Selected Lines".to_string()
+                            };
+                            if ui.add_enabled(sel_changes_count > 0, egui::Button::new(stage_label)).clicked() {
+                                requested_action = Some(DiffAction::StageSelectedLines);
+                                ui.close();
+                            }
+
+                            let discard_label = if sel_changes_count > 0 {
+                                format!("Discard Selected Lines ({})...", sel_changes_count)
+                            } else {
+                                "Discard Selected Lines...".to_string()
+                            };
+                            if ui.add_enabled(sel_changes_count > 0, egui::Button::new(discard_label)).clicked() {
+                                requested_action = Some(DiffAction::DiscardSelectedLines);
+                                ui.close();
+                            }
+                        }
+
+                        if !selection_state.selected_lines.is_empty() {
+                            ui.separator();
+                            if ui.button("Deselect All (Esc)").clicked() {
+                                requested_action = Some(DiffAction::ClearSelection);
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+
                 let (gutter_bg, code_bg, stripe_color, text_color, sign, sign_color) = if left.is_change {
                     (
                         COLOR_DIFF_DEL_GUTTER_BG,
@@ -728,11 +1113,14 @@ fn render_split_diff_table(
                     )
                 };
 
-                ui.painter().rect_filled(left_rect, CornerRadius::ZERO, code_bg);
-
-                if let Some(pos) = hover_pos {
-                    if pos.y >= left_rect.top() && pos.y <= left_rect.bottom() && pos.x >= left_rect.left() && pos.x <= left_rect.right() {
-                        ui.painter().rect_filled(left_rect, CornerRadius::ZERO, Color32::from_white_alpha(7));
+                if is_selected {
+                    paint_azzurrino_selection(ui.painter(), left_rect);
+                } else {
+                    ui.painter().rect_filled(left_rect, CornerRadius::ZERO, code_bg);
+                    if let Some(pos) = hover_pos {
+                        if pos.y >= left_rect.top() && pos.y <= left_rect.bottom() && pos.x >= left_rect.left() && pos.x <= left_rect.right() {
+                            ui.painter().rect_filled(left_rect, CornerRadius::ZERO, Color32::from_white_alpha(7));
+                        }
                     }
                 }
 
@@ -745,31 +1133,51 @@ fn render_split_diff_table(
                 if left_code_clip.is_positive() {
                     let text_x = left_rect.left() + gutter_w + 10.0 - left_scroll_x;
                     let clean_text = left.text.trim_end_matches(['\r', '\n']).replace('\t', "    ");
+                    let effective_text_color = if is_selected { Color32::WHITE } else { text_color };
                     ui.painter().with_clip_rect(left_code_clip).text(
                         pos2(text_x, left_rect.center().y),
                         Align2::LEFT_CENTER,
                         clean_text,
                         font_code(),
-                        text_color,
+                        effective_text_color,
                     );
                 }
 
                 // Sticky Gutter on left
                 let gutter_rect = Rect::from_min_max(left_rect.min, pos2(left_rect.left() + gutter_w, draw_bottom));
-                ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, gutter_bg);
+                if is_selected {
+                    ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, COLOR_SELECTION_AZZURRINO_BG.linear_multiply(0.85));
+                } else {
+                    ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, gutter_bg);
+                }
 
-                if let Some(stripe) = stripe_color {
+                if is_selected {
+                    let stripe_rect = Rect::from_min_max(left_rect.min, pos2(left_rect.left() + 3.0, draw_bottom));
+                    ui.painter().rect_filled(stripe_rect, CornerRadius::ZERO, COLOR_SELECTION_AZZURRINO_STRIPE);
+                } else if let Some(stripe) = stripe_color {
                     let stripe_rect = Rect::from_min_max(left_rect.min, pos2(left_rect.left() + 3.0, draw_bottom));
                     ui.painter().rect_filled(stripe_rect, CornerRadius::ZERO, stripe);
                 }
+
+                let effective_linenum_color = if is_selected {
+                    Color32::from_rgb(175, 215, 255)
+                } else {
+                    COLOR_DIFF_LINENUM
+                };
 
                 ui.painter().text(
                     pos2(left_rect.left() + 38.0, left_rect.center().y),
                     Align2::RIGHT_CENTER,
                     left.num.to_string(),
                     font_code(),
-                    COLOR_DIFF_LINENUM,
+                    effective_linenum_color,
                 );
+
+                let effective_sign_color = if is_selected {
+                    Color32::WHITE
+                } else {
+                    sign_color
+                };
 
                 if !sign.is_empty() {
                     ui.painter().text(
@@ -777,7 +1185,7 @@ fn render_split_diff_table(
                         Align2::CENTER_CENTER,
                         sign,
                         font_code(),
-                        sign_color,
+                        effective_sign_color,
                     );
                 }
 
@@ -804,6 +1212,140 @@ fn render_split_diff_table(
 
             // 3. Render Right Cell
             if let Some(right) = &row.right {
+                let is_selected = is_working_tree && selection_state.selected_lines.contains(&(right.hunk_idx, right.line_idx));
+                let right_id = ui.make_persistent_id(("split_right", right.hunk_idx, right.line_idx));
+                let right_resp = ui.interact(
+                    right_rect,
+                    right_id,
+                    if is_working_tree { Sense::click_and_drag() } else { Sense::hover() },
+                );
+
+                if is_working_tree {
+                    if right_resp.hovered() && !is_selected {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+
+                    if right_resp.clicked() {
+                        let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                        let is_shift = ui.input(|i| i.modifiers.shift);
+                        if is_shift && selection_state.last_clicked.is_some() {
+                            let anchor = selection_state.last_clicked.unwrap();
+                            if let (Some(a_idx), Some(c_idx)) = (
+                                flat_map.iter().position(|&x| x == anchor),
+                                flat_map.iter().position(|&x| x == (right.hunk_idx, right.line_idx)),
+                            ) {
+                                let min = a_idx.min(c_idx);
+                                let max = a_idx.max(c_idx);
+                                for idx in min..=max {
+                                    selection_state.selected_lines.insert(flat_map[idx]);
+                                }
+                            }
+                        } else if is_ctrl {
+                            if selection_state.selected_lines.contains(&(right.hunk_idx, right.line_idx)) {
+                                selection_state.selected_lines.remove(&(right.hunk_idx, right.line_idx));
+                            } else {
+                                selection_state.selected_lines.insert((right.hunk_idx, right.line_idx));
+                                selection_state.last_clicked = Some((right.hunk_idx, right.line_idx));
+                            }
+                        } else {
+                            selection_state.selected_lines.clear();
+                            selection_state.selected_lines.insert((right.hunk_idx, right.line_idx));
+                            selection_state.last_clicked = Some((right.hunk_idx, right.line_idx));
+                        }
+                    }
+
+                    if right_resp.drag_started() {
+                        let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                        if !is_ctrl && !selection_state.selected_lines.contains(&(right.hunk_idx, right.line_idx)) {
+                            selection_state.selected_lines.clear();
+                        }
+                        selection_state.selected_lines.insert((right.hunk_idx, right.line_idx));
+                        selection_state.drag_start = Some((right.hunk_idx, right.line_idx));
+                        selection_state.last_clicked = Some((right.hunk_idx, right.line_idx));
+                        selection_state.is_dragging = true;
+                    }
+
+                    if selection_state.is_dragging {
+                        if let Some(pos) = hover_pos {
+                            if pos.y >= right_rect.top() && pos.y <= right_rect.bottom() && pos.x >= right_rect.left() && pos.x <= right_rect.right() {
+                                if let Some(anchor) = selection_state.drag_start {
+                                    if let (Some(a_idx), Some(c_idx)) = (
+                                        flat_map.iter().position(|&x| x == anchor),
+                                        flat_map.iter().position(|&x| x == (right.hunk_idx, right.line_idx)),
+                                    ) {
+                                        let min = a_idx.min(c_idx);
+                                        let max = a_idx.max(c_idx);
+                                        for idx in min..=max {
+                                            selection_state.selected_lines.insert(flat_map[idx]);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if right_resp.secondary_clicked() && !selection_state.selected_lines.contains(&(right.hunk_idx, right.line_idx)) {
+                        selection_state.selected_lines.clear();
+                        selection_state.selected_lines.insert((right.hunk_idx, right.line_idx));
+                        selection_state.last_clicked = Some((right.hunk_idx, right.line_idx));
+                    }
+
+                    right_resp.context_menu(|ui| {
+                        let sel_changes_count = selection_state
+                            .selected_lines
+                            .iter()
+                            .filter(|&&(h, l)| {
+                                if let Some(hunk) = hunks.get(h) {
+                                    if let Some(line) = hunk.lines.get(l) {
+                                        return matches!(line, DiffLine::Add { .. } | DiffLine::Del { .. });
+                                    }
+                                }
+                                false
+                            })
+                            .count();
+
+                        if is_staged {
+                            let label = if sel_changes_count > 0 {
+                                format!("Unstage Selected Lines ({})", sel_changes_count)
+                            } else {
+                                "Unstage Selected Lines".to_string()
+                            };
+                            if ui.add_enabled(sel_changes_count > 0, egui::Button::new(label)).clicked() {
+                                requested_action = Some(DiffAction::UnstageSelectedLines);
+                                ui.close();
+                            }
+                        } else {
+                            let stage_label = if sel_changes_count > 0 {
+                                format!("Stage Selected Lines ({})", sel_changes_count)
+                            } else {
+                                "Stage Selected Lines".to_string()
+                            };
+                            if ui.add_enabled(sel_changes_count > 0, egui::Button::new(stage_label)).clicked() {
+                                requested_action = Some(DiffAction::StageSelectedLines);
+                                ui.close();
+                            }
+
+                            let discard_label = if sel_changes_count > 0 {
+                                format!("Discard Selected Lines ({})...", sel_changes_count)
+                            } else {
+                                "Discard Selected Lines...".to_string()
+                            };
+                            if ui.add_enabled(sel_changes_count > 0, egui::Button::new(discard_label)).clicked() {
+                                requested_action = Some(DiffAction::DiscardSelectedLines);
+                                ui.close();
+                            }
+                        }
+
+                        if !selection_state.selected_lines.is_empty() {
+                            ui.separator();
+                            if ui.button("Deselect All (Esc)").clicked() {
+                                requested_action = Some(DiffAction::ClearSelection);
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+
                 let (gutter_bg, code_bg, stripe_color, text_color, sign, sign_color) = if right.is_change {
                     (
                         COLOR_DIFF_ADD_GUTTER_BG,
@@ -824,11 +1366,14 @@ fn render_split_diff_table(
                     )
                 };
 
-                ui.painter().rect_filled(right_rect, CornerRadius::ZERO, code_bg);
-
-                if let Some(pos) = hover_pos {
-                    if pos.y >= right_rect.top() && pos.y <= right_rect.bottom() && pos.x >= right_rect.left() && pos.x <= right_rect.right() {
-                        ui.painter().rect_filled(right_rect, CornerRadius::ZERO, Color32::from_white_alpha(7));
+                if is_selected {
+                    paint_azzurrino_selection(ui.painter(), right_rect);
+                } else {
+                    ui.painter().rect_filled(right_rect, CornerRadius::ZERO, code_bg);
+                    if let Some(pos) = hover_pos {
+                        if pos.y >= right_rect.top() && pos.y <= right_rect.bottom() && pos.x >= right_rect.left() && pos.x <= right_rect.right() {
+                            ui.painter().rect_filled(right_rect, CornerRadius::ZERO, Color32::from_white_alpha(7));
+                        }
                     }
                 }
 
@@ -841,31 +1386,51 @@ fn render_split_diff_table(
                 if right_code_clip.is_positive() {
                     let text_x = right_rect.left() + gutter_w + 10.0 - right_scroll_x;
                     let clean_text = right.text.trim_end_matches(['\r', '\n']).replace('\t', "    ");
+                    let effective_text_color = if is_selected { Color32::WHITE } else { text_color };
                     ui.painter().with_clip_rect(right_code_clip).text(
                         pos2(text_x, right_rect.center().y),
                         Align2::LEFT_CENTER,
                         clean_text,
                         font_code(),
-                        text_color,
+                        effective_text_color,
                     );
                 }
 
                 // Sticky Gutter on right
                 let gutter_rect = Rect::from_min_max(right_rect.min, pos2(right_rect.left() + gutter_w, draw_bottom));
-                ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, gutter_bg);
+                if is_selected {
+                    ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, COLOR_SELECTION_AZZURRINO_BG.linear_multiply(0.85));
+                } else {
+                    ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, gutter_bg);
+                }
 
-                if let Some(stripe) = stripe_color {
+                if is_selected {
+                    let stripe_rect = Rect::from_min_max(right_rect.min, pos2(right_rect.left() + 3.0, draw_bottom));
+                    ui.painter().rect_filled(stripe_rect, CornerRadius::ZERO, COLOR_SELECTION_AZZURRINO_STRIPE);
+                } else if let Some(stripe) = stripe_color {
                     let stripe_rect = Rect::from_min_max(right_rect.min, pos2(right_rect.left() + 3.0, draw_bottom));
                     ui.painter().rect_filled(stripe_rect, CornerRadius::ZERO, stripe);
                 }
+
+                let effective_linenum_color = if is_selected {
+                    Color32::from_rgb(175, 215, 255)
+                } else {
+                    COLOR_DIFF_LINENUM
+                };
 
                 ui.painter().text(
                     pos2(right_rect.left() + 38.0, right_rect.center().y),
                     Align2::RIGHT_CENTER,
                     right.num.to_string(),
                     font_code(),
-                    COLOR_DIFF_LINENUM,
+                    effective_linenum_color,
                 );
+
+                let effective_sign_color = if is_selected {
+                    Color32::WHITE
+                } else {
+                    sign_color
+                };
 
                 if !sign.is_empty() {
                     ui.painter().text(
@@ -873,7 +1438,7 @@ fn render_split_diff_table(
                         Align2::CENTER_CENTER,
                         sign,
                         font_code(),
-                        sign_color,
+                        effective_sign_color,
                     );
                 }
 
@@ -892,6 +1457,8 @@ fn render_split_diff_table(
             }
         }
     }
+
+    requested_action
 }
 
 fn render_slide_bar(
@@ -1082,7 +1649,7 @@ index 1234567..89abcdef 100644
         assert_eq!(hunks.len(), 1);
         assert_eq!(hunks[0].lines.len(), 5);
 
-        let split_rows = build_split_rows(&hunks[0].lines);
+        let split_rows = build_split_rows(0, &hunks[0].lines);
         assert_eq!(split_rows.len(), 4);
 
         // Row 0: Context `fn main() {`
@@ -1117,7 +1684,7 @@ index 1234567..89abcdef 100644
 +	let very_long_line_with_tabs = "this is a long string that definitely overflows regular column bounds and needs horizontal scrolling!";
 "#;
         let hunks = parse_diff(diff);
-        let split_rows = build_split_rows(&hunks[0].lines);
+        let split_rows = build_split_rows(0, &hunks[0].lines);
         assert_eq!(split_rows.len(), 1);
 
         let left_max_len = split_rows

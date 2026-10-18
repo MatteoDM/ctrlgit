@@ -14,7 +14,7 @@ use crate::console::{render_console_drawer, ConsoleDrawerState};
 use crate::graph::{render_graph_canvas, GraphAction, GraphCanvasState};
 use crate::icons::*;
 use crate::inspector::blame_view::{render_file_editor_view, render_interactive_blame};
-use crate::inspector::diff_view::{render_diff_content, render_diff_viewer, DiffMode};
+use crate::inspector::diff_view::{render_diff_content, render_diff_viewer, DiffAction, DiffMode};
 use crate::inspector::{render_inspector, InspectorAction, InspectorState, MultiCommitDetail};
 use crate::dialog::spawn_safe_folder_dialog;
 use gitardo_core::types::FileBlameResult;
@@ -301,6 +301,9 @@ impl GitardoApp {
             // allowing multi-selection with Control / Shift and browsing the commit's changed files in the inspector.
             self.inspector_state.selected_file = None;
             self.inspector_state.diff_content = None;
+            self.inspector_state.diff_selection.clear();
+            self.inspector_state.is_working_tree = false;
+            self.inspector_state.is_staged = false;
         }
     }
 
@@ -340,6 +343,9 @@ impl GitardoApp {
     fn update_commit_selection_details(&mut self) {
         self.inspector_state.selected_file = None;
         self.inspector_state.diff_content = None;
+        self.inspector_state.diff_selection.clear();
+        self.inspector_state.is_working_tree = false;
+        self.inspector_state.is_staged = false;
 
         if self.selected_hashes.is_empty() {
             self.commit_detail = None;
@@ -1244,6 +1250,9 @@ impl eframe::App for GitardoApp {
                                 match action {
                                     InspectorAction::SelectFile(file) => {
                                         self.inspector_state.selected_file = Some(file.clone());
+                                        self.inspector_state.is_working_tree = false;
+                                        self.inspector_state.is_staged = false;
+                                        self.inspector_state.diff_selection.clear();
                                         let diff_source = if let Some(ref md) = self.multi_commit_detail {
                                             DiffSource::Compare {
                                                 from: md.base.clone(),
@@ -1256,11 +1265,27 @@ impl eframe::App for GitardoApp {
                                             }
                                         } else {
                                             let is_staged = self.repo_state.as_ref().map(|r| r.working.staged.iter().any(|f| f.path == file.path)).unwrap_or(false);
+                                            self.inspector_state.is_working_tree = true;
+                                            self.inspector_state.is_staged = is_staged;
                                             if is_staged {
                                                 DiffSource::Staged
                                             } else {
                                                 DiffSource::Unstaged
                                             }
+                                        };
+                                        if let Ok(diff) = get_file_diff(&self.repo_root, &diff_source, &file.path, &file.status) {
+                                            self.inspector_state.diff_content = Some(diff);
+                                        }
+                                    }
+                                    InspectorAction::SelectWorkingFile { file, is_staged } => {
+                                        self.inspector_state.selected_file = Some(file.clone());
+                                        self.inspector_state.is_working_tree = true;
+                                        self.inspector_state.is_staged = is_staged;
+                                        self.inspector_state.diff_selection.clear();
+                                        let diff_source = if is_staged {
+                                            DiffSource::Staged
+                                        } else {
+                                            DiffSource::Unstaged
                                         };
                                         if let Ok(diff) = get_file_diff(&self.repo_root, &diff_source, &file.path, &file.status) {
                                             self.inspector_state.diff_content = Some(diff);
@@ -1346,10 +1371,15 @@ impl eframe::App for GitardoApp {
                 egui::CentralPanel::default().show(ui, |ui| {
                     if let (Some(file), Some(diff)) = (&self.inspector_state.selected_file.clone(), &self.inspector_state.diff_content.clone()) {
                         let mut close_diff = false;
+                        let mut diff_action = None;
                         ui.vertical(|ui| {
                             // Center-Stage Diff Top Bar (GitKraken Tabbed Editor)
                             let total_w = ui.available_width();
-                            let right_w = 210.0;
+                            let is_working_tree = self.inspector_state.is_working_tree;
+                            let is_staged = self.inspector_state.is_staged;
+                            let sel_count = self.inspector_state.diff_selection.selected_lines.len();
+                            let has_selection = is_working_tree && sel_count > 0;
+                            let right_w: f32 = (if has_selection { 540.0_f32 } else { 210.0_f32 }).min((total_w - 120.0).max(210.0));
                             let left_w = (total_w - right_w - 10.0).max(60.0);
 
                             ui.horizontal(|ui| {
@@ -1397,6 +1427,47 @@ impl eframe::App for GitardoApp {
                                         }
                                     }
                                     ui.label(egui::RichText::new(if self.diff_blame_active { "Blame" } else { "Diff:" }).font(font_small()).color(if self.diff_blame_active { COLOR_ACCENT_CYAN } else { COLOR_TEXT_DIM }));
+
+                                    if has_selection {
+                                        ui.separator();
+                                        let clear_btn = egui::Button::new(
+                                            egui::RichText::new("Clear (Esc)")
+                                                .font(font_small())
+                                                .color(COLOR_TEXT_SECONDARY),
+                                        ).corner_radius(CornerRadius::same(3));
+                                        if ui.add(clear_btn).clicked() {
+                                            diff_action = Some(DiffAction::ClearSelection);
+                                        }
+
+                                        if is_staged {
+                                            let unstage_btn = egui::Button::new(
+                                                egui::RichText::new(format!("Unstage Selected ({})", sel_count))
+                                                    .font(font_small())
+                                                    .color(egui::Color32::WHITE),
+                                            ).fill(egui::Color32::from_rgb(180, 110, 20)).corner_radius(CornerRadius::same(3));
+                                            if ui.add(unstage_btn).clicked() {
+                                                diff_action = Some(DiffAction::UnstageSelectedLines);
+                                            }
+                                        } else {
+                                            let discard_btn = egui::Button::new(
+                                                egui::RichText::new(format!("Discard Selected ({})", sel_count))
+                                                    .font(font_small())
+                                                    .color(egui::Color32::WHITE),
+                                            ).fill(egui::Color32::from_rgb(180, 40, 40)).corner_radius(CornerRadius::same(3));
+                                            if ui.add(discard_btn).clicked() {
+                                                diff_action = Some(DiffAction::DiscardSelectedLines);
+                                            }
+
+                                            let stage_btn = egui::Button::new(
+                                                egui::RichText::new(format!("Stage Selected ({})", sel_count))
+                                                    .font(font_small())
+                                                    .color(egui::Color32::WHITE),
+                                            ).fill(egui::Color32::from_rgb(34, 134, 58)).corner_radius(CornerRadius::same(3));
+                                            if ui.add(stage_btn).clicked() {
+                                                diff_action = Some(DiffAction::StageSelectedLines);
+                                            }
+                                        }
+                                    }
                                 });
                             });
                             ui.separator();
@@ -1411,13 +1482,124 @@ impl eframe::App for GitardoApp {
                                     });
                                 }
                             } else {
-                                render_diff_viewer(ui, diff, &file.path, &mut self.inspector_state.diff_mode);
+                                if let Some(act) = render_diff_viewer(
+                                    ui,
+                                    diff,
+                                    &file.path,
+                                    &mut self.inspector_state.diff_mode,
+                                    &mut self.inspector_state.diff_selection,
+                                    self.inspector_state.is_working_tree,
+                                    self.inspector_state.is_staged,
+                                ) {
+                                    diff_action = Some(act);
+                                }
                             }
                         });
 
-                        let mouse_back_or_esc = ui.input(|i| {
+                        if let Some(act) = diff_action {
+                            match act {
+                                DiffAction::ClearSelection => {
+                                    self.inspector_state.diff_selection.clear();
+                                }
+                                DiffAction::StageSelectedLines => {
+                                    let patch_opt = build_selected_patch(
+                                        diff,
+                                        &file.path,
+                                        &self.inspector_state.diff_selection.selected_lines,
+                                        SelectedPatchMode::Stage,
+                                    );
+                                    if let Some(patch) = patch_opt {
+                                        match stage_selected_patch(&self.repo_root, &patch) {
+                                            Ok(_) => {
+                                                self.set_status(format!("Staged selected changes in {}", file.path));
+                                                self.inspector_state.diff_selection.clear();
+                                                self.refresh_state();
+                                                let diff_source = DiffSource::Unstaged;
+                                                if let Ok(new_diff) = get_file_diff(&self.repo_root, &diff_source, &file.path, &file.status) {
+                                                    if new_diff.trim().is_empty() {
+                                                        self.inspector_state.selected_file = None;
+                                                        self.inspector_state.diff_content = None;
+                                                    } else {
+                                                        self.inspector_state.diff_content = Some(new_diff);
+                                                    }
+                                                }
+                                            }
+                                            Err(e) => {
+                                                self.set_status(format!("Stage selected failed: {}", e));
+                                            }
+                                        }
+                                    } else {
+                                        self.set_status("No valid changes selected to stage");
+                                    }
+                                }
+                                DiffAction::DiscardSelectedLines => {
+                                    let patch_opt = build_selected_patch(
+                                        diff,
+                                        &file.path,
+                                        &self.inspector_state.diff_selection.selected_lines,
+                                        SelectedPatchMode::Discard,
+                                    );
+                                    if let Some(patch) = patch_opt {
+                                        match discard_selected_patch(&self.repo_root, &patch) {
+                                            Ok(_) => {
+                                                self.set_status(format!("Discarded selected changes in {}", file.path));
+                                                self.inspector_state.diff_selection.clear();
+                                                self.refresh_state();
+                                                let diff_source = DiffSource::Unstaged;
+                                                if let Ok(new_diff) = get_file_diff(&self.repo_root, &diff_source, &file.path, &file.status) {
+                                                    if new_diff.trim().is_empty() {
+                                                        self.inspector_state.selected_file = None;
+                                                        self.inspector_state.diff_content = None;
+                                                    } else {
+                                                        self.inspector_state.diff_content = Some(new_diff);
+                                                    }
+                                                }
+                                            }
+                                            Err(e) => {
+                                                self.set_status(format!("Discard selected failed: {}", e));
+                                            }
+                                        }
+                                    } else {
+                                        self.set_status("No valid changes selected to discard");
+                                    }
+                                }
+                                DiffAction::UnstageSelectedLines => {
+                                    let patch_opt = build_selected_patch(
+                                        diff,
+                                        &file.path,
+                                        &self.inspector_state.diff_selection.selected_lines,
+                                        SelectedPatchMode::Unstage,
+                                    );
+                                    if let Some(patch) = patch_opt {
+                                        match unstage_selected_patch(&self.repo_root, &patch) {
+                                            Ok(_) => {
+                                                self.set_status(format!("Unstaged selected changes in {}", file.path));
+                                                self.inspector_state.diff_selection.clear();
+                                                self.refresh_state();
+                                                let diff_source = DiffSource::Staged;
+                                                if let Ok(new_diff) = get_file_diff(&self.repo_root, &diff_source, &file.path, &file.status) {
+                                                    if new_diff.trim().is_empty() {
+                                                        self.inspector_state.selected_file = None;
+                                                        self.inspector_state.diff_content = None;
+                                                    } else {
+                                                        self.inspector_state.diff_content = Some(new_diff);
+                                                    }
+                                                }
+                                            }
+                                            Err(e) => {
+                                                self.set_status(format!("Unstage selected failed: {}", e));
+                                            }
+                                        }
+                                    } else {
+                                        self.set_status("No valid changes selected to unstage");
+                                    }
+                                }
+                            }
+                        }
+
+                        let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        let mouse_back = ui.input(|i| {
                             i.pointer.button_clicked(egui::PointerButton::Extra1)
-                                || i.key_pressed(egui::Key::Escape)
                                 || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
                                 || i.raw.events.iter().any(|e| {
                                     matches!(
@@ -1430,13 +1612,22 @@ impl eframe::App for GitardoApp {
                                     )
                                 })
                         });
-                        if mouse_back_or_esc {
+
+                        if esc_pressed {
+                            if !self.inspector_state.diff_selection.selected_lines.is_empty() {
+                                self.inspector_state.diff_selection.clear();
+                            } else {
+                                close_diff = true;
+                            }
+                        }
+                        if mouse_back {
                             close_diff = true;
                         }
 
                         if close_diff {
                             self.inspector_state.selected_file = None;
                             self.inspector_state.diff_content = None;
+                            self.inspector_state.diff_selection.clear();
                             self.diff_blame_active = false;
                             self.diff_blame_result = None;
                         }
@@ -1723,6 +1914,9 @@ impl eframe::App for GitardoApp {
                                     self.multi_commit_detail = None;
                                     self.inspector_state.selected_file = None;
                                     self.inspector_state.diff_content = None;
+                                    self.inspector_state.diff_selection.clear();
+                                    self.inspector_state.is_working_tree = true;
+                                    self.inspector_state.is_staged = false;
                                 }
                                 GraphAction::LoadMore => {
                                     if !self.is_refreshing && repo.has_more {

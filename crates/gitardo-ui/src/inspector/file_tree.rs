@@ -487,6 +487,7 @@ pub fn render_working_tree_node(
                     *last_clicked = Some(file.path.clone());
                 }
                 selected_file = Some(file.clone());
+                action = Some(InspectorAction::SelectWorkingFile { file: file.clone(), is_staged });
             }
 
             // Secondary click (right click) selects if not already in multi-selection
@@ -495,6 +496,7 @@ pub fn render_working_tree_node(
                 selected_files.insert(file.path.clone());
                 *last_clicked = Some(file.path.clone());
                 selected_file = Some(file.clone());
+                action = Some(InspectorAction::SelectWorkingFile { file: file.clone(), is_staged });
             }
 
             // Context menu

@@ -6,12 +6,13 @@ use std::collections::HashSet;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui};
 use gitardo_core::types::{CommitDetail, FileChange, RepoState};
 use crate::icons::*;
-use crate::inspector::diff_view::DiffMode;
+use crate::inspector::diff_view::{DiffMode, DiffSelectionState};
 use crate::inspector::file_tree::{render_tree_node, render_working_tree_node, TreeNode};
 use crate::theme::*;
 
 pub enum InspectorAction {
     SelectFile(FileChange),
+    SelectWorkingFile { file: FileChange, is_staged: bool },
     StageFiles(Vec<String>),
     UnstageFiles(Vec<String>),
     DiscardFiles(Vec<String>),
@@ -31,6 +32,9 @@ pub struct InspectorState {
     pub commit_message: String,
     pub commit_description: String,
     pub amend: bool,
+    pub is_working_tree: bool,
+    pub is_staged: bool,
+    pub diff_selection: DiffSelectionState,
 }
 
 impl Default for InspectorState {
@@ -45,6 +49,9 @@ impl Default for InspectorState {
             commit_message: String::new(),
             commit_description: String::new(),
             amend: false,
+            is_working_tree: false,
+            is_staged: false,
+            diff_selection: DiffSelectionState::default(),
         }
     }
 }
@@ -587,11 +594,10 @@ pub fn render_inspector(
                                     &repo.working.unstaged,
                                     false,
                                 );
-                                if let Some(f) = file {
-                                    requested_action = Some(InspectorAction::SelectFile(f));
-                                }
                                 if let Some(a) = act {
                                     requested_action = Some(a);
+                                } else if let Some(f) = file {
+                                    requested_action = Some(InspectorAction::SelectWorkingFile { file: f, is_staged: false });
                                 }
                             }
                         } else {
@@ -631,14 +637,14 @@ pub fn render_inspector(
                                         state.selected_files.insert(file.path.clone());
                                         state.last_clicked_file = Some(file.path.clone());
                                     }
-                                    requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                                    requested_action = Some(InspectorAction::SelectWorkingFile { file: file.clone(), is_staged: false });
                                 }
 
                                 if resp.secondary_clicked() && !state.selected_files.contains(&file.path) {
                                     state.selected_files.clear();
                                     state.selected_files.insert(file.path.clone());
                                     state.last_clicked_file = Some(file.path.clone());
-                                    requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                                    requested_action = Some(InspectorAction::SelectWorkingFile { file: file.clone(), is_staged: false });
                                 }
 
                                 let f_path = file.path.clone();
@@ -818,11 +824,10 @@ pub fn render_inspector(
                                     &repo.working.staged,
                                     true,
                                 );
-                                if let Some(f) = file {
-                                    requested_action = Some(InspectorAction::SelectFile(f));
-                                }
                                 if let Some(a) = act {
                                     requested_action = Some(a);
+                                } else if let Some(f) = file {
+                                    requested_action = Some(InspectorAction::SelectWorkingFile { file: f, is_staged: true });
                                 }
                             }
                         } else {
@@ -862,14 +867,14 @@ pub fn render_inspector(
                                         state.selected_files.insert(file.path.clone());
                                         state.last_clicked_file = Some(file.path.clone());
                                     }
-                                    requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                                    requested_action = Some(InspectorAction::SelectWorkingFile { file: file.clone(), is_staged: true });
                                 }
 
                                 if resp.secondary_clicked() && !state.selected_files.contains(&file.path) {
                                     state.selected_files.clear();
                                     state.selected_files.insert(file.path.clone());
                                     state.last_clicked_file = Some(file.path.clone());
-                                    requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                                    requested_action = Some(InspectorAction::SelectWorkingFile { file: file.clone(), is_staged: true });
                                 }
 
                                 let f_path = file.path.clone();
