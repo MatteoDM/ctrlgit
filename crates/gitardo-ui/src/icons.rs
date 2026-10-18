@@ -33,11 +33,16 @@ pub enum Codicon {
     ChevronDown,
     ChevronUp,
     Plus,
+    Add,
     Minus,
     CollapseAll,
     ExpandAll,
     Terminal,
     Error,
+    GitFork,
+    Lock,
+    Repo,
+    Ellipsis,
 }
 
 pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: Color32) {
@@ -364,7 +369,7 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
             painter.line_segment([pt(8.0, 5.5), pt(12.0, 9.5)], stroke);
         }
 
-        Codicon::Plus => {
+        Codicon::Plus | Codicon::Add => {
             painter.line_segment([pt(8.0, 3.5), pt(8.0, 12.5)], bold_stroke);
             painter.line_segment([pt(3.5, 8.0), pt(12.5, 8.0)], bold_stroke);
         }
@@ -403,6 +408,36 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
             painter.circle_stroke(pt(8.0, 8.0), 5.5 * scale, stroke);
             painter.line_segment([pt(5.5, 5.5), pt(10.5, 10.5)], bold_stroke);
             painter.line_segment([pt(10.5, 5.5), pt(5.5, 10.5)], bold_stroke);
+        }
+        Codicon::GitFork => {
+            painter.line_segment([pt(8.0, 14.0), pt(8.0, 8.5)], stroke);
+            painter.line_segment([pt(8.0, 8.5), pt(4.0, 4.5)], stroke);
+            painter.line_segment([pt(8.0, 8.5), pt(12.0, 4.5)], stroke);
+            let r = 1.8 * scale;
+            painter.circle_stroke(pt(8.0, 14.0), r, stroke);
+            painter.circle_stroke(pt(4.0, 4.5), r, stroke);
+            painter.circle_stroke(pt(12.0, 4.5), r, stroke);
+        }
+        Codicon::Lock => {
+            let shackle = Rect::from_min_max(pt(5.0, 2.5), pt(11.0, 8.0));
+            painter.rect_stroke(shackle, CornerRadius::same(3), stroke, egui::epaint::StrokeKind::Middle);
+            let body = Rect::from_min_max(pt(3.5, 7.5), pt(12.5, 14.0));
+            painter.rect_filled(body, CornerRadius::same(2), color.linear_multiply(0.2));
+            painter.rect_stroke(body, CornerRadius::same(2), stroke, egui::epaint::StrokeKind::Inside);
+            painter.circle_filled(pt(8.0, 10.5), 1.2 * scale, color);
+        }
+        Codicon::Repo => {
+            let book_pts = [pt(3.5, 2.5), pt(12.5, 2.5), pt(12.5, 13.5), pt(3.5, 13.5), pt(3.5, 2.5)];
+            for i in 0..4 {
+                painter.line_segment([book_pts[i], book_pts[i+1]], stroke);
+            }
+            painter.line_segment([pt(6.0, 2.5), pt(6.0, 13.5)], thin_stroke);
+        }
+        Codicon::Ellipsis => {
+            let r = 1.4 * scale;
+            painter.circle_filled(pt(4.0, 8.0), r, color);
+            painter.circle_filled(pt(8.0, 8.0), r, color);
+            painter.circle_filled(pt(12.0, 8.0), r, color);
         }
     }
 }

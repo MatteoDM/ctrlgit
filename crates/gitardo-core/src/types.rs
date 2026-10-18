@@ -85,6 +85,8 @@ pub struct Worktree {
     pub main: bool,
     pub prunable: bool,
     pub changes: Option<i32>,
+    #[serde(default)]
+    pub locked: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

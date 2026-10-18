@@ -37,6 +37,8 @@ pub enum PromptModal {
     CreateTag { at: String, name: String },
     RenameBranch { old: String, new: String },
     RewordCommit { hash: String, message: String },
+    AddWorktree { path: String, branch: String, create_branch: bool },
+    LockWorktree { path: String, reason: String },
 }
 
 pub struct GitardoApp {
@@ -245,24 +247,20 @@ impl GitardoApp {
 
         self.refresh_state();
 
-        // Track in recent_repos
-        self.config.recent_repos.retain(|p| p != &path);
-        self.config.recent_repos.insert(0, path);
+        // Track in recent_repos & repo_groups
+        self.config.ensure_repo_in_group(&path, None);
         if self.config.recent_repos.len() > 15 {
             self.config.recent_repos.truncate(15);
         }
         let _ = gitardo_core::config::save_config(&self.config);
     }
 
-    fn select_commit(&mut self, hash: String) {
-        self.selected_hashes.clear();
-        self.selected_hashes.insert(hash.clone());
-
-        if let Ok(detail) = get_commit_detail(&self.repo_root, &hash) {
+    fn load_commit_detail_view(&mut self, hash: &str) {
+        if let Ok(detail) = get_commit_detail(&self.repo_root, hash) {
             if let Some(ref prev_file) = self.inspector_state.selected_file {
                 if let Some(matching) = detail.as_ref().and_then(|d| d.files.iter().find(|f| f.path == prev_file.path).cloned()) {
                     let diff_source = DiffSource::Commit {
-                        hash: hash.clone(),
+                        hash: hash.to_string(),
                         parent: detail.as_ref().and_then(|d| d.parents.first().cloned()),
                     };
                     if let Ok(diff) = get_file_diff(&self.repo_root, &diff_source, &matching.path, &matching.status) {
@@ -271,7 +269,7 @@ impl GitardoApp {
                     }
                 } else if let Some(first_file) = detail.as_ref().and_then(|d| d.files.first().cloned()) {
                     let diff_source = DiffSource::Commit {
-                        hash: hash.clone(),
+                        hash: hash.to_string(),
                         parent: detail.as_ref().and_then(|d| d.parents.first().cloned()),
                     };
                     if let Ok(diff) = get_file_diff(&self.repo_root, &diff_source, &first_file.path, &first_file.status) {
@@ -282,9 +280,24 @@ impl GitardoApp {
                     self.inspector_state.selected_file = None;
                     self.inspector_state.diff_content = None;
                 }
+            } else if let Some(first_file) = detail.as_ref().and_then(|d| d.files.first().cloned()) {
+                let diff_source = DiffSource::Commit {
+                    hash: hash.to_string(),
+                    parent: detail.as_ref().and_then(|d| d.parents.first().cloned()),
+                };
+                if let Ok(diff) = get_file_diff(&self.repo_root, &diff_source, &first_file.path, &first_file.status) {
+                    self.inspector_state.selected_file = Some(first_file);
+                    self.inspector_state.diff_content = Some(diff);
+                }
             }
             self.commit_detail = detail;
         }
+    }
+
+    fn select_commit(&mut self, hash: String) {
+        self.selected_hashes.clear();
+        self.selected_hashes.insert(hash.clone());
+        self.load_commit_detail_view(&hash);
 
         self.graph_state.scroll_to_hash = Some(hash.clone());
 
@@ -723,7 +736,7 @@ impl eframe::App for GitardoApp {
             .show_separator_line(true)
             .show(ui, |ui| {
                 if let Some(ref repo) = self.repo_state {
-                    if let Some(action) = render_sidebar(ui, &mut self.sidebar_state, repo) {
+                    if let Some(action) = render_sidebar(ui, &mut self.sidebar_state, repo, &mut self.config) {
                         match action {
                             SidebarAction::SelectCommit(hash) => {
                                 self.inspector_state.selected_file = None;
@@ -851,6 +864,55 @@ impl eframe::App for GitardoApp {
                             SidebarAction::DropStash(r) => {
                                 let _ = stash_drop(&self.repo_root, &r);
                                 self.refresh_state();
+                            }
+                            SidebarAction::OpenRepo(path) => {
+                                next_open_repo = Some(path);
+                            }
+                            SidebarAction::AddRepoPrompt => {
+                                spawn_safe_folder_dialog(self.folder_pick_tx.clone(), Some(PathBuf::from(&self.repo_root)));
+                            }
+                            SidebarAction::OpenWorktree(path) => {
+                                next_open_repo = Some(path);
+                            }
+                            SidebarAction::AddWorktreePrompt => {
+                                self.prompt_modal = Some(PromptModal::AddWorktree {
+                                    path: String::new(),
+                                    branch: String::new(),
+                                    create_branch: false,
+                                });
+                            }
+                            SidebarAction::RemoveWorktree { path, force } => {
+                                match worktree_remove(&self.repo_root, &path, force) {
+                                    Ok(_) => {
+                                        self.set_status(format!("Removed worktree '{}'", path));
+                                        self.refresh_state();
+                                    }
+                                    Err(e) => self.set_status(format!("Error removing worktree: {}", e)),
+                                }
+                            }
+                            SidebarAction::LockWorktreePrompt(path) => {
+                                self.prompt_modal = Some(PromptModal::LockWorktree {
+                                    path,
+                                    reason: String::new(),
+                                });
+                            }
+                            SidebarAction::UnlockWorktree(path) => {
+                                match worktree_unlock(&self.repo_root, &path) {
+                                    Ok(_) => {
+                                        self.set_status(format!("Unlocked worktree '{}'", path));
+                                        self.refresh_state();
+                                    }
+                                    Err(e) => self.set_status(format!("Error unlocking worktree: {}", e)),
+                                }
+                            }
+                            SidebarAction::PruneWorktrees => {
+                                match worktree_prune(&self.repo_root) {
+                                    Ok(_) => {
+                                        self.set_status("Pruned stale worktrees");
+                                        self.refresh_state();
+                                    }
+                                    Err(e) => self.set_status(format!("Error pruning worktrees: {}", e)),
+                                }
                             }
                         }
                     }
@@ -1145,6 +1207,7 @@ impl eframe::App for GitardoApp {
                                     if let Some(start_idx) = self.graph_state.last_clicked_index {
                                         if let Some(end_idx) = repo.rows.iter().position(|r| r.hash == hash) {
                                             let (min, max) = (start_idx.min(end_idx), start_idx.max(end_idx));
+                                            self.selected_hashes.clear();
                                             for idx in min..=max {
                                                 if let Some(r) = repo.rows.get(idx) {
                                                     self.selected_hashes.insert(r.hash.clone());
@@ -1152,7 +1215,7 @@ impl eframe::App for GitardoApp {
                                             }
                                         }
                                     }
-                                    self.select_commit(hash);
+                                    self.load_commit_detail_view(&hash);
                                 }
                                 GraphAction::Checkout(hash) => {
                                     let _ = checkout(&self.repo_root, &hash, false, false);
@@ -1854,6 +1917,8 @@ fn render_prompt_modal(
             PromptModal::CreateTag { .. } => "Create Tag",
             PromptModal::RenameBranch { .. } => "Rename Branch",
             PromptModal::RewordCommit { .. } => "Reword Commit",
+            PromptModal::AddWorktree { .. } => "Add Worktree",
+            PromptModal::LockWorktree { .. } => "Lock Worktree",
         };
 
         egui::Window::new(title)
@@ -1972,6 +2037,57 @@ fn render_prompt_modal(
                                     match reword_commit(repo_root, hash, message.trim()) {
                                         Ok(_) => status_update = Some("Reworded commit message".to_string()),
                                         Err(e) => status_update = Some(format!("Reword failed: {}", e)),
+                                    }
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::AddWorktree { path, branch, create_branch } => {
+                        ui.label(egui::RichText::new("Add a new linked worktree").color(COLOR_TEXT_DIM));
+                        ui.add_space(6.0);
+                        ui.label("Worktree Directory Path:");
+                        ui.text_edit_singleline(path);
+                        ui.add_space(6.0);
+                        ui.label("Branch (optional):");
+                        ui.text_edit_singleline(branch);
+                        ui.add_space(4.0);
+                        ui.checkbox(create_branch, "Create new branch (-b)");
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let valid = !path.trim().is_empty();
+                                if ui.add_enabled(valid, egui::Button::new("Add Worktree")).clicked() {
+                                    let b_opt = if branch.trim().is_empty() { None } else { Some(branch.trim()) };
+                                    match worktree_add(repo_root, path.trim(), b_opt, *create_branch) {
+                                        Ok(_) => status_update = Some(format!("Added worktree at '{}'", path.trim())),
+                                        Err(e) => status_update = Some(format!("Error: {}", e)),
+                                    }
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::LockWorktree { path, reason } => {
+                        ui.label(egui::RichText::new(format!("Lock worktree '{}'", path)).color(COLOR_TEXT_DIM));
+                        ui.add_space(6.0);
+                        ui.label("Reason (optional):");
+                        let text_resp = ui.text_edit_singleline(reason);
+                        text_resp.request_focus();
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("Lock Worktree").clicked() {
+                                    let r_opt = if reason.trim().is_empty() { None } else { Some(reason.trim()) };
+                                    match worktree_lock(repo_root, path, r_opt) {
+                                        Ok(_) => status_update = Some(format!("Locked worktree '{}'", path)),
+                                        Err(e) => status_update = Some(format!("Error: {}", e)),
                                     }
                                     close = true;
                                 }

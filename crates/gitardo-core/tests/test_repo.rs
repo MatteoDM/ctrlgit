@@ -61,3 +61,65 @@ fn test_assemble_gen2lvi_fw_has_more() {
     assert!(state.has_more, "Should have more commits to load for gen2lvi_fw");
 }
 
+#[test]
+fn test_repo_groups_management() {
+    let mut config = AppConfig::default();
+    assert!(config.repo_groups.is_empty());
+
+    // Ensure repo in group
+    config.ensure_repo_in_group("/path/to/project-a", Some("Work"));
+    assert_eq!(config.repo_groups.len(), 1);
+    assert_eq!(config.repo_groups[0].name, "Work");
+    assert_eq!(config.repo_groups[0].repos, vec!["/path/to/project-a"]);
+
+    // Add another repo
+    config.ensure_repo_in_group("/path/to/project-b", Some("Work"));
+    assert_eq!(config.repo_groups[0].repos.len(), 2);
+
+    // Create a new group
+    config.add_group("Personal");
+    assert_eq!(config.repo_groups.len(), 2);
+
+    // Move repo between groups
+    config.move_repo_to_group("/path/to/project-a", "Personal");
+    let personal_grp = config.repo_groups.iter().find(|g| g.name == "Personal").unwrap();
+    assert_eq!(personal_grp.repos, vec!["/path/to/project-a"]);
+    let work_grp = config.repo_groups.iter().find(|g| g.name == "Work").unwrap();
+    assert_eq!(work_grp.repos, vec!["/path/to/project-b"]);
+
+    // Rename group
+    config.rename_group("Personal", "Side Projects");
+    assert!(config.repo_groups.iter().any(|g| g.name == "Side Projects"));
+    assert!(!config.repo_groups.iter().any(|g| g.name == "Personal"));
+
+    // Remove repo
+    config.remove_repo("/path/to/project-b");
+    let work_grp2 = config.repo_groups.iter().find(|g| g.name == "Work").unwrap();
+    assert!(work_grp2.repos.is_empty());
+
+    // Remove group (orphans move to first group)
+    config.remove_group("Side Projects");
+    assert!(!config.repo_groups.iter().any(|g| g.name == "Side Projects"));
+    let first = &config.repo_groups[0];
+    assert!(first.repos.contains(&"/path/to/project-a".to_string()));
+}
+
+#[test]
+fn test_parse_worktrees_with_locked() {
+    let output = "worktree /home/user/repo\nHEAD abc1234567890\nbranch refs/heads/main\n\nworktree /home/user/repo-feature\nHEAD def9876543210\nbranch refs/heads/feature\nlocked locked for maintenance\n\n";
+    let wts = gitardo_core::git::parse::parse_worktrees(output, "/home/user/repo");
+    assert_eq!(wts.len(), 2);
+
+    assert_eq!(wts[0].path, "/home/user/repo");
+    assert_eq!(wts[0].branch.as_deref(), Some("main"));
+    assert!(wts[0].main);
+    assert!(wts[0].current);
+    assert_eq!(wts[0].locked, None);
+
+    assert_eq!(wts[1].path, "/home/user/repo-feature");
+    assert_eq!(wts[1].branch.as_deref(), Some("feature"));
+    assert!(!wts[1].main);
+    assert!(!wts[1].current);
+    assert_eq!(wts[1].locked.as_deref(), Some("locked for maintenance"));
+}
+

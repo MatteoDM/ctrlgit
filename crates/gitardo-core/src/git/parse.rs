@@ -307,6 +307,12 @@ pub fn parse_worktrees(output: &str, current_root: &str) -> Vec<Worktree> {
             .get("branch")
             .map(|b| b.trim_start_matches("refs/heads/").to_string());
         let prunable = fields.contains_key("prunable");
+        let locked = if fields.contains_key("locked") {
+            let reason = fields.get("locked").copied().unwrap_or("").trim().to_string();
+            Some(reason)
+        } else {
+            None
+        };
 
         let current = path.replace('\\', "/").to_lowercase()
             == current_root.replace('\\', "/").to_lowercase();
@@ -319,6 +325,7 @@ pub fn parse_worktrees(output: &str, current_root: &str) -> Vec<Worktree> {
             main: index == 0,
             prunable,
             changes: None,
+            locked,
         });
     }
 

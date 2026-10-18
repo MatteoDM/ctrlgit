@@ -1,6 +1,7 @@
 pub mod diff_view;
 pub mod file_tree;
 
+use std::collections::HashSet;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui};
 use gitardo_core::types::{CommitDetail, FileChange, RepoState};
 use crate::icons::*;
@@ -23,6 +24,8 @@ pub struct InspectorState {
     pub tree_mode: bool,
     pub diff_mode: DiffMode,
     pub selected_file: Option<FileChange>,
+    pub selected_files: HashSet<String>,
+    pub last_clicked_file: Option<String>,
     pub diff_content: Option<String>,
     pub commit_message: String,
     pub amend: bool,
@@ -34,6 +37,8 @@ impl Default for InspectorState {
             tree_mode: true,
             diff_mode: DiffMode::Unified,
             selected_file: None,
+            selected_files: HashSet::new(),
+            last_clicked_file: None,
             diff_content: None,
             commit_message: String::new(),
             amend: false,
@@ -225,6 +230,12 @@ pub fn render_inspector(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if staged_count > 0 {
                                     let all_staged: Vec<String> = repo.working.staged.iter().map(|f| f.path.clone()).collect();
+                                    let staged_selected: Vec<String> = repo.working.staged.iter().filter(|f| state.selected_files.contains(&f.path)).map(|f| f.path.clone()).collect();
+                                    if staged_selected.len() > 1 {
+                                        if ui.button(egui::RichText::new(format!("Unstage Selected ({})", staged_selected.len())).font(font_small())).clicked() {
+                                            requested_action = Some(InspectorAction::UnstageFiles(staged_selected));
+                                        }
+                                    }
                                     if ui.button(egui::RichText::new("Unstage All").font(font_small())).clicked() {
                                         requested_action = Some(InspectorAction::UnstageFiles(all_staged));
                                     }
@@ -245,7 +256,7 @@ pub fn render_inspector(
                             }
                         } else {
                             for file in &repo.working.staged {
-                                let is_selected = selected_path == Some(&file.path);
+                                let is_selected = state.selected_files.contains(&file.path) || selected_path == Some(&file.path);
                                 let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
                                 if is_selected {
                                     ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_SELECTED);
@@ -255,14 +266,47 @@ pub fn render_inspector(
                                 }
 
                                 if resp.clicked() {
+                                    let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                                    let is_shift = ui.input(|i| i.modifiers.shift);
+                                    if is_shift && state.last_clicked_file.is_some() {
+                                        let anchor = state.last_clicked_file.as_ref().unwrap();
+                                        let staged_paths: Vec<&str> = repo.working.staged.iter().map(|f| f.path.as_str()).collect();
+                                        if let (Some(a_idx), Some(c_idx)) = (staged_paths.iter().position(|p| *p == anchor), staged_paths.iter().position(|p| *p == file.path.as_str())) {
+                                            let (min, max) = (a_idx.min(c_idx), a_idx.max(c_idx));
+                                            for idx in min..=max {
+                                                state.selected_files.insert(staged_paths[idx].to_string());
+                                            }
+                                        } else {
+                                            state.selected_files.insert(file.path.clone());
+                                        }
+                                    } else if is_ctrl {
+                                        if state.selected_files.contains(&file.path) {
+                                            state.selected_files.remove(&file.path);
+                                        } else {
+                                            state.selected_files.insert(file.path.clone());
+                                            state.last_clicked_file = Some(file.path.clone());
+                                        }
+                                    } else {
+                                        state.selected_files.clear();
+                                        state.selected_files.insert(file.path.clone());
+                                        state.last_clicked_file = Some(file.path.clone());
+                                    }
                                     requested_action = Some(InspectorAction::SelectFile(file.clone()));
                                 }
 
                                 let f_path = file.path.clone();
+                                let staged_selected: Vec<String> = repo.working.staged.iter().filter(|f| state.selected_files.contains(&f.path)).map(|f| f.path.clone()).collect();
                                 resp.context_menu(|ui| {
-                                    if ui.button("Unstage File").clicked() {
-                                        requested_action = Some(InspectorAction::UnstageFiles(vec![f_path.clone()]));
-                                        ui.close();
+                                    if staged_selected.len() > 1 && state.selected_files.contains(&f_path) {
+                                        if ui.button(format!("Unstage {} Selected Files", staged_selected.len())).clicked() {
+                                            requested_action = Some(InspectorAction::UnstageFiles(staged_selected.clone()));
+                                            ui.close();
+                                        }
+                                    } else {
+                                        if ui.button("Unstage File").clicked() {
+                                            requested_action = Some(InspectorAction::UnstageFiles(vec![f_path.clone()]));
+                                            ui.close();
+                                        }
                                     }
                                     if ui.button("Copy File Path").clicked() {
                                         ui.ctx().copy_text(f_path.clone());
@@ -325,6 +369,15 @@ pub fn render_inspector(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if unstaged_count > 0 {
                                     let all_unstaged: Vec<String> = repo.working.unstaged.iter().map(|f| f.path.clone()).collect();
+                                    let unstaged_selected: Vec<String> = repo.working.unstaged.iter().filter(|f| state.selected_files.contains(&f.path)).map(|f| f.path.clone()).collect();
+                                    if unstaged_selected.len() > 1 {
+                                        if ui.button(egui::RichText::new(format!("Discard Selected ({})", unstaged_selected.len())).font(font_small())).on_hover_text("Discard changes in selected files").clicked() {
+                                            requested_action = Some(InspectorAction::DiscardFiles(unstaged_selected.clone()));
+                                        }
+                                        if ui.button(egui::RichText::new(format!("Stage Selected ({})", unstaged_selected.len())).font(font_small())).clicked() {
+                                            requested_action = Some(InspectorAction::StageFiles(unstaged_selected));
+                                        }
+                                    }
                                     if ui.button(egui::RichText::new("Stage All").font(font_small())).clicked() {
                                         requested_action = Some(InspectorAction::StageFiles(all_unstaged));
                                     }
@@ -348,7 +401,7 @@ pub fn render_inspector(
                             }
                         } else {
                             for file in &repo.working.unstaged {
-                                let is_selected = selected_path == Some(&file.path);
+                                let is_selected = state.selected_files.contains(&file.path) || selected_path == Some(&file.path);
                                 let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
                                 if is_selected {
                                     ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_SELECTED);
@@ -358,18 +411,55 @@ pub fn render_inspector(
                                 }
 
                                 if resp.clicked() {
+                                    let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                                    let is_shift = ui.input(|i| i.modifiers.shift);
+                                    if is_shift && state.last_clicked_file.is_some() {
+                                        let anchor = state.last_clicked_file.as_ref().unwrap();
+                                        let unstaged_paths: Vec<&str> = repo.working.unstaged.iter().map(|f| f.path.as_str()).collect();
+                                        if let (Some(a_idx), Some(c_idx)) = (unstaged_paths.iter().position(|p| *p == anchor), unstaged_paths.iter().position(|p| *p == file.path.as_str())) {
+                                            let (min, max) = (a_idx.min(c_idx), a_idx.max(c_idx));
+                                            for idx in min..=max {
+                                                state.selected_files.insert(unstaged_paths[idx].to_string());
+                                            }
+                                        } else {
+                                            state.selected_files.insert(file.path.clone());
+                                        }
+                                    } else if is_ctrl {
+                                        if state.selected_files.contains(&file.path) {
+                                            state.selected_files.remove(&file.path);
+                                        } else {
+                                            state.selected_files.insert(file.path.clone());
+                                            state.last_clicked_file = Some(file.path.clone());
+                                        }
+                                    } else {
+                                        state.selected_files.clear();
+                                        state.selected_files.insert(file.path.clone());
+                                        state.last_clicked_file = Some(file.path.clone());
+                                    }
                                     requested_action = Some(InspectorAction::SelectFile(file.clone()));
                                 }
 
                                 let f_path = file.path.clone();
+                                let unstaged_selected: Vec<String> = repo.working.unstaged.iter().filter(|f| state.selected_files.contains(&f.path)).map(|f| f.path.clone()).collect();
                                 resp.context_menu(|ui| {
-                                    if ui.button("Stage File").clicked() {
-                                        requested_action = Some(InspectorAction::StageFiles(vec![f_path.clone()]));
-                                        ui.close();
-                                    }
-                                    if ui.button("Discard Changes...").clicked() {
-                                        requested_action = Some(InspectorAction::DiscardFiles(vec![f_path.clone()]));
-                                        ui.close();
+                                    if unstaged_selected.len() > 1 && state.selected_files.contains(&f_path) {
+                                        if ui.button(format!("Stage {} Selected Files", unstaged_selected.len())).clicked() {
+                                            requested_action = Some(InspectorAction::StageFiles(unstaged_selected.clone()));
+                                            ui.close();
+                                        }
+                                        if ui.button(format!("Discard Changes in {} Selected Files...", unstaged_selected.len())).clicked() {
+                                            requested_action = Some(InspectorAction::DiscardFiles(unstaged_selected.clone()));
+                                            ui.close();
+                                        }
+                                    } else {
+                                        if ui.button("Stage File").clicked() {
+                                            requested_action = Some(InspectorAction::StageFiles(vec![f_path.clone()]));
+                                            ui.close();
+                                        }
+                                        if ui.button("Discard Changes...").clicked() {
+                                            requested_action = Some(InspectorAction::DiscardFiles(vec![f_path.clone()]));
+                                            ui.close();
+                                        }
                                     }
                                     ui.separator();
                                     if ui.button("Copy File Path").clicked() {

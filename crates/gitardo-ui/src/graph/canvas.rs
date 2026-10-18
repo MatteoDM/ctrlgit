@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui};
-use gitardo_core::types::{Branch, NamedRef, RepoState, Stash};
+use gitardo_core::types::{Branch, NamedRef, RepoState, Stash, Worktree};
 use crate::graph::lanes::{compute_graph_lanes, max_lane_count, GraphRowLayout};
 use crate::icons::*;
 use crate::theme::*;
@@ -122,6 +122,7 @@ pub struct GraphCanvasState {
     pub remote_branches_by_hash: HashMap<String, Vec<NamedRef>>,
     pub tags_by_hash: HashMap<String, Vec<NamedRef>>,
     pub stashes_by_hash: HashMap<String, Vec<Stash>>,
+    pub worktrees_by_hash: HashMap<String, Vec<Worktree>>,
     pub scroll_to_hash: Option<String>,
     pub current_scroll_y: f32,
     pub target_scroll_y: Option<f32>,
@@ -152,6 +153,7 @@ impl Default for GraphCanvasState {
             remote_branches_by_hash: HashMap::new(),
             tags_by_hash: HashMap::new(),
             stashes_by_hash: HashMap::new(),
+            worktrees_by_hash: HashMap::new(),
             scroll_to_hash: None,
             current_scroll_y: 0.0,
             target_scroll_y: None,
@@ -209,6 +211,13 @@ impl GraphCanvasState {
             self.stashes_by_hash.clear();
             for s in &repo.stashes {
                 self.stashes_by_hash.entry(s.hash.clone()).or_default().push(s.clone());
+            }
+
+            self.worktrees_by_hash.clear();
+            for wt in &repo.worktrees {
+                if !wt.hash.is_empty() {
+                    self.worktrees_by_hash.entry(wt.hash.clone()).or_default().push(wt.clone());
+                }
             }
         }
     }
@@ -884,6 +893,30 @@ pub fn render_graph_canvas(
                             row_painter.rect_filled(c_rect, CornerRadius::same(3), COLOR_WARNING.linear_multiply(0.2));
                             row_painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_WARNING), egui::epaint::StrokeKind::Inside);
                             row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &t.name, font_small(), COLOR_WARNING);
+                            content_x += chip_width + 5.0;
+                        }
+                    }
+                }
+
+                // Worktree Chips (cyan / teal badge with worktree fork icon)
+                if let Some(worktrees) = state.worktrees_by_hash.get(row.hash.as_str()) {
+                    for wt in worktrees {
+                        let label = wt.branch.clone().unwrap_or_else(|| {
+                            std::path::Path::new(&wt.path)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("worktree")
+                                .to_string()
+                        });
+                        let label_text = format!("wt: {}", label);
+                        let chip_width = label_text.len() as f32 * 6.8 + 24.0;
+                        if content_x + chip_width + 30.0 < max_content_x {
+                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
+                            row_painter.rect_filled(c_rect, CornerRadius::same(3), COLOR_ACCENT_CYAN.linear_multiply(0.22));
+                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_ACCENT_CYAN), egui::epaint::StrokeKind::Inside);
+                            let ic_rect = Rect::from_min_size(pos2(c_rect.left() + 4.0, c_rect.center().y - 6.0), vec2(12.0, 12.0));
+                            paint_codicon(&row_painter, ic_rect, Codicon::GitFork, COLOR_ACCENT_CYAN);
+                            row_painter.text(pos2(c_rect.left() + 18.0, c_rect.center().y), Align2::LEFT_CENTER, &label_text, font_small(), Color32::from_rgb(0xa8, 0xee, 0xf0));
                             content_x += chip_width + 5.0;
                         }
                     }

@@ -527,3 +527,61 @@ pub fn reword_commit(root: &str, hash: &str, message: &str) -> AppResult<()> {
         ))
     }
 }
+
+pub fn worktree_add(root: &str, path: &str, branch: Option<&str>, create_branch: bool) -> AppResult<()> {
+    let mut args = vec!["worktree", "add"];
+    if create_branch {
+        if let Some(b) = branch {
+            let trimmed = b.trim();
+            if !trimmed.is_empty() {
+                args.push("-b");
+                args.push(trimmed);
+            }
+        }
+        args.push(path);
+    } else {
+        args.push(path);
+        if let Some(b) = branch {
+            let trimmed = b.trim();
+            if !trimmed.is_empty() {
+                args.push(trimmed);
+            }
+        }
+    }
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+pub fn worktree_remove(root: &str, path: &str, force: bool) -> AppResult<()> {
+    let mut args = vec!["worktree", "remove"];
+    if force {
+        args.push("--force");
+    }
+    args.push(path);
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+pub fn worktree_lock(root: &str, path: &str, reason: Option<&str>) -> AppResult<()> {
+    let mut args = vec!["worktree", "lock"];
+    if let Some(r) = reason {
+        let trimmed = r.trim();
+        if !trimmed.is_empty() {
+            args.push("--reason");
+            args.push(trimmed);
+        }
+    }
+    args.push(path);
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+pub fn worktree_unlock(root: &str, path: &str) -> AppResult<()> {
+    git_exec(root, &["worktree", "unlock", path])?;
+    Ok(())
+}
+
+pub fn worktree_prune(root: &str) -> AppResult<()> {
+    git_exec(root, &["worktree", "prune"])?;
+    Ok(())
+}

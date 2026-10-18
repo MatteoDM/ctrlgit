@@ -1,4 +1,5 @@
-use egui::{pos2, vec2, Align2, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui};
+use gitardo_core::config::GitardoConfig;
 use gitardo_core::types::RepoState;
 use crate::icons::*;
 use crate::theme::*;
@@ -29,6 +30,16 @@ pub enum SidebarAction {
     ApplyStash(String),
     PopStash(String),
     DropStash(String),
+    // Repo Header & Switcher Actions
+    OpenRepo(String),
+    AddRepoPrompt,
+    // Worktree Actions
+    OpenWorktree(String),
+    AddWorktreePrompt,
+    RemoveWorktree { path: String, force: bool },
+    LockWorktreePrompt(String),
+    UnlockWorktree(String),
+    PruneWorktrees,
 }
 
 pub struct SidebarState {
@@ -36,8 +47,14 @@ pub struct SidebarState {
     pub branches_open: bool,
     pub remotes_open: bool,
     pub tags_open: bool,
+    pub worktrees_open: bool,
     pub submodules_open: bool,
     pub stashes_open: bool,
+    pub show_repo_manager: bool,
+    pub editing_group: Option<String>,
+    pub edit_group_buffer: String,
+    pub new_group_buffer: String,
+    pub show_new_group_row: bool,
 }
 
 impl Default for SidebarState {
@@ -47,8 +64,14 @@ impl Default for SidebarState {
             branches_open: true,
             remotes_open: true,
             tags_open: false,
+            worktrees_open: true,
             submodules_open: true,
             stashes_open: false,
+            show_repo_manager: false,
+            editing_group: None,
+            edit_group_buffer: String::new(),
+            new_group_buffer: String::new(),
+            show_new_group_row: false,
         }
     }
 }
@@ -57,6 +80,7 @@ pub fn render_sidebar(
     ui: &mut Ui,
     state: &mut SidebarState,
     repo: &RepoState,
+    config: &mut GitardoConfig,
 ) -> Option<SidebarAction> {
     let mut requested_action = None;
 
@@ -64,15 +88,272 @@ pub fn render_sidebar(
 
     // Repository header
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(&repo.name).font(font_heading()).strong());
+        let title_label = if state.show_repo_manager {
+            egui::RichText::new("📁 Repositories").font(font_heading()).strong().color(COLOR_ACCENT)
+        } else {
+            egui::RichText::new(&repo.name).font(font_heading()).strong()
+        };
+        let title_resp = ui.add(egui::Button::new(title_label).frame(false));
+        if title_resp.on_hover_text(if state.show_repo_manager { "Back to repository view" } else { "Switch repository / Manage projects" }).clicked() {
+            state.show_repo_manager = !state.show_repo_manager;
+        }
+
+        // [+] button to add/link other repositories
+        if codicon_icon_button(ui, Codicon::Add, 14.0, "Add or Link Repository").clicked() {
+            requested_action = Some(SidebarAction::AddRepoPrompt);
+        }
+
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(ref parent) = repo.parent_repo {
+            if state.show_repo_manager {
+                if ui.small_button("← Back").on_hover_text("Return to repository view").clicked() {
+                    state.show_repo_manager = false;
+                }
+            } else if let Some(ref parent) = repo.parent_repo {
                 if ui.button("↖ Main Repo").on_hover_text("Return to superproject").clicked() {
                     requested_action = Some(SidebarAction::OpenParentRepo(parent.root.clone()));
                 }
             }
         });
     });
+
+    // If Repo Manager mode is active, render Projects & Repositories Manager
+    if state.show_repo_manager {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button("+ Add Repo").on_hover_text("Link an existing git repository").clicked() {
+                requested_action = Some(SidebarAction::AddRepoPrompt);
+            }
+            if ui.button("+ New Category").on_hover_text("Create a new project category").clicked() {
+                state.show_new_group_row = true;
+                state.new_group_buffer.clear();
+            }
+        });
+
+        if state.show_new_group_row {
+            ui.add_space(4.0);
+            ui.group(|ui| {
+                ui.label(egui::RichText::new("New Category Name:").font(font_small()).color(COLOR_TEXT_DIM));
+                ui.horizontal(|ui| {
+                    let r = ui.add(egui::TextEdit::singleline(&mut state.new_group_buffer).desired_width(120.0).hint_text("Category name"));
+                    r.request_focus();
+                    if ui.button("✔").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                        if !state.new_group_buffer.trim().is_empty() {
+                            config.add_group(state.new_group_buffer.trim());
+                            let _ = gitardo_core::config::save_config(config);
+                            state.show_new_group_row = false;
+                        }
+                    }
+                    if ui.button("✕").clicked() {
+                        state.show_new_group_row = false;
+                    }
+                });
+            });
+        }
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+            paint_codicon(ui.painter(), icon_rect, Codicon::Search, COLOR_TEXT_MUTED);
+            let clear_w = if state.filter.is_empty() { 0.0 } else { 22.0 };
+            let input_w = (ui.available_width() - 26.0 - clear_w).max(40.0);
+            ui.add(egui::TextEdit::singleline(&mut state.filter).desired_width(input_w).hint_text("Filter repos..."));
+            if !state.filter.is_empty() && ui.small_button("✕").clicked() {
+                state.filter.clear();
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.separator();
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let filter_lower = state.filter.to_lowercase();
+            let mut group_to_delete = None;
+            let mut group_rename = None;
+            let mut repo_to_remove = None;
+            let mut repo_to_move = None;
+
+            if config.repo_groups.is_empty() {
+                config.repo_groups.push(gitardo_core::config::RepoGroup {
+                    name: "Repositories".to_string(),
+                    repos: config.recent_repos.clone(),
+                });
+            }
+
+            for group in &config.repo_groups {
+                let is_editing = state.editing_group.as_deref() == Some(&group.name);
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if is_editing {
+                        let r = ui.add(egui::TextEdit::singleline(&mut state.edit_group_buffer).desired_width(120.0));
+                        r.request_focus();
+                        if ui.button("✔").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                            if !state.edit_group_buffer.trim().is_empty() {
+                                group_rename = Some((group.name.clone(), state.edit_group_buffer.trim().to_string()));
+                            }
+                            state.editing_group = None;
+                        }
+                        if ui.button("✕").clicked() {
+                            state.editing_group = None;
+                        }
+                    } else {
+                        let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        paint_codicon(ui.painter(), icon_rect, Codicon::Folder, COLOR_ACCENT_CYAN);
+                        ui.label(egui::RichText::new(&group.name).font(font_body()).strong().color(Color32::WHITE));
+                        ui.label(egui::RichText::new(format!("({})", group.repos.len())).font(font_small()).color(COLOR_TEXT_MUTED));
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (opt_rect, opt_resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+                            paint_codicon(ui.painter(), opt_rect, Codicon::Ellipsis, COLOR_TEXT_MUTED);
+                            opt_resp.context_menu(|ui| {
+                                if ui.button("✏ Rename Category").clicked() {
+                                    state.editing_group = Some(group.name.clone());
+                                    state.edit_group_buffer = group.name.clone();
+                                    ui.close();
+                                }
+                                if ui.button("🗑 Delete Category").clicked() {
+                                    group_to_delete = Some(group.name.clone());
+                                    ui.close();
+                                }
+                            });
+                        });
+                    }
+                });
+
+                for repo_path in &group.repos {
+                    let base_name = std::path::Path::new(repo_path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(repo_path);
+
+                    if !filter_lower.is_empty()
+                        && !base_name.to_lowercase().contains(&filter_lower)
+                        && !repo_path.to_lowercase().contains(&filter_lower)
+                    {
+                        continue;
+                    }
+
+                    let is_current = repo.root == *repo_path;
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+
+                    if is_current {
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_SELECTED);
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+
+                    if resp.clicked() {
+                        requested_action = Some(SidebarAction::OpenRepo(repo_path.clone()));
+                        state.show_repo_manager = false;
+                    }
+
+                    // Right X button to remove repo
+                    let del_btn_rect = Rect::from_min_size(
+                        pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0),
+                        vec2(16.0, 16.0),
+                    );
+                    let del_resp = ui.allocate_rect(del_btn_rect, Sense::click());
+                    if del_resp.clicked() {
+                        repo_to_remove = Some(repo_path.clone());
+                    }
+
+                    let painter = ui.painter();
+                    let icon_rect = Rect::from_min_size(
+                        pos2(row_rect.left() + 6.0, row_rect.center().y - 7.0),
+                        vec2(14.0, 14.0),
+                    );
+                    paint_codicon(painter, icon_rect, Codicon::Repo, if is_current { COLOR_ACCENT_CYAN } else { COLOR_TEXT_MUTED });
+
+                    if del_resp.hovered() {
+                        painter.rect_filled(del_btn_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
+                    }
+                    painter.text(del_btn_rect.center(), Align2::CENTER_CENTER, "✕", font_small(), if del_resp.hovered() { COLOR_DANGER } else { COLOR_TEXT_MUTED });
+
+                    // Active badge if current
+                    let mut text_right = row_rect.right() - 24.0;
+                    if is_current {
+                        let active_tag = "Active";
+                        let w = active_tag.len() as f32 * 6.5 + 8.0;
+                        let b_rect = Rect::from_min_size(pos2(text_right - w, row_rect.center().y - 7.0), vec2(w, 14.0));
+                        painter.rect_filled(b_rect, CornerRadius::same(2), COLOR_SUCCESS.linear_multiply(0.2));
+                        painter.text(b_rect.center(), Align2::CENTER_CENTER, active_tag, font_small(), COLOR_SUCCESS);
+                        text_right -= w + 4.0;
+                    }
+
+                    let text_clip = painter.with_clip_rect(Rect::from_min_max(
+                        pos2(row_rect.left() + 24.0, row_rect.top()),
+                        pos2(text_right, row_rect.bottom()),
+                    ));
+                    text_clip.text(
+                        pos2(row_rect.left() + 24.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        base_name,
+                        font_body(),
+                        if is_current { Color32::WHITE } else { COLOR_TEXT_PRIMARY },
+                    );
+
+                    let path_owned = repo_path.clone();
+                    let current_grp = group.name.clone();
+                    let all_groups: Vec<String> = config.repo_groups.iter().map(|g| g.name.clone()).collect();
+                    resp.context_menu(|ui| {
+                        if ui.button("Open Repository").clicked() {
+                            requested_action = Some(SidebarAction::OpenRepo(path_owned.clone()));
+                            state.show_repo_manager = false;
+                            ui.close();
+                        }
+                        ui.menu_button("Move to Category...", |ui| {
+                            for g_name in &all_groups {
+                                if *g_name != current_grp {
+                                    if ui.button(g_name).clicked() {
+                                        repo_to_move = Some((path_owned.clone(), g_name.clone()));
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        });
+                        ui.separator();
+                        if ui.button("📁 Reveal in File Manager").clicked() {
+                            requested_action = Some(SidebarAction::RevealPath(path_owned.clone()));
+                            ui.close();
+                        }
+                        if ui.button("💻 Open in Terminal").clicked() {
+                            requested_action = Some(SidebarAction::TerminalPath(path_owned.clone()));
+                            ui.close();
+                        }
+                        if ui.button("📋 Copy Path").clicked() {
+                            ui.ctx().copy_text(path_owned.clone());
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("✕ Remove from Gitardo").clicked() {
+                            repo_to_remove = Some(path_owned.clone());
+                            ui.close();
+                        }
+                    });
+                }
+            }
+
+            if let Some(r) = repo_to_remove {
+                config.remove_repo(&r);
+                let _ = gitardo_core::config::save_config(config);
+            }
+            if let Some((r, target)) = repo_to_move {
+                config.move_repo_to_group(&r, &target);
+                let _ = gitardo_core::config::save_config(config);
+            }
+            if let Some((old, new)) = group_rename {
+                config.rename_group(&old, &new);
+                let _ = gitardo_core::config::save_config(config);
+            }
+            if let Some(del) = group_to_delete {
+                config.remove_group(&del);
+                let _ = gitardo_core::config::save_config(config);
+            }
+        });
+
+        return requested_action;
+    }
 
     ui.add_space(6.0);
 
@@ -92,7 +373,7 @@ pub fn render_sidebar(
             }
         }
 
-        let any_open = state.branches_open || state.remotes_open || state.tags_open || state.submodules_open || state.stashes_open;
+        let any_open = state.branches_open || state.remotes_open || state.tags_open || state.worktrees_open || state.submodules_open || state.stashes_open;
         let (btn_icon, tooltip) = if any_open {
             (Codicon::CollapseAll, "Collapse all sections")
         } else {
@@ -103,6 +384,7 @@ pub fn render_sidebar(
             state.branches_open = new_state;
             state.remotes_open = new_state;
             state.tags_open = new_state;
+            state.worktrees_open = new_state;
             state.submodules_open = new_state;
             state.stashes_open = new_state;
             toggle_all = Some(new_state);
@@ -566,6 +848,160 @@ pub fn render_sidebar(
                 }
             });
             state.tags_open = body_opt.is_some();
+            ui.add_space(6.0);
+        }
+
+        // Worktrees
+        {
+            let worktrees_id = ui.make_persistent_id("sidebar_worktrees_section");
+            let mut worktrees_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), worktrees_id, state.worktrees_open);
+            if let Some(open) = toggle_all {
+                worktrees_collapsing.set_open(open);
+            }
+            let (_, _, body_opt) = worktrees_collapsing.show_header(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("Worktrees ({})", repo.worktrees.len()))
+                        .font(font_body())
+                        .strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if codicon_icon_button(ui, Codicon::Add, 12.0, "Add Worktree...").clicked() {
+                        requested_action = Some(SidebarAction::AddWorktreePrompt);
+                    }
+                });
+            }).body(|ui| {
+                if repo.worktrees.is_empty() {
+                    ui.label(egui::RichText::new("  (No worktrees)").font(font_small()).color(COLOR_TEXT_DIM));
+                }
+                for wt in &repo.worktrees {
+                    let display_name = wt.branch.clone().unwrap_or_else(|| {
+                        std::path::Path::new(&wt.path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(&wt.path)
+                            .to_string()
+                    });
+
+                    if !filter_lower.is_empty()
+                        && !display_name.to_lowercase().contains(&filter_lower)
+                        && !wt.path.to_lowercase().contains(&filter_lower)
+                    {
+                        continue;
+                    }
+
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+
+                    if resp.clicked() {
+                        if !wt.hash.is_empty() {
+                            requested_action = Some(SidebarAction::SelectCommit(wt.hash.clone()));
+                        }
+                    }
+
+                    if resp.double_clicked() {
+                        requested_action = Some(SidebarAction::OpenWorktree(wt.path.clone()));
+                    }
+
+                    let painter = ui.painter();
+                    let icon_rect = Rect::from_min_size(
+                        pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
+                        vec2(14.0, 14.0),
+                    );
+                    paint_codicon(painter, icon_rect, Codicon::GitFork, COLOR_ACCENT_CYAN);
+
+                    let mut right_x = row_rect.right() - 4.0;
+                    if wt.current {
+                        let badge_text = "current";
+                        let w = badge_text.len() as f32 * 6.5 + 8.0;
+                        let b_rect = Rect::from_min_size(pos2(right_x - w, row_rect.center().y - 7.0), vec2(w, 14.0));
+                        painter.rect_filled(b_rect, CornerRadius::same(2), COLOR_SUCCESS.linear_multiply(0.2));
+                        painter.text(b_rect.center(), Align2::CENTER_CENTER, badge_text, font_small(), COLOR_SUCCESS);
+                        right_x -= w + 4.0;
+                    } else if wt.main {
+                        let badge_text = "main";
+                        let w = badge_text.len() as f32 * 6.5 + 8.0;
+                        let b_rect = Rect::from_min_size(pos2(right_x - w, row_rect.center().y - 7.0), vec2(w, 14.0));
+                        painter.rect_filled(b_rect, CornerRadius::same(2), COLOR_BG_TERTIARY);
+                        painter.text(b_rect.center(), Align2::CENTER_CENTER, badge_text, font_small(), COLOR_TEXT_MUTED);
+                        right_x -= w + 4.0;
+                    }
+
+                    if wt.locked.is_some() {
+                        let lock_rect = Rect::from_min_size(pos2(right_x - 14.0, row_rect.center().y - 7.0), vec2(14.0, 14.0));
+                        paint_codicon(painter, lock_rect, Codicon::Lock, COLOR_WARNING);
+                        right_x -= 18.0;
+                    }
+
+                    let text_clip = painter.with_clip_rect(Rect::from_min_max(
+                        pos2(row_rect.left() + 24.0, row_rect.top()),
+                        pos2(right_x, row_rect.bottom()),
+                    ));
+                    text_clip.text(
+                        pos2(row_rect.left() + 24.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        &display_name,
+                        font_small(),
+                        if wt.current { COLOR_ACCENT_GREEN } else { COLOR_TEXT_PRIMARY },
+                    );
+
+                    let wt_path = wt.path.clone();
+                    let wt_hash = wt.hash.clone();
+                    let is_main = wt.main;
+                    let is_locked = wt.locked.is_some();
+                    resp.context_menu(|ui| {
+                        ui.set_min_width(200.0);
+                        if ui.button("📂 Open Worktree in Gitardo").clicked() {
+                            requested_action = Some(SidebarAction::OpenWorktree(wt_path.clone()));
+                            ui.close();
+                        }
+                        if !wt_hash.is_empty() {
+                            if ui.button("● Select Commit in Graph").clicked() {
+                                requested_action = Some(SidebarAction::SelectCommit(wt_hash.clone()));
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        if is_locked {
+                            if ui.button("🔓 Unlock Worktree").clicked() {
+                                requested_action = Some(SidebarAction::UnlockWorktree(wt_path.clone()));
+                                ui.close();
+                            }
+                        } else {
+                            if ui.button("🔒 Lock Worktree...").clicked() {
+                                requested_action = Some(SidebarAction::LockWorktreePrompt(wt_path.clone()));
+                                ui.close();
+                            }
+                        }
+                        if !is_main {
+                            if ui.button("🗑 Remove Worktree").clicked() {
+                                requested_action = Some(SidebarAction::RemoveWorktree { path: wt_path.clone(), force: false });
+                                ui.close();
+                            }
+                            if ui.button("⚠ Force Remove Worktree").clicked() {
+                                requested_action = Some(SidebarAction::RemoveWorktree { path: wt_path.clone(), force: true });
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("📁 Reveal in File Manager").clicked() {
+                            requested_action = Some(SidebarAction::RevealPath(wt_path.clone()));
+                            ui.close();
+                        }
+                        if ui.button("💻 Open in Terminal").clicked() {
+                            requested_action = Some(SidebarAction::TerminalPath(wt_path.clone()));
+                            ui.close();
+                        }
+                        if ui.button("📋 Copy Worktree Path").clicked() {
+                            ui.ctx().copy_text(wt_path.clone());
+                            ui.close();
+                        }
+                    });
+                }
+            });
+            state.worktrees_open = body_opt.is_some();
             ui.add_space(6.0);
         }
 

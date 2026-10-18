@@ -4,6 +4,13 @@ use serde::{Deserialize, Serialize};
 use directories::BaseDirs;
 use crate::error::AppResult;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RepoGroup {
+    pub name: String,
+    #[serde(default)]
+    pub repos: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigIdentity {
     pub name: String,
@@ -145,6 +152,93 @@ pub struct AppConfig {
 
     #[serde(rename = "gitardo.recentRepos", default)]
     pub recent_repos: Vec<String>,
+
+    #[serde(rename = "gitardo.repoGroups", default)]
+    pub repo_groups: Vec<RepoGroup>,
+}
+
+impl AppConfig {
+    pub fn ensure_repo_in_group(&mut self, repo_path: &str, group_name: Option<&str>) {
+        let path = repo_path.to_string();
+        if !self.recent_repos.contains(&path) {
+            self.recent_repos.insert(0, path.clone());
+        }
+        let target_group = group_name.unwrap_or("Repositories");
+        let already_in_group = self.repo_groups.iter().any(|g| g.repos.contains(&path));
+        if !already_in_group {
+            if let Some(group) = self.repo_groups.iter_mut().find(|g| g.name == target_group) {
+                if !group.repos.contains(&path) {
+                    group.repos.push(path);
+                }
+            } else {
+                self.repo_groups.push(RepoGroup {
+                    name: target_group.to_string(),
+                    repos: vec![path],
+                });
+            }
+        }
+    }
+
+    pub fn remove_repo(&mut self, repo_path: &str) {
+        self.recent_repos.retain(|p| p != repo_path);
+        for group in &mut self.repo_groups {
+            group.repos.retain(|p| p != repo_path);
+        }
+    }
+
+    pub fn add_group(&mut self, group_name: &str) {
+        let name = group_name.trim();
+        if !name.is_empty() && !self.repo_groups.iter().any(|g| g.name == name) {
+            self.repo_groups.push(RepoGroup {
+                name: name.to_string(),
+                repos: Vec::new(),
+            });
+        }
+    }
+
+    pub fn remove_group(&mut self, group_name: &str) {
+        let mut orphaned = Vec::new();
+        if let Some(pos) = self.repo_groups.iter().position(|g| g.name == group_name) {
+            orphaned = self.repo_groups.remove(pos).repos;
+        }
+        if !orphaned.is_empty() {
+            if let Some(first) = self.repo_groups.first_mut() {
+                for r in orphaned {
+                    if !first.repos.contains(&r) {
+                        first.repos.push(r);
+                    }
+                }
+            } else {
+                self.repo_groups.push(RepoGroup {
+                    name: "Repositories".to_string(),
+                    repos: orphaned,
+                });
+            }
+        }
+    }
+
+    pub fn rename_group(&mut self, old_name: &str, new_name: &str) {
+        let trimmed = new_name.trim();
+        if !trimmed.is_empty() {
+            if let Some(group) = self.repo_groups.iter_mut().find(|g| g.name == old_name) {
+                group.name = trimmed.to_string();
+            }
+        }
+    }
+
+    pub fn move_repo_to_group(&mut self, repo_path: &str, target_group: &str) {
+        for group in &mut self.repo_groups {
+            group.repos.retain(|p| p != repo_path);
+        }
+        if let Some(target) = self.repo_groups.iter_mut().find(|g| g.name == target_group) {
+            target.repos.push(repo_path.to_string());
+        } else {
+            self.repo_groups.push(RepoGroup {
+                name: target_group.to_string(),
+                repos: vec![repo_path.to_string()],
+            });
+        }
+    }
 }
 
 fn default_load_commits() -> u32 { 1000 }
@@ -213,6 +307,7 @@ impl Default for AppConfig {
             show_date: default_true(),
             show_sha: default_true(),
             recent_repos: Vec::new(),
+            repo_groups: Vec::new(),
         }
     }
 }
@@ -227,16 +322,26 @@ pub fn get_config_path() -> PathBuf {
 
 pub fn load_config() -> AppConfig {
     let path = get_config_path();
-    if path.exists() {
+    let mut config = if path.exists() {
         if let Ok(content) = fs::read_to_string(&path) {
-            if let Ok(config) = serde_json::from_str::<AppConfig>(&content) {
-                return config;
-            }
+            serde_json::from_str::<AppConfig>(&content).unwrap_or_default()
+        } else {
+            AppConfig::default()
         }
+    } else {
+        let default = AppConfig::default();
+        let _ = save_config(&default);
+        default
+    };
+
+    if config.repo_groups.is_empty() && !config.recent_repos.is_empty() {
+        config.repo_groups.push(RepoGroup {
+            name: "Repositories".to_string(),
+            repos: config.recent_repos.clone(),
+        });
     }
-    let default = AppConfig::default();
-    let _ = save_config(&default);
-    default
+
+    config
 }
 
 pub fn save_config(config: &AppConfig) -> AppResult<()> {
