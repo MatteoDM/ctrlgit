@@ -25,6 +25,18 @@ static NEXT_CMD_ID: AtomicU64 = AtomicU64::new(1);
 static COMMAND_LOG: RwLock<Option<VecDeque<GitCommandLogEntry>>> = RwLock::new(None);
 const MAX_LOG_ENTRIES: usize = 600;
 
+fn safe_truncate_str(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        s
+    } else {
+        let mut idx = max_bytes;
+        while idx > 0 && !s.is_char_boundary(idx) {
+            idx -= 1;
+        }
+        &s[..idx]
+    }
+}
+
 pub fn log_git_command(
     repo_path: &Path,
     args: &[&str],
@@ -47,11 +59,17 @@ pub fn log_git_command(
         success,
         exit_code,
         stdout: if stdout.len() > 100_000 {
-            format!("{}...\n[truncated {} bytes]", &stdout[..100_000], stdout.len() - 100_000)
+            let truncated = safe_truncate_str(stdout, 100_000);
+            format!("{}...\n[truncated {} bytes]", truncated, stdout.len() - truncated.len())
         } else {
             stdout.to_string()
         },
-        stderr: stderr.to_string(),
+        stderr: if stderr.len() > 50_000 {
+            let truncated = safe_truncate_str(stderr, 50_000);
+            format!("{}...\n[truncated {} bytes]", truncated, stderr.len() - truncated.len())
+        } else {
+            stderr.to_string()
+        },
     };
 
     if let Ok(mut lock) = COMMAND_LOG.write() {
@@ -195,3 +213,24 @@ fn is_read_only(cmd: &str) -> bool {
             | "reflog"
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_safe_truncate_str_multibyte_boundary() {
+        let mut s = "a".repeat(99_999);
+        s.push('€'); // bytes 99999..100002
+        s.push_str("extra content after 100k");
+
+        let truncated = safe_truncate_str(&s, 100_000);
+        assert_eq!(truncated.len(), 99_999);
+        assert!(s.is_char_boundary(truncated.len()));
+
+        log_git_command(Path::new("/tmp"), &["log"], 10, true, Some(0), &s, "");
+        let logs = get_git_command_log();
+        assert!(!logs.is_empty());
+    }
+}
+

@@ -444,6 +444,9 @@ impl eframe::App for GitardoApp {
             self.graph_search_open = true;
             self.graph_search_focus = true;
             self.active_tab = AppTab::Graph;
+            self.inspector_state.selected_file = None;
+            self.inspector_state.diff_content = None;
+            self.editor_file_path = None;
         }
         if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Z)) {
             match undo(&self.repo_root) {
@@ -648,6 +651,9 @@ impl eframe::App for GitardoApp {
                         if self.graph_search_open {
                             self.graph_search_focus = true;
                             self.active_tab = AppTab::Graph;
+                            self.inspector_state.selected_file = None;
+                            self.inspector_state.diff_content = None;
+                            self.editor_file_path = None;
                         }
                     }
                 });
@@ -2298,7 +2304,7 @@ fn render_prompt_modal(
                 ui.set_min_width(320.0);
                 match m {
                     PromptModal::CreateBranch { at, name } => {
-                        let short_at = &at[..7.min(at.len())];
+                        let short_at = at.char_indices().nth(7).map(|(i, _)| &at[..i]).unwrap_or(at);
                         ui.label(egui::RichText::new(format!("Create new branch starting at {}", short_at)).color(COLOR_TEXT_DIM));
                         ui.add_space(6.0);
                         ui.label("Branch name:");
@@ -2329,7 +2335,7 @@ fn render_prompt_modal(
                         });
                     }
                     PromptModal::CreateTag { at, name } => {
-                        let short_at = &at[..7.min(at.len())];
+                        let short_at = at.char_indices().nth(7).map(|(i, _)| &at[..i]).unwrap_or(at);
                         ui.label(egui::RichText::new(format!("Create tag at {}", short_at)).color(COLOR_TEXT_DIM));
                         ui.add_space(6.0);
                         ui.label("Tag name:");
