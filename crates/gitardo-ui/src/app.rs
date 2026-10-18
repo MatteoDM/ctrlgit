@@ -564,11 +564,45 @@ impl eframe::App for GitardoApp {
 
                 ui.separator();
 
+                // Repository & Branch Breadcrumbs (GitKraken sub-header style)
+                let repo_name = self.repo_state.as_ref().map(|r| r.name.as_str()).unwrap_or("Gitardo");
+                let current_branch = self.repo_state.as_ref().and_then(|r| r.branch.as_deref()).unwrap_or("HEAD");
+
+                let (r_ic, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                paint_codicon(ui.painter(), r_ic, Codicon::Folder, COLOR_ACCENT_CYAN);
+                ui.label(egui::RichText::new("repository:").font(font_small()).color(COLOR_TEXT_DIM));
+                let repo_btn = ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(repo_name)
+                            .font(font_small())
+                            .strong()
+                            .color(COLOR_TEXT_BRIGHT),
+                    )
+                    .sense(Sense::click()),
+                );
+                if repo_btn.on_hover_text("Open repository manager / switcher").clicked() {
+                    self.sidebar_state.show_repo_manager = !self.sidebar_state.show_repo_manager;
+                }
+
+                ui.label(egui::RichText::new("›").font(font_small()).color(COLOR_TEXT_MUTED));
+
+                let (b_ic, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                paint_codicon(ui.painter(), b_ic, Codicon::Check, COLOR_ACCENT_GREEN);
+                ui.label(egui::RichText::new("branch:").font(font_small()).color(COLOR_TEXT_DIM));
+                ui.label(
+                    egui::RichText::new(current_branch)
+                        .font(font_small())
+                        .strong()
+                        .color(COLOR_ACCENT_GREEN),
+                );
+
+                ui.separator();
+
                 // Tab Navigation (GitKraken Codicon Tabs) & Right Action Buttons
                 let changes_count = self.repo_state.as_ref().map(|r| r.changes).unwrap_or(0);
                 let total_avail_w = ui.available_width();
-                let is_compact_topbar = total_avail_w < 950.0;
-                let right_w = if is_compact_topbar { 220.0 } else { 440.0 };
+                let is_compact_topbar = total_avail_w < 1180.0;
+                let right_w = if is_compact_topbar { 310.0 } else { 570.0 };
                 let left_w = (total_avail_w - right_w - 10.0).max(60.0);
 
                 ui.allocate_ui_with_layout(vec2(left_w, ui.available_height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -581,12 +615,6 @@ impl eframe::App for GitardoApp {
                     }
                     if render_tab_item(ui, self.active_tab == AppTab::Compare, Codicon::GitCompare, "Compare", None) {
                         self.active_tab = AppTab::Compare;
-                    }
-
-                    // Open Repository in OS File Manager (Explorer)
-                    ui.add_space(2.0);
-                    if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Open in System File Manager (Explorer)").clicked() {
-                        let _ = open::that(&self.repo_root);
                     }
 
                     // Active Editor File Tab
@@ -624,7 +652,7 @@ impl eframe::App for GitardoApp {
                     }
                 });
 
-                // Right-aligned Git Action Buttons (Vector Codicons)
+                // Right-aligned Git Action Buttons (GitKraken Action Toolbar)
                 ui.allocate_ui_with_layout(vec2(right_w, ui.available_height()), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.active_tab == AppTab::Settings {
                         let exit_btn = egui::Button::new(
@@ -645,19 +673,40 @@ impl eframe::App for GitardoApp {
                     }
                     ui.separator();
 
-                    let btn_undo = if is_compact_topbar {
-                        codicon_icon_button(ui, Codicon::Undo, 14.0, "Undo last action (Ctrl+Z)")
-                    } else {
-                        codicon_button(ui, Codicon::Undo, "Undo").on_hover_text("Undo last action (Ctrl+Z)")
-                    };
-                    if btn_undo.clicked() {
-                        match undo(&self.repo_root) {
-                            Ok(msg) => self.set_status(msg),
-                            Err(e) => self.set_status(format!("Undo failed: {}", e)),
-                        }
-                        self.refresh_state();
+                    // Explorer Button
+                    if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Open in System File Manager (Explorer)").clicked() {
+                        let _ = open::that(&self.repo_root);
                     }
 
+                    // Terminal Button
+                    if codicon_icon_button(ui, Codicon::Terminal, 14.0, "Open System Terminal in repository root").clicked() {
+                        if let Err(e) = open_terminal(&self.repo_root) {
+                            self.set_status(format!("Failed to open terminal: {}", e));
+                        }
+                    }
+
+                    ui.separator();
+
+                    // Pop Stash Button
+                    let has_stashes = self.repo_state.as_ref().map(|r| !r.stashes.is_empty()).unwrap_or(false);
+                    let btn_pop = if is_compact_topbar {
+                        codicon_icon_button(ui, Codicon::Stash, 14.0, "Pop latest stash")
+                    } else {
+                        codicon_button(ui, Codicon::Stash, "Pop").on_hover_text("Pop latest stash")
+                    };
+                    if btn_pop.clicked() {
+                        if has_stashes {
+                            match stash_pop(&self.repo_root, "stash@{0}") {
+                                Ok(_) => self.set_status("Applied and popped latest stash"),
+                                Err(e) => self.set_status(format!("Stash pop failed: {}", e)),
+                            }
+                            self.refresh_state();
+                        } else {
+                            self.set_status("No stashes to pop");
+                        }
+                    }
+
+                    // Quick Stash Button
                     let btn_stash = if is_compact_topbar {
                         codicon_icon_button(ui, Codicon::Stash, 14.0, "Quick Stash All")
                     } else {
@@ -669,6 +718,20 @@ impl eframe::App for GitardoApp {
                         self.refresh_state();
                     }
 
+                    // Create Branch Button
+                    let btn_branch = if is_compact_topbar {
+                        codicon_icon_button(ui, Codicon::GitBranch, 14.0, "Create Branch...")
+                    } else {
+                        codicon_button(ui, Codicon::GitBranch, "Branch").on_hover_text("Create Branch...")
+                    };
+                    if btn_branch.clicked() {
+                        self.prompt_modal = Some(PromptModal::CreateBranch {
+                            at: "HEAD".to_string(),
+                            name: String::new(),
+                        });
+                    }
+
+                    // Push Button
                     let btn_push = if is_compact_topbar {
                         codicon_icon_button(ui, Codicon::RepoPush, 14.0, "Push to remote")
                     } else {
@@ -682,6 +745,7 @@ impl eframe::App for GitardoApp {
                         self.refresh_state();
                     }
 
+                    // Pull Button
                     let btn_pull = if is_compact_topbar {
                         codicon_icon_button(ui, Codicon::RepoPull, 14.0, "Pull latest commits")
                     } else {
@@ -695,6 +759,7 @@ impl eframe::App for GitardoApp {
                         self.refresh_state();
                     }
 
+                    // Fetch Button
                     let btn_fetch = if is_compact_topbar {
                         codicon_icon_button(ui, Codicon::RepoFetch, 14.0, "Fetch all remotes")
                     } else {
@@ -704,6 +769,20 @@ impl eframe::App for GitardoApp {
                         match fetch(&self.repo_root) {
                             Ok(_) => self.set_status("Fetched all remotes"),
                             Err(e) => self.set_status(format!("Fetch failed: {}", e)),
+                        }
+                        self.refresh_state();
+                    }
+
+                    // Undo Button
+                    let btn_undo = if is_compact_topbar {
+                        codicon_icon_button(ui, Codicon::Undo, 14.0, "Undo last action (Ctrl+Z)")
+                    } else {
+                        codicon_button(ui, Codicon::Undo, "Undo").on_hover_text("Undo last action (Ctrl+Z)")
+                    };
+                    if btn_undo.clicked() {
+                        match undo(&self.repo_root) {
+                            Ok(msg) => self.set_status(msg),
+                            Err(e) => self.set_status(format!("Undo failed: {}", e)),
                         }
                         self.refresh_state();
                     }

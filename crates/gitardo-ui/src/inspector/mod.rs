@@ -29,6 +29,7 @@ pub struct InspectorState {
     pub last_clicked_file: Option<String>,
     pub diff_content: Option<String>,
     pub commit_message: String,
+    pub commit_description: String,
     pub amend: bool,
 }
 
@@ -42,6 +43,7 @@ impl Default for InspectorState {
             last_clicked_file: None,
             diff_content: None,
             commit_message: String::new(),
+            commit_description: String::new(),
             amend: false,
         }
     }
@@ -405,48 +407,68 @@ pub fn render_inspector(
     } else {
         // Working Directory / WIP changes mode (GitKraken-Style Right Toolbar)
         ui.vertical(|ui| {
-            // Header Bar
+            // Header Bar (GitKraken: "3 file changes on b-6" + view switcher)
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
-                let right_w = 48.0;
+                let is_compact = avail_w < 270.0;
+                let right_w = if is_compact { 52.0 } else { 116.0 };
                 let left_w = (avail_w - right_w - 4.0).max(10.0);
+
+                let total_changes = repo.working.unstaged.len() + repo.working.staged.len();
+                let branch_name = repo.branch.as_deref().unwrap_or("HEAD");
 
                 ui.allocate_ui_with_layout(vec2(left_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_clip_rect(ui.max_rect());
-                    let title_str = if left_w < 115.0 { "Changes" } else { "Working Changes" };
-                    let title_resp = ui.add(egui::Label::new(
-                        egui::RichText::new(title_str).font(font_heading()).strong().color(Color32::WHITE)
+                    let (badge_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                    ui.painter().rect_filled(badge_rect, CornerRadius::same(3), COLOR_ACCENT_PURPLE.linear_multiply(0.25));
+                    ui.painter().rect_stroke(badge_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_ACCENT_PURPLE), egui::epaint::StrokeKind::Inside);
+                    paint_codicon(ui.painter(), badge_rect, Codicon::DiffUnified, COLOR_ACCENT_PURPLE);
+
+                    let title_text = if left_w < 110.0 {
+                        format!("{} changes", total_changes)
+                    } else {
+                        format!("{} file change{} on {}", total_changes, if total_changes == 1 { "" } else { "s" }, branch_name)
+                    };
+                    ui.add(egui::Label::new(
+                        egui::RichText::new(title_text).font(font_body()).strong().color(Color32::WHITE)
                     ).truncate());
-
-                    if let Some(ref br) = repo.branch {
-                        let used_w = title_resp.rect.width();
-                        let remaining = left_w - used_w - 6.0;
-                        if remaining >= 45.0 {
-                            let pill_w = remaining.min(130.0);
-                            let (b_rect, resp) = ui.allocate_exact_size(vec2(pill_w, 18.0), Sense::hover());
-                            ui.painter().rect_filled(b_rect, CornerRadius::same(3), COLOR_BG_TERTIARY);
-
-                            let text_clip = ui.painter().with_clip_rect(b_rect.shrink(2.0));
-                            let branch_display = format!("on {}", br);
-                            text_clip.text(
-                                b_rect.center(),
-                                Align2::CENTER_CENTER,
-                                branch_display,
-                                font_small(),
-                                COLOR_ACCENT_CYAN,
-                            );
-                            resp.on_hover_text(format!("Current branch: {}", br));
-                        }
-                    }
                 });
 
                 ui.allocate_ui_with_layout(vec2(right_w, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let is_tree = state.tree_mode;
-                    if codicon_icon_toggle_button(ui, Codicon::ListTree, 14.0, is_tree, "Tree View").clicked() {
-                        state.tree_mode = true;
-                    }
-                    if codicon_icon_toggle_button(ui, Codicon::ListFlat, 14.0, !is_tree, "Flat View").clicked() {
-                        state.tree_mode = false;
+                    if is_compact {
+                        if codicon_icon_toggle_button(ui, Codicon::ListTree, 14.0, is_tree, "Tree View").clicked() {
+                            state.tree_mode = true;
+                        }
+                        if codicon_icon_toggle_button(ui, Codicon::ListFlat, 14.0, !is_tree, "Flat View").clicked() {
+                            state.tree_mode = false;
+                        }
+                    } else {
+                        let tree_btn = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new("🌴 Tree")
+                                    .font(font_small())
+                                    .color(if is_tree { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_MUTED })
+                            )
+                            .fill(if is_tree { COLOR_BG_SELECTED } else { Color32::TRANSPARENT })
+                            .corner_radius(CornerRadius::same(3))
+                        );
+                        if tree_btn.clicked() {
+                            state.tree_mode = true;
+                        }
+
+                        let list_btn = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new("≡ Path")
+                                    .font(font_small())
+                                    .color(if !is_tree { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_MUTED })
+                            )
+                            .fill(if !is_tree { COLOR_BG_SELECTED } else { Color32::TRANSPARENT })
+                            .corner_radius(CornerRadius::same(3))
+                        );
+                        if list_btn.clicked() {
+                            state.tree_mode = false;
+                        }
                     }
                 });
             });
@@ -456,209 +478,17 @@ pub fn render_inspector(
 
             let selected_path = state.selected_file.as_ref().map(|f| f.path.as_str());
 
-            // Pinned Bottom Commit Box height calculation
-            let commit_box_h = 138.0;
+            // Pinned Bottom Commit Box height calculation (Summary + Description + Button)
+            let commit_box_h = 162.0;
             let files_area_h = (ui.available_height() - commit_box_h - 10.0).max(120.0);
 
-            // Files Scroll Area (Staged + Unstaged)
+            // Files Scroll Area: UNSTAGED FIRST, STAGED SECOND (GitKraken Layout)
             ui.allocate_ui_with_layout(vec2(ui.available_width(), files_area_h), egui::Layout::top_down(egui::Align::LEFT), |files_ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("inspector_wip_files_scroll")
                     .auto_shrink([false, false])
                     .show(files_ui, |ui| {
-                        // Section 1: Staged Changes Header
-                        ui.horizontal(|ui| {
-                            let staged_count = repo.working.staged.len();
-                            let avail_w = ui.available_width();
-
-                            let staged_selected: Vec<String> = if staged_count > 0 {
-                                repo.working.staged.iter().filter(|f| state.selected_files.contains(&f.path)).map(|f| f.path.clone()).collect()
-                            } else {
-                                Vec::new()
-                            };
-                            let has_multi_selection = staged_selected.len() > 1;
-
-                            let is_compact = avail_w < 280.0;
-                            let right_w = if staged_count > 0 {
-                                if has_multi_selection {
-                                    if is_compact { 110.0 } else { 150.0 }
-                                } else {
-                                    if is_compact { 65.0 } else { 80.0 }
-                                }
-                            } else {
-                                0.0
-                            };
-                            let left_w = (avail_w - right_w - 4.0).max(10.0);
-
-                            ui.allocate_ui_with_layout(vec2(left_w, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.set_clip_rect(ui.max_rect());
-                                let title = if left_w < 95.0 {
-                                    format!("Staged ({})", staged_count)
-                                } else {
-                                    format!("Staged Changes ({})", staged_count)
-                                };
-                                ui.add(egui::Label::new(
-                                    egui::RichText::new(title).font(font_body()).color(COLOR_SUCCESS).strong()
-                                ).truncate());
-                            });
-
-                            if staged_count > 0 {
-                                ui.allocate_ui_with_layout(vec2(right_w, 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let all_staged: Vec<String> = repo.working.staged.iter().map(|f| f.path.clone()).collect();
-
-                                    let unstage_all_label = if is_compact { "All" } else { "Unstage All" };
-                                    if ui.small_button(unstage_all_label).on_hover_text("Unstage all files").clicked() {
-                                        requested_action = Some(InspectorAction::UnstageFiles(all_staged));
-                                    }
-
-                                    if has_multi_selection {
-                                        let sel_label = if is_compact {
-                                            format!("Sel ({})", staged_selected.len())
-                                        } else {
-                                            format!("Unstage ({})", staged_selected.len())
-                                        };
-                                        if ui.small_button(sel_label).on_hover_text("Unstage selected files").clicked() {
-                                            requested_action = Some(InspectorAction::UnstageFiles(staged_selected));
-                                        }
-                                    }
-                                });
-                            }
-                        });
-
-                        ui.add_space(2.0);
-
-                        if repo.working.staged.is_empty() {
-                            ui.label(egui::RichText::new("  (No staged changes)").font(font_small()).color(COLOR_TEXT_DIM));
-                        } else if state.tree_mode {
-                            let tree = TreeNode::build_tree(&repo.working.staged);
-                            for node in tree.values() {
-                                let (file, act) = render_working_tree_node(
-                                    ui,
-                                    node,
-                                    selected_path,
-                                    &mut state.selected_files,
-                                    &mut state.last_clicked_file,
-                                    &repo.working.staged,
-                                    true,
-                                );
-                                if let Some(f) = file {
-                                    requested_action = Some(InspectorAction::SelectFile(f));
-                                }
-                                if let Some(a) = act {
-                                    requested_action = Some(a);
-                                }
-                            }
-                        } else {
-                            for file in &repo.working.staged {
-                                let is_selected = state.selected_files.contains(&file.path) || selected_path == Some(&file.path);
-                                let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
-                                if is_selected {
-                                    paint_azzurrino_selection(ui.painter(), row_rect);
-                                } else if resp.hovered() {
-                                    ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
-                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                }
-
-                                if resp.clicked() {
-                                    let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
-                                    let is_shift = ui.input(|i| i.modifiers.shift);
-                                    if is_shift && state.last_clicked_file.is_some() {
-                                        let anchor = state.last_clicked_file.as_ref().unwrap();
-                                        let staged_paths: Vec<&str> = repo.working.staged.iter().map(|f| f.path.as_str()).collect();
-                                        if let (Some(a_idx), Some(c_idx)) = (staged_paths.iter().position(|p| *p == anchor), staged_paths.iter().position(|p| *p == file.path.as_str())) {
-                                            let (min, max) = (a_idx.min(c_idx), a_idx.max(c_idx));
-                                            for idx in min..=max {
-                                                state.selected_files.insert(staged_paths[idx].to_string());
-                                            }
-                                        } else {
-                                            state.selected_files.insert(file.path.clone());
-                                        }
-                                    } else if is_ctrl {
-                                        if state.selected_files.contains(&file.path) {
-                                            state.selected_files.remove(&file.path);
-                                        } else {
-                                            state.selected_files.insert(file.path.clone());
-                                            state.last_clicked_file = Some(file.path.clone());
-                                        }
-                                    } else {
-                                        state.selected_files.clear();
-                                        state.selected_files.insert(file.path.clone());
-                                        state.last_clicked_file = Some(file.path.clone());
-                                    }
-                                    requested_action = Some(InspectorAction::SelectFile(file.clone()));
-                                }
-
-                                if resp.secondary_clicked() && !state.selected_files.contains(&file.path) {
-                                    state.selected_files.clear();
-                                    state.selected_files.insert(file.path.clone());
-                                    state.last_clicked_file = Some(file.path.clone());
-                                    requested_action = Some(InspectorAction::SelectFile(file.clone()));
-                                }
-
-                                let f_path = file.path.clone();
-                                let staged_selected: Vec<String> = repo.working.staged.iter().filter(|f| state.selected_files.contains(&f.path)).map(|f| f.path.clone()).collect();
-                                resp.context_menu(|ui| {
-                                    if staged_selected.len() > 1 && state.selected_files.contains(&f_path) {
-                                        if ui.button(format!("Unstage {} Selected Files", staged_selected.len())).clicked() {
-                                            requested_action = Some(InspectorAction::UnstageFiles(staged_selected.clone()));
-                                            ui.close();
-                                        }
-                                    } else {
-                                        if ui.button("Unstage File").clicked() {
-                                            requested_action = Some(InspectorAction::UnstageFiles(vec![f_path.clone()]));
-                                            ui.close();
-                                        }
-                                    }
-                                    if ui.button("Copy File Path").clicked() {
-                                        ui.ctx().copy_text(f_path.clone());
-                                        ui.close();
-                                    }
-                                });
-
-                                // Badge
-                                let s_rect = Rect::from_min_size(
-                                    pos2(row_rect.left() + 2.0, row_rect.center().y - 8.0),
-                                    vec2(16.0, 16.0),
-                                );
-                                ui.painter().rect_filled(s_rect, CornerRadius::same(2), COLOR_SUCCESS.linear_multiply(0.2));
-                                ui.painter().rect_stroke(s_rect, CornerRadius::same(2), Stroke::new(1.0, COLOR_SUCCESS), egui::epaint::StrokeKind::Inside);
-                                ui.painter().text(s_rect.center(), Align2::CENTER_CENTER, &file.status, font_small(), COLOR_SUCCESS);
-
-                                // File path text
-                                let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
-                                    pos2(row_rect.left() + 24.0, row_rect.top()),
-                                    pos2(row_rect.right() - 24.0, row_rect.bottom()),
-                                ));
-                                text_clip.text(
-                                    pos2(row_rect.left() + 24.0, row_rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    &file.path,
-                                    font_small(),
-                                    if is_selected { Color32::WHITE } else { COLOR_TEXT_PRIMARY },
-                                );
-
-                                // Unstage button (-)
-                                let btn_rect = Rect::from_min_size(
-                                    pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0),
-                                    vec2(16.0, 16.0),
-                                );
-                                let btn_resp = ui.allocate_rect(btn_rect, Sense::click());
-                                if btn_resp.hovered() {
-                                    ui.painter().rect_filled(btn_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
-                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                }
-                                paint_codicon(ui.painter(), btn_rect, Codicon::Minus, COLOR_TEXT_MUTED);
-                                if btn_resp.clicked() {
-                                    requested_action = Some(InspectorAction::UnstageFiles(vec![file.path.clone()]));
-                                }
-                            }
-                        }
-
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.add_space(4.0);
-
-                        // Section 2: Unstaged Changes Header
+                        // Section 1: Unstaged Changes Header
                         ui.horizontal(|ui| {
                             let unstaged_count = repo.working.unstaged.len();
                             let avail_w = ui.available_width();
@@ -675,7 +505,7 @@ pub fn render_inspector(
                                 if has_multi_selection {
                                     if is_compact { 165.0 } else { 245.0 }
                                 } else {
-                                    if is_compact { 85.0 } else { 125.0 }
+                                    if is_compact { 85.0 } else { 135.0 }
                                 }
                             } else {
                                 0.0
@@ -685,9 +515,9 @@ pub fn render_inspector(
                             ui.allocate_ui_with_layout(vec2(left_w, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                 ui.set_clip_rect(ui.max_rect());
                                 let title = if left_w < 100.0 {
-                                    format!("Unstaged ({})", unstaged_count)
+                                    format!("▼ Unstaged ({})", unstaged_count)
                                 } else {
-                                    format!("Unstaged Changes ({})", unstaged_count)
+                                    format!("▼ Unstaged Files ({})", unstaged_count)
                                 };
                                 ui.add(egui::Label::new(
                                     egui::RichText::new(title).font(font_body()).color(COLOR_WARNING).strong()
@@ -698,14 +528,24 @@ pub fn render_inspector(
                                 ui.allocate_ui_with_layout(vec2(right_w, 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let all_unstaged: Vec<String> = repo.working.unstaged.iter().map(|f| f.path.clone()).collect();
 
+                                    let stage_all_label = if is_compact { "Stage all" } else { "Stage all changes" };
+                                    let stage_all_btn = egui::Button::new(
+                                        egui::RichText::new(stage_all_label)
+                                            .font(font_small())
+                                            .color(COLOR_SUCCESS)
+                                            .strong()
+                                    )
+                                    .fill(COLOR_SUCCESS.linear_multiply(0.12))
+                                    .stroke(Stroke::new(1.0, COLOR_SUCCESS))
+                                    .corner_radius(CornerRadius::same(3));
+
+                                    if ui.add(stage_all_btn).on_hover_text("Stage all unstaged files into index").clicked() {
+                                        requested_action = Some(InspectorAction::StageFiles(all_unstaged));
+                                    }
+
                                     let discard_all_label = if is_compact { "Discard" } else { "Discard All" };
                                     if ui.small_button(discard_all_label).on_hover_text("Discard all working tree modifications").clicked() {
                                         requested_action = Some(InspectorAction::DiscardAll);
-                                    }
-
-                                    let stage_all_label = if is_compact { "Stage" } else { "Stage All" };
-                                    if ui.small_button(stage_all_label).on_hover_text("Stage all unstaged files").clicked() {
-                                        requested_action = Some(InspectorAction::StageFiles(all_unstaged));
                                     }
 
                                     if has_multi_selection {
@@ -830,22 +670,28 @@ pub fn render_inspector(
                                     }
                                 });
 
-                                // Badge
+                                // Clean GitKraken status indicator
+                                let (status_symbol, status_color) = match file.status.as_str() {
+                                    "A" => ("+", COLOR_SUCCESS),
+                                    "D" => ("-", COLOR_DANGER),
+                                    "M" => ("●", COLOR_WARNING),
+                                    "R" => ("→", COLOR_ACCENT_PURPLE),
+                                    _ => ("•", COLOR_TEXT_MUTED),
+                                };
+
                                 let s_rect = Rect::from_min_size(
-                                    pos2(row_rect.left() + 2.0, row_rect.center().y - 8.0),
-                                    vec2(16.0, 16.0),
+                                    pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0),
+                                    vec2(14.0, 16.0),
                                 );
-                                ui.painter().rect_filled(s_rect, CornerRadius::same(2), COLOR_WARNING.linear_multiply(0.2));
-                                ui.painter().rect_stroke(s_rect, CornerRadius::same(2), Stroke::new(1.0, COLOR_WARNING), egui::epaint::StrokeKind::Inside);
-                                ui.painter().text(s_rect.center(), Align2::CENTER_CENTER, &file.status, font_small(), COLOR_WARNING);
+                                ui.painter().text(s_rect.center(), Align2::CENTER_CENTER, status_symbol, font_body(), status_color);
 
                                 // File path text
                                 let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
-                                    pos2(row_rect.left() + 24.0, row_rect.top()),
+                                    pos2(row_rect.left() + 22.0, row_rect.top()),
                                     pos2(row_rect.right() - 44.0, row_rect.bottom()),
                                 ));
                                 text_clip.text(
-                                    pos2(row_rect.left() + 24.0, row_rect.center().y),
+                                    pos2(row_rect.left() + 22.0, row_rect.center().y),
                                     Align2::LEFT_CENTER,
                                     &file.path,
                                     font_small(),
@@ -882,6 +728,214 @@ pub fn render_inspector(
                                 }
                             }
                         }
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+
+                        // Section 2: Staged Changes Header
+                        ui.horizontal(|ui| {
+                            let staged_count = repo.working.staged.len();
+                            let avail_w = ui.available_width();
+
+                            let staged_selected: Vec<String> = if staged_count > 0 {
+                                repo.working.staged.iter().filter(|f| state.selected_files.contains(&f.path)).map(|f| f.path.clone()).collect()
+                            } else {
+                                Vec::new()
+                            };
+                            let has_multi_selection = staged_selected.len() > 1;
+
+                            let is_compact = avail_w < 280.0;
+                            let right_w = if staged_count > 0 {
+                                if has_multi_selection {
+                                    if is_compact { 110.0 } else { 160.0 }
+                                } else {
+                                    if is_compact { 75.0 } else { 145.0 }
+                                }
+                            } else {
+                                0.0
+                            };
+                            let left_w = (avail_w - right_w - 4.0).max(10.0);
+
+                            ui.allocate_ui_with_layout(vec2(left_w, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.set_clip_rect(ui.max_rect());
+                                let title = if left_w < 95.0 {
+                                    format!("▼ Staged ({})", staged_count)
+                                } else {
+                                    format!("▼ Staged Files ({})", staged_count)
+                                };
+                                ui.add(egui::Label::new(
+                                    egui::RichText::new(title).font(font_body()).color(COLOR_SUCCESS).strong()
+                                ).truncate());
+                            });
+
+                            if staged_count > 0 {
+                                ui.allocate_ui_with_layout(vec2(right_w, 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let all_staged: Vec<String> = repo.working.staged.iter().map(|f| f.path.clone()).collect();
+
+                                    let unstage_all_label = if is_compact { "Unstage all" } else { "Unstage all changes" };
+                                    let unstage_all_btn = egui::Button::new(
+                                        egui::RichText::new(unstage_all_label)
+                                            .font(font_small())
+                                            .color(COLOR_DANGER)
+                                            .strong()
+                                    )
+                                    .fill(COLOR_DANGER.linear_multiply(0.12))
+                                    .stroke(Stroke::new(1.0, COLOR_DANGER))
+                                    .corner_radius(CornerRadius::same(3));
+
+                                    if ui.add(unstage_all_btn).on_hover_text("Unstage all staged files").clicked() {
+                                        requested_action = Some(InspectorAction::UnstageFiles(all_staged));
+                                    }
+
+                                    if has_multi_selection {
+                                        let sel_label = if is_compact {
+                                            format!("Sel ({})", staged_selected.len())
+                                        } else {
+                                            format!("Unstage ({})", staged_selected.len())
+                                        };
+                                        if ui.small_button(sel_label).on_hover_text("Unstage selected files").clicked() {
+                                            requested_action = Some(InspectorAction::UnstageFiles(staged_selected));
+                                        }
+                                    }
+                                });
+                            }
+                        });
+
+                        ui.add_space(2.0);
+
+                        if repo.working.staged.is_empty() {
+                            ui.label(egui::RichText::new("  (No staged changes)").font(font_small()).color(COLOR_TEXT_DIM));
+                        } else if state.tree_mode {
+                            let tree = TreeNode::build_tree(&repo.working.staged);
+                            for node in tree.values() {
+                                let (file, act) = render_working_tree_node(
+                                    ui,
+                                    node,
+                                    selected_path,
+                                    &mut state.selected_files,
+                                    &mut state.last_clicked_file,
+                                    &repo.working.staged,
+                                    true,
+                                );
+                                if let Some(f) = file {
+                                    requested_action = Some(InspectorAction::SelectFile(f));
+                                }
+                                if let Some(a) = act {
+                                    requested_action = Some(a);
+                                }
+                            }
+                        } else {
+                            for file in &repo.working.staged {
+                                let is_selected = state.selected_files.contains(&file.path) || selected_path == Some(&file.path);
+                                let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+                                if is_selected {
+                                    paint_azzurrino_selection(ui.painter(), row_rect);
+                                } else if resp.hovered() {
+                                    ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+
+                                if resp.clicked() {
+                                    let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                                    let is_shift = ui.input(|i| i.modifiers.shift);
+                                    if is_shift && state.last_clicked_file.is_some() {
+                                        let anchor = state.last_clicked_file.as_ref().unwrap();
+                                        let staged_paths: Vec<&str> = repo.working.staged.iter().map(|f| f.path.as_str()).collect();
+                                        if let (Some(a_idx), Some(c_idx)) = (staged_paths.iter().position(|p| *p == anchor), staged_paths.iter().position(|p| *p == file.path.as_str())) {
+                                            let (min, max) = (a_idx.min(c_idx), a_idx.max(c_idx));
+                                            for idx in min..=max {
+                                                state.selected_files.insert(staged_paths[idx].to_string());
+                                            }
+                                        } else {
+                                            state.selected_files.insert(file.path.clone());
+                                        }
+                                    } else if is_ctrl {
+                                        if state.selected_files.contains(&file.path) {
+                                            state.selected_files.remove(&file.path);
+                                        } else {
+                                            state.selected_files.insert(file.path.clone());
+                                            state.last_clicked_file = Some(file.path.clone());
+                                        }
+                                    } else {
+                                        state.selected_files.clear();
+                                        state.selected_files.insert(file.path.clone());
+                                        state.last_clicked_file = Some(file.path.clone());
+                                    }
+                                    requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                                }
+
+                                if resp.secondary_clicked() && !state.selected_files.contains(&file.path) {
+                                    state.selected_files.clear();
+                                    state.selected_files.insert(file.path.clone());
+                                    state.last_clicked_file = Some(file.path.clone());
+                                    requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                                }
+
+                                let f_path = file.path.clone();
+                                let staged_selected: Vec<String> = repo.working.staged.iter().filter(|f| state.selected_files.contains(&f.path)).map(|f| f.path.clone()).collect();
+                                resp.context_menu(|ui| {
+                                    if staged_selected.len() > 1 && state.selected_files.contains(&f_path) {
+                                        if ui.button(format!("Unstage {} Selected Files", staged_selected.len())).clicked() {
+                                            requested_action = Some(InspectorAction::UnstageFiles(staged_selected.clone()));
+                                            ui.close();
+                                        }
+                                    } else {
+                                        if ui.button("Unstage File").clicked() {
+                                            requested_action = Some(InspectorAction::UnstageFiles(vec![f_path.clone()]));
+                                            ui.close();
+                                        }
+                                    }
+                                    if ui.button("Copy File Path").clicked() {
+                                        ui.ctx().copy_text(f_path.clone());
+                                        ui.close();
+                                    }
+                                });
+
+                                // Clean GitKraken status indicator
+                                let (status_symbol, status_color) = match file.status.as_str() {
+                                    "A" => ("+", COLOR_SUCCESS),
+                                    "D" => ("-", COLOR_DANGER),
+                                    "M" => ("●", COLOR_WARNING),
+                                    "R" => ("→", COLOR_ACCENT_PURPLE),
+                                    _ => ("•", COLOR_TEXT_MUTED),
+                                };
+
+                                let s_rect = Rect::from_min_size(
+                                    pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0),
+                                    vec2(14.0, 16.0),
+                                );
+                                ui.painter().text(s_rect.center(), Align2::CENTER_CENTER, status_symbol, font_body(), status_color);
+
+                                // File path text
+                                let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
+                                    pos2(row_rect.left() + 22.0, row_rect.top()),
+                                    pos2(row_rect.right() - 24.0, row_rect.bottom()),
+                                ));
+                                text_clip.text(
+                                    pos2(row_rect.left() + 22.0, row_rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    &file.path,
+                                    font_small(),
+                                    if is_selected { Color32::WHITE } else { COLOR_TEXT_PRIMARY },
+                                );
+
+                                // Unstage button (-)
+                                let btn_rect = Rect::from_min_size(
+                                    pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0),
+                                    vec2(16.0, 16.0),
+                                );
+                                let btn_resp = ui.allocate_rect(btn_rect, Sense::click());
+                                if btn_resp.hovered() {
+                                    ui.painter().rect_filled(btn_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                paint_codicon(ui.painter(), btn_rect, Codicon::Minus, COLOR_TEXT_MUTED);
+                                if btn_resp.clicked() {
+                                    requested_action = Some(InspectorAction::UnstageFiles(vec![file.path.clone()]));
+                                }
+                            }
+                        }
                     });
             });
 
@@ -890,77 +944,82 @@ pub fn render_inspector(
 
             // Pinned Bottom Commit Box (GitKraken Commit Panel Action Area)
             ui.allocate_ui_with_layout(vec2(ui.available_width(), commit_box_h), egui::Layout::top_down(egui::Align::LEFT), |commit_ui| {
-                let can_commit = !state.commit_message.trim().is_empty() && (!repo.working.staged.is_empty() || state.amend);
+                let staged_count = repo.working.staged.len();
+                let can_commit = !state.commit_message.trim().is_empty() && (staged_count > 0 || state.amend);
+
+                let full_msg = if state.commit_description.trim().is_empty() {
+                    state.commit_message.trim().to_string()
+                } else {
+                    format!("{}\n\n{}", state.commit_message.trim(), state.commit_description.trim())
+                };
 
                 // Ctrl+Enter to commit shortcut
-                if commit_ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) && can_commit {
+                if commit_ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Enter)) && can_commit {
                     requested_action = Some(InspectorAction::Commit {
-                        message: state.commit_message.clone(),
+                        message: full_msg.clone(),
                         amend: state.amend,
                     });
                     state.commit_message.clear();
+                    state.commit_description.clear();
                 }
 
-                commit_ui.add(
-                    egui::TextEdit::multiline(&mut state.commit_message)
-                        .desired_rows(3)
-                        .desired_width(commit_ui.available_width())
-                        .hint_text("Commit message summary & description (Ctrl+Enter to commit)..."),
-                );
-
-                commit_ui.add_space(4.0);
-
+                // Header row: Commit Message + Amend checkbox
                 commit_ui.horizontal(|ui| {
-                    let avail_w = ui.available_width();
-                    let is_compact = avail_w < 260.0;
-                    let amend_w = 65.0;
-                    let btn_w = (avail_w - amend_w - 6.0).max(40.0);
-
-                    ui.allocate_ui_with_layout(vec2(amend_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new("Commit Message").font(font_body()).strong().color(COLOR_TEXT_PRIMARY));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.checkbox(&mut state.amend, "Amend");
                     });
-
-                    ui.allocate_ui_with_layout(vec2(btn_w, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let count = repo.working.staged.len();
-                        let btn_text = if state.amend {
-                            if is_compact { "Amend".to_string() } else { "Amend Last Commit".to_string() }
-                        } else if count == 0 {
-                            if is_compact { "Stage & Commit".to_string() } else { "Stage Changes to Commit".to_string() }
-                        } else if let Some(ref br) = repo.branch {
-                            if btn_w < 150.0 {
-                                format!("Commit ({})", count)
-                            } else if btn_w < 220.0 {
-                                let short_br = if br.len() > 10 { format!("{}…", &br[..9]) } else { br.clone() };
-                                format!("Commit to '{}' ({})", short_br, count)
-                            } else {
-                                format!("Commit to '{}' ({})", br, count)
-                            }
-                        } else {
-                            format!("Commit ({})", count)
-                        };
-
-                        let btn = ui.add_enabled(
-                            can_commit,
-                            egui::Button::new(
-                                egui::RichText::new(btn_text)
-                                    .font(font_body())
-                                    .color(if can_commit { Color32::WHITE } else { COLOR_TEXT_MUTED })
-                                    .strong(),
-                            )
-                            .fill(if can_commit { Color32::from_rgb(35, 134, 54) } else { COLOR_BG_TERTIARY })
-                            .corner_radius(CornerRadius::same(3))
-                            .min_size(vec2(btn_w, 24.0)),
-                        );
-
-                        if btn.clicked() {
-                            requested_action = Some(InspectorAction::Commit {
-                                message: state.commit_message.clone(),
-                                amend: state.amend,
-                            });
-                            state.commit_message.clear();
-                        }
-                    });
                 });
+
+                commit_ui.add_space(2.0);
+
+                // Summary input
+                commit_ui.add(
+                    egui::TextEdit::singleline(&mut state.commit_message)
+                        .desired_width(commit_ui.available_width())
+                        .hint_text("Summary (Ctrl+Enter to commit)"),
+                );
+
+                commit_ui.add_space(3.0);
+
+                // Description input
+                commit_ui.add(
+                    egui::TextEdit::multiline(&mut state.commit_description)
+                        .desired_rows(2)
+                        .desired_width(commit_ui.available_width())
+                        .hint_text("Description"),
+                );
+
+                commit_ui.add_space(6.0);
+
+                // GitKraken Full-Width Commit Button
+                let btn_text = if !can_commit {
+                    "Type a message to commit".to_string()
+                } else if state.amend {
+                    "Amend Last Commit".to_string()
+                } else {
+                    format!("Commit changes to {} file{}", staged_count, if staged_count == 1 { "" } else { "s" })
+                };
+
+                let commit_btn = egui::Button::new(
+                    egui::RichText::new(btn_text)
+                        .font(font_body())
+                        .strong()
+                        .color(if can_commit { Color32::WHITE } else { COLOR_TEXT_MUTED }),
+                )
+                .fill(if can_commit { Color32::from_rgb(35, 134, 54) } else { COLOR_BG_TERTIARY })
+                .stroke(if can_commit { Stroke::new(1.0, Color32::from_rgb(46, 160, 67)) } else { Stroke::new(1.0, COLOR_BORDER) })
+                .corner_radius(CornerRadius::same(4))
+                .min_size(vec2(commit_ui.available_width(), 28.0));
+
+                if commit_ui.add_enabled(can_commit, commit_btn).clicked() {
+                    requested_action = Some(InspectorAction::Commit {
+                        message: full_msg,
+                        amend: state.amend,
+                    });
+                    state.commit_message.clear();
+                    state.commit_description.clear();
+                }
             });
         });
     }

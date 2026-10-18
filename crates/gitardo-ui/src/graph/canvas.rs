@@ -282,7 +282,8 @@ pub fn render_graph_canvas(
     let sha_left_x = if sha_col_w > 0.0 {
         let left_x = (right_cursor - sha_col_w).max(h_rect.left());
         let clip = Rect::from_min_max(pos2(left_x, h_rect.top()), pos2(right_cursor, h_rect.bottom()));
-        h_painter.with_clip_rect(clip).text(pos2(right_cursor - 8.0, h_rect.center().y), Align2::RIGHT_CENTER, "Commit", font_small(), COLOR_TEXT_DIM);
+        h_painter.with_clip_rect(clip).text(pos2(right_cursor - 8.0, h_rect.center().y), Align2::RIGHT_CENTER, "COMMIT", font_small(), COLOR_TEXT_MUTED);
+        h_painter.line_segment([pos2(left_x, h_rect.top() + 3.0), pos2(left_x, h_rect.bottom() - 3.0)], Stroke::new(1.0, COLOR_BORDER_SUBTLE));
         right_cursor = left_x;
         Some(left_x)
     } else {
@@ -294,7 +295,8 @@ pub fn render_graph_canvas(
     let date_left_x = if date_col_w > 0.0 {
         let left_x = (right_cursor - date_col_w).max(h_rect.left());
         let clip = Rect::from_min_max(pos2(left_x, h_rect.top()), pos2(right_cursor, h_rect.bottom()));
-        h_painter.with_clip_rect(clip).text(pos2(right_cursor - 8.0, h_rect.center().y), Align2::RIGHT_CENTER, "Date", font_small(), COLOR_TEXT_DIM);
+        h_painter.with_clip_rect(clip).text(pos2(right_cursor - 8.0, h_rect.center().y), Align2::RIGHT_CENTER, "DATE", font_small(), COLOR_TEXT_MUTED);
+        h_painter.line_segment([pos2(left_x, h_rect.top() + 3.0), pos2(left_x, h_rect.bottom() - 3.0)], Stroke::new(1.0, COLOR_BORDER_SUBTLE));
         right_cursor = left_x;
         Some(left_x)
     } else {
@@ -306,7 +308,8 @@ pub fn render_graph_canvas(
     let author_left_x = if author_col_w > 0.0 {
         let left_x = (right_cursor - author_col_w).max(h_rect.left());
         let clip = Rect::from_min_max(pos2(left_x, h_rect.top()), pos2(right_cursor, h_rect.bottom()));
-        h_painter.with_clip_rect(clip).text(pos2(right_cursor - 8.0, h_rect.center().y), Align2::RIGHT_CENTER, "Author", font_small(), COLOR_TEXT_DIM);
+        h_painter.with_clip_rect(clip).text(pos2(right_cursor - 8.0, h_rect.center().y), Align2::RIGHT_CENTER, "AUTHOR", font_small(), COLOR_TEXT_MUTED);
+        h_painter.line_segment([pos2(left_x, h_rect.top() + 3.0), pos2(left_x, h_rect.bottom() - 3.0)], Stroke::new(1.0, COLOR_BORDER_SUBTLE));
         right_cursor = left_x;
         Some(left_x)
     } else {
@@ -317,15 +320,16 @@ pub fn render_graph_canvas(
     let graph_sep_x = h_rect.left() + graph_col_width;
     if graph_col_width >= 24.0 {
         let clip = Rect::from_min_max(pos2(h_rect.left(), h_rect.top()), pos2(graph_sep_x, h_rect.bottom()));
-        h_painter.with_clip_rect(clip).text(pos2(h_rect.left() + LANE_OFFSET_X, h_rect.center().y), Align2::LEFT_CENTER, "Graph", font_small(), COLOR_TEXT_DIM);
+        h_painter.with_clip_rect(clip).text(pos2(h_rect.left() + LANE_OFFSET_X, h_rect.center().y), Align2::LEFT_CENTER, "GRAPH", font_small(), COLOR_TEXT_MUTED);
+        h_painter.line_segment([pos2(graph_sep_x, h_rect.top() + 3.0), pos2(graph_sep_x, h_rect.bottom() - 3.0)], Stroke::new(1.0, COLOR_BORDER_SUBTLE));
     }
 
-    // 5. Description Column
-    let desc_left = graph_sep_x + 4.0;
+    // 5. Commit Message Column
+    let desc_left = graph_sep_x + 6.0;
     let desc_right = (right_cursor - 8.0).max(desc_left);
     if desc_right > desc_left {
         let desc_clip = Rect::from_min_max(pos2(desc_left, h_rect.top()), pos2(desc_right, h_rect.bottom()));
-        h_painter.with_clip_rect(desc_clip).text(pos2(desc_left, h_rect.center().y), Align2::LEFT_CENTER, "Description", font_small(), COLOR_TEXT_DIM);
+        h_painter.with_clip_rect(desc_clip).text(pos2(desc_left, h_rect.center().y), Align2::LEFT_CENTER, "COMMIT MESSAGE", font_small(), COLOR_TEXT_MUTED);
     }
 
     ui.separator();
@@ -528,22 +532,27 @@ pub fn render_graph_canvas(
                         graph_painter.circle_stroke(dot_center, DOT_RADIUS + 1.0, Stroke::new(2.0, COLOR_SUCCESS));
                     }
 
-                    // WIP Badge
+                    // GitKraken WIP Badge & Label
                     let badge_x = rect.left() + graph_col_width + 4.0;
-                    let badge_rect = Rect::from_min_size(pos2(badge_x, y_mid - 9.0), vec2(42.0, 18.0));
-                    let wip_painter = painter.with_clip_rect(rect);
-                    wip_painter.rect_filled(badge_rect, CornerRadius::same(3), COLOR_SUCCESS.linear_multiply(0.2));
-                    wip_painter.rect_stroke(badge_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_SUCCESS), egui::epaint::StrokeKind::Inside);
-                    wip_painter.text(badge_rect.center(), Align2::CENTER_CENTER, "WIP", font_small(), COLOR_SUCCESS);
+                    let stat_text = format!("+{}", repo.changes);
+                    let stat_w = stat_text.len() as f32 * 7.0 + 10.0;
+                    let stat_rect = Rect::from_min_size(pos2(badge_x, y_mid - 9.0), vec2(stat_w, 18.0));
 
+                    let wip_painter = painter.with_clip_rect(rect);
+                    wip_painter.rect_filled(stat_rect, CornerRadius::same(3), COLOR_SUCCESS.linear_multiply(0.2));
+                    wip_painter.rect_stroke(stat_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_SUCCESS), egui::epaint::StrokeKind::Inside);
+                    wip_painter.text(stat_rect.center(), Align2::CENTER_CENTER, &stat_text, font_small(), COLOR_SUCCESS);
+
+                    let wip_text_x = badge_x + stat_w + 8.0;
                     let max_wip_x = rect.right() - 10.0;
-                    if badge_x + 50.0 < max_wip_x {
-                        let label_text = format!("Uncommitted Changes ({} files modified)", repo.changes);
+                    if wip_text_x < max_wip_x {
                         let text_painter = wip_painter.with_clip_rect(Rect::from_min_max(
-                            pos2(badge_x + 50.0, rect.top()),
+                            pos2(wip_text_x, rect.top()),
                             pos2(max_wip_x, rect.bottom()),
                         ));
-                        text_painter.text(pos2(badge_x + 50.0, y_mid), Align2::LEFT_CENTER, &label_text, font_body(), COLOR_TEXT_BRIGHT);
+                        text_painter.text(pos2(wip_text_x, y_mid), Align2::LEFT_CENTER, "// WIP", font_body(), COLOR_ACCENT_PURPLE);
+                        let sub_text = format!(": Uncommitted changes ({} file{} modified)", repo.changes, if repo.changes == 1 { "" } else { "s" });
+                        text_painter.text(pos2(wip_text_x + 46.0, y_mid), Align2::LEFT_CENTER, &sub_text, font_body(), COLOR_TEXT_DIM);
                     }
 
                     continue;
@@ -858,7 +867,7 @@ pub fn render_graph_canvas(
                             COLOR_ACCENT
                         };
 
-                        let label_text = if b.current { format!("● {}", b.name) } else { b.name.clone() };
+                        let label_text = if b.current { format!("✓ {}", b.name) } else { b.name.clone() };
                         let chip_width = label_text.len() as f32 * 7.0 + 14.0;
                         if content_x + chip_width + 30.0 < max_content_x {
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));

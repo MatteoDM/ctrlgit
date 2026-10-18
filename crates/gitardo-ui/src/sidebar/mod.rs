@@ -100,6 +100,50 @@ impl Default for SidebarState {
 }
 
 
+fn render_collapsing_section_header(
+    ui: &mut Ui,
+    icon: Codicon,
+    title: &str,
+    count: usize,
+    add_tooltip: Option<&str>,
+) -> bool {
+    let avail_w = ui.available_width();
+    let has_add = add_tooltip.is_some();
+    let add_w = if has_add { 18.0 } else { 0.0 };
+    let count_text = format!("({})", count);
+    let count_w = count_text.len() as f32 * 7.0 + 4.0;
+    let right_total_w = count_w + add_w + 4.0;
+    let left_w = (avail_w - right_total_w).max(20.0);
+
+    let mut add_clicked = false;
+
+    ui.allocate_ui_with_layout(vec2(left_w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+        paint_codicon(ui.painter(), icon_rect, icon, COLOR_TEXT_MUTED);
+        ui.label(
+            egui::RichText::new(title)
+                .font(font_small())
+                .strong()
+                .color(COLOR_TEXT_SECONDARY),
+        );
+    });
+
+    ui.allocate_ui_with_layout(vec2(right_total_w, 18.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if let Some(tooltip) = add_tooltip {
+            if codicon_icon_button(ui, Codicon::Add, 11.0, tooltip).clicked() {
+                add_clicked = true;
+            }
+        }
+        ui.label(
+            egui::RichText::new(count_text)
+                .font(font_small())
+                .color(COLOR_TEXT_MUTED),
+        );
+    });
+
+    add_clicked
+}
+
 pub fn render_sidebar(
     ui: &mut Ui,
     state: &mut SidebarState,
@@ -579,18 +623,17 @@ pub fn render_sidebar(
             ui.add_space(4.0);
         }
 
-        // Local Branches
+        // Local Branches (GitKraken: LOCAL)
+        let mut add_branch_clicked = false;
         let branches_id = ui.make_persistent_id("sidebar_branches_section");
         let mut branches_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), branches_id, state.branches_open);
         if let Some(open) = toggle_all {
             branches_collapsing.set_open(open);
         }
         let (_, _, body_opt) = branches_collapsing.show_header(ui, |ui| {
-            ui.label(
-                egui::RichText::new(format!("Branches ({})", repo.branches.len()))
-                    .font(font_body())
-                    .strong(),
-            );
+            if render_collapsing_section_header(ui, Codicon::GitBranch, "LOCAL", repo.branches.len(), Some("Create branch...")) {
+                add_branch_clicked = true;
+            }
         }).body(|ui| {
             for b in &repo.branches {
                 if !filter_lower.is_empty() && !b.name.to_lowercase().contains(&filter_lower) {
@@ -603,6 +646,9 @@ pub fn render_sidebar(
                 let current_branch = repo.branch.clone();
 
                 let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                if is_current {
+                    ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_ACCENT_GREEN.linear_multiply(0.12));
+                }
                 if resp.hovered() {
                     ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -740,10 +786,13 @@ pub fn render_sidebar(
             }
         });
         state.branches_open = body_opt.is_some();
+        if add_branch_clicked {
+            requested_action = Some(SidebarAction::CreateBranchPrompt(repo.branch.clone().unwrap_or_else(|| "HEAD".to_string())));
+        }
 
         ui.add_space(6.0);
 
-        // Remote Branches
+        // Remote Branches (GitKraken: REMOTE)
         if !repo.remote_branches.is_empty() {
             let remotes_id = ui.make_persistent_id("sidebar_remotes_section");
             let mut remotes_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), remotes_id, state.remotes_open);
@@ -751,11 +800,7 @@ pub fn render_sidebar(
                 remotes_collapsing.set_open(open);
             }
             let (_, _, body_opt) = remotes_collapsing.show_header(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(format!("Remotes ({})", repo.remote_branches.len()))
-                        .font(font_body())
-                        .strong(),
-                );
+                render_collapsing_section_header(ui, Codicon::Cloud, "REMOTE", repo.remote_branches.len(), None);
             }).body(|ui| {
                 for rb in &repo.remote_branches {
                     if !filter_lower.is_empty() && !rb.name.to_lowercase().contains(&filter_lower) {
@@ -836,7 +881,7 @@ pub fn render_sidebar(
             ui.add_space(6.0);
         }
 
-        // Submodules with status badges (Green / Yellow)
+        // Submodules with status badges (GitKraken: SUBMODULES)
         if !repo.submodules.is_empty() {
             let submodules_id = ui.make_persistent_id("sidebar_submodules_section");
             let mut submodules_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), submodules_id, state.submodules_open);
@@ -844,11 +889,7 @@ pub fn render_sidebar(
                 submodules_collapsing.set_open(open);
             }
             let (_, _, body_opt) = submodules_collapsing.show_header(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(format!("Submodules ({})", repo.submodules.len()))
-                        .font(font_body())
-                        .strong(),
-                );
+                render_collapsing_section_header(ui, Codicon::Folder, "SUBMODULES", repo.submodules.len(), None);
             }).body(|ui| {
                 for sub in &repo.submodules {
                     if !filter_lower.is_empty() && !sub.path.to_lowercase().contains(&filter_lower) {
@@ -934,19 +975,18 @@ pub fn render_sidebar(
             ui.add_space(6.0);
         }
 
-        // Tags
+        // Tags (GitKraken: TAGS)
         if !repo.tags.is_empty() {
+            let mut add_tag_clicked = false;
             let tags_id = ui.make_persistent_id("sidebar_tags_section");
             let mut tags_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), tags_id, state.tags_open);
             if let Some(open) = toggle_all {
                 tags_collapsing.set_open(open);
             }
             let (_, _, body_opt) = tags_collapsing.show_header(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(format!("Tags ({})", repo.tags.len()))
-                        .font(font_body())
-                        .strong(),
-                );
+                if render_collapsing_section_header(ui, Codicon::Tag, "TAGS", repo.tags.len(), Some("Create tag...")) {
+                    add_tag_clicked = true;
+                }
             }).body(|ui| {
                 for t in &repo.tags {
                     if !filter_lower.is_empty() && !t.name.to_lowercase().contains(&filter_lower) {
@@ -1016,35 +1056,24 @@ pub fn render_sidebar(
                 }
             });
             state.tags_open = body_opt.is_some();
+            if add_tag_clicked {
+                requested_action = Some(SidebarAction::CreateTagPrompt(repo.branch.clone().unwrap_or_else(|| "HEAD".to_string())));
+            }
             ui.add_space(6.0);
         }
 
-        // Worktrees
+        // Worktrees (GitKraken: WORKTREES)
         {
+            let mut add_wt_clicked = false;
             let worktrees_id = ui.make_persistent_id("sidebar_worktrees_section");
             let mut worktrees_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), worktrees_id, state.worktrees_open);
             if let Some(open) = toggle_all {
                 worktrees_collapsing.set_open(open);
             }
             let (_, _, body_opt) = worktrees_collapsing.show_header(ui, |ui| {
-                let avail_w = ui.available_width();
-                let right_w = 20.0;
-                let left_w = (avail_w - right_w - 4.0).max(10.0);
-
-                ui.allocate_ui_with_layout(vec2(left_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.set_clip_rect(ui.max_rect());
-                    ui.add(egui::Label::new(
-                        egui::RichText::new(format!("Worktrees ({})", repo.worktrees.len()))
-                            .font(font_body())
-                            .strong(),
-                    ).truncate());
-                });
-
-                ui.allocate_ui_with_layout(vec2(right_w, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if codicon_icon_button(ui, Codicon::Add, 12.0, "Add Worktree...").clicked() {
-                        requested_action = Some(SidebarAction::AddWorktreePrompt);
-                    }
-                });
+                if render_collapsing_section_header(ui, Codicon::GitFork, "WORKTREES", repo.worktrees.len(), Some("Add worktree...")) {
+                    add_wt_clicked = true;
+                }
             }).body(|ui| {
                 if repo.worktrees.is_empty() {
                     ui.label(egui::RichText::new("  (No worktrees)").font(font_small()).color(COLOR_TEXT_DIM));
@@ -1178,10 +1207,13 @@ pub fn render_sidebar(
                 }
             });
             state.worktrees_open = body_opt.is_some();
+            if add_wt_clicked {
+                requested_action = Some(SidebarAction::AddWorktreePrompt);
+            }
             ui.add_space(6.0);
         }
 
-        // Stashes
+        // Stashes (GitKraken: STASHES)
         if !repo.stashes.is_empty() {
             let stashes_id = ui.make_persistent_id("sidebar_stashes_section");
             let mut stashes_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), stashes_id, state.stashes_open);
@@ -1189,11 +1221,7 @@ pub fn render_sidebar(
                 stashes_collapsing.set_open(open);
             }
             let (_, _, body_opt) = stashes_collapsing.show_header(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(format!("Stashes ({})", repo.stashes.len()))
-                        .font(font_body())
-                        .strong(),
-                );
+                render_collapsing_section_header(ui, Codicon::Stash, "STASHES", repo.stashes.len(), None);
             }).body(|ui| {
                 for s in &repo.stashes {
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
