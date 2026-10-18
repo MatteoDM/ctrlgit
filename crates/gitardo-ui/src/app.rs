@@ -610,7 +610,7 @@ impl eframe::App for GitardoApp {
                 // Tab Navigation (GitKraken Codicon Tabs) & Right Action Buttons
                 let changes_count = self.repo_state.as_ref().map(|r| r.changes).unwrap_or(0);
                 let total_avail_w = ui.available_width();
-                let is_compact_topbar = total_avail_w < 1180.0;
+                let is_compact_topbar = total_avail_w < 1180.0 || self.graph_search_open;
                 let right_w = if is_compact_topbar { 310.0 } else { 570.0 };
                 let left_w = (total_avail_w - right_w - 10.0).max(60.0);
 
@@ -650,16 +650,52 @@ impl eframe::App for GitardoApp {
                         }
                     }
 
-                    // Search trigger icon in toolbar (opens in-graph search)
+                    // Search trigger icon / integrated search bar in toolbar
                     ui.add_space(4.0);
-                    if codicon_icon_button(ui, Codicon::Search, 14.0, "Find in Graph (Ctrl+F)").clicked() {
-                        self.graph_search_open = !self.graph_search_open;
-                        if self.graph_search_open {
+                    if self.graph_search_open {
+                        let search_frame = egui::Frame::new()
+                            .fill(COLOR_BG_PRIMARY)
+                            .stroke(Stroke::new(1.0, COLOR_ACCENT))
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(egui::Margin::symmetric(6, 3));
+                        search_frame.show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (ic_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                                paint_codicon(ui.painter(), ic_rect, Codicon::Search, COLOR_ACCENT);
+
+                                let text_edit = egui::TextEdit::singleline(&mut self.search_query)
+                                    .hint_text("Search message, author, branch, SHA...")
+                                    .desired_width(210.0);
+                                let resp = ui.add(text_edit);
+                                if self.graph_search_focus {
+                                    resp.request_focus();
+                                    self.graph_search_focus = false;
+                                }
+                                if resp.changed() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                                    self.refresh_state();
+                                }
+
+                                if !self.search_query.trim().is_empty() {
+                                    let count = self.repo_state.as_ref().map(|r| r.rows.len()).unwrap_or(0);
+                                    let more = self.repo_state.as_ref().map(|r| r.has_more).unwrap_or(false);
+                                    let badge_txt = if more { format!("{}+", count) } else { format!("{}", count) };
+                                    ui.label(egui::RichText::new(badge_txt).font(font_small()).color(COLOR_TEXT_DIM));
+                                }
+
+                                if codicon_icon_button(ui, Codicon::Close, 11.0, "Close search (Esc)").clicked() {
+                                    self.graph_search_open = false;
+                                    if !self.search_query.is_empty() {
+                                        self.search_query.clear();
+                                        self.refresh_state();
+                                    }
+                                }
+                            });
+                        });
+                    } else {
+                        if codicon_icon_button(ui, Codicon::Search, 14.0, "Find in Graph (Ctrl+F)").clicked() {
+                            self.graph_search_open = true;
                             self.graph_search_focus = true;
                             self.active_tab = AppTab::Graph;
-                            self.inspector_state.selected_file = None;
-                            self.inspector_state.diff_content = None;
-                            self.editor_file_path = None;
                         }
                     }
                 });
@@ -1683,62 +1719,6 @@ impl eframe::App for GitardoApp {
                         }
                     } else if let Some(ref repo) = self.repo_state {
                         let branch_colors = self.config.graph_branch_label_colors;
-                        let repo_rows_count = repo.rows.len();
-                        let repo_has_more = repo.has_more;
-
-                        let mut trigger_refresh = false;
-                        let mut close_search = false;
-
-                        if self.graph_search_open {
-                            let available_rect = ui.available_rect_before_wrap();
-                            let overlay_w = 360.0;
-                            let overlay_pos = pos2((available_rect.right() - overlay_w - 24.0).max(available_rect.left() + 10.0), available_rect.top() + 28.0);
-
-                            egui::Area::new(ui.make_persistent_id("graph_search_floating_overlay"))
-                                .fixed_pos(overlay_pos)
-                                .order(egui::Order::Foreground)
-                                .show(ui.ctx(), |ui| {
-                                    egui::Frame::popup(ui.style())
-                                        .fill(COLOR_BG_SECONDARY)
-                                        .stroke(Stroke::new(1.0, COLOR_BORDER))
-                                        .corner_radius(CornerRadius::same(5))
-                                        .inner_margin(egui::Margin::symmetric(8, 5))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                                                paint_codicon(ui.painter(), icon_rect, Codicon::Search, COLOR_ACCENT);
-
-                                                let text_edit = egui::TextEdit::singleline(&mut self.search_query)
-                                                    .hint_text("Search message, author, tag, branch, SHA...")
-                                                    .desired_width(200.0);
-                                                let response = ui.add(text_edit);
-
-                                                if self.graph_search_focus {
-                                                    response.request_focus();
-                                                    self.graph_search_focus = false;
-                                                }
-
-                                                let enter_pressed = response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                                if enter_pressed || response.changed() {
-                                                    trigger_refresh = true;
-                                                }
-
-                                                if !self.search_query.trim().is_empty() {
-                                                    let count_text = if repo_has_more {
-                                                        format!("{}+", repo_rows_count)
-                                                    } else {
-                                                        format!("{}", repo_rows_count)
-                                                    };
-                                                    ui.label(egui::RichText::new(count_text).font(font_small()).color(COLOR_TEXT_DIM));
-                                                }
-
-                                                if codicon_icon_button(ui, Codicon::Close, 12.0, "Close search (Esc)").clicked() {
-                                                    close_search = true;
-                                                }
-                                            });
-                                        });
-                                });
-                        }
 
                         if let Some(action) = render_graph_canvas(
                             ui,
@@ -1924,17 +1904,6 @@ impl eframe::App for GitardoApp {
                                         self.refresh_state();
                                     }
                                 }
-                            }
-                        }
-
-                        if trigger_refresh {
-                            self.refresh_state();
-                        }
-                        if close_search {
-                            self.graph_search_open = false;
-                            if !self.search_query.is_empty() {
-                                self.search_query.clear();
-                                self.refresh_state();
                             }
                         }
                     } else {
@@ -3064,5 +3033,50 @@ fn render_ref_picker(
     }
 
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_toolbar_search_frame_render() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let mut search_query = String::from("test commit");
+            let mut graph_search_focus = true;
+
+            let search_frame = egui::Frame::new()
+                .fill(COLOR_BG_PRIMARY)
+                .stroke(Stroke::new(1.0, COLOR_ACCENT))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(egui::Margin::symmetric(6, 3));
+
+            search_frame.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (ic_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                    paint_codicon(ui.painter(), ic_rect, Codicon::Search, COLOR_ACCENT);
+
+                    let text_edit = egui::TextEdit::singleline(&mut search_query)
+                        .hint_text("Search message, author, branch, SHA...")
+                        .desired_width(210.0);
+                    let resp = ui.add(text_edit);
+                    if graph_search_focus {
+                        resp.request_focus();
+                        graph_search_focus = false;
+                    }
+
+                    if !search_query.trim().is_empty() {
+                        let count = 5;
+                        let badge_txt = format!("{}", count);
+                        ui.label(egui::RichText::new(badge_txt).font(font_small()).color(COLOR_TEXT_DIM));
+                    }
+
+                    codicon_icon_button(ui, Codicon::Close, 11.0, "Close search (Esc)");
+                });
+            });
+        });
+        output.textures_delta.clear();
+    }
 }
 
