@@ -47,13 +47,187 @@ impl Default for InspectorState {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct MultiCommitDetail {
+    pub count: usize,
+    pub base: String,
+    pub target: String,
+    pub files: Vec<FileChange>,
+}
+
 pub fn render_inspector(
     ui: &mut Ui,
     state: &mut InspectorState,
     repo: &RepoState,
     detail: Option<&CommitDetail>,
+    multi_detail: Option<&MultiCommitDetail>,
 ) -> Option<InspectorAction> {
     let mut requested_action = None;
+
+    if let Some(md) = multi_detail {
+        // Multi-Commit Selection Mode
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                let avail_w = ui.available_width();
+                let right_w = 120.0;
+                let left_w = (avail_w - right_w - 4.0).max(10.0);
+
+                ui.allocate_ui_with_layout(vec2(left_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_clip_rect(ui.max_rect());
+                    let title = format!("{} Commits Selected", md.count);
+                    ui.add(egui::Label::new(egui::RichText::new(title).font(font_heading()).strong()).truncate());
+                });
+
+                ui.allocate_ui_with_layout(vec2(right_w, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let range_short = format!("{}..{}", &md.base[..6.min(md.base.len())], &md.target[..6.min(md.target.len())]);
+                    let full_range = format!("{}..{}", md.base, md.target);
+                    if codicon_button(ui, Codicon::GitCommit, &range_short).on_hover_text(format!("Copy commit range: {}", full_range)).clicked() {
+                        requested_action = Some(InspectorAction::CopyHash(full_range));
+                    }
+                });
+            });
+
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(
+                egui::RichText::new(format!(
+                    "Comparing changes across {} commits ({}..{})",
+                    md.count,
+                    &md.base[..7.min(md.base.len())],
+                    &md.target[..7.min(md.target.len())]
+                ))
+                .font(font_small())
+                .color(COLOR_TEXT_MUTED)
+            ).wrap());
+
+            ui.add_space(8.0);
+            ui.separator();
+
+            // Changed Files Header with Layout Toggle (Flat List vs Tree View)
+            ui.horizontal(|ui| {
+                let avail_w = ui.available_width();
+                let has_files = !md.files.is_empty();
+                let show_compact_diff = avail_w < 260.0;
+                let right_w = if has_files {
+                    if show_compact_diff { 74.0 } else { 108.0 }
+                } else {
+                    48.0
+                };
+                let left_w = (avail_w - right_w - 4.0).max(10.0);
+
+                ui.allocate_ui_with_layout(vec2(left_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_clip_rect(ui.max_rect());
+                    let label_text = if left_w < 100.0 {
+                        format!("Files ({})", md.files.len())
+                    } else {
+                        format!("Changed Files ({})", md.files.len())
+                    };
+                    ui.add(egui::Label::new(egui::RichText::new(label_text).font(font_body()).strong()).truncate());
+                });
+
+                ui.allocate_ui_with_layout(vec2(right_w, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let is_tree = state.tree_mode;
+                    if codicon_icon_toggle_button(ui, Codicon::ListTree, 14.0, is_tree, "Tree View").clicked() {
+                        state.tree_mode = true;
+                    }
+                    if codicon_icon_toggle_button(ui, Codicon::ListFlat, 14.0, !is_tree, "Flat View").clicked() {
+                        state.tree_mode = false;
+                    }
+                    if has_files {
+                        if show_compact_diff {
+                            if codicon_icon_button(ui, Codicon::DiffUnified, 14.0, "View diff in center stage").clicked() {
+                                if let Some(first) = md.files.first() {
+                                    requested_action = Some(InspectorAction::SelectFile(first.clone()));
+                                }
+                            }
+                        } else {
+                            if codicon_button(ui, Codicon::DiffUnified, "Diff").on_hover_text("View diff in center stage").clicked() {
+                                if let Some(first) = md.files.first() {
+                                    requested_action = Some(InspectorAction::SelectFile(first.clone()));
+                                }
+                            }
+                        }
+                    }
+                });
+            });
+
+            ui.add_space(4.0);
+
+            let selected_path = state.selected_file.as_ref().map(|f| f.path.as_str());
+
+            // Files display (takes full available vertical space in right inspector)
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if state.tree_mode {
+                        let tree = TreeNode::build_tree(&md.files);
+                        for node in tree.values() {
+                            if let Some(file) = render_tree_node(ui, node, selected_path) {
+                                requested_action = Some(InspectorAction::SelectFile(file));
+                            }
+                        }
+                    } else {
+                        for file in &md.files {
+                            let is_selected = selected_path == Some(&file.path);
+                            let status_color = match file.status.as_str() {
+                                "A" => COLOR_SUCCESS,
+                                "D" => COLOR_DANGER,
+                                "M" => COLOR_WARNING,
+                                "R" => COLOR_ACCENT_PURPLE,
+                                _ => COLOR_TEXT_MUTED,
+                            };
+
+                            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+                            if is_selected {
+                                paint_azzurrino_selection(ui.painter(), row_rect);
+                            } else if resp.hovered() {
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+
+                            if resp.clicked() {
+                                requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                            }
+
+                            let s_rect = egui::Rect::from_min_size(
+                                egui::pos2(row_rect.left() + 2.0, row_rect.center().y - 8.0),
+                                vec2(16.0, 16.0),
+                            );
+                            ui.painter().rect_filled(s_rect, CornerRadius::same(2), status_color.linear_multiply(0.2));
+                            ui.painter().rect_stroke(s_rect, CornerRadius::same(2), Stroke::new(1.0, status_color), egui::epaint::StrokeKind::Inside);
+                            ui.painter().text(s_rect.center(), egui::Align2::CENTER_CENTER, &file.status, font_small(), status_color);
+
+                            let text_clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
+                                egui::pos2(row_rect.left() + 24.0, row_rect.top()),
+                                row_rect.max,
+                            ));
+                            let text_color = if is_selected { Color32::WHITE } else { COLOR_TEXT_PRIMARY };
+                            text_clip.text(
+                                egui::pos2(row_rect.left() + 24.0, row_rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                &file.path,
+                                font_small(),
+                                text_color,
+                            );
+
+                            let f_path = file.path.clone();
+                            resp.context_menu(|ui| {
+                                if ui.button("Open in Gitardo").clicked() {
+                                    requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("Copy File Path").clicked() {
+                                    ui.ctx().copy_text(f_path.clone());
+                                    ui.close();
+                                }
+                            });
+                        }
+                    }
+                });
+        });
+
+        return requested_action;
+    }
 
     if let Some(d) = detail {
         // Commit Details Mode
@@ -792,4 +966,39 @@ pub fn render_inspector(
     }
 
     requested_action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_multi_commit_detail_rendering() {
+        let ctx = egui::Context::default();
+        let mut state = InspectorState::default();
+        let repo = RepoState::default();
+        let multi_detail = MultiCommitDetail {
+            count: 3,
+            base: "abc123456789".to_string(),
+            target: "def987654321".to_string(),
+            files: vec![
+                FileChange {
+                    path: "crates/core/src/ops.rs".to_string(),
+                    status: "M".to_string(),
+                    old_path: None,
+                },
+                FileChange {
+                    path: "crates/ui/src/app.rs".to_string(),
+                    status: "M".to_string(),
+                    old_path: None,
+                },
+            ],
+        };
+
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let act = render_inspector(ui, &mut state, &repo, None, Some(&multi_detail));
+            assert!(act.is_none());
+        });
+        output.textures_delta.clear();
+    }
 }

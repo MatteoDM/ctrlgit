@@ -15,7 +15,7 @@ use crate::graph::{render_graph_canvas, GraphAction, GraphCanvasState};
 use crate::icons::*;
 use crate::inspector::blame_view::{render_file_editor_view, render_interactive_blame};
 use crate::inspector::diff_view::{render_diff_content, render_diff_viewer, DiffMode};
-use crate::inspector::{render_inspector, InspectorAction, InspectorState};
+use crate::inspector::{render_inspector, InspectorAction, InspectorState, MultiCommitDetail};
 use crate::dialog::spawn_safe_folder_dialog;
 use gitardo_core::types::FileBlameResult;
 use crate::modals::{
@@ -49,6 +49,7 @@ pub struct GitardoApp {
     pub config: GitardoConfig,
     pub selected_hashes: HashSet<String>,
     pub commit_detail: Option<CommitDetail>,
+    pub multi_commit_detail: Option<MultiCommitDetail>,
 
     // Tab Navigation & Filtering
     pub active_tab: AppTab,
@@ -156,6 +157,7 @@ impl GitardoApp {
             config,
             selected_hashes: HashSet::new(),
             commit_detail: None,
+            multi_commit_detail: None,
 
             active_tab: AppTab::Graph,
             search_query: String::new(),
@@ -288,46 +290,20 @@ impl GitardoApp {
 
     fn load_commit_detail_view(&mut self, hash: &str) {
         if let Ok(detail) = get_commit_detail(&self.repo_root, hash) {
-            if let Some(ref prev_file) = self.inspector_state.selected_file {
-                if let Some(matching) = detail.as_ref().and_then(|d| d.files.iter().find(|f| f.path == prev_file.path).cloned()) {
-                    let diff_source = DiffSource::Commit {
-                        hash: hash.to_string(),
-                        parent: detail.as_ref().and_then(|d| d.parents.first().cloned()),
-                    };
-                    if let Ok(diff) = get_file_diff(&self.repo_root, &diff_source, &matching.path, &matching.status) {
-                        self.inspector_state.selected_file = Some(matching);
-                        self.inspector_state.diff_content = Some(diff);
-                    }
-                } else if let Some(first_file) = detail.as_ref().and_then(|d| d.files.first().cloned()) {
-                    let diff_source = DiffSource::Commit {
-                        hash: hash.to_string(),
-                        parent: detail.as_ref().and_then(|d| d.parents.first().cloned()),
-                    };
-                    if let Ok(diff) = get_file_diff(&self.repo_root, &diff_source, &first_file.path, &first_file.status) {
-                        self.inspector_state.selected_file = Some(first_file);
-                        self.inspector_state.diff_content = Some(diff);
-                    }
-                } else {
-                    self.inspector_state.selected_file = None;
-                    self.inspector_state.diff_content = None;
-                }
-            } else if let Some(first_file) = detail.as_ref().and_then(|d| d.files.first().cloned()) {
-                let diff_source = DiffSource::Commit {
-                    hash: hash.to_string(),
-                    parent: detail.as_ref().and_then(|d| d.parents.first().cloned()),
-                };
-                if let Ok(diff) = get_file_diff(&self.repo_root, &diff_source, &first_file.path, &first_file.status) {
-                    self.inspector_state.selected_file = Some(first_file);
-                    self.inspector_state.diff_content = Some(diff);
-                }
-            }
             self.commit_detail = detail;
+            self.multi_commit_detail = None;
+            // CRITICAL: Do NOT auto-select a file or auto-open diff view when selecting a commit!
+            // Keeping selected_file = None and diff_content = None leaves the central area on the Graph,
+            // allowing multi-selection with Control / Shift and browsing the commit's changed files in the inspector.
+            self.inspector_state.selected_file = None;
+            self.inspector_state.diff_content = None;
         }
     }
 
     fn select_commit(&mut self, hash: String) {
         self.selected_hashes.clear();
         self.selected_hashes.insert(hash.clone());
+        self.multi_commit_detail = None;
         self.load_commit_detail_view(&hash);
 
         self.graph_state.scroll_to_hash = Some(hash.clone());
@@ -352,6 +328,57 @@ impl GitardoApp {
                     self.commit_limit = self.commit_limit.max(needed_count);
                     self.refresh_state();
                     self.graph_state.scroll_to_hash = Some(hash);
+                }
+            }
+        }
+    }
+
+    fn update_commit_selection_details(&mut self) {
+        self.inspector_state.selected_file = None;
+        self.inspector_state.diff_content = None;
+
+        if self.selected_hashes.is_empty() {
+            self.commit_detail = None;
+            self.multi_commit_detail = None;
+        } else if self.selected_hashes.len() == 1 {
+            let hash = self.selected_hashes.iter().next().unwrap().clone();
+            self.load_commit_detail_view(&hash);
+            self.multi_commit_detail = None;
+        } else {
+            self.commit_detail = None;
+            if let Some(ref repo) = self.repo_state {
+                let mut selected_indices: Vec<usize> = repo.rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| self.selected_hashes.contains(&r.hash))
+                    .map(|(idx, _)| idx)
+                    .collect();
+                selected_indices.sort_unstable();
+
+                if !selected_indices.is_empty() {
+                    let newest_idx = selected_indices[0];
+                    let oldest_idx = selected_indices[selected_indices.len() - 1];
+                    let newest_row = &repo.rows[newest_idx];
+                    let oldest_row = &repo.rows[oldest_idx];
+
+                    let target = newest_row.hash.clone();
+                    let base = if let Some(parent) = oldest_row.parents.first() {
+                        parent.clone()
+                    } else {
+                        format!("{}^", oldest_row.hash)
+                    };
+
+                    let files = match get_compare_files(&self.repo_root, &base, &target) {
+                        Ok(f) => f,
+                        Err(_) => get_compare_files(&self.repo_root, &oldest_row.hash, &target).unwrap_or_default(),
+                    };
+
+                    self.multi_commit_detail = Some(MultiCommitDetail {
+                        count: self.selected_hashes.len(),
+                        base,
+                        target,
+                        files,
+                    });
                 }
             }
         }
@@ -1061,11 +1088,17 @@ impl eframe::App for GitardoApp {
                                 &mut self.inspector_state,
                                 repo,
                                 self.commit_detail.as_ref(),
+                                self.multi_commit_detail.as_ref(),
                             ) {
                                 match action {
                                     InspectorAction::SelectFile(file) => {
                                         self.inspector_state.selected_file = Some(file.clone());
-                                        let diff_source = if let Some(ref d) = self.commit_detail {
+                                        let diff_source = if let Some(ref md) = self.multi_commit_detail {
+                                            DiffSource::Compare {
+                                                from: md.base.clone(),
+                                                to: md.target.clone(),
+                                            }
+                                        } else if let Some(ref d) = self.commit_detail {
                                             DiffSource::Commit {
                                                 hash: d.hash.clone(),
                                                 parent: d.parents.first().cloned(),
@@ -1397,6 +1430,7 @@ impl eframe::App for GitardoApp {
                                     } else {
                                         self.selected_hashes.insert(hash);
                                     }
+                                    self.update_commit_selection_details();
                                 }
                                 GraphAction::SelectRange(hash) => {
                                     if let Some(start_idx) = self.graph_state.last_clicked_index {
@@ -1410,7 +1444,7 @@ impl eframe::App for GitardoApp {
                                             }
                                         }
                                     }
-                                    self.load_commit_detail_view(&hash);
+                                    self.update_commit_selection_details();
                                 }
                                 GraphAction::Checkout(hash) => {
                                     let _ = checkout(&self.repo_root, &hash, false, false);
@@ -1535,6 +1569,7 @@ impl eframe::App for GitardoApp {
                                     self.selected_hashes.clear();
                                     self.selected_hashes.insert("WORKTREE".to_string());
                                     self.commit_detail = None;
+                                    self.multi_commit_detail = None;
                                     self.inspector_state.selected_file = None;
                                     self.inspector_state.diff_content = None;
                                 }

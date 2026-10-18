@@ -213,7 +213,7 @@ pub struct GitHubInfo {
     pub repo: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RepoState {
     pub root: String,
     pub name: String,
