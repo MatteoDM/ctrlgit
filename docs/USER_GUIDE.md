@@ -80,6 +80,13 @@ When clicking a remote branch chip (such as `origin/feature-auth`):
    ```
    This synchronizes your local branch with remote commits without creating unnecessary merge commits.
 
+### Local Branch Push/Pull Status
+The **LOCAL** sidebar section marks branches without an upstream as `LOCAL`. The first push sets up tracking automatically, preferring the configured push remote and then `origin`:
+```bash
+git push --set-upstream origin <branch>
+```
+For branches that already track a remote, the row shows `↑N` commits to push and `↓N` commits to pull; hover the badge to see the upstream and both counts. A `SYNC` badge means the local and remote branches are aligned.
+
 ### Fast-Forward via Context Menu
 Right-click any commit row in the graph:
 - If your current branch can be fast-forwarded to this commit, a dedicated action appears:

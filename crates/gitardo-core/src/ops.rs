@@ -29,12 +29,72 @@ pub fn pull(root: &str, action: Option<&str>) -> AppResult<()> {
 }
 
 pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
-    let mut args = vec!["push"];
+    let mut force_args = Vec::new();
     match force {
-        Some("force") | Some("--force") => args.push("--force"),
-        Some("forceWithLease") | Some("--force-with-lease") => args.push("--force-with-lease"),
+        Some("force") | Some("--force") => force_args.push("--force"),
+        Some("forceWithLease") | Some("--force-with-lease") => {
+            force_args.push("--force-with-lease");
+        }
         _ => {}
     }
+
+    let branch = git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map_err(|_| {
+            AppError::GitError(
+                "Cannot push from detached HEAD; check out a local branch first.".to_string(),
+            )
+        })?
+        .trim()
+        .to_string();
+
+    let upstream_ref = git_exec(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(upstream)",
+            &format!("refs/heads/{}", branch),
+        ],
+    )?;
+    if !upstream_ref.trim().is_empty() {
+        let mut args = vec!["push"];
+        args.extend(force_args);
+        git_exec(root, &args)?;
+        return Ok(());
+    }
+
+    let configured_remote = [
+        format!("branch.{}.pushRemote", branch),
+        "remote.pushDefault".to_string(),
+        format!("branch.{}.remote", branch),
+    ]
+    .iter()
+    .find_map(|key| git_exec(root, &["config", "--get", key]).ok())
+    .map(|remote| remote.trim().to_string())
+    .filter(|remote| !remote.is_empty() && remote != ".");
+
+    let remotes = git_exec(root, &["remote"])?;
+    let remote_names: Vec<&str> = remotes
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let remote = configured_remote
+        .or_else(|| remote_names.iter().find(|remote| **remote == "origin").map(|s| (*s).to_string()))
+        .or_else(|| {
+            (remote_names.len() == 1).then(|| remote_names[0].to_string())
+        })
+        .ok_or_else(|| {
+            let message = if remote_names.is_empty() {
+                "No remote is configured; add a remote before pushing."
+            } else {
+                "This branch has no upstream and multiple remotes are configured. Set branch.<name>.pushRemote or remote.pushDefault."
+            };
+            AppError::GitError(message.to_string())
+        })?;
+
+    let mut args = vec!["push"];
+    args.extend(force_args);
+    args.extend(["--set-upstream", remote.as_str(), branch.as_str()]);
     git_exec(root, &args)?;
     Ok(())
 }
@@ -328,7 +388,15 @@ pub fn stash_push_with_options(
         }
     }
 
+    let previous_stash = git_exec(root, &["stash", "list", "-1", "--format=%H"])?;
     git_exec(root, &args)?;
+    let current_stash = git_exec(root, &["stash", "list", "-1", "--format=%H"])?;
+    if current_stash.trim() == previous_stash.trim() {
+        return Err(AppError::GitError(
+            "Git reported success but did not create a stash; there may be no stashable changes."
+                .to_string(),
+        ));
+    }
     Ok(())
 }
 

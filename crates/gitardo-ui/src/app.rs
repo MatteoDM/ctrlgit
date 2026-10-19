@@ -162,6 +162,7 @@ pub struct GitardoApp {
     pub git_action_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
     pub git_action_rx: crossbeam_channel::Receiver<(String, Result<(), String>)>,
     pub git_action_running: bool,
+    pub status_after_refresh: Option<String>,
 
     pub folder_pick_tx: crossbeam_channel::Sender<PathBuf>,
     pub folder_pick_rx: crossbeam_channel::Receiver<PathBuf>,
@@ -282,6 +283,7 @@ impl GitardoApp {
             git_action_tx,
             git_action_rx,
             git_action_running: false,
+            status_after_refresh: None,
 
             folder_pick_tx,
             folder_pick_rx,
@@ -677,12 +679,20 @@ impl eframe::App for GitardoApp {
                     None
                 };
                 self.repo_state = Some(new_state);
-                self.set_status("Repository refreshed");
+                if let Some(status) = self.status_after_refresh.take() {
+                    self.set_status(status);
+                } else {
+                    self.set_status("Repository refreshed");
+                }
                 if let Some(h) = first_match {
                     self.select_commit(h);
                 }
             } else {
-                self.set_status("Failed to refresh repository");
+                if let Some(status) = self.status_after_refresh.take() {
+                    self.set_status(format!("{} (repository refresh failed)", status));
+                } else {
+                    self.set_status("Failed to refresh repository");
+                }
             }
             ctx.request_repaint();
         }
@@ -693,8 +703,8 @@ impl eframe::App for GitardoApp {
             // in progress, then start a fresh one from the completed state.
             self.refresh_epoch = self.refresh_epoch.wrapping_add(1);
             self.is_refreshing = false;
-            match result {
-                Ok(()) => self.set_status(format!("{} completed", label)),
+            let status = match result {
+                Ok(()) => Some(format!("{} completed", label)),
                 Err(error) if label == "Push" && is_push_rejection(&error) => {
                     let branch = self
                         .repo_state
@@ -705,9 +715,11 @@ impl eframe::App for GitardoApp {
                         branch,
                         reason: "Push rejected by remote (remote has commits not present locally). Force push confirmation required:".to_string(),
                     });
+                    None
                 }
-                Err(error) => self.set_status(format!("{} failed: {}", label, error)),
-            }
+                Err(error) => Some(format!("{} failed: {}", label, error)),
+            };
+            self.status_after_refresh = status;
             self.refresh_state();
             ctx.request_repaint();
         }
@@ -1289,8 +1301,39 @@ impl eframe::App for GitardoApp {
                             }
                         });
 
-                        let push_button = codicon_button(ui, Codicon::RepoPush, "Push");
-                        if push_button.clone().on_hover_text("Push current branch to its upstream").clicked() {
+                        let current_branch = self
+                            .repo_state
+                            .as_ref()
+                            .and_then(|repo| repo.branches.iter().find(|branch| branch.current));
+                        let (push_label, push_tooltip) = match current_branch {
+                            Some(branch) => match branch.upstream.as_ref() {
+                                Some(upstream) if upstream.ahead > 0 => (
+                                    format!("Push ↑{}", upstream.ahead),
+                                    format!(
+                                        "Push {} commit(s) to {} ({} commit(s) to pull)",
+                                        upstream.ahead, upstream.name, upstream.behind
+                                    ),
+                                ),
+                                Some(upstream) => (
+                                    "Push".to_string(),
+                                    format!("Push current branch to {}", upstream.name),
+                                ),
+                                None => (
+                                    "Publish".to_string(),
+                                    format!(
+                                        "Publish local branch '{}' and set its upstream",
+                                        branch.name
+                                    ),
+                                ),
+                            },
+                            None => (
+                                "Push".to_string(),
+                                "Push current branch; first push sets an upstream if needed"
+                                    .to_string(),
+                            ),
+                        };
+                        let push_button = codicon_button(ui, Codicon::RepoPush, &push_label);
+                        if push_button.clone().on_hover_text(push_tooltip).clicked() {
                             self.run_git_action_async("Push", |root| push(&root, None).map_err(|e| e.to_string()));
                         }
                         push_button.context_menu(|ui| {

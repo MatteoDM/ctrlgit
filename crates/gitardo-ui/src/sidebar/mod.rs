@@ -1024,23 +1024,67 @@ pub fn render_sidebar(
                 }
 
                 let text_x = row_rect.left() + 24.0;
-                let mut text_max_x = row_rect.right() - 8.0;
 
-                // Upstream status indicator
-                if let Some(ref up) = b.upstream {
-                    if up.ahead > 0 || up.behind > 0 {
-                        let status_str = format!("↑{} ↓{}", up.ahead, up.behind);
-                        let up_w = status_str.len() as f32 * 7.0;
-                        text_max_x -= up_w + 4.0;
-                        painter.text(
-                            pos2(row_rect.right() - 4.0, row_rect.center().y),
-                            Align2::RIGHT_CENTER,
-                            &status_str,
-                            font_small(),
-                            COLOR_ACCENT_YELLOW,
+                let (tracking_label, tracking_color, tracking_tooltip) = match &b.upstream {
+                    Some(up) if up.gone => (
+                        "GONE".to_string(),
+                        COLOR_WARNING,
+                        format!("Upstream {} no longer exists. Push to recreate it.", up.name),
+                    ),
+                    Some(up) => {
+                        let label = match (up.ahead, up.behind) {
+                            (0, 0) => "SYNC".to_string(),
+                            (ahead, 0) => format!("↑{}", ahead),
+                            (0, behind) => format!("↓{}", behind),
+                            (ahead, behind) => format!("↑{} ↓{}", ahead, behind),
+                        };
+                        let tooltip = format!(
+                            "Local branch: {}\nUpstream: {}\n{} commit(s) to push\n{} commit(s) to pull",
+                            b.name, up.name, up.ahead, up.behind
                         );
+                        let color = if up.ahead > 0 {
+                            COLOR_ACCENT_GREEN
+                        } else if up.behind > 0 {
+                            COLOR_ACCENT_CYAN
+                        } else {
+                            COLOR_TEXT_MUTED
+                        };
+                        (label, color, tooltip)
                     }
-                }
+                    None => (
+                        "LOCAL".to_string(),
+                        COLOR_TEXT_MUTED,
+                        format!(
+                            "Local branch: {}\nNo upstream is configured. Push will set one using the default remote.",
+                            b.name
+                        ),
+                    ),
+                };
+
+                let badge_text = painter.layout_no_wrap(
+                    tracking_label.clone(),
+                    font_small(),
+                    tracking_color,
+                );
+                let badge_width = badge_text.size().x + 10.0;
+                let badge_rect = Rect::from_center_size(
+                    pos2(row_rect.right() - badge_width * 0.5 - 4.0, row_rect.center().y),
+                    vec2(badge_width, 17.0),
+                );
+                painter.rect_filled(
+                    badge_rect,
+                    CornerRadius::same(3),
+                    tracking_color.linear_multiply(0.18),
+                );
+                painter.text(
+                    badge_rect.center(),
+                    Align2::CENTER_CENTER,
+                    tracking_label,
+                    font_small(),
+                    tracking_color,
+                );
+                let text_max_x = badge_rect.left() - 5.0;
+                let branch_row = resp.clone().on_hover_text(tracking_tooltip);
 
                 let text_clip = painter.with_clip_rect(Rect::from_min_max(
                     pos2(text_x, row_rect.top()),
@@ -1055,14 +1099,18 @@ pub fn render_sidebar(
                 );
 
                 // Context Menu on ENTIRE row
-                resp.context_menu(|ui| {
+                branch_row.context_menu(|ui| {
                     ui.set_min_width(220.0);
                     if is_current {
                         if ui.button("⬇ Pull (fast-forward)").clicked() {
                             requested_action = Some(SidebarAction::PullBranch);
                             ui.close();
                         }
-                        if ui.button("⬆ Push to Remote").clicked() {
+                        let push_label = b.upstream.as_ref().map_or_else(
+                            || "⬆ Push and set upstream".to_string(),
+                            |upstream| format!("⬆ Push to {}", upstream.name),
+                        );
+                        if ui.button(push_label).clicked() {
                             requested_action = Some(SidebarAction::PushBranch);
                             ui.close();
                         }
