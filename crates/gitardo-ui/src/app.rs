@@ -650,6 +650,13 @@ impl eframe::App for GitardoApp {
         if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && (i.key_pressed(egui::Key::Backtick) || i.key_pressed(egui::Key::J))) {
             self.console_state.is_open = !self.console_state.is_open;
         }
+        if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.modifiers.shift && i.key_pressed(egui::Key::B)) {
+            self.config.show_sidebar = !self.config.show_sidebar;
+            let _ = gitardo_core::config::save_config(&self.config);
+        } else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::B)) {
+            self.config.show_inspector = !self.config.show_inspector;
+            let _ = gitardo_core::config::save_config(&self.config);
+        }
         if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Comma)) {
             if self.active_tab == AppTab::Settings {
                 self.active_tab = AppTab::Graph;
@@ -725,144 +732,216 @@ impl eframe::App for GitardoApp {
 
         // Top Toolbar & Menu Bar (GitKraken Layout)
         egui::Panel::top("top_menu").show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    if ui.button("Open Repository... (Ctrl+O)").clicked() {
-                        self.open_repo_modal.open(Some(PathBuf::from(&self.repo_root)));
-                        ui.close();
-                    }
-                    if ui.button("Clone Repository... (Ctrl+Shift+O)").clicked() {
-                        let default_dir = self.default_clone_dir();
-                        self.clone_repo_modal.open(default_dir);
-                        ui.close();
-                    }
-                    if self.active_tab == AppTab::Settings {
-                        if ui.button("Exit Settings (Esc)").clicked() {
-                            self.active_tab = AppTab::Graph;
-                            ui.close();
-                        }
-                    } else {
-                        if ui.button("Settings (Ctrl+,)").clicked() {
-                            self.active_tab = AppTab::Settings;
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    if ui.button("Quit").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
+            let avail_w = ui.available_width();
+            let is_wide = avail_w >= 1200.0 && !self.graph_search_open;
+            let is_compact_topbar = !is_wide;
 
-                ui.menu_button("Repository", |ui| {
+            let mut needed_right_w: f32 = 0.0;
+            needed_right_w += 26.0 * 2.0 + 4.0; // Panel toggles
+            needed_right_w += 26.0 * 4.0 + 8.0 * 2.0; // Settings, Refresh, Separators, Explorer, Terminal
+            if gitardo_core::is_editor_available(&self.config.editor_command) {
+                needed_right_w += 26.0;
+            }
+            if is_compact_topbar {
+                needed_right_w += 26.0 * 8.0 + 8.0;
+                if self.graph_search_open {
+                    needed_right_w += 180.0;
+                }
+            } else {
+                needed_right_w += 55.0 + 60.0 + 55.0 + 60.0 + 65.0 + 60.0 + 55.0 + 26.0 + 8.0;
+            }
+
+            let right_w = needed_right_w.min((avail_w * 0.62).max(180.0));
+            let left_w = (avail_w - right_w - 6.0).max(10.0);
+
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(vec2(left_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+
+                    egui::MenuBar::new().ui(ui, |ui| {
+                        ui.menu_button("File", |ui| {
+                            if ui.button("Open Repository... (Ctrl+O)").clicked() {
+                                self.open_repo_modal.open(Some(PathBuf::from(&self.repo_root)));
+                                ui.close();
+                            }
+                            if ui.button("Clone Repository... (Ctrl+Shift+O)").clicked() {
+                                let default_dir = self.default_clone_dir();
+                                self.clone_repo_modal.open(default_dir);
+                                ui.close();
+                            }
+                            if self.active_tab == AppTab::Settings {
+                                if ui.button("Exit Settings (Esc)").clicked() {
+                                    self.active_tab = AppTab::Graph;
+                                    ui.close();
+                                }
+                            } else {
+                                if ui.button("Settings (Ctrl+,)").clicked() {
+                                    self.active_tab = AppTab::Settings;
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            if ui.button("Quit").clicked() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        });
+
+                        ui.menu_button("Repository", |ui| {
+                            if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref()) {
+                                let parent_root = parent.root.clone();
+                                if ui.button(format!("↖ Return to Main Repo ({}) (Alt+Up)", parent.name)).clicked() {
+                                    next_open_repo = Some(parent_root);
+                                    ui.close();
+                                }
+                                ui.separator();
+                            }
+                            if ui.button("Open Repository... (Ctrl+O)").clicked() {
+                                self.open_repo_modal.open(Some(PathBuf::from(&self.repo_root)));
+                                ui.close();
+                            }
+                            if ui.button("Clone Repository... (Ctrl+Shift+O)").clicked() {
+                                let default_dir = self.default_clone_dir();
+                                self.clone_repo_modal.open(default_dir);
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Fetch All").clicked() {
+                                let _ = fetch(&self.repo_root);
+                                self.refresh_state();
+                                ui.close();
+                            }
+                            if ui.button("Pull").clicked() {
+                                let _ = pull(&self.repo_root, None);
+                                self.refresh_state();
+                                ui.close();
+                            }
+                            if ui.button("Push").clicked() {
+                                let _ = push(&self.repo_root, None);
+                                self.refresh_state();
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Refresh (F5)").clicked() {
+                                self.refresh_state();
+                                ui.close();
+                            }
+                        });
+                    });
+
+                    ui.separator();
+
+                    // Repository & Branch Breadcrumbs (GitKraken sub-header style)
+                    let repo_name = self.repo_state.as_ref().map(|r| r.name.as_str()).unwrap_or("Gitardo");
+                    let current_branch = self.repo_state.as_ref().and_then(|r| r.branch.as_deref()).unwrap_or("HEAD");
+
                     if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref()) {
                         let parent_root = parent.root.clone();
-                        if ui.button(format!("↖ Return to Main Repo ({}) (Alt+Up)", parent.name)).clicked() {
+                        let parent_btn = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new(format!("↖ {}", parent.name))
+                                    .font(font_small())
+                                    .color(COLOR_WARNING)
+                                    .strong(),
+                            )
+                            .fill(COLOR_WARNING.linear_multiply(0.15))
+                            .stroke(egui::Stroke::new(1.0, COLOR_WARNING.linear_multiply(0.4))),
+                        );
+                        if parent_btn.on_hover_text(format!("Return to main repository: {}\nPath: {} (Alt+Up or Alt+Left)", parent.name, parent.root)).clicked() {
                             next_open_repo = Some(parent_root);
-                            ui.close();
                         }
+                        ui.label(egui::RichText::new("›").font(font_small()).color(COLOR_TEXT_MUTED));
+                    }
+
+                    if left_w >= 260.0 {
+                        let (r_ic, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                        paint_codicon(ui.painter(), r_ic, Codicon::Folder, COLOR_ACCENT_CYAN);
+                        if left_w >= 390.0 {
+                            ui.label(egui::RichText::new("repository:").font(font_small()).color(COLOR_TEXT_DIM));
+                        }
+                        let repo_btn = ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(repo_name)
+                                    .font(font_small())
+                                    .strong()
+                                    .color(COLOR_TEXT_BRIGHT),
+                            )
+                            .sense(Sense::click()),
+                        );
+                        if repo_btn.on_hover_text("Open repository manager / switcher").clicked() {
+                            self.sidebar_state.show_repo_manager = !self.sidebar_state.show_repo_manager;
+                        }
+
+                        if left_w >= 340.0 {
+                            ui.label(egui::RichText::new("›").font(font_small()).color(COLOR_TEXT_MUTED));
+                            let (b_ic, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                            paint_codicon(ui.painter(), b_ic, Codicon::Check, COLOR_ACCENT_GREEN);
+                            if left_w >= 440.0 {
+                                ui.label(egui::RichText::new("branch:").font(font_small()).color(COLOR_TEXT_DIM));
+                            }
+                            ui.label(
+                                egui::RichText::new(current_branch)
+                                    .font(font_small())
+                                    .strong()
+                                    .color(COLOR_ACCENT_GREEN),
+                            );
+                        }
+
                         ui.separator();
                     }
-                    if ui.button("Open Repository... (Ctrl+O)").clicked() {
-                        self.open_repo_modal.open(Some(PathBuf::from(&self.repo_root)));
-                        ui.close();
-                    }
-                    if ui.button("Clone Repository... (Ctrl+Shift+O)").clicked() {
-                        let default_dir = self.default_clone_dir();
-                        self.clone_repo_modal.open(default_dir);
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Fetch All").clicked() {
-                        let _ = fetch(&self.repo_root);
-                        self.refresh_state();
-                        ui.close();
-                    }
-                    if ui.button("Pull").clicked() {
-                        let _ = pull(&self.repo_root, None);
-                        self.refresh_state();
-                        ui.close();
-                    }
-                    if ui.button("Push").clicked() {
-                        let _ = push(&self.repo_root, None);
-                        self.refresh_state();
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Refresh (F5)").clicked() {
-                        self.refresh_state();
-                        ui.close();
+
+                    if self.active_tab == AppTab::Settings {
+                        let is_graph = false;
+                        if render_tab_item(ui, is_graph, Codicon::GitCommit, "Graph", None) {
+                            self.active_tab = AppTab::Graph;
+                            self.inspector_state.selected_file = None;
+                            self.inspector_state.diff_content = None;
+                            self.editor_file_path = None;
+                        }
+                        if render_tab_item(ui, false, Codicon::GitCompare, "Compare", None) {
+                            self.active_tab = AppTab::Compare;
+                        }
+                    } else {
+                        let is_graph = self.active_tab == AppTab::Graph && self.editor_file_path.is_none();
+                        if render_tab_item(ui, is_graph, Codicon::GitCommit, "Graph", None) {
+                            self.active_tab = AppTab::Graph;
+                            self.inspector_state.selected_file = None;
+                            self.inspector_state.diff_content = None;
+                            self.editor_file_path = None;
+                        }
+                        if render_tab_item(ui, self.active_tab == AppTab::Compare, Codicon::GitCompare, "Compare", None) {
+                            self.active_tab = AppTab::Compare;
+                        }
+
+                        if let Some(ref path) = self.editor_file_path {
+                            let base_name = path.rsplit('/').next().unwrap_or(path.as_str());
+                            let tab_label = format!("{} ✕", base_name);
+                            let is_ed_active = self.active_tab == AppTab::Graph;
+                            if render_tab_item(ui, is_ed_active, Codicon::File, &tab_label, None) {
+                                self.editor_file_path = None;
+                            }
+                        }
+
+                        let changes_count = self.repo_state.as_ref().map(|r| r.changes).unwrap_or(0);
+                        if changes_count > 0 {
+                            let is_wip_active = self.selected_hashes.contains("WORKTREE") && self.active_tab == AppTab::Graph && self.commit_detail.is_none();
+                            if render_tab_item(ui, is_wip_active, Codicon::DiffUnified, "Changes", Some(changes_count)) {
+                                self.active_tab = AppTab::Graph;
+                                self.selected_hashes.clear();
+                                self.selected_hashes.insert("WORKTREE".to_string());
+                                self.commit_detail = None;
+                                self.inspector_state.selected_file = None;
+                                self.inspector_state.diff_content = None;
+                                self.graph_state.scroll_to_hash = Some("WORKTREE".to_string());
+                            }
+                        }
                     }
                 });
 
-                ui.separator();
+                // Right Zone: Panel Toggles, Tools, Git Actions
+                ui.allocate_ui_with_layout(vec2(right_w, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
 
-                // Repository & Branch Breadcrumbs (GitKraken sub-header style)
-                let repo_name = self.repo_state.as_ref().map(|r| r.name.as_str()).unwrap_or("Gitardo");
-                let current_branch = self.repo_state.as_ref().and_then(|r| r.branch.as_deref()).unwrap_or("HEAD");
-
-                if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref()) {
-                    let parent_root = parent.root.clone();
-                    let parent_btn = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new(format!("↖ {}", parent.name))
-                                .font(font_small())
-                                .color(COLOR_WARNING)
-                                .strong(),
-                        )
-                        .fill(COLOR_WARNING.linear_multiply(0.15))
-                        .stroke(egui::Stroke::new(1.0, COLOR_WARNING.linear_multiply(0.4))),
-                    );
-                    if parent_btn.on_hover_text(format!("Return to main repository: {}\nPath: {} (Alt+Up or Alt+Left)", parent.name, parent.root)).clicked() {
-                        next_open_repo = Some(parent_root);
-                    }
-                    ui.label(egui::RichText::new("›").font(font_small()).color(COLOR_TEXT_MUTED));
-                }
-
-                let (r_ic, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                paint_codicon(ui.painter(), r_ic, Codicon::Folder, COLOR_ACCENT_CYAN);
-                ui.label(egui::RichText::new("repository:").font(font_small()).color(COLOR_TEXT_DIM));
-                let repo_btn = ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(repo_name)
-                            .font(font_small())
-                            .strong()
-                            .color(COLOR_TEXT_BRIGHT),
-                    )
-                    .sense(Sense::click()),
-                );
-                if repo_btn.on_hover_text("Open repository manager / switcher").clicked() {
-                    self.sidebar_state.show_repo_manager = !self.sidebar_state.show_repo_manager;
-                }
-
-                ui.label(egui::RichText::new("›").font(font_small()).color(COLOR_TEXT_MUTED));
-
-                let (b_ic, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                paint_codicon(ui.painter(), b_ic, Codicon::Check, COLOR_ACCENT_GREEN);
-                ui.label(egui::RichText::new("branch:").font(font_small()).color(COLOR_TEXT_DIM));
-                ui.label(
-                    egui::RichText::new(current_branch)
-                        .font(font_small())
-                        .strong()
-                        .color(COLOR_ACCENT_GREEN),
-                );
-
-                ui.separator();
-
-                if self.active_tab == AppTab::Settings {
-                    // Settings View: Show simple navigation tabs to return to Graph or Compare
-                    let is_graph = false;
-                    if render_tab_item(ui, is_graph, Codicon::GitCommit, "Graph", None) {
-                        self.active_tab = AppTab::Graph;
-                        self.inspector_state.selected_file = None;
-                        self.inspector_state.diff_content = None;
-                        self.editor_file_path = None;
-                    }
-                    if render_tab_item(ui, false, Codicon::GitCompare, "Compare", None) {
-                        self.active_tab = AppTab::Compare;
-                    }
-
-                    // Right-aligned actions for Settings: Quick tools, Refresh, and Exit Settings
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.active_tab == AppTab::Settings {
                         let exit_btn = egui::Button::new(
                             egui::RichText::new("✕ Exit Settings (Esc)")
                                 .font(font_body())
@@ -906,47 +985,25 @@ impl eframe::App for GitardoApp {
                                 }
                             }
                         }
-                    });
-                } else {
-                    // Workbench View: Tab navigation on left, Action Toolbar on right
-                    let is_graph = self.active_tab == AppTab::Graph && self.editor_file_path.is_none();
-                    if render_tab_item(ui, is_graph, Codicon::GitCommit, "Graph", None) {
-                        self.active_tab = AppTab::Graph;
-                        self.inspector_state.selected_file = None;
-                        self.inspector_state.diff_content = None;
-                        self.editor_file_path = None;
-                    }
-                    if render_tab_item(ui, self.active_tab == AppTab::Compare, Codicon::GitCompare, "Compare", None) {
-                        self.active_tab = AppTab::Compare;
-                    }
-
-                    // Active Editor File Tab
-                    if let Some(ref path) = self.editor_file_path {
-                        let base_name = path.rsplit('/').next().unwrap_or(path.as_str());
-                        let tab_label = format!("{} ✕", base_name);
-                        let is_ed_active = self.active_tab == AppTab::Graph;
-                        if render_tab_item(ui, is_ed_active, Codicon::File, &tab_label, None) {
-                            self.editor_file_path = None;
+                    } else {
+                        // 1. Panel Toggles
+                        let is_insp = self.config.show_inspector;
+                        let insp_tt = if is_insp { "Hide Inspector Panel (Ctrl+B)" } else { "Show Inspector Panel (Ctrl+B)" };
+                        if codicon_icon_toggle_button(ui, Codicon::LayoutSidebarRight, 14.0, is_insp, insp_tt).clicked() {
+                            self.config.show_inspector = !self.config.show_inspector;
+                            let _ = gitardo_core::config::save_config(&self.config);
                         }
-                    }
 
-                    let changes_count = self.repo_state.as_ref().map(|r| r.changes).unwrap_or(0);
-                    if changes_count > 0 {
-                        let is_wip_active = self.selected_hashes.contains("WORKTREE") && self.active_tab == AppTab::Graph && self.commit_detail.is_none();
-                        if render_tab_item(ui, is_wip_active, Codicon::DiffUnified, "Changes", Some(changes_count)) {
-                            self.active_tab = AppTab::Graph;
-                            self.selected_hashes.clear();
-                            self.selected_hashes.insert("WORKTREE".to_string());
-                            self.commit_detail = None;
-                            self.inspector_state.selected_file = None;
-                            self.inspector_state.diff_content = None;
-                            self.graph_state.scroll_to_hash = Some("WORKTREE".to_string());
+                        let is_sb = self.config.show_sidebar;
+                        let sb_tt = if is_sb { "Hide Left Sidebar (Ctrl+Shift+B)" } else { "Show Left Sidebar (Ctrl+Shift+B)" };
+                        if codicon_icon_toggle_button(ui, Codicon::LayoutSidebarLeft, 14.0, is_sb, sb_tt).clicked() {
+                            self.config.show_sidebar = !self.config.show_sidebar;
+                            let _ = gitardo_core::config::save_config(&self.config);
                         }
-                    }
 
-                    // Right-aligned Git Action Buttons & Tools
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Settings Button
+                        ui.separator();
+
+                        // 2. Settings & Refresh
                         if codicon_icon_button(ui, Codicon::Settings, 14.0, "Settings (Ctrl+,)").clicked() {
                             self.active_tab = AppTab::Settings;
                         }
@@ -955,19 +1012,17 @@ impl eframe::App for GitardoApp {
                         }
                         ui.separator();
 
-                        // Explorer Button
+                        // 3. System Tools
                         if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Open in System File Manager (Explorer)").clicked() {
                             let _ = open::that(&self.repo_root);
                         }
 
-                        // Terminal Button
                         if codicon_icon_button(ui, Codicon::Terminal, 14.0, "Open System Terminal in repository root").clicked() {
                             if let Err(e) = open_terminal(&self.repo_root) {
                                 self.set_status(format!("Failed to open terminal: {}", e));
                             }
                         }
 
-                        // External Code Editor Button
                         if gitardo_core::is_editor_available(&self.config.editor_command) {
                             let editor_name = if self.config.editor_command.trim().is_empty() {
                                 "code"
@@ -1250,8 +1305,8 @@ impl eframe::App for GitardoApp {
                                 self.active_tab = AppTab::Graph;
                             }
                         }
-                    });
-                }
+                    }
+                });
             });
         });
 
@@ -1333,14 +1388,16 @@ impl eframe::App for GitardoApp {
             }
         }
 
-        // Bottom Status Bar
+        // Bottom Status Bar (3 distinct non-overlapping zones: Left Repo info, Center Notification badge, Right Tools)
         egui::Panel::bottom("status_bar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
                 let (logs_len, err_count) = gitardo_core::get_git_command_log_summary();
                 let is_open = self.console_state.is_open;
 
-                let is_narrow = avail_w < 650.0;
+                let is_narrow = avail_w < 700.0;
+                let is_very_narrow = avail_w < 500.0;
+
                 let mut console_label = if is_narrow {
                     format!("Console ({})", logs_len)
                 } else {
@@ -1358,26 +1415,30 @@ impl eframe::App for GitardoApp {
                 };
                 let has_status_msg = self.status_message.as_ref().map_or(false, |(_, time)| time.elapsed() < Duration::from_secs(5));
 
-                let mut needed_right_w = 0.0;
-                // Console button + icon
-                needed_right_w += (console_label.len() as f32 * 7.2 + 20.0) + 14.0 + 6.0;
-                // Terminal button + icon + separator
-                needed_right_w += 65.0 + 14.0 + 10.0;
-                // Editor button (if available) + icon + separator
+                // 1. Calculate space for Right Tools (Console, Terminal, Editor)
+                let mut tools_w = 0.0;
+                tools_w += (console_label.len() as f32 * 7.0 + 26.0) + 16.0;
+                tools_w += if is_very_narrow { 32.0 } else { 74.0 + 16.0 } + 8.0;
                 if has_editor {
-                    needed_right_w += (editor_name.len() as f32 * 7.2 + 20.0) + 14.0 + 10.0;
+                    tools_w += if is_very_narrow { 32.0 } else { editor_name.len() as f32 * 7.0 + 26.0 + 16.0 } + 8.0;
                 }
-                // Status message (if present)
-                if has_status_msg {
-                    if let Some((ref msg, _)) = self.status_message {
-                        let msg_len = msg.len().min(30);
-                        needed_right_w += (msg_len as f32 * 7.2).min(180.0) + 16.0;
-                    }
-                }
+                let tools_w = tools_w.min((avail_w * 0.55).max(70.0));
 
-                let right_w = needed_right_w.min((avail_w - 60.0).max(60.0));
-                let left_w = (avail_w - right_w - 12.0).max(10.0);
+                // 2. Budget space for Left repo/branch info vs Center status notification
+                let rem_w = (avail_w - tools_w - 16.0).max(20.0);
+                let (left_w, badge_w) = if has_status_msg {
+                    let bw = if is_narrow {
+                        (rem_w * 0.40).clamp(60.0, 180.0)
+                    } else {
+                        (rem_w * 0.45).clamp(80.0, 260.0)
+                    };
+                    let lw = (rem_w - bw - 8.0).max(10.0);
+                    (lw, bw)
+                } else {
+                    (rem_w, 0.0)
+                };
 
+                // Zone A: Left Repository Path & Active Branch (Strictly clipped and truncated)
                 ui.allocate_ui_with_layout(vec2(left_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                     ui.add(egui::Label::new(egui::RichText::new(&self.repo_root).font(font_small()).color(COLOR_TEXT_DIM)).truncate());
@@ -1413,8 +1474,38 @@ impl eframe::App for GitardoApp {
                     }
                 });
 
-                ui.allocate_ui_with_layout(vec2(right_w, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Zone B: Center Notification Badge (Dedicated isolated rect, no overlap with repo root or tools)
+                if has_status_msg {
+                    if let Some((ref msg, _)) = self.status_message {
+                        ui.allocate_ui_with_layout(vec2(badge_w, 20.0), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
+                            ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                            egui::Frame::new()
+                                .fill(egui::Color32::from_rgb(26, 35, 48))
+                                .stroke(Stroke::new(1.0, COLOR_ACCENT.linear_multiply(0.4)))
+                                .corner_radius(CornerRadius::same(3))
+                                .inner_margin(egui::Margin::symmetric(6, 2))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
+                                        let (ic_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                                        paint_codicon(ui.painter(), ic_rect, Codicon::Info, COLOR_INFO);
+                                        ui.add(egui::Label::new(
+                                            egui::RichText::new(msg)
+                                                .font(font_small())
+                                                .color(COLOR_INFO)
+                                                .strong(),
+                                        ).truncate());
+                                    });
+                                });
+                        });
+                    }
+                }
+
+                // Zone C: Right Tools (Console, Terminal, Editor)
+                let right_alloc_w = ui.available_width();
+                ui.allocate_ui_with_layout(vec2(right_alloc_w, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+
                     // Console Drawer Toggle Button in Status Bar
                     let console_btn = ui.add(
                         egui::Button::new(
@@ -1435,49 +1526,52 @@ impl eframe::App for GitardoApp {
                     ui.separator();
 
                     // Generic System Terminal Button
-                    let term_btn = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new("Terminal")
-                                .font(font_small())
-                                .color(COLOR_TEXT_MUTED)
-                                .strong(),
-                        )
-                        .fill(egui::Color32::TRANSPARENT),
-                    );
-                    if term_btn.on_hover_text("Open System Terminal at repository root").clicked() {
-                        if let Err(e) = open_terminal(&self.repo_root) {
-                            self.set_status(format!("Failed to open terminal: {}", e));
-                        }
-                    }
-                    let (t_icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                    paint_codicon(ui.painter(), t_icon_rect, Codicon::Terminal, COLOR_TEXT_MUTED);
-
-                    if has_editor {
-                        ui.separator();
-                        let ed_btn = ui.add(
+                    let term_btn = if is_very_narrow {
+                        codicon_icon_button(ui, Codicon::Terminal, 12.0, "Open System Terminal at repository root")
+                    } else {
+                        let btn = ui.add(
                             egui::Button::new(
-                                egui::RichText::new(&editor_name)
+                                egui::RichText::new("Terminal")
                                     .font(font_small())
                                     .color(COLOR_TEXT_MUTED)
                                     .strong(),
                             )
                             .fill(egui::Color32::TRANSPARENT),
                         );
+                        let (t_icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                        paint_codicon(ui.painter(), t_icon_rect, Codicon::Terminal, COLOR_TEXT_MUTED);
+                        btn
+                    };
+                    if term_btn.on_hover_text("Open System Terminal at repository root").clicked() {
+                        if let Err(e) = open_terminal(&self.repo_root) {
+                            self.set_status(format!("Failed to open terminal: {}", e));
+                        }
+                    }
+
+                    if has_editor {
+                        ui.separator();
+                        let ed_btn = if is_very_narrow {
+                            codicon_icon_button(ui, Codicon::Code, 12.0, &format!("Open in {}", editor_name))
+                        } else {
+                            let btn = ui.add(
+                                egui::Button::new(
+                                    egui::RichText::new(&editor_name)
+                                        .font(font_small())
+                                        .color(COLOR_TEXT_MUTED)
+                                        .strong(),
+                                )
+                                .fill(egui::Color32::TRANSPARENT),
+                            );
+                            let (ed_icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                            paint_codicon(ui.painter(), ed_icon_rect, Codicon::Code, COLOR_TEXT_MUTED);
+                            btn
+                        };
                         if ed_btn.on_hover_text(format!("Open in {}", editor_name)).clicked() {
                             if let Err(e) = gitardo_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
                                 self.set_status(format!("Failed to open editor: {}", e));
                             } else {
                                 self.set_status(format!("Opened in {}", editor_name));
                             }
-                        }
-                        let (ed_icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                        paint_codicon(ui.painter(), ed_icon_rect, Codicon::Code, COLOR_TEXT_MUTED);
-                    }
-
-                    if has_status_msg {
-                        ui.separator();
-                        if let Some((ref msg, _)) = self.status_message {
-                            ui.add(egui::Label::new(egui::RichText::new(msg).font(font_small()).color(COLOR_INFO)).truncate());
                         }
                     }
                 });
@@ -1496,12 +1590,13 @@ impl eframe::App for GitardoApp {
         }
 
         // Left Sidebar (Branches, Remotes, Submodules, Tags, Stashes, or Settings Navigation)
-        let sb_width = self.config.sidebar_width.clamp(160.0, 500.0);
-        let sidebar_response = egui::Panel::left("sidebar_panel")
-            .exact_size(sb_width)
-            .resizable(false)
-            .show_separator_line(true)
-            .show(ui, |ui| {
+        if self.active_tab == AppTab::Settings || self.config.show_sidebar {
+            let sb_width = self.config.sidebar_width.clamp(140.0, 600.0);
+            let sidebar_response = egui::Panel::left("sidebar_panel")
+                .exact_size(sb_width)
+                .resizable(false)
+                .show_separator_line(true)
+                .show(ui, |ui| {
                 if self.active_tab == AppTab::Settings {
                     render_settings_sidebar(ui, &mut self.settings_state, &mut self.config);
                 } else if let Some(ref repo) = self.repo_state {
@@ -1825,7 +1920,7 @@ impl eframe::App for GitardoApp {
         }
         if sb_sep_resp.dragged() {
             let delta = sb_sep_resp.drag_delta().x;
-            self.config.sidebar_width = (self.config.sidebar_width + delta).clamp(160.0, 500.0);
+            self.config.sidebar_width = (self.config.sidebar_width + delta).clamp(140.0, 600.0);
             if ui.input(|i| i.pointer.any_released()) {
                 let _ = gitardo_core::config::save_config(&self.config);
             }
@@ -1833,6 +1928,7 @@ impl eframe::App for GitardoApp {
         if sb_sep_resp.double_clicked() {
             self.config.sidebar_width = 240.0;
             let _ = gitardo_core::config::save_config(&self.config);
+        }
         }
 
         if let Some(p) = next_open_repo {
@@ -1856,12 +1952,13 @@ impl eframe::App for GitardoApp {
             }
             AppTab::Graph => {
                 // Right Inspector Panel
-                let insp_width = self.config.inspector_width.clamp(240.0, 700.0);
-                let insp_response = egui::Panel::right("inspector_panel")
-                    .exact_size(insp_width)
-                    .resizable(false)
-                    .show_separator_line(true)
-                    .show(ui, |ui| {
+                if self.config.show_inspector {
+                    let insp_width = self.config.inspector_width.clamp(200.0, 750.0);
+                    let insp_response = egui::Panel::right("inspector_panel")
+                        .exact_size(insp_width)
+                        .resizable(false)
+                        .show_separator_line(true)
+                        .show(ui, |ui| {
                         if let Some(ref repo) = self.repo_state {
                             if let Some(action) = render_inspector(
                                 ui,
@@ -1980,7 +2077,7 @@ impl eframe::App for GitardoApp {
                 }
                 if insp_sep_resp.dragged() {
                     let delta = insp_sep_resp.drag_delta().x;
-                    self.config.inspector_width = (self.config.inspector_width - delta).clamp(240.0, 700.0);
+                    self.config.inspector_width = (self.config.inspector_width - delta).clamp(200.0, 750.0);
                     if ui.input(|i| i.pointer.any_released()) {
                         let _ = gitardo_core::config::save_config(&self.config);
                     }
@@ -1988,6 +2085,7 @@ impl eframe::App for GitardoApp {
                 if insp_sep_resp.double_clicked() {
                     self.config.inspector_width = 340.0;
                     let _ = gitardo_core::config::save_config(&self.config);
+                }
                 }
 
                 // Central View: Center-Stage Diff Viewer OR Graph Canvas

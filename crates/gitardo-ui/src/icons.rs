@@ -51,6 +51,7 @@ pub enum Codicon {
     Code,
     LayoutSidebarLeft,
     LayoutSidebarRight,
+    Info,
 }
 
 pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: Color32) {
@@ -517,6 +518,12 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
             painter.line_segment([pt(10.0, 2.5), pt(10.0, 13.5)], stroke);
             let right_r = Rect::from_min_max(pt(10.5, 3.0), pt(13.5, 13.0));
             painter.rect_filled(right_r, CornerRadius::same(1), color.linear_multiply(0.35));
+        }
+
+        Codicon::Info => {
+            painter.circle_stroke(pt(8.0, 8.0), 6.0 * scale, stroke);
+            painter.circle_filled(pt(8.0, 5.2), 0.9 * scale, color);
+            painter.line_segment([pt(8.0, 7.5), pt(8.0, 11.2)], Stroke::new(1.3 * scale, color));
         }
     }
 }

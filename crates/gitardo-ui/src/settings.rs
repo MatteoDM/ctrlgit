@@ -689,21 +689,34 @@ fn render_appearance_section(ui: &mut Ui, config: &mut GitardoConfig, filter: Op
     let mut changed = false;
 
     if matches_filter(filter, &["sidebar", "inspector", "width", "layout", "panel", "size"]) {
-        card_frame(ui, "Panel Sizing & Dimensions", "Adjust default workbench layout widths and splitter positions", |ui| {
+        card_frame(ui, "Panel Sizing & Dimensions", "Adjust default workbench layout widths, visibility, and splitter positions", |ui| {
+            changed |= setting_toggle_row(
+                ui,
+                "Show Left Sidebar",
+                "Display the left sidebar for branches, remotes, tags, and stashes (Ctrl+Shift+B)",
+                &mut config.show_sidebar,
+            );
             changed |= setting_slider_row(
                 ui,
                 "Left Sidebar Default Width",
                 "Initial width of the left navigation sidebar (branches, worktrees, remotes)",
                 &mut config.sidebar_width,
-                160.0..=500.0,
+                140.0..=600.0,
                 " px",
+            );
+            ui.add_space(6.0);
+            changed |= setting_toggle_row(
+                ui,
+                "Show Right Inspector",
+                "Display the right inspector panel for commit details and file diffs (Ctrl+B)",
+                &mut config.show_inspector,
             );
             changed |= setting_slider_row(
                 ui,
                 "Right Inspector Default Width",
                 "Initial width of the right inspector panel (commit details, working changes)",
                 &mut config.inspector_width,
-                240.0..=700.0,
+                200.0..=750.0,
                 " px",
             );
         });
