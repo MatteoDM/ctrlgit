@@ -613,9 +613,9 @@ pub fn render_conflict_merge(
         let rows = aligned_rows(state);
         let (output, output_starts) = output_rows(state);
         // `show_rows` spaces rows by height + item spacing, so offsets must use that pitch.
-        let item_gap = ui.spacing().item_spacing.y;
-        let pane_pitch = pane_row_height(ui) + item_gap;
-        let output_pitch = monospace_row_height(ui) + item_gap;
+        // Rows are stacked with no vertical gap so that conflict fills stay contiguous.
+        let pane_pitch = pane_row_height(ui);
+        let output_pitch = monospace_row_height(ui);
         let panes_height = (ui.available_height() * 0.5).clamp(160.0, 560.0);
         let active = state.active_conflict;
         if state.focus_request || state.last_scrolled_conflict != Some(active) {
@@ -867,6 +867,7 @@ fn render_pane(
         |ui| {
             frame.show(ui, |ui| {
                 ui.set_width(spec.width - 2.0 * f32::from(FRAME_MARGIN) - 2.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
                 render_pane_header(ui, state, spec, events);
                 let scroll_height =
                     (spec.height - HEADER_HEIGHT - 2.0 * f32::from(FRAME_MARGIN) - 4.0).max(60.0);
@@ -1042,6 +1043,7 @@ fn pane_cell(
 }
 
 fn render_output_rows(ui: &mut Ui, rows: &[OutputRow], height: f32, scroll_y: Option<f32>) {
+    ui.spacing_mut().item_spacing.y = 0.0;
     let row_height = monospace_row_height(ui);
     let char_width = monospace_char_width(ui);
     let longest = rows
@@ -1339,6 +1341,7 @@ mod tests {
         let mut state = ConflictEditorState::new("file.txt".into(), versions(&text));
         let ctx = egui::Context::default();
         let mut output = None;
+        let mut row_height = 0.0;
         for _ in 0..2 {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -1348,6 +1351,7 @@ mod tests {
                 ..Default::default()
             };
             let mut rendered = ctx.run_ui(input, |ui| {
+                row_height = pane_row_height(ui);
                 render_conflict_merge(ui, &mut state, false);
             });
             rendered.textures_delta.clear();
@@ -1392,10 +1396,16 @@ mod tests {
             .fold((f32::MAX, f32::MIN), |(min, max), pitch| {
                 (min.min(*pitch), max.max(*pitch))
             });
-        // Text is positioned on whole pixels, so allow rounding; the old 20px-vs-19px rows drifted ~0.9px.
+        // Text is positioned on whole pixels, so allow rounding; a row gap would add ~3px per row.
         assert!(
             max - min < 0.75,
             "block checkbox rows must share the pane row pitch: {pitches:?}"
+        );
+        assert!(
+            pitches
+                .iter()
+                .all(|pitch| (pitch - row_height).abs() < 0.75),
+            "pane rows must be stacked without gaps: pitches={pitches:?}, row height={row_height}"
         );
 
         // A block checkbox must not push its row's text sideways.
