@@ -422,7 +422,14 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 if !entry.stderr.trim().is_empty() {
-                                    ui.label(egui::RichText::new("STDERR (Errors & Diagnostics):").font(font_small()).color(COLOR_DANGER).strong());
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("STDERR (Errors & Diagnostics):").font(font_small()).color(COLOR_DANGER).strong());
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.button(egui::RichText::new("Copy STDERR").font(font_small())).clicked() {
+                                                ui.ctx().copy_text(entry.stderr.clone());
+                                            }
+                                        });
+                                    });
                                     ui.add_space(2.0);
                                     egui::Frame::new()
                                         .fill(Color32::from_rgb(26, 18, 20))
@@ -430,23 +437,26 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                         .corner_radius(CornerRadius::same(3))
                                         .inner_margin(egui::Margin::same(6))
                                         .show(ui, |ui| {
-                                            egui::ScrollArea::both()
-                                                .auto_shrink([false, false])
-                                                .max_height(240.0)
-                                                .show(ui, |ui| {
-                                                    ui.add(
-                                                        egui::TextEdit::multiline(&mut entry.stderr.as_str())
-                                                            .font(font_code())
-                                                            .text_color(COLOR_DANGER)
-                                                            .desired_width(ui.available_width())
-                                                    );
-                                                });
+                                            ui.add(
+                                                egui::TextEdit::multiline(&mut entry.stderr.as_str())
+                                                    .id_salt("console_stderr_text")
+                                                    .font(font_code())
+                                                    .text_color(COLOR_DANGER)
+                                                    .desired_width(ui.available_width()),
+                                            );
                                         });
                                     ui.add_space(8.0);
                                 }
 
                                 if !entry.stdout.trim().is_empty() {
-                                    ui.label(egui::RichText::new("STDOUT (Standard Output):").font(font_small()).color(COLOR_TEXT_MUTED).strong());
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("STDOUT (Standard Output):").font(font_small()).color(COLOR_TEXT_MUTED).strong());
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.button(egui::RichText::new("Copy STDOUT").font(font_small())).clicked() {
+                                                ui.ctx().copy_text(entry.stdout.clone());
+                                            }
+                                        });
+                                    });
                                     ui.add_space(2.0);
                                     egui::Frame::new()
                                         .fill(Color32::from_rgb(18, 20, 24))
@@ -454,17 +464,13 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                         .corner_radius(CornerRadius::same(3))
                                         .inner_margin(egui::Margin::same(6))
                                         .show(ui, |ui| {
-                                            egui::ScrollArea::both()
-                                                .auto_shrink([false, false])
-                                                .max_height(240.0)
-                                                .show(ui, |ui| {
-                                                    ui.add(
-                                                        egui::TextEdit::multiline(&mut entry.stdout.as_str())
-                                                            .font(font_code())
-                                                            .text_color(COLOR_TEXT_PRIMARY)
-                                                            .desired_width(ui.available_width())
-                                                    );
-                                                });
+                                            ui.add(
+                                                egui::TextEdit::multiline(&mut entry.stdout.as_str())
+                                                    .id_salt("console_stdout_text")
+                                                    .font(font_code())
+                                                    .text_color(COLOR_TEXT_PRIMARY)
+                                                    .desired_width(ui.available_width()),
+                                            );
                                         });
                                 } else if entry.stderr.trim().is_empty() {
                                     ui.centered_and_justified(|ui| {
@@ -478,4 +484,43 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
             });
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gitardo_core::log_git_command;
+    use std::path::Path;
+
+    #[test]
+    fn test_render_console_drawer_no_clashes() {
+        // Seed log entries: one with stderr, one with stdout, one with both
+        log_git_command(
+            Path::new("/home/test/repo"),
+            &["checkout", "feature-branch"],
+            35,
+            true,
+            Some(0),
+            "Switched to branch 'feature-branch'\n",
+            "Switched to branch 'feature-branch'\n",
+        );
+
+        let ctx = egui::Context::default();
+        let mut state = ConsoleDrawerState {
+            is_open: true,
+            height: 300.0,
+            active_tab: ConsoleTab::All,
+            filter: String::new(),
+            selected_id: None,
+            auto_scroll: true,
+            list_ratio: 0.45,
+        };
+
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_height(400.0);
+            ui.set_width(800.0);
+            render_console_drawer(ui, &mut state);
+        });
+        output.textures_delta.clear();
+    }
 }

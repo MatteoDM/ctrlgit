@@ -48,6 +48,9 @@ pub enum Codicon {
     Account,
     Eye,
     Keyboard,
+    Code,
+    LayoutSidebarLeft,
+    LayoutSidebarRight,
 }
 
 pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: Color32) {
@@ -488,6 +491,32 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
             painter.line_segment([pt(7.5, 6.5), pt(9.5, 6.5)], thin_stroke);
             painter.line_segment([pt(11.0, 6.5), pt(12.0, 6.5)], thin_stroke);
             painter.line_segment([pt(5.0, 9.5), pt(11.0, 9.5)], thin_stroke);
+        }
+        Codicon::Code => {
+            // Left angle bracket <
+            painter.line_segment([pt(5.5, 4.0), pt(2.0, 8.0)], stroke);
+            painter.line_segment([pt(2.0, 8.0), pt(5.5, 12.0)], stroke);
+            // Right angle bracket >
+            painter.line_segment([pt(10.5, 4.0), pt(14.0, 8.0)], stroke);
+            painter.line_segment([pt(14.0, 8.0), pt(10.5, 12.0)], stroke);
+            // Center slash /
+            painter.line_segment([pt(9.5, 3.5), pt(6.5, 12.5)], thin_stroke);
+        }
+
+        Codicon::LayoutSidebarLeft => {
+            let r = Rect::from_min_max(pt(2.0, 2.5), pt(14.0, 13.5));
+            painter.rect_stroke(r, CornerRadius::same(2), stroke, egui::epaint::StrokeKind::Inside);
+            painter.line_segment([pt(6.0, 2.5), pt(6.0, 13.5)], stroke);
+            let left_r = Rect::from_min_max(pt(2.5, 3.0), pt(5.5, 13.0));
+            painter.rect_filled(left_r, CornerRadius::same(1), color.linear_multiply(0.35));
+        }
+
+        Codicon::LayoutSidebarRight => {
+            let r = Rect::from_min_max(pt(2.0, 2.5), pt(14.0, 13.5));
+            painter.rect_stroke(r, CornerRadius::same(2), stroke, egui::epaint::StrokeKind::Inside);
+            painter.line_segment([pt(10.0, 2.5), pt(10.0, 13.5)], stroke);
+            let right_r = Rect::from_min_max(pt(10.5, 3.0), pt(13.5, 13.0));
+            painter.rect_filled(right_r, CornerRadius::same(1), color.linear_multiply(0.35));
         }
     }
 }

@@ -6,6 +6,12 @@ use crossbeam_channel::Sender;
 /// any risk of in-process D-Bus / portal / GTK segfaults or connection drops
 /// terminating the main process while scrolling directories.
 pub fn spawn_safe_folder_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>) {
+    spawn_safe_folder_dialog_with_title(tx, starting_dir, "Open Git Repository");
+}
+
+/// Safely spawns a folder picker with custom title.
+pub fn spawn_safe_folder_dialog_with_title(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>, title: &str) {
+    let title_string = title.to_string();
     std::thread::Builder::new()
         .name("safe-folder-picker".into())
         .spawn(move || {
@@ -16,7 +22,7 @@ pub fn spawn_safe_folder_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBu
                 // 1. Zenity subprocess: isolated process memory and Wayland/GTK context
                 if which::which("zenity").is_ok() {
                     let mut cmd = std::process::Command::new("zenity");
-                    cmd.args(["--file-selection", "--directory", "--title", "Open Git Repository"]);
+                    cmd.args(["--file-selection", "--directory", "--title", &title_string]);
                     if let Some(ref d) = starting_dir {
                         cmd.arg(format!("--filename={}/", d.to_string_lossy()));
                     }
@@ -37,7 +43,7 @@ pub fn spawn_safe_folder_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBu
                     if let Some(ref d) = starting_dir {
                         cmd.arg(d.to_string_lossy().to_string());
                     }
-                    cmd.args(["--title", "Open Git Repository"]);
+                    cmd.args(["--title", &title_string]);
                     if let Ok(output) = cmd.output() {
                         if output.status.success() {
                             let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -52,7 +58,7 @@ pub fn spawn_safe_folder_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBu
             // 3. Fallback to rfd with panic protection
             if picked.is_none() {
                 let res = std::panic::catch_unwind(|| {
-                    let mut dialog = rfd::FileDialog::new();
+                    let mut dialog = rfd::FileDialog::new().set_title(&title_string);
                     if let Some(ref d) = starting_dir {
                         dialog = dialog.set_directory(d);
                     }

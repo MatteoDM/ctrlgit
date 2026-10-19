@@ -35,8 +35,29 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
         Config::default(),
     ).map_err(|e| AppError::General(format!("Failed to create watcher: {}", e)))?;
 
-    let git_dir = repo_path.join(".git");
-    if git_dir.exists() {
+    let git_path = repo_path.join(".git");
+    let actual_git_dir = if git_path.is_file() {
+        if let Ok(content) = std::fs::read_to_string(&git_path) {
+            if let Some(rest) = content.trim().strip_prefix("gitdir:") {
+                let p = PathBuf::from(rest.trim());
+                if p.is_relative() {
+                    repo_path.join(p).canonicalize().ok()
+                } else {
+                    p.canonicalize().ok()
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else if git_path.is_dir() {
+        Some(git_path)
+    } else {
+        None
+    };
+
+    if let Some(git_dir) = actual_git_dir {
         let refs_dir = git_dir.join("refs");
         if refs_dir.exists() {
             let _ = watcher.watch(&refs_dir, RecursiveMode::Recursive);

@@ -16,11 +16,11 @@ use crate::icons::*;
 use crate::inspector::blame_view::{render_file_editor_view, render_interactive_blame};
 use crate::inspector::diff_view::{render_diff_content, render_diff_viewer, DiffAction, DiffMode};
 use crate::inspector::{render_inspector, InspectorAction, InspectorState, MultiCommitDetail};
-use crate::dialog::spawn_safe_folder_dialog;
+use crate::dialog::{spawn_safe_folder_dialog, spawn_safe_folder_dialog_with_title};
 use gitardo_core::types::FileBlameResult;
 use crate::modals::{
     render_cherry_pick_modal, render_preferences_modal, CherryPickModalItem, CherryPickModalState,
-    OpenRepoModal, PreferencesModalState,
+    CloneRepoModal, OpenRepoModal, PreferencesModalState,
 };
 use crate::settings::{render_settings_content, render_settings_sidebar, SettingsState};
 use crate::sidebar::{render_sidebar, SidebarAction, SidebarState};
@@ -46,6 +46,10 @@ pub enum PromptModal {
     StashSave { message: String, staged_only: bool, include_untracked: bool },
     BranchFromStash { stash_ref: String, branch_name: String },
     DeleteBranchConfirm { name: String, unmerged: bool },
+    DeleteRemoteBranchConfirm { name: String },
+    DeleteRemoteTagConfirm { tag: String },
+    DeleteAllBranchesConfirm { commit_hash: String, branches: Vec<String>, force: bool },
+    DeleteAllTagsConfirm { commit_hash: String, tags: Vec<String> },
 }
 
 pub struct GitardoApp {
@@ -99,18 +103,26 @@ pub struct GitardoApp {
     pub preferences_modal: PreferencesModalState,
     pub settings_state: SettingsState,
     pub open_repo_modal: OpenRepoModal,
+    pub clone_repo_modal: CloneRepoModal,
     pub console_state: ConsoleDrawerState,
 
     pub status_message: Option<(String, Instant)>,
+    pub watcher_tx: crossbeam_channel::Sender<String>,
     pub watcher_rx: Receiver<String>,
     pub _watcher_handle: Option<WatcherHandle>,
 
     pub is_refreshing: bool,
-    pub refresh_tx: crossbeam_channel::Sender<Option<RepoState>>,
-    pub refresh_rx: crossbeam_channel::Receiver<Option<RepoState>>,
+    pub refresh_epoch: u64,
+    pub refresh_tx: crossbeam_channel::Sender<(u64, String, Option<RepoState>)>,
+    pub refresh_rx: crossbeam_channel::Receiver<(u64, String, Option<RepoState>)>,
 
     pub folder_pick_tx: crossbeam_channel::Sender<PathBuf>,
     pub folder_pick_rx: crossbeam_channel::Receiver<PathBuf>,
+
+    pub clone_dest_pick_tx: crossbeam_channel::Sender<PathBuf>,
+    pub clone_dest_pick_rx: crossbeam_channel::Receiver<PathBuf>,
+    pub clone_res_tx: crossbeam_channel::Sender<(Result<String, String>, String)>,
+    pub clone_res_rx: crossbeam_channel::Receiver<(Result<String, String>, String)>,
 }
 
 impl GitardoApp {
@@ -132,19 +144,24 @@ impl GitardoApp {
 
         let (tx, rx) = unbounded();
         let watcher_handle = if !root_str.is_empty() {
-            start_watcher(&root_str, tx).ok()
+            start_watcher(&root_str, tx.clone()).ok()
         } else {
             None
         };
 
-        let repo_state = if !root_str.is_empty() {
-            assemble_repo_state(&root_str, limit, None, None, &config).ok()
-        } else {
-            None
-        };
+
 
         let (refresh_tx, refresh_rx) = unbounded();
         let (folder_pick_tx, folder_pick_rx) = unbounded();
+        let (clone_dest_pick_tx, clone_dest_pick_rx) = unbounded();
+        let (clone_res_tx, clone_res_rx) = unbounded();
+
+        let clone_dir = if !config.clone_default_folder.trim().is_empty() {
+            Some(PathBuf::from(config.clone_default_folder.trim()))
+        } else {
+            initial_repo.clone()
+        };
+        let clone_repo_modal = CloneRepoModal::new(clone_dir, config.clone_recurse_submodules);
 
         let graph_state = GraphCanvasState {
             custom_graph_width: config.graph_width,
@@ -157,9 +174,9 @@ impl GitardoApp {
             ..Default::default()
         };
 
-        Self {
-            repo_root: root_str,
-            repo_state,
+        let mut app = Self {
+            repo_root: root_str.clone(),
+            repo_state: None,
             commit_limit: limit,
             config,
             selected_hashes: HashSet::new(),
@@ -204,19 +221,49 @@ impl GitardoApp {
             preferences_modal: PreferencesModalState::default(),
             settings_state: SettingsState::default(),
             open_repo_modal: OpenRepoModal::new(initial_repo),
+            clone_repo_modal,
             console_state: ConsoleDrawerState::default(),
 
             status_message: None,
+            watcher_tx: tx,
             watcher_rx: rx,
             _watcher_handle: watcher_handle,
 
             is_refreshing: false,
+            refresh_epoch: 0,
             refresh_tx,
             refresh_rx,
 
             folder_pick_tx,
             folder_pick_rx,
+            clone_dest_pick_tx,
+            clone_dest_pick_rx,
+            clone_res_tx,
+            clone_res_rx,
+        };
+
+        if !root_str.is_empty() {
+            app.refresh_state();
         }
+
+        app
+    }
+
+    pub fn default_clone_dir(&self) -> Option<PathBuf> {
+        if !self.config.clone_default_folder.trim().is_empty() {
+            let p = PathBuf::from(self.config.clone_default_folder.trim());
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        if !self.repo_root.is_empty() {
+            if let Some(parent) = std::path::Path::new(&self.repo_root).parent() {
+                if parent.is_dir() {
+                    return Some(parent.to_path_buf());
+                }
+            }
+        }
+        std::env::current_dir().ok()
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
@@ -248,6 +295,8 @@ impl GitardoApp {
             return;
         }
         self.is_refreshing = true;
+        self.refresh_epoch += 1;
+        let epoch = self.refresh_epoch;
         let root = self.repo_root.clone();
         let limit = self.commit_limit;
         let config = self.config.clone();
@@ -270,23 +319,65 @@ impl GitardoApp {
             .name("gitardo-bg-refresh".into())
             .spawn(move || {
                 let res = assemble_repo_state(&root, limit, filter.as_ref(), scope.as_ref(), &config);
-                let _ = tx.send(res.ok());
+                let _ = tx.send((epoch, root, res.ok()));
             })
             .ok();
     }
 
     pub fn open_repository(&mut self, path: String) {
+        let path = std::path::Path::new(&path)
+            .canonicalize()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or(path);
+
         self.repo_root = path.clone();
+        self.repo_state = None; // Immediately drop previous repo data from RAM
         self.selected_hashes.clear();
         self.commit_detail = None;
+        self.multi_commit_detail = None;
         self.inspector_state.selected_file = None;
         self.inspector_state.diff_content = None;
+        self.inspector_state.diff_selection.clear();
+        self.compare_diff_cache.clear();
+        self.compare_files.clear();
+        self.compare_diff = None;
+        self.editor_file_path = None;
+        self.editor_file_content = None;
+        self.editor_blame_result = None;
+        self.diff_blame_result = None;
+        self.sidebar_state.cached_tree = None;
+        self.sidebar_state.repo_files.clear();
+        self.sidebar_state.expanded_folders.clear();
+        self.graph_state.layouts.clear();
+        self.graph_state.branches_by_hash.clear();
+        self.graph_state.remote_branches_by_hash.clear();
+        self.graph_state.tags_by_hash.clear();
+        self.graph_state.stashes_by_hash.clear();
+        self.graph_state.worktrees_by_hash.clear();
+        self.commit_limit = self.config.initial_load_commits as usize;
+
+        // Invalidate previous in-flight refreshes
+        self.refresh_epoch += 1;
+        let epoch = self.refresh_epoch;
+        self.is_refreshing = true;
 
         let (tx, rx) = unbounded();
-        self._watcher_handle = start_watcher(&path, tx).ok();
+        self._watcher_handle = start_watcher(&path, tx.clone()).ok();
+        self.watcher_tx = tx;
         self.watcher_rx = rx;
 
-        self.refresh_state();
+        let root = path.clone();
+        let limit = self.commit_limit;
+        let config = self.config.clone();
+        let refresh_tx = self.refresh_tx.clone();
+
+        std::thread::Builder::new()
+            .name("gitardo-bg-refresh".into())
+            .spawn(move || {
+                let res = assemble_repo_state(&root, limit, None, None, &config);
+                let _ = refresh_tx.send((epoch, root, res.ok()));
+            })
+            .ok();
 
         // Track in recent_repos & repo_groups
         self.config.ensure_repo_in_group(&path, None);
@@ -294,6 +385,10 @@ impl GitardoApp {
             self.config.recent_repos.truncate(15);
         }
         let _ = gitardo_core::config::save_config(&self.config);
+
+        if self.config.auto_open_in_editor && gitardo_core::is_editor_available(&self.config.editor_command) {
+            let _ = gitardo_core::open_in_editor(&path, &self.config.editor_command);
+        }
     }
 
     fn load_commit_detail_view(&mut self, hash: &str) {
@@ -311,11 +406,70 @@ impl GitardoApp {
         }
     }
 
+    pub fn checkout_branch(&mut self, branch_or_ref: &str) {
+        let update_sub = self.config.submodules_update_on_checkout;
+        let recurse_sub = self.config.submodules_recurse;
+
+        match checkout(&self.repo_root, branch_or_ref, false, false) {
+            Ok(_) => {
+                let has_submodules = self.repo_state.as_ref().map(|r| !r.submodules.is_empty()).unwrap_or(false)
+                    || std::path::Path::new(&self.repo_root).join(".gitmodules").exists();
+
+                if has_submodules && update_sub {
+                    self.set_status(format!("Checked out '{}' (updating submodules in background...)", branch_or_ref));
+                    let root = self.repo_root.clone();
+                    let tx = self.watcher_tx.clone();
+
+                    std::thread::Builder::new()
+                        .name("submodule-bg-update".into())
+                        .spawn(move || {
+                            let mut args = vec!["submodule", "update", "--init"];
+                            if recurse_sub {
+                                args.push("--recursive");
+                            }
+                            match git_exec(&root, &args) {
+                                Ok(_) => {
+                                    // Trigger watcher refresh to update submodules in UI
+                                    let _ = tx.send("submodules_updated".to_string());
+                                }
+                                Err(e) => {
+                                    eprintln!("Submodule background update failed: {}", e);
+                                }
+                            }
+                        })
+                        .ok();
+                } else {
+                    self.set_status(format!("Checked out '{}'", branch_or_ref));
+                }
+
+                self.refresh_state();
+            }
+            Err(e) => {
+                self.set_status(format!("Checkout failed: {}", e));
+            }
+        }
+    }
+
     fn select_commit(&mut self, hash: String) {
+        self.select_commit_internal(hash, true);
+    }
+
+    fn select_commit_in_graph(&mut self, hash: String) {
+        self.select_commit_internal(hash, false);
+    }
+
+    fn select_commit_internal(&mut self, hash: String, scroll: bool) {
         self.selected_hashes.clear();
         self.selected_hashes.insert(hash.clone());
         self.multi_commit_detail = None;
         self.load_commit_detail_view(&hash);
+
+        if !scroll {
+            self.graph_state.scroll_to_hash = None;
+            self.graph_state.target_scroll_y = None;
+            self.graph_state.scroll_anim_start_time = None;
+            return;
+        }
 
         self.graph_state.scroll_to_hash = Some(hash.clone());
 
@@ -409,7 +563,10 @@ impl eframe::App for GitardoApp {
             self.refresh_state();
         }
 
-        while let Ok(maybe_state) = self.refresh_rx.try_recv() {
+        while let Ok((epoch, root, maybe_state)) = self.refresh_rx.try_recv() {
+            if epoch != self.refresh_epoch || root != self.repo_root {
+                continue;
+            }
             self.is_refreshing = false;
             if let Some(new_state) = maybe_state {
                 let has_filter = !self.search_query.trim().is_empty();
@@ -441,13 +598,38 @@ impl eframe::App for GitardoApp {
             }
             ctx.request_repaint();
         }
+
+        while let Ok(path) = self.clone_dest_pick_rx.try_recv() {
+            self.clone_repo_modal.set_destination_dir(path);
+            ctx.request_repaint();
+        }
+
+        while let Ok((res, target_path)) = self.clone_res_rx.try_recv() {
+            self.clone_repo_modal.is_cloning = false;
+            match res {
+                Ok(msg) => {
+                    self.clone_repo_modal.is_open = false;
+                    self.set_status(msg);
+                    self.open_repository(target_path);
+                }
+                Err(err) => {
+                    self.clone_repo_modal.error_msg = Some(err.clone());
+                    self.set_status(format!("Clone failed: {}", err));
+                }
+            }
+            ctx.request_repaint();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let mut next_open_repo = None;
 
         // Keyboard Shortcuts
-        if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::O)) {
+        if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.modifiers.shift && i.key_pressed(egui::Key::O)) {
+            let default_dir = self.default_clone_dir();
+            self.clone_repo_modal.open(default_dir);
+        } else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::O)) {
             self.open_repo_modal.open(Some(PathBuf::from(&self.repo_root)));
         }
         if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::F)) {
@@ -488,8 +670,20 @@ impl eframe::App for GitardoApp {
                     )
                 })
         });
-        if mouse_back && self.active_tab == AppTab::Settings {
-            self.active_tab = AppTab::Graph;
+        if mouse_back {
+            if self.active_tab == AppTab::Settings {
+                self.active_tab = AppTab::Graph;
+            } else if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref()) {
+                next_open_repo = Some(parent.root.clone());
+            }
+        }
+        let return_to_parent_key = ui.input(|i| {
+            i.modifiers.alt && (i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::ArrowLeft))
+        });
+        if return_to_parent_key {
+            if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref()) {
+                next_open_repo = Some(parent.root.clone());
+            }
         }
         if ui.input(|i| i.key_pressed(egui::Key::F5)) {
             self.refresh_state();
@@ -497,6 +691,8 @@ impl eframe::App for GitardoApp {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.active_tab == AppTab::Settings {
                 self.active_tab = AppTab::Graph;
+            } else if self.clone_repo_modal.is_open && !self.clone_repo_modal.is_cloning {
+                self.clone_repo_modal.close();
             } else if self.open_repo_modal.is_open {
                 self.open_repo_modal.close();
             } else if self.prompt_modal.is_some() {
@@ -535,6 +731,11 @@ impl eframe::App for GitardoApp {
                         self.open_repo_modal.open(Some(PathBuf::from(&self.repo_root)));
                         ui.close();
                     }
+                    if ui.button("Clone Repository... (Ctrl+Shift+O)").clicked() {
+                        let default_dir = self.default_clone_dir();
+                        self.clone_repo_modal.open(default_dir);
+                        ui.close();
+                    }
                     if self.active_tab == AppTab::Settings {
                         if ui.button("Exit Settings (Esc)").clicked() {
                             self.active_tab = AppTab::Graph;
@@ -553,6 +754,24 @@ impl eframe::App for GitardoApp {
                 });
 
                 ui.menu_button("Repository", |ui| {
+                    if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref()) {
+                        let parent_root = parent.root.clone();
+                        if ui.button(format!("↖ Return to Main Repo ({}) (Alt+Up)", parent.name)).clicked() {
+                            next_open_repo = Some(parent_root);
+                            ui.close();
+                        }
+                        ui.separator();
+                    }
+                    if ui.button("Open Repository... (Ctrl+O)").clicked() {
+                        self.open_repo_modal.open(Some(PathBuf::from(&self.repo_root)));
+                        ui.close();
+                    }
+                    if ui.button("Clone Repository... (Ctrl+Shift+O)").clicked() {
+                        let default_dir = self.default_clone_dir();
+                        self.clone_repo_modal.open(default_dir);
+                        ui.close();
+                    }
+                    ui.separator();
                     if ui.button("Fetch All").clicked() {
                         let _ = fetch(&self.repo_root);
                         self.refresh_state();
@@ -580,6 +799,24 @@ impl eframe::App for GitardoApp {
                 // Repository & Branch Breadcrumbs (GitKraken sub-header style)
                 let repo_name = self.repo_state.as_ref().map(|r| r.name.as_str()).unwrap_or("Gitardo");
                 let current_branch = self.repo_state.as_ref().and_then(|r| r.branch.as_deref()).unwrap_or("HEAD");
+
+                if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref()) {
+                    let parent_root = parent.root.clone();
+                    let parent_btn = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new(format!("↖ {}", parent.name))
+                                .font(font_small())
+                                .color(COLOR_WARNING)
+                                .strong(),
+                        )
+                        .fill(COLOR_WARNING.linear_multiply(0.15))
+                        .stroke(egui::Stroke::new(1.0, COLOR_WARNING.linear_multiply(0.4))),
+                    );
+                    if parent_btn.on_hover_text(format!("Return to main repository: {}\nPath: {} (Alt+Up or Alt+Left)", parent.name, parent.root)).clicked() {
+                        next_open_repo = Some(parent_root);
+                    }
+                    ui.label(egui::RichText::new("›").font(font_small()).color(COLOR_TEXT_MUTED));
+                }
 
                 let (r_ic, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
                 paint_codicon(ui.painter(), r_ic, Codicon::Folder, COLOR_ACCENT_CYAN);
@@ -611,14 +848,67 @@ impl eframe::App for GitardoApp {
 
                 ui.separator();
 
-                // Tab Navigation (GitKraken Codicon Tabs) & Right Action Buttons
-                let changes_count = self.repo_state.as_ref().map(|r| r.changes).unwrap_or(0);
-                let total_avail_w = ui.available_width();
-                let is_compact_topbar = total_avail_w < 1180.0 || self.graph_search_open;
-                let right_w = if is_compact_topbar { 310.0 } else { 570.0 };
-                let left_w = (total_avail_w - right_w - 10.0).max(60.0);
+                if self.active_tab == AppTab::Settings {
+                    // Settings View: Show simple navigation tabs to return to Graph or Compare
+                    let is_graph = false;
+                    if render_tab_item(ui, is_graph, Codicon::GitCommit, "Graph", None) {
+                        self.active_tab = AppTab::Graph;
+                        self.inspector_state.selected_file = None;
+                        self.inspector_state.diff_content = None;
+                        self.editor_file_path = None;
+                    }
+                    if render_tab_item(ui, false, Codicon::GitCompare, "Compare", None) {
+                        self.active_tab = AppTab::Compare;
+                    }
 
-                ui.allocate_ui_with_layout(vec2(left_w, ui.available_height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    // Right-aligned actions for Settings: Quick tools, Refresh, and Exit Settings
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let exit_btn = egui::Button::new(
+                            egui::RichText::new("✕ Exit Settings (Esc)")
+                                .font(font_body())
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(COLOR_ACCENT)
+                        .corner_radius(CornerRadius::same(4));
+                        if ui.add(exit_btn).on_hover_text("Exit settings and return to repository graph (Esc)").clicked() {
+                            self.active_tab = AppTab::Graph;
+                        }
+                        ui.add_space(4.0);
+
+                        if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Refresh (F5)").clicked() {
+                            self.refresh_state();
+                        }
+                        ui.separator();
+
+                        if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Open in System File Manager (Explorer)").clicked() {
+                            let _ = open::that(&self.repo_root);
+                        }
+
+                        if codicon_icon_button(ui, Codicon::Terminal, 14.0, "Open System Terminal in repository root").clicked() {
+                            if let Err(e) = open_terminal(&self.repo_root) {
+                                self.set_status(format!("Failed to open terminal: {}", e));
+                            }
+                        }
+
+                        if gitardo_core::is_editor_available(&self.config.editor_command) {
+                            let editor_name = if self.config.editor_command.trim().is_empty() {
+                                "code"
+                            } else {
+                                self.config.editor_command.trim()
+                            };
+                            let tooltip = format!("Open repository in {} ({})", editor_name, &self.repo_root);
+                            if codicon_icon_button(ui, Codicon::Code, 14.0, &tooltip).clicked() {
+                                if let Err(e) = gitardo_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
+                                    self.set_status(format!("Failed to open editor: {}", e));
+                                } else {
+                                    self.set_status(format!("Opened in {}", editor_name));
+                                }
+                            }
+                        }
+                    });
+                } else {
+                    // Workbench View: Tab navigation on left, Action Toolbar on right
                     let is_graph = self.active_tab == AppTab::Graph && self.editor_file_path.is_none();
                     if render_tab_item(ui, is_graph, Codicon::GitCommit, "Graph", None) {
                         self.active_tab = AppTab::Graph;
@@ -640,10 +930,10 @@ impl eframe::App for GitardoApp {
                         }
                     }
 
-                    let changes_label = if is_compact_topbar { "Changes" } else { "Working Changes" };
+                    let changes_count = self.repo_state.as_ref().map(|r| r.changes).unwrap_or(0);
                     if changes_count > 0 {
                         let is_wip_active = self.selected_hashes.contains("WORKTREE") && self.active_tab == AppTab::Graph && self.commit_detail.is_none();
-                        if render_tab_item(ui, is_wip_active, Codicon::DiffUnified, changes_label, Some(changes_count)) {
+                        if render_tab_item(ui, is_wip_active, Codicon::DiffUnified, "Changes", Some(changes_count)) {
                             self.active_tab = AppTab::Graph;
                             self.selected_hashes.clear();
                             self.selected_hashes.insert("WORKTREE".to_string());
@@ -654,303 +944,314 @@ impl eframe::App for GitardoApp {
                         }
                     }
 
-                    // Search trigger icon / integrated search bar in toolbar
-                    ui.add_space(4.0);
-                    if self.graph_search_open {
-                        let search_frame = egui::Frame::new()
-                            .fill(COLOR_BG_PRIMARY)
-                            .stroke(Stroke::new(1.0, COLOR_ACCENT))
-                            .corner_radius(CornerRadius::same(4))
-                            .inner_margin(egui::Margin::symmetric(6, 3));
-                        search_frame.show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let (ic_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                                paint_codicon(ui.painter(), ic_rect, Codicon::Search, COLOR_ACCENT);
-
-                                let text_edit = egui::TextEdit::singleline(&mut self.search_query)
-                                    .hint_text("Search message, author, branch, SHA...")
-                                    .desired_width(210.0);
-                                let resp = ui.add(text_edit);
-                                if self.graph_search_focus {
-                                    resp.request_focus();
-                                    self.graph_search_focus = false;
-                                }
-                                if resp.changed() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                                    self.refresh_state();
-                                }
-
-                                if !self.search_query.trim().is_empty() {
-                                    let count = self.repo_state.as_ref().map(|r| r.rows.len()).unwrap_or(0);
-                                    let more = self.repo_state.as_ref().map(|r| r.has_more).unwrap_or(false);
-                                    let badge_txt = if more { format!("{}+", count) } else { format!("{}", count) };
-                                    ui.label(egui::RichText::new(badge_txt).font(font_small()).color(COLOR_TEXT_DIM));
-                                }
-
-                                if codicon_icon_button(ui, Codicon::Close, 11.0, "Close search (Esc)").clicked() {
-                                    self.graph_search_open = false;
-                                    if !self.search_query.is_empty() {
-                                        self.search_query.clear();
-                                        self.refresh_state();
-                                    }
-                                }
-                            });
-                        });
-                    } else {
-                        if codicon_icon_button(ui, Codicon::Search, 14.0, "Find in Graph (Ctrl+F)").clicked() {
-                            self.graph_search_open = true;
-                            self.graph_search_focus = true;
-                            self.active_tab = AppTab::Graph;
+                    // Right-aligned Git Action Buttons & Tools
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Settings Button
+                        if codicon_icon_button(ui, Codicon::Settings, 14.0, "Settings (Ctrl+,)").clicked() {
+                            self.active_tab = AppTab::Settings;
                         }
-                    }
-                });
-
-                // Right-aligned Git Action Buttons (GitKraken Action Toolbar)
-                ui.allocate_ui_with_layout(vec2(right_w, ui.available_height()), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.active_tab == AppTab::Settings {
-                        let exit_btn = egui::Button::new(
-                            egui::RichText::new("✕ Exit Settings (Esc)")
-                                .font(font_body())
-                                .strong()
-                                .color(egui::Color32::WHITE),
-                        )
-                        .fill(COLOR_ACCENT)
-                        .corner_radius(CornerRadius::same(4));
-                        if ui.add(exit_btn).on_hover_text("Exit settings and return to repository graph (Esc)").clicked() {
-                            self.active_tab = AppTab::Graph;
+                        if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Refresh (F5)").clicked() {
+                            self.refresh_state();
                         }
-                        ui.add_space(4.0);
-                    }
-                    if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Refresh (F5)").clicked() {
-                        self.refresh_state();
-                    }
-                    ui.separator();
+                        ui.separator();
 
-                    // Explorer Button
-                    if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Open in System File Manager (Explorer)").clicked() {
-                        let _ = open::that(&self.repo_root);
-                    }
-
-                    // Terminal Button
-                    if codicon_icon_button(ui, Codicon::Terminal, 14.0, "Open System Terminal in repository root").clicked() {
-                        if let Err(e) = open_terminal(&self.repo_root) {
-                            self.set_status(format!("Failed to open terminal: {}", e));
+                        // Explorer Button
+                        if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Open in System File Manager (Explorer)").clicked() {
+                            let _ = open::that(&self.repo_root);
                         }
-                    }
 
-                    ui.separator();
+                        // Terminal Button
+                        if codicon_icon_button(ui, Codicon::Terminal, 14.0, "Open System Terminal in repository root").clicked() {
+                            if let Err(e) = open_terminal(&self.repo_root) {
+                                self.set_status(format!("Failed to open terminal: {}", e));
+                            }
+                        }
 
-                    // Pop Stash Button
-                    let has_stashes = self.repo_state.as_ref().map(|r| !r.stashes.is_empty()).unwrap_or(false);
-                    let stashes_list: Vec<(String, String)> = self.repo_state.as_ref()
-                        .map(|r| r.stashes.iter().map(|s| (s.r#ref.clone(), s.message.clone())).collect())
-                        .unwrap_or_default();
-
-                    let mut pop_target: Option<String> = None;
-                    let mut stash_modal_requested = false;
-                    let mut quick_stash_requested = false;
-
-                    let btn_pop = if is_compact_topbar {
-                        codicon_icon_button(ui, Codicon::Stash, 14.0, "Pop latest stash (Right-click for all stashes)")
-                    } else {
-                        codicon_button(ui, Codicon::Stash, "Pop").on_hover_text("Pop latest stash (Right-click for all stashes)")
-                    };
-                    btn_pop.context_menu(|ui| {
-                        if stashes_list.is_empty() {
-                            ui.label(egui::RichText::new("No stashes saved").color(COLOR_TEXT_DIM));
-                        } else {
-                            ui.label(egui::RichText::new("Pop specific stash:").font(font_small()).color(COLOR_TEXT_DIM));
-                            for (s_ref, s_msg) in &stashes_list {
-                                if ui.button(format!("🍿 Pop '{}' ({})", s_ref, s_msg)).clicked() {
-                                    pop_target = Some(s_ref.clone());
-                                    ui.close();
+                        // External Code Editor Button
+                        if gitardo_core::is_editor_available(&self.config.editor_command) {
+                            let editor_name = if self.config.editor_command.trim().is_empty() {
+                                "code"
+                            } else {
+                                self.config.editor_command.trim()
+                            };
+                            let tooltip = format!("Open repository in {} ({})", editor_name, &self.repo_root);
+                            if codicon_icon_button(ui, Codicon::Code, 14.0, &tooltip).clicked() {
+                                if let Err(e) = gitardo_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
+                                    self.set_status(format!("Failed to open editor: {}", e));
+                                } else {
+                                    self.set_status(format!("Opened in {}", editor_name));
                                 }
                             }
                         }
-                    });
-                    if btn_pop.clicked() {
-                        if has_stashes {
-                            pop_target = Some("stash@{0}".to_string());
+
+                        ui.separator();
+
+                        let is_compact_topbar = ui.available_width() < 700.0 || self.graph_search_open;
+
+                        // Undo Button
+                        let btn_undo = if is_compact_topbar {
+                            codicon_icon_button(ui, Codicon::Undo, 14.0, "Undo last action (Ctrl+Z)")
                         } else {
-                            self.set_status("No stashes to pop");
-                        }
-                    }
-
-                    // Quick Stash Button
-                    let btn_stash = if is_compact_topbar {
-                        codicon_icon_button(ui, Codicon::Stash, 14.0, "Stash working directory (Right-click for options)")
-                    } else {
-                        codicon_button(ui, Codicon::Stash, "Stash").on_hover_text("Stash working directory (Right-click for options)")
-                    };
-                    btn_stash.context_menu(|ui| {
-                        if ui.button("📦 Quick Stash All").clicked() {
-                            quick_stash_requested = true;
-                            ui.close();
-                        }
-                        if ui.button("📦 Stash with Message / Options...").clicked() {
-                            stash_modal_requested = true;
-                            ui.close();
-                        }
-                    });
-                    if btn_stash.clicked() {
-                        quick_stash_requested = true;
-                    }
-
-                    if let Some(ref r) = pop_target {
-                        match stash_pop(&self.repo_root, r) {
-                            Ok(_) => self.set_status(format!("Applied and popped {}", r)),
-                            Err(e) => self.set_status(format!("Stash pop failed: {}", e)),
-                        }
-                        self.refresh_state();
-                    }
-
-                    if quick_stash_requested {
-                        match stash_push(&self.repo_root, None, false, Some("Gitardo quick stash")) {
-                            Ok(_) => self.set_status("Stashed working directory"),
-                            Err(e) => self.set_status(format!("Stash failed: {}", e)),
-                        }
-                        self.refresh_state();
-                    }
-
-                    if stash_modal_requested {
-                        self.prompt_modal = Some(PromptModal::StashSave {
-                            message: String::new(),
-                            staged_only: false,
-                            include_untracked: true,
-                        });
-                    }
-
-                    // Create Branch Button
-                    let btn_branch = if is_compact_topbar {
-                        codicon_icon_button(ui, Codicon::GitBranch, 14.0, "Create Branch...")
-                    } else {
-                        codicon_button(ui, Codicon::GitBranch, "Branch").on_hover_text("Create Branch...")
-                    };
-                    if btn_branch.clicked() {
-                        self.prompt_modal = Some(PromptModal::CreateBranch {
-                            at: "HEAD".to_string(),
-                            name: String::new(),
-                        });
-                    }
-
-                    // Push Button
-                    let btn_push = if is_compact_topbar {
-                        codicon_icon_button(ui, Codicon::RepoPush, 14.0, "Push to remote")
-                    } else {
-                        codicon_button(ui, Codicon::RepoPush, "Push").on_hover_text("Push to remote (Right-click for options)")
-                    };
-                    btn_push.context_menu(|ui| {
-                        if ui.button("⬆ Push (normal)").clicked() {
-                            match push(&self.repo_root, None) {
-                                Ok(_) => self.set_status("Pushed successfully"),
-                                Err(e) => self.set_status(format!("Push failed: {}", e)),
+                            codicon_button(ui, Codicon::Undo, "Undo").on_hover_text("Undo last action (Ctrl+Z)")
+                        };
+                        if btn_undo.clicked() {
+                            match undo(&self.repo_root) {
+                                Ok(msg) => self.set_status(msg),
+                                Err(e) => self.set_status(format!("Undo failed: {}", e)),
                             }
                             self.refresh_state();
-                            ui.close();
                         }
-                        if ui.button("⚠️ Force Push...").clicked() {
-                            let current_branch = self.repo_state.as_ref().and_then(|r| r.branch.clone()).unwrap_or_else(|| "HEAD".to_string());
-                            self.prompt_modal = Some(PromptModal::ForcePushConfirm {
-                                branch: current_branch,
-                                reason: "Force push requested from toolbar options.".to_string(),
-                            });
-                            ui.close();
-                        }
-                    });
-                    if btn_push.clicked() {
-                        match push(&self.repo_root, None) {
-                            Ok(_) => {
-                                self.set_status("Pushed successfully");
-                                self.refresh_state();
-                            }
-                            Err(e) => {
-                                let err_str = e.to_string();
-                                let is_rejected = err_str.contains("rejected")
-                                    || err_str.contains("fetch first")
-                                    || err_str.contains("non-fast-forward")
-                                    || err_str.contains("diverged")
-                                    || err_str.contains("Updates were rejected");
-                                if is_rejected {
-                                    let current_branch = self.repo_state.as_ref().and_then(|r| r.branch.clone()).unwrap_or_else(|| "HEAD".to_string());
-                                    self.prompt_modal = Some(PromptModal::ForcePushConfirm {
-                                        branch: current_branch,
-                                        reason: "Push rejected by remote (remote has commits not present locally). Force push confirmation required:".to_string(),
-                                    });
-                                } else {
-                                    self.set_status(format!("Push failed: {}", err_str));
-                                    self.refresh_state();
-                                }
-                            }
-                        }
-                    }
 
-                    // Pull Button
-                    let btn_pull = if is_compact_topbar {
-                        codicon_icon_button(ui, Codicon::RepoPull, 14.0, "Pull latest commits")
-                    } else {
-                        codicon_button(ui, Codicon::RepoPull, "Pull").on_hover_text("Pull latest commits (Right-click for options)")
-                    };
-                    btn_pull.context_menu(|ui| {
-                        if ui.button("⬇ Pull (default)").clicked() {
+                        // Fetch Button
+                        let btn_fetch = if is_compact_topbar {
+                            codicon_icon_button(ui, Codicon::RepoFetch, 14.0, "Fetch all remotes")
+                        } else {
+                            codicon_button(ui, Codicon::RepoFetch, "Fetch").on_hover_text("Fetch all remotes")
+                        };
+                        if btn_fetch.clicked() {
+                            match fetch(&self.repo_root) {
+                                Ok(_) => self.set_status("Fetched all remotes"),
+                                Err(e) => self.set_status(format!("Fetch failed: {}", e)),
+                            }
+                            self.refresh_state();
+                        }
+
+                        // Pull Button
+                        let btn_pull = if is_compact_topbar {
+                            codicon_icon_button(ui, Codicon::RepoPull, 14.0, "Pull latest commits")
+                        } else {
+                            codicon_button(ui, Codicon::RepoPull, "Pull").on_hover_text("Pull latest commits (Right-click for options)")
+                        };
+                        btn_pull.context_menu(|ui| {
+                            if ui.button("⬇ Pull (default)").clicked() {
+                                match pull(&self.repo_root, None) {
+                                    Ok(_) => self.set_status("Pulled successfully"),
+                                    Err(e) => self.set_status(format!("Pull failed: {}", e)),
+                                }
+                                self.refresh_state();
+                                ui.close();
+                            }
+                            if ui.button("⏩ Pull (Fast-Forward only)").clicked() {
+                                match pull(&self.repo_root, Some("pullFfOnly")) {
+                                    Ok(_) => self.set_status("Pulled (fast-forward) successfully"),
+                                    Err(e) => self.set_status(format!("Pull (ff-only) failed: {}", e)),
+                                }
+                                self.refresh_state();
+                                ui.close();
+                            }
+                            if ui.button("🔄 Pull (Rebase)").clicked() {
+                                match pull(&self.repo_root, Some("pullRebase")) {
+                                    Ok(_) => self.set_status("Pulled (rebase) successfully"),
+                                    Err(e) => self.set_status(format!("Pull (rebase) failed: {}", e)),
+                                }
+                                self.refresh_state();
+                                ui.close();
+                            }
+                        });
+                        if btn_pull.clicked() {
                             match pull(&self.repo_root, None) {
                                 Ok(_) => self.set_status("Pulled successfully"),
                                 Err(e) => self.set_status(format!("Pull failed: {}", e)),
                             }
                             self.refresh_state();
-                            ui.close();
                         }
-                        if ui.button("⏩ Pull (Fast-Forward only)").clicked() {
-                            match pull(&self.repo_root, Some("pullFfOnly")) {
-                                Ok(_) => self.set_status("Pulled (fast-forward) successfully"),
-                                Err(e) => self.set_status(format!("Pull (ff-only) failed: {}", e)),
+
+                        // Push Button
+                        let btn_push = if is_compact_topbar {
+                            codicon_icon_button(ui, Codicon::RepoPush, 14.0, "Push to remote")
+                        } else {
+                            codicon_button(ui, Codicon::RepoPush, "Push").on_hover_text("Push to remote (Right-click for options)")
+                        };
+                        btn_push.context_menu(|ui| {
+                            if ui.button("⬆ Push (normal)").clicked() {
+                                match push(&self.repo_root, None) {
+                                    Ok(_) => self.set_status("Pushed successfully"),
+                                    Err(e) => self.set_status(format!("Push failed: {}", e)),
+                                }
+                                self.refresh_state();
+                                ui.close();
+                            }
+                            if ui.button("⚠️ Force Push...").clicked() {
+                                let current_branch = self.repo_state.as_ref().and_then(|r| r.branch.clone()).unwrap_or_else(|| "HEAD".to_string());
+                                self.prompt_modal = Some(PromptModal::ForcePushConfirm {
+                                    branch: current_branch,
+                                    reason: "Force push requested from toolbar options.".to_string(),
+                                });
+                                ui.close();
+                            }
+                        });
+                        if btn_push.clicked() {
+                            match push(&self.repo_root, None) {
+                                Ok(_) => {
+                                    self.set_status("Pushed successfully");
+                                    self.refresh_state();
+                                }
+                                Err(e) => {
+                                    let err_str = e.to_string();
+                                    let is_rejected = err_str.contains("rejected")
+                                        || err_str.contains("fetch first")
+                                        || err_str.contains("non-fast-forward")
+                                        || err_str.contains("diverged")
+                                        || err_str.contains("Updates were rejected");
+                                    if is_rejected {
+                                        let current_branch = self.repo_state.as_ref().and_then(|r| r.branch.clone()).unwrap_or_else(|| "HEAD".to_string());
+                                        self.prompt_modal = Some(PromptModal::ForcePushConfirm {
+                                            branch: current_branch,
+                                            reason: "Push rejected by remote (remote has commits not present locally). Force push confirmation required:".to_string(),
+                                        });
+                                    } else {
+                                        self.set_status(format!("Push failed: {}", err_str));
+                                        self.refresh_state();
+                                    }
+                                }
+                            }
+                        }
+
+                        // Create Branch Button
+                        let btn_branch = if is_compact_topbar {
+                            codicon_icon_button(ui, Codicon::GitBranch, 14.0, "Create Branch...")
+                        } else {
+                            codicon_button(ui, Codicon::GitBranch, "Branch").on_hover_text("Create Branch...")
+                        };
+                        if btn_branch.clicked() {
+                            self.prompt_modal = Some(PromptModal::CreateBranch {
+                                at: "HEAD".to_string(),
+                                name: String::new(),
+                            });
+                        }
+
+                        // Stashes
+                        let has_stashes = self.repo_state.as_ref().map(|r| !r.stashes.is_empty()).unwrap_or(false);
+                        let stashes_list: Vec<(String, String)> = self.repo_state.as_ref()
+                            .map(|r| r.stashes.iter().map(|s| (s.r#ref.clone(), s.message.clone())).collect())
+                            .unwrap_or_default();
+
+                        let mut pop_target: Option<String> = None;
+                        let mut stash_modal_requested = false;
+                        let mut quick_stash_requested = false;
+
+                        // Quick Stash Button
+                        let btn_stash = if is_compact_topbar {
+                            codicon_icon_button(ui, Codicon::Stash, 14.0, "Stash working directory (Right-click for options)")
+                        } else {
+                            codicon_button(ui, Codicon::Stash, "Stash").on_hover_text("Stash working directory (Right-click for options)")
+                        };
+                        btn_stash.context_menu(|ui| {
+                            if ui.button("📦 Quick Stash All").clicked() {
+                                quick_stash_requested = true;
+                                ui.close();
+                            }
+                            if ui.button("📦 Stash with Message / Options...").clicked() {
+                                stash_modal_requested = true;
+                                ui.close();
+                            }
+                        });
+                        if btn_stash.clicked() {
+                            quick_stash_requested = true;
+                        }
+
+                        // Pop Stash Button
+                        let btn_pop = if is_compact_topbar {
+                            codicon_icon_button(ui, Codicon::Stash, 14.0, "Pop latest stash (Right-click for all stashes)")
+                        } else {
+                            codicon_button(ui, Codicon::Stash, "Pop").on_hover_text("Pop latest stash (Right-click for all stashes)")
+                        };
+                        btn_pop.context_menu(|ui| {
+                            if stashes_list.is_empty() {
+                                ui.label(egui::RichText::new("No stashes saved").color(COLOR_TEXT_DIM));
+                            } else {
+                                ui.label(egui::RichText::new("Pop specific stash:").font(font_small()).color(COLOR_TEXT_DIM));
+                                for (s_ref, s_msg) in &stashes_list {
+                                    if ui.button(format!("🍿 Pop '{}' ({})", s_ref, s_msg)).clicked() {
+                                        pop_target = Some(s_ref.clone());
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        });
+                        if btn_pop.clicked() {
+                            if has_stashes {
+                                pop_target = Some("stash@{0}".to_string());
+                            } else {
+                                self.set_status("No stashes to pop");
+                            }
+                        }
+
+                        if let Some(ref r) = pop_target {
+                            match stash_pop(&self.repo_root, r) {
+                                Ok(_) => self.set_status(format!("Applied and popped {}", r)),
+                                Err(e) => self.set_status(format!("Stash pop failed: {}", e)),
                             }
                             self.refresh_state();
-                            ui.close();
                         }
-                        if ui.button("🔄 Pull (Rebase)").clicked() {
-                            match pull(&self.repo_root, Some("pullRebase")) {
-                                Ok(_) => self.set_status("Pulled (rebase) successfully"),
-                                Err(e) => self.set_status(format!("Pull (rebase) failed: {}", e)),
+
+                        if quick_stash_requested {
+                            match stash_push(&self.repo_root, None, false, Some("Gitardo quick stash")) {
+                                Ok(_) => self.set_status("Stashed working directory"),
+                                Err(e) => self.set_status(format!("Stash failed: {}", e)),
                             }
                             self.refresh_state();
-                            ui.close();
+                        }
+
+                        if stash_modal_requested {
+                            self.prompt_modal = Some(PromptModal::StashSave {
+                                message: String::new(),
+                                staged_only: false,
+                                include_untracked: true,
+                            });
+                        }
+
+                        ui.separator();
+
+                        // Search trigger / Integrated Search Bar
+                        if self.graph_search_open {
+                            let search_frame = egui::Frame::new()
+                                .fill(COLOR_BG_PRIMARY)
+                                .stroke(Stroke::new(1.0, COLOR_ACCENT))
+                                .corner_radius(CornerRadius::same(4))
+                                .inner_margin(egui::Margin::symmetric(6, 3));
+                            search_frame.show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let (ic_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                                    paint_codicon(ui.painter(), ic_rect, Codicon::Search, COLOR_ACCENT);
+
+                                    let text_edit = egui::TextEdit::singleline(&mut self.search_query)
+                                        .hint_text("Search commits...")
+                                        .desired_width(180.0);
+                                    let resp = ui.add(text_edit);
+                                    if self.graph_search_focus {
+                                        resp.request_focus();
+                                        self.graph_search_focus = false;
+                                    }
+                                    if resp.changed() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                                        self.refresh_state();
+                                    }
+
+                                    if !self.search_query.trim().is_empty() {
+                                        let count = self.repo_state.as_ref().map(|r| r.rows.len()).unwrap_or(0);
+                                        let more = self.repo_state.as_ref().map(|r| r.has_more).unwrap_or(false);
+                                        let badge_txt = if more { format!("{}+", count) } else { format!("{}", count) };
+                                        ui.label(egui::RichText::new(badge_txt).font(font_small()).color(COLOR_TEXT_DIM));
+                                    }
+
+                                    if codicon_icon_button(ui, Codicon::Close, 11.0, "Close search (Esc)").clicked() {
+                                        self.graph_search_open = false;
+                                        if !self.search_query.is_empty() {
+                                            self.search_query.clear();
+                                            self.refresh_state();
+                                        }
+                                    }
+                                });
+                            });
+                        } else {
+                            if codicon_icon_button(ui, Codicon::Search, 14.0, "Find in Graph (Ctrl+F)").clicked() {
+                                self.graph_search_open = true;
+                                self.graph_search_focus = true;
+                                self.active_tab = AppTab::Graph;
+                            }
                         }
                     });
-                    if btn_pull.clicked() {
-                        match pull(&self.repo_root, None) {
-                            Ok(_) => self.set_status("Pulled successfully"),
-                            Err(e) => self.set_status(format!("Pull failed: {}", e)),
-                        }
-                        self.refresh_state();
-                    }
-
-                    // Fetch Button
-                    let btn_fetch = if is_compact_topbar {
-                        codicon_icon_button(ui, Codicon::RepoFetch, 14.0, "Fetch all remotes")
-                    } else {
-                        codicon_button(ui, Codicon::RepoFetch, "Fetch").on_hover_text("Fetch all remotes")
-                    };
-                    if btn_fetch.clicked() {
-                        match fetch(&self.repo_root) {
-                            Ok(_) => self.set_status("Fetched all remotes"),
-                            Err(e) => self.set_status(format!("Fetch failed: {}", e)),
-                        }
-                        self.refresh_state();
-                    }
-
-                    // Undo Button
-                    let btn_undo = if is_compact_topbar {
-                        codicon_icon_button(ui, Codicon::Undo, 14.0, "Undo last action (Ctrl+Z)")
-                    } else {
-                        codicon_button(ui, Codicon::Undo, "Undo").on_hover_text("Undo last action (Ctrl+Z)")
-                    };
-                    if btn_undo.clicked() {
-                        match undo(&self.repo_root) {
-                            Ok(msg) => self.set_status(msg),
-                            Err(e) => self.set_status(format!("Undo failed: {}", e)),
-                        }
-                        self.refresh_state();
-                    }
-                });
+                }
             });
         });
 
@@ -1036,11 +1337,49 @@ impl eframe::App for GitardoApp {
         egui::Panel::bottom("status_bar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
-                let right_w = 280.0;
-                let left_w = (avail_w - right_w - 8.0).max(10.0);
+                let (logs_len, err_count) = gitardo_core::get_git_command_log_summary();
+                let is_open = self.console_state.is_open;
+
+                let is_narrow = avail_w < 650.0;
+                let mut console_label = if is_narrow {
+                    format!("Console ({})", logs_len)
+                } else {
+                    format!("Git Console ({})", logs_len)
+                };
+                if err_count > 0 {
+                    console_label.push_str(&format!(" ⚠ {}", err_count));
+                }
+
+                let has_editor = gitardo_core::is_editor_available(&self.config.editor_command);
+                let editor_name = if self.config.editor_command.trim().is_empty() {
+                    "code".to_string()
+                } else {
+                    self.config.editor_command.trim().to_string()
+                };
+                let has_status_msg = self.status_message.as_ref().map_or(false, |(_, time)| time.elapsed() < Duration::from_secs(5));
+
+                let mut needed_right_w = 0.0;
+                // Console button + icon
+                needed_right_w += (console_label.len() as f32 * 7.2 + 20.0) + 14.0 + 6.0;
+                // Terminal button + icon + separator
+                needed_right_w += 65.0 + 14.0 + 10.0;
+                // Editor button (if available) + icon + separator
+                if has_editor {
+                    needed_right_w += (editor_name.len() as f32 * 7.2 + 20.0) + 14.0 + 10.0;
+                }
+                // Status message (if present)
+                if has_status_msg {
+                    if let Some((ref msg, _)) = self.status_message {
+                        let msg_len = msg.len().min(30);
+                        needed_right_w += (msg_len as f32 * 7.2).min(180.0) + 16.0;
+                    }
+                }
+
+                let right_w = needed_right_w.min((avail_w - 60.0).max(60.0));
+                let left_w = (avail_w - right_w - 12.0).max(10.0);
 
                 ui.allocate_ui_with_layout(vec2(left_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.set_clip_rect(ui.max_rect());
+                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                     ui.add(egui::Label::new(egui::RichText::new(&self.repo_root).font(font_small()).color(COLOR_TEXT_DIM)).truncate());
 
                     if left_w >= 160.0 {
@@ -1056,7 +1395,18 @@ impl eframe::App for GitardoApp {
                                     ui.separator();
                                     let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
                                     paint_codicon(ui.painter(), icon_rect, Codicon::Folder, COLOR_WARNING);
-                                    ui.add(egui::Label::new(egui::RichText::new(format!("Submodule of {}", parent.name)).font(font_small()).color(COLOR_WARNING)).truncate());
+                                    let parent_lbl = ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!("↖ Submodule of {}", parent.name))
+                                                .font(font_small())
+                                                .color(COLOR_WARNING)
+                                                .strong(),
+                                        )
+                                        .sense(Sense::click()),
+                                    );
+                                    if parent_lbl.on_hover_text(format!("Click to return to main repository: {} (Alt+Up or Alt+Left)", parent.name)).clicked() {
+                                        next_open_repo = Some(parent.root.clone());
+                                    }
                                 }
                             }
                         }
@@ -1064,23 +1414,16 @@ impl eframe::App for GitardoApp {
                 });
 
                 ui.allocate_ui_with_layout(vec2(right_w, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                     // Console Drawer Toggle Button in Status Bar
-                    let logs = gitardo_core::get_git_command_log();
-                    let err_count = logs.iter().filter(|e| !e.success || !e.stderr.trim().is_empty()).count();
-                    let is_open = self.console_state.is_open;
-
-                    let mut console_label = format!("Git Console ({})", logs.len());
-                    if err_count > 0 {
-                        console_label.push_str(&format!("  ⚠ {}", err_count));
-                    }
                     let console_btn = ui.add(
                         egui::Button::new(
-                            egui::RichText::new(console_label)
+                            egui::RichText::new(&console_label)
                                 .font(font_small())
                                 .color(if err_count > 0 { COLOR_DANGER } else if is_open { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_MUTED })
                                 .strong(),
                         )
-                        .fill(if is_open { COLOR_BG_SELECTED } else { egui::Color32::TRANSPARENT })
+                        .fill(if is_open { COLOR_BG_SELECTED } else { egui::Color32::TRANSPARENT }),
                     );
                     if console_btn.on_hover_text("Toggle Git Console & Diagnostics (Ctrl+` or Ctrl+J)").clicked() {
                         self.console_state.is_open = !self.console_state.is_open;
@@ -1099,7 +1442,7 @@ impl eframe::App for GitardoApp {
                                 .color(COLOR_TEXT_MUTED)
                                 .strong(),
                         )
-                        .fill(egui::Color32::TRANSPARENT)
+                        .fill(egui::Color32::TRANSPARENT),
                     );
                     if term_btn.on_hover_text("Open System Terminal at repository root").clicked() {
                         if let Err(e) = open_terminal(&self.repo_root) {
@@ -1109,11 +1452,32 @@ impl eframe::App for GitardoApp {
                     let (t_icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                     paint_codicon(ui.painter(), t_icon_rect, Codicon::Terminal, COLOR_TEXT_MUTED);
 
-                    ui.separator();
+                    if has_editor {
+                        ui.separator();
+                        let ed_btn = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new(&editor_name)
+                                    .font(font_small())
+                                    .color(COLOR_TEXT_MUTED)
+                                    .strong(),
+                            )
+                            .fill(egui::Color32::TRANSPARENT),
+                        );
+                        if ed_btn.on_hover_text(format!("Open in {}", editor_name)).clicked() {
+                            if let Err(e) = gitardo_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
+                                self.set_status(format!("Failed to open editor: {}", e));
+                            } else {
+                                self.set_status(format!("Opened in {}", editor_name));
+                            }
+                        }
+                        let (ed_icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                        paint_codicon(ui.painter(), ed_icon_rect, Codicon::Code, COLOR_TEXT_MUTED);
+                    }
 
-                    if let Some((ref msg, time)) = self.status_message {
-                        if time.elapsed() < Duration::from_secs(5) {
-                            ui.label(egui::RichText::new(msg).font(font_small()).color(COLOR_INFO));
+                    if has_status_msg {
+                        ui.separator();
+                        if let Some((ref msg, _)) = self.status_message {
+                            ui.add(egui::Label::new(egui::RichText::new(msg).font(font_small()).color(COLOR_INFO)).truncate());
                         }
                     }
                 });
@@ -1130,8 +1494,6 @@ impl eframe::App for GitardoApp {
                     render_console_drawer(ui, &mut self.console_state);
                 });
         }
-
-        let mut next_open_repo = None;
 
         // Left Sidebar (Branches, Remotes, Submodules, Tags, Stashes, or Settings Navigation)
         let sb_width = self.config.sidebar_width.clamp(160.0, 500.0);
@@ -1152,15 +1514,7 @@ impl eframe::App for GitardoApp {
                                 self.active_tab = AppTab::Graph;
                             }
                             SidebarAction::CheckoutBranch(branch) => {
-                                let update_sub = self.config.submodules_update_on_checkout;
-                                let recurse_sub = self.config.submodules_recurse;
-                                match checkout(&self.repo_root, &branch, update_sub, recurse_sub) {
-                                    Ok(_) => {
-                                        self.set_status(format!("Checked out {}", branch));
-                                        self.refresh_state();
-                                    }
-                                    Err(e) => self.set_status(format!("Error: {}", e)),
-                                }
+                                self.checkout_branch(&branch);
                             }
                             SidebarAction::DeleteBranch(name) => {
                                 let is_current = self.repo_state.as_ref()
@@ -1209,7 +1563,10 @@ impl eframe::App for GitardoApp {
                                 self.refresh_state();
                             }
                             SidebarAction::DeleteRemoteBranch(name) => {
-                                let _ = delete_remote_branch(&self.repo_root, &name);
+                                match delete_remote_branch(&self.repo_root, &name) {
+                                    Ok(_) => self.set_status(format!("Deleted remote branch '{}' from origin", name)),
+                                    Err(e) => self.set_status(format!("Failed to delete remote branch '{}': {}", name, e)),
+                                }
                                 self.refresh_state();
                             }
                             SidebarAction::CheckoutTag(hash) => {
@@ -1219,7 +1576,10 @@ impl eframe::App for GitardoApp {
                                 self.active_tab = AppTab::Graph;
                             }
                             SidebarAction::DeleteTag(name) => {
-                                let _ = delete_tag(&self.repo_root, &name);
+                                match delete_tag(&self.repo_root, &name) {
+                                    Ok(_) => self.set_status(format!("Deleted tag '{}'", name)),
+                                    Err(e) => self.set_status(format!("Failed to delete tag '{}': {}", name, e)),
+                                }
                                 self.refresh_state();
                             }
                             SidebarAction::PushTag(name) => {
@@ -1234,7 +1594,20 @@ impl eframe::App for GitardoApp {
                                 self.refresh_state();
                             }
                             SidebarAction::OpenSubmodule(full_path) => {
-                                next_open_repo = Some(full_path);
+                                let sub_git = std::path::Path::new(&full_path).join(".git");
+                                if !sub_git.exists() {
+                                    self.set_status("Initializing submodule...");
+                                    let rel_str = std::path::Path::new(&full_path)
+                                        .strip_prefix(&self.repo_root)
+                                        .map(|r| r.to_string_lossy().to_string())
+                                        .unwrap_or_else(|_| full_path.clone());
+                                    let _ = update_submodules(&self.repo_root, Some(&[rel_str]), true);
+                                }
+                                if std::path::Path::new(&full_path).join(".git").exists() {
+                                    next_open_repo = Some(full_path);
+                                } else {
+                                    self.set_status(format!("Submodule is not initialized or failed to clone: {}", full_path));
+                                }
                             }
                             SidebarAction::OpenParentRepo(parent_root) => {
                                 next_open_repo = Some(parent_root);
@@ -1245,6 +1618,14 @@ impl eframe::App for GitardoApp {
                             SidebarAction::TerminalPath(path) => {
                                 if let Err(e) = open_terminal(&path) {
                                     self.set_status(format!("Error opening terminal: {}", e));
+                                }
+                            }
+                            SidebarAction::EditorPath(path) => {
+                                if let Err(e) = gitardo_core::open_in_editor(&path, &self.config.editor_command) {
+                                    self.set_status(format!("Error opening editor: {}", e));
+                                } else {
+                                    let ed_name = if self.config.editor_command.trim().is_empty() { "editor" } else { self.config.editor_command.trim() };
+                                    self.set_status(format!("Opened in {}", ed_name));
                                 }
                             }
                             SidebarAction::MergeBranch(branch) => {
@@ -1353,6 +1734,10 @@ impl eframe::App for GitardoApp {
                             SidebarAction::AddRepoPrompt => {
                                 spawn_safe_folder_dialog(self.folder_pick_tx.clone(), Some(PathBuf::from(&self.repo_root)));
                             }
+                            SidebarAction::CloneRepoPrompt => {
+                                let default_dir = self.default_clone_dir();
+                                self.clone_repo_modal.open(default_dir);
+                            }
                             SidebarAction::OpenWorktree(path) => {
                                 next_open_repo = Some(path);
                             }
@@ -1401,13 +1786,26 @@ impl eframe::App for GitardoApp {
                             }
                         }
                     }
+                } else if self.is_refreshing {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(30.0);
+                        ui.spinner();
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new("Loading repository...").color(COLOR_TEXT_DIM));
+                    });
                 } else {
                     ui.vertical_centered(|ui| {
                         ui.add_space(30.0);
                         ui.label(egui::RichText::new("No repository opened").color(COLOR_TEXT_DIM));
-                        if ui.button("Open Folder...").clicked() {
-                            self.open_repo_modal.open(Some(PathBuf::from(&self.repo_root)));
-                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Open Folder...").clicked() {
+                                self.open_repo_modal.open(Some(PathBuf::from(&self.repo_root)));
+                            }
+                            if ui.button("Clone Repository...").clicked() {
+                                let default_dir = self.default_clone_dir();
+                                self.clone_repo_modal.open(default_dir);
+                            }
+                        });
                     });
                 }
             });
@@ -1918,10 +2316,10 @@ impl eframe::App for GitardoApp {
                         ) {
                             match action {
                                 GraphAction::SelectCommit(hash) => {
-                                    self.select_commit(hash);
+                                    self.select_commit_in_graph(hash);
                                 }
                                 GraphAction::OpenCommitDiff(hash) => {
-                                    self.select_commit(hash);
+                                    self.select_commit_in_graph(hash);
                                     if let Some(ref detail) = self.commit_detail {
                                         if let Some(first) = detail.files.first().cloned() {
                                             let diff_source = DiffSource::Commit {
@@ -1958,22 +2356,13 @@ impl eframe::App for GitardoApp {
                                     self.update_commit_selection_details();
                                 }
                                 GraphAction::Checkout(hash) => {
-                                    let _ = checkout(&self.repo_root, &hash, false, false);
-                                    self.refresh_state();
+                                    self.checkout_branch(&hash);
                                 }
                                 GraphAction::CheckoutBranch(ref_name) => {
-                                    match checkout(&self.repo_root, &ref_name, false, false) {
-                                        Ok(_) => self.set_status(format!("Checked out '{}'", ref_name)),
-                                        Err(e) => self.set_status(format!("Checkout failed: {}", e)),
-                                    }
-                                    self.refresh_state();
+                                    self.checkout_branch(&ref_name);
                                 }
                                 GraphAction::CheckoutTag(tag_name) => {
-                                    match checkout(&self.repo_root, &tag_name, false, false) {
-                                        Ok(_) => self.set_status(format!("Checked out tag '{}'", tag_name)),
-                                        Err(e) => self.set_status(format!("Checkout failed: {}", e)),
-                                    }
-                                    self.refresh_state();
+                                    self.checkout_branch(&tag_name);
                                 }
                                 GraphAction::FastForward(target) => {
                                     match fast_forward(&self.repo_root, &target) {
@@ -2079,6 +2468,54 @@ impl eframe::App for GitardoApp {
                                         unmerged: true,
                                     });
                                 }
+                                GraphAction::DeleteRemoteBranchPrompt(name) => {
+                                    self.prompt_modal = Some(PromptModal::DeleteRemoteBranchConfirm { name });
+                                }
+                                GraphAction::DeleteRemoteBranch(name) => {
+                                    match delete_remote_branch(&self.repo_root, &name) {
+                                        Ok(_) => self.set_status(format!("Deleted remote branch '{}' from origin", name)),
+                                        Err(e) => self.set_status(format!("Failed to delete remote branch '{}': {}", name, e)),
+                                    }
+                                    self.refresh_state();
+                                }
+                                GraphAction::DeleteTag(name) => {
+                                    match delete_tag(&self.repo_root, &name) {
+                                        Ok(_) => self.set_status(format!("Deleted tag '{}'", name)),
+                                        Err(e) => self.set_status(format!("Failed to delete tag '{}': {}", name, e)),
+                                    }
+                                    self.refresh_state();
+                                }
+                                GraphAction::DeleteRemoteTagPrompt(tag) => {
+                                    self.prompt_modal = Some(PromptModal::DeleteRemoteTagConfirm { tag });
+                                }
+                                GraphAction::DeleteAllBranchesPrompt { commit_hash, branches } => {
+                                    self.prompt_modal = Some(PromptModal::DeleteAllBranchesConfirm {
+                                        commit_hash,
+                                        branches,
+                                        force: false,
+                                    });
+                                }
+                                GraphAction::DeleteAllTagsPrompt { commit_hash, tags } => {
+                                    self.prompt_modal = Some(PromptModal::DeleteAllTagsConfirm {
+                                        commit_hash,
+                                        tags,
+                                    });
+                                }
+                                GraphAction::PushTag(name) => {
+                                    match push_tag(&self.repo_root, &name) {
+                                        Ok(_) => self.set_status(format!("Pushed tag '{}' to origin", name)),
+                                        Err(e) => self.set_status(format!("Failed to push tag '{}': {}", name, e)),
+                                    }
+                                    self.refresh_state();
+                                }
+                                GraphAction::CopyBranchName(name) => {
+                                    ui.ctx().copy_text(name.clone());
+                                    self.set_status(format!("Copied branch '{}' to clipboard", name));
+                                }
+                                GraphAction::CopyTagName(name) => {
+                                    ui.ctx().copy_text(name.clone());
+                                    self.set_status(format!("Copied tag '{}' to clipboard", name));
+                                }
                                 GraphAction::StageAll => {
                                     let _ = stage_all(&self.repo_root);
                                     self.set_status("Staged all changes");
@@ -2180,6 +2617,9 @@ impl eframe::App for GitardoApp {
                                     self.inspector_state.diff_selection.clear();
                                     self.inspector_state.is_working_tree = true;
                                     self.inspector_state.is_staged = false;
+                                    self.graph_state.scroll_to_hash = None;
+                                    self.graph_state.target_scroll_y = None;
+                                    self.graph_state.scroll_anim_start_time = None;
                                 }
                                 GraphAction::LoadMore => {
                                     if !self.is_refreshing && repo.has_more {
@@ -2189,6 +2629,18 @@ impl eframe::App for GitardoApp {
                                 }
                             }
                         }
+                    } else if self.is_refreshing {
+                        ui.centered_and_justified(|ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.spinner();
+                                ui.add_space(8.0);
+                                let repo_name = std::path::Path::new(&self.repo_root)
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("repository");
+                                ui.label(egui::RichText::new(format!("Loading {}...", repo_name)).font(font_heading()).color(COLOR_TEXT_DIM));
+                            });
+                        });
                     } else {
                         ui.centered_and_justified(|ui| {
                             ui.label(egui::RichText::new("Open a Git repository to start").font(font_heading()).color(COLOR_TEXT_DIM));
@@ -2401,95 +2853,97 @@ impl eframe::App for GitardoApp {
                                             .show(ui, |ui| {
                                                 let stream_list = self.compare_stream_files.clone();
                                                 for file_path in &stream_list {
-                                                    let is_collapsed = self.compare_collapsed_files.contains(file_path);
-                                                    let file_entry = self.compare_files.iter().find(|f| &f.path == file_path);
-                                                    let status_str = file_entry.map(|f| f.status.as_str()).unwrap_or("M");
-                                                    let status_color = match status_str {
-                                                        "A" => COLOR_SUCCESS,
-                                                        "D" => COLOR_DANGER,
-                                                        "M" => COLOR_WARNING,
-                                                        "R" => COLOR_ACCENT_CYAN,
-                                                        _ => COLOR_TEXT_MUTED,
-                                                    };
+                                                    ui.push_id(file_path, |ui| {
+                                                        let is_collapsed = self.compare_collapsed_files.contains(file_path);
+                                                        let file_entry = self.compare_files.iter().find(|f| &f.path == file_path);
+                                                        let status_str = file_entry.map(|f| f.status.as_str()).unwrap_or("M");
+                                                        let status_color = match status_str {
+                                                            "A" => COLOR_SUCCESS,
+                                                            "D" => COLOR_DANGER,
+                                                            "M" => COLOR_WARNING,
+                                                            "R" => COLOR_ACCENT_CYAN,
+                                                            _ => COLOR_TEXT_MUTED,
+                                                        };
 
-                                                    let header_h = 28.0;
-                                                    let (h_rect, h_resp) = ui.allocate_exact_size(
-                                                        vec2(ui.available_width().max(640.0), header_h),
-                                                        Sense::click(),
-                                                    );
+                                                        let header_h = 28.0;
+                                                        let (h_rect, h_resp) = ui.allocate_exact_size(
+                                                            vec2(ui.available_width().max(640.0), header_h),
+                                                            Sense::click(),
+                                                        );
 
-                                                    if self.compare_scroll_to_file.as_deref() == Some(file_path.as_str()) {
-                                                        h_resp.scroll_to_me(Some(egui::Align::TOP));
-                                                        self.compare_scroll_to_file = None;
-                                                    }
+                                                        if self.compare_scroll_to_file.as_deref() == Some(file_path.as_str()) {
+                                                            h_resp.scroll_to_me(Some(egui::Align::TOP));
+                                                            self.compare_scroll_to_file = None;
+                                                        }
 
-                                                    let is_hov = h_resp.hovered();
-                                                    let bg_color = if is_hov { COLOR_BG_HOVER } else { COLOR_BG_TERTIARY };
+                                                        let is_hov = h_resp.hovered();
+                                                        let bg_color = if is_hov { COLOR_BG_HOVER } else { COLOR_BG_TERTIARY };
 
-                                                    ui.painter().rect_filled(h_rect, CornerRadius::same(3), bg_color);
-                                                    ui.painter().rect_stroke(
-                                                        h_rect,
-                                                        CornerRadius::same(3),
-                                                        Stroke::new(1.0, COLOR_BORDER),
-                                                        egui::epaint::StrokeKind::Inside,
-                                                    );
+                                                        ui.painter().rect_filled(h_rect, CornerRadius::same(3), bg_color);
+                                                        ui.painter().rect_stroke(
+                                                            h_rect,
+                                                            CornerRadius::same(3),
+                                                            Stroke::new(1.0, COLOR_BORDER),
+                                                            egui::epaint::StrokeKind::Inside,
+                                                        );
 
-                                                    // Chevron toggle icon
-                                                    let ic_r = Rect::from_min_size(
-                                                        pos2(h_rect.left() + 8.0, h_rect.center().y - 6.0),
-                                                        vec2(12.0, 12.0),
-                                                    );
-                                                    paint_codicon(
-                                                        ui.painter(),
-                                                        ic_r,
-                                                        if is_collapsed { Codicon::ChevronRight } else { Codicon::ChevronDown },
-                                                        COLOR_TEXT_MUTED,
-                                                    );
+                                                        // Chevron toggle icon
+                                                        let ic_r = Rect::from_min_size(
+                                                            pos2(h_rect.left() + 8.0, h_rect.center().y - 6.0),
+                                                            vec2(12.0, 12.0),
+                                                        );
+                                                        paint_codicon(
+                                                            ui.painter(),
+                                                            ic_r,
+                                                            if is_collapsed { Codicon::ChevronRight } else { Codicon::ChevronDown },
+                                                            COLOR_TEXT_MUTED,
+                                                        );
 
-                                                    // Status badge
-                                                    let b_r = Rect::from_min_size(
-                                                        pos2(h_rect.left() + 26.0, h_rect.center().y - 8.0),
-                                                        vec2(16.0, 16.0),
-                                                    );
-                                                    ui.painter().rect_filled(b_r, CornerRadius::same(2), status_color.linear_multiply(0.2));
-                                                    ui.painter().rect_stroke(b_r, CornerRadius::same(2), Stroke::new(1.0, status_color), egui::epaint::StrokeKind::Inside);
-                                                    ui.painter().text(b_r.center(), Align2::CENTER_CENTER, status_str, font_small(), status_color);
+                                                        // Status badge
+                                                        let b_r = Rect::from_min_size(
+                                                            pos2(h_rect.left() + 26.0, h_rect.center().y - 8.0),
+                                                            vec2(16.0, 16.0),
+                                                        );
+                                                        ui.painter().rect_filled(b_r, CornerRadius::same(2), status_color.linear_multiply(0.2));
+                                                        ui.painter().rect_stroke(b_r, CornerRadius::same(2), Stroke::new(1.0, status_color), egui::epaint::StrokeKind::Inside);
+                                                        ui.painter().text(b_r.center(), Align2::CENTER_CENTER, status_str, font_small(), status_color);
 
-                                                    // File path
-                                                    ui.painter().text(
-                                                        pos2(h_rect.left() + 48.0, h_rect.center().y),
-                                                        Align2::LEFT_CENTER,
-                                                        file_path,
-                                                        font_body(),
-                                                        COLOR_TEXT_BRIGHT,
-                                                    );
+                                                        // File path
+                                                        ui.painter().text(
+                                                            pos2(h_rect.left() + 48.0, h_rect.center().y),
+                                                            Align2::LEFT_CENTER,
+                                                            file_path,
+                                                            font_body(),
+                                                            COLOR_TEXT_BRIGHT,
+                                                        );
 
-                                                    if h_resp.clicked() {
-                                                        if is_collapsed {
-                                                            self.compare_collapsed_files.remove(file_path);
+                                                        if h_resp.clicked() {
+                                                            if is_collapsed {
+                                                                self.compare_collapsed_files.remove(file_path);
+                                                            } else {
+                                                                self.compare_collapsed_files.insert(file_path.clone());
+                                                            }
+                                                        }
+
+                                                        if !is_collapsed {
+                                                            if !self.compare_diff_cache.contains_key(file_path) {
+                                                                let diff_content = get_compare_file_diff(
+                                                                    &self.repo_root,
+                                                                    &self.compare_base,
+                                                                    &self.compare_target,
+                                                                    file_path,
+                                                                ).unwrap_or_default();
+                                                                self.compare_diff_cache.insert(file_path.clone(), diff_content);
+                                                            }
+
+                                                            if let Some(diff) = self.compare_diff_cache.get(file_path) {
+                                                                render_diff_content(ui, diff, file_path, self.inspector_state.diff_mode);
+                                                            }
+                                                            ui.add_space(14.0);
                                                         } else {
-                                                            self.compare_collapsed_files.insert(file_path.clone());
+                                                            ui.add_space(4.0);
                                                         }
-                                                    }
-
-                                                    if !is_collapsed {
-                                                        if !self.compare_diff_cache.contains_key(file_path) {
-                                                            let diff_content = get_compare_file_diff(
-                                                                &self.repo_root,
-                                                                &self.compare_base,
-                                                                &self.compare_target,
-                                                                file_path,
-                                                            ).unwrap_or_default();
-                                                            self.compare_diff_cache.insert(file_path.clone(), diff_content);
-                                                        }
-
-                                                        if let Some(diff) = self.compare_diff_cache.get(file_path) {
-                                                            render_diff_content(ui, diff, self.inspector_state.diff_mode);
-                                                        }
-                                                        ui.add_space(14.0);
-                                                    } else {
-                                                        ui.add_space(4.0);
-                                                    }
+                                                    });
                                                 }
 
                                                 // Bottom batch loader
@@ -2692,6 +3146,41 @@ impl eframe::App for GitardoApp {
             let current = self.open_repo_modal.current_dir.clone();
             spawn_safe_folder_dialog(self.folder_pick_tx.clone(), Some(current));
         }
+        if self.open_repo_modal.request_clone_modal {
+            self.open_repo_modal.request_clone_modal = false;
+            self.open_repo_modal.close();
+            let default_dir = self.default_clone_dir();
+            self.clone_repo_modal.open(default_dir);
+        }
+
+        if let Some((url, target_path, recurse)) = self.clone_repo_modal.render(&ctx) {
+            self.clone_repo_modal.is_cloning = true;
+            self.clone_repo_modal.error_msg = None;
+            self.set_status(format!("Cloning {}...", url));
+
+            let tx = self.clone_res_tx.clone();
+            let target_str = target_path.to_string_lossy().to_string();
+            let url_clone = url.clone();
+            let target_clone = target_str.clone();
+
+            std::thread::Builder::new()
+                .name("gitardo-bg-clone".into())
+                .spawn(move || {
+                    let res = gitardo_core::clone_repository(&url_clone, &target_clone, recurse)
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send((res, target_clone));
+                })
+                .ok();
+        }
+        if self.clone_repo_modal.request_system_picker {
+            self.clone_repo_modal.request_system_picker = false;
+            let current = PathBuf::from(&self.clone_repo_modal.parent_dir_input);
+            spawn_safe_folder_dialog_with_title(
+                self.clone_dest_pick_tx.clone(),
+                Some(current),
+                "Select Clone Destination Directory",
+            );
+        }
 
         // Sync and persist graph column dimensions & visibility
         if self.active_tab == AppTab::Settings {
@@ -2750,6 +3239,10 @@ fn render_prompt_modal(
                     "Delete Branch"
                 }
             }
+            PromptModal::DeleteRemoteBranchConfirm { .. } => "Confirm Delete Remote Branch",
+            PromptModal::DeleteRemoteTagConfirm { .. } => "Confirm Delete Remote Tag",
+            PromptModal::DeleteAllBranchesConfirm { .. } => "Delete All Branches on Commit",
+            PromptModal::DeleteAllTagsConfirm { .. } => "Delete All Tags on Commit",
         };
 
         egui::Window::new(title)
@@ -2768,7 +3261,18 @@ fn render_prompt_modal(
                         text_resp.request_focus();
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty() {
                             match create_branch(repo_root, name.trim(), at, true) {
-                                Ok(_) => status_update = Some(format!("Created and checked out '{}'", name.trim())),
+                                Ok(_) => {
+                                    status_update = Some(format!("Created and checked out '{}'", name.trim()));
+                                    if std::path::Path::new(repo_root).join(".gitmodules").exists() {
+                                        let root_c = repo_root.to_string();
+                                        std::thread::Builder::new()
+                                            .name("submodule-bg-update".into())
+                                            .spawn(move || {
+                                                let _ = git_exec(&root_c, &["submodule", "update", "--init", "--recursive"]);
+                                            })
+                                            .ok();
+                                    }
+                                }
                                 Err(e) => status_update = Some(format!("Error: {}", e)),
                             }
                             close = true;
@@ -2782,7 +3286,18 @@ fn render_prompt_modal(
                                 let valid = !name.trim().is_empty();
                                 if ui.add_enabled(valid, egui::Button::new("Create & Checkout")).clicked() {
                                     match create_branch(repo_root, name.trim(), at, true) {
-                                        Ok(_) => status_update = Some(format!("Created and checked out '{}'", name.trim())),
+                                        Ok(_) => {
+                                            status_update = Some(format!("Created and checked out '{}'", name.trim()));
+                                            if std::path::Path::new(repo_root).join(".gitmodules").exists() {
+                                                let root_c = repo_root.to_string();
+                                                std::thread::Builder::new()
+                                                    .name("submodule-bg-update".into())
+                                                    .spawn(move || {
+                                                        let _ = git_exec(&root_c, &["submodule", "update", "--init", "--recursive"]);
+                                                    })
+                                                    .ok();
+                                            }
+                                        }
                                         Err(e) => status_update = Some(format!("Error: {}", e)),
                                     }
                                     close = true;
@@ -3166,6 +3681,234 @@ fn render_prompt_modal(
                                 });
                             });
                         }
+                    }
+                    PromptModal::DeleteRemoteBranchConfirm { name } => {
+                        ui.horizontal(|ui| {
+                            let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                            paint_codicon(ui.painter(), ic_rect, Codicon::Warning, COLOR_WARNING);
+                            ui.label(
+                                egui::RichText::new(format!("Delete Remote Branch '{}'?", name))
+                                    .font(font_heading())
+                                    .strong()
+                                    .color(COLOR_WARNING),
+                            );
+                        });
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Are you sure you want to delete branch '{}' on the remote origin server?",
+                                name
+                            ))
+                            .font(font_body())
+                            .color(COLOR_TEXT_PRIMARY),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("⚠️ Warning: This will delete the branch from the remote repository (git push --delete) for all collaborators.")
+                                .font(font_small())
+                                .color(COLOR_TEXT_MUTED),
+                        );
+
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel (Esc)").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn_delete = egui::Button::new(
+                                    egui::RichText::new("Delete from Remote")
+                                        .font(font_body())
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                )
+                                .fill(COLOR_DANGER.linear_multiply(0.85))
+                                .corner_radius(CornerRadius::same(4));
+
+                                if ui.add(btn_delete).clicked() {
+                                    match delete_remote_branch(repo_root, name) {
+                                        Ok(_) => status_update = Some(format!("Deleted remote branch '{}' from origin", name)),
+                                        Err(e) => status_update = Some(format!("Failed to delete remote branch: {}", e)),
+                                    }
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::DeleteRemoteTagConfirm { tag } => {
+                        ui.horizontal(|ui| {
+                            let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                            paint_codicon(ui.painter(), ic_rect, Codicon::Warning, COLOR_WARNING);
+                            ui.label(
+                                egui::RichText::new(format!("Delete Remote Tag '{}'?", tag))
+                                    .font(font_heading())
+                                    .strong()
+                                    .color(COLOR_WARNING),
+                            );
+                        });
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Are you sure you want to delete tag '{}' from the remote origin server?",
+                                tag
+                            ))
+                            .font(font_body())
+                            .color(COLOR_TEXT_PRIMARY),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("⚠️ Warning: This will delete the tag from the remote repository (git push origin --delete).")
+                                .font(font_small())
+                                .color(COLOR_TEXT_MUTED),
+                        );
+
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel (Esc)").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn_delete = egui::Button::new(
+                                    egui::RichText::new("Delete Tag from Remote")
+                                        .font(font_body())
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                )
+                                .fill(COLOR_DANGER.linear_multiply(0.85))
+                                .corner_radius(CornerRadius::same(4));
+
+                                if ui.add(btn_delete).clicked() {
+                                    match delete_remote_tag(repo_root, "origin", tag) {
+                                        Ok(_) => status_update = Some(format!("Deleted remote tag '{}' from origin", tag)),
+                                        Err(e) => status_update = Some(format!("Failed to delete remote tag: {}", e)),
+                                    }
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::DeleteAllBranchesConfirm { commit_hash, branches, force } => {
+                        let short_h = commit_hash.char_indices().nth(7).map(|(i, _)| &commit_hash[..i]).unwrap_or(commit_hash);
+                        ui.horizontal(|ui| {
+                            let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                            paint_codicon(ui.painter(), ic_rect, Codicon::Warning, COLOR_WARNING);
+                            ui.label(
+                                egui::RichText::new(format!("Delete {} Local Branches on {}", branches.len(), short_h))
+                                    .font(font_heading())
+                                    .strong()
+                                    .color(COLOR_WARNING),
+                            );
+                        });
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+
+                        ui.label(egui::RichText::new("The following local branches planted on this commit will be deleted:").font(font_body()));
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                            for b in branches.iter() {
+                                ui.label(egui::RichText::new(format!("• {}", b)).font(font_code()).color(COLOR_ACCENT));
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.checkbox(force, "Force delete (-D) unmerged branches");
+
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel (Esc)").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn_delete = egui::Button::new(
+                                    egui::RichText::new(format!("Delete All ({} branches)", branches.len()))
+                                        .font(font_body())
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                )
+                                .fill(COLOR_DANGER.linear_multiply(0.85))
+                                .corner_radius(CornerRadius::same(4));
+
+                                if ui.add(btn_delete).clicked() {
+                                    let mut deleted = 0;
+                                    let mut errors = Vec::new();
+                                    for b in branches.iter() {
+                                        match delete_branch(repo_root, b, *force) {
+                                            Ok(_) => deleted += 1,
+                                            Err(e) => errors.push(format!("{}: {}", b, e)),
+                                        }
+                                    }
+                                    if errors.is_empty() {
+                                        status_update = Some(format!("Deleted all {} local branches", deleted));
+                                    } else {
+                                        status_update = Some(format!("Deleted {}/{} branches (errors: {})", deleted, branches.len(), errors.join("; ")));
+                                    }
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::DeleteAllTagsConfirm { commit_hash, tags } => {
+                        let short_h = commit_hash.char_indices().nth(7).map(|(i, _)| &commit_hash[..i]).unwrap_or(commit_hash);
+                        ui.horizontal(|ui| {
+                            let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                            paint_codicon(ui.painter(), ic_rect, Codicon::Tag, COLOR_WARNING);
+                            ui.label(
+                                egui::RichText::new(format!("Delete {} Tags on {}", tags.len(), short_h))
+                                    .font(font_heading())
+                                    .strong()
+                                    .color(COLOR_WARNING),
+                            );
+                        });
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+
+                        ui.label(egui::RichText::new("The following local tags pointing to this commit will be deleted:").font(font_body()));
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                            for t in tags.iter() {
+                                ui.label(egui::RichText::new(format!("🏷 {}", t)).font(font_code()).color(COLOR_WARNING));
+                            }
+                        });
+
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel (Esc)").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn_delete = egui::Button::new(
+                                    egui::RichText::new(format!("Delete All ({} tags)", tags.len()))
+                                        .font(font_body())
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                )
+                                .fill(COLOR_DANGER.linear_multiply(0.85))
+                                .corner_radius(CornerRadius::same(4));
+
+                                if ui.add(btn_delete).clicked() {
+                                    let mut deleted = 0;
+                                    let mut errors = Vec::new();
+                                    for t in tags.iter() {
+                                        match delete_tag(repo_root, t) {
+                                            Ok(_) => deleted += 1,
+                                            Err(e) => errors.push(format!("{}: {}", t, e)),
+                                        }
+                                    }
+                                    if errors.is_empty() {
+                                        status_update = Some(format!("Deleted all {} tags", deleted));
+                                    } else {
+                                        status_update = Some(format!("Deleted {}/{} tags (errors: {})", deleted, tags.len(), errors.join("; ")));
+                                    }
+                                    close = true;
+                                }
+                            });
+                        });
                     }
                 }
             });

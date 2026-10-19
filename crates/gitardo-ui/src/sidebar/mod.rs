@@ -32,6 +32,7 @@ pub enum SidebarAction {
     OpenParentRepo(String),
     RevealPath(String),
     TerminalPath(String),
+    EditorPath(String),
     ApplyStash(String),
     PopStash(String),
     DropStash(String),
@@ -41,6 +42,7 @@ pub enum SidebarAction {
     // Repo Header & Switcher Actions
     OpenRepo(String),
     AddRepoPrompt,
+    CloneRepoPrompt,
     // Worktree Actions
     OpenWorktree(String),
     AddWorktreePrompt,
@@ -80,6 +82,9 @@ pub struct SidebarState {
     pub selected_file: Option<String>,
     pub expanded_folders: HashSet<String>,
     pub explorer_initialized: bool,
+    pub cached_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
+    pub cached_filter: String,
+    pub cached_files_len: usize,
 }
 
 impl Default for SidebarState {
@@ -105,6 +110,9 @@ impl Default for SidebarState {
             selected_file: None,
             expanded_folders: HashSet::new(),
             explorer_initialized: false,
+            cached_tree: None,
+            cached_filter: String::new(),
+            cached_files_len: 0,
         }
     }
 }
@@ -197,7 +205,17 @@ pub fn render_sidebar(
                         state.show_repo_manager = false;
                     }
                 } else if let Some(ref parent) = repo.parent_repo {
-                    if ui.small_button("↖ Super").on_hover_text("Return to superproject").clicked() {
+                    let main_btn = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new("↖ Main")
+                                .font(font_small())
+                                .color(COLOR_WARNING)
+                                .strong(),
+                        )
+                        .fill(COLOR_WARNING.linear_multiply(0.15))
+                        .stroke(egui::Stroke::new(1.0, COLOR_WARNING.linear_multiply(0.4))),
+                    );
+                    if main_btn.on_hover_text(format!("Return to main repository: {} (Alt+Up or Alt+Left)", parent.name)).clicked() {
                         requested_action = Some(SidebarAction::OpenParentRepo(parent.root.clone()));
                     }
                 }
@@ -211,6 +229,9 @@ pub fn render_sidebar(
         ui.horizontal(|ui| {
             if ui.button("+ Add Repo").on_hover_text("Link an existing git repository").clicked() {
                 requested_action = Some(SidebarAction::AddRepoPrompt);
+            }
+            if ui.button("⬇ Clone Repo").on_hover_text("Clone a remote repository from URL").clicked() {
+                requested_action = Some(SidebarAction::CloneRepoPrompt);
             }
             if ui.button("+ New Category").on_hover_text("Create a new project category").clicked() {
                 state.show_new_group_row = true;
@@ -429,6 +450,13 @@ pub fn render_sidebar(
                             requested_action = Some(SidebarAction::TerminalPath(path_owned.clone()));
                             ui.close();
                         }
+                        if gitardo_core::is_editor_available(&config.editor_command) {
+                            let ed_name = if config.editor_command.trim().is_empty() { "Editor" } else { config.editor_command.trim() };
+                            if ui.button(format!("📝 Open in {}", ed_name)).clicked() {
+                                requested_action = Some(SidebarAction::EditorPath(path_owned.clone()));
+                                ui.close();
+                            }
+                        }
                         if ui.button("📋 Copy Path").clicked() {
                             ui.ctx().copy_text(path_owned.clone());
                             ui.close();
@@ -461,6 +489,26 @@ pub fn render_sidebar(
         });
 
         return requested_action;
+    }
+
+    // Prominent quick button to return to main repo if inside a submodule
+    if let Some(ref parent) = repo.parent_repo {
+        ui.add_space(2.0);
+        let return_btn = ui.add(
+            egui::Button::new(
+                egui::RichText::new(format!("↖ Return to {}", parent.name))
+                    .font(font_small())
+                    .color(COLOR_WARNING)
+                    .strong(),
+            )
+            .fill(COLOR_WARNING.linear_multiply(0.12))
+            .stroke(egui::Stroke::new(1.0, COLOR_WARNING.linear_multiply(0.35)))
+            .min_size(vec2(ui.available_width(), 26.0)),
+        );
+        if return_btn.on_hover_text(format!("Return to main repository: {}\nPath: {} (Alt+Up or Alt+Left)", parent.name, parent.root)).clicked() {
+            requested_action = Some(SidebarAction::OpenParentRepo(parent.root.clone()));
+        }
+        ui.add_space(4.0);
     }
 
     // Mode switcher: Git Refs vs Files (VS Code style)
@@ -505,26 +553,41 @@ pub fn render_sidebar(
             state.last_repo_root = repo.root.clone();
             state.expanded_folders.clear();
             state.explorer_initialized = false;
+            state.cached_tree = None;
         }
 
         let filter_lower = state.filter.to_lowercase();
-        let matched_files: Vec<String> = state.repo_files
-            .iter()
-            .filter(|f| filter_lower.is_empty() || f.to_lowercase().contains(&filter_lower))
-            .cloned()
-            .collect();
+        let needs_rebuild = state.cached_tree.is_none()
+            || state.cached_filter != filter_lower
+            || state.cached_files_len != state.repo_files.len();
 
-        let tree = TreeNode::build_tree_from_paths(&matched_files);
+        if needs_rebuild {
+            let matched_files: Vec<String> = state.repo_files
+                .iter()
+                .filter(|f| filter_lower.is_empty() || f.to_lowercase().contains(&filter_lower))
+                .cloned()
+                .collect();
+            let new_tree = TreeNode::build_tree_from_paths(&matched_files);
+            state.cached_tree = Some(new_tree);
+            state.cached_filter = filter_lower.clone();
+            state.cached_files_len = state.repo_files.len();
+        }
 
         // Auto-initialize top-level folders on first load
         if !state.explorer_initialized {
-            for node in tree.values() {
-                if let TreeNode::Folder { path, .. } = node {
-                    state.expanded_folders.insert(path.clone());
+            if let Some(ref tree) = state.cached_tree {
+                for node in tree.values() {
+                    if let TreeNode::Folder { path, .. } = node {
+                        state.expanded_folders.insert(path.clone());
+                    }
                 }
             }
             state.explorer_initialized = true;
         }
+
+        let mut collapse_all_clicked = false;
+        let mut expand_all_clicked = false;
+        let mut reload_clicked = false;
 
         ui.horizontal(|ui| {
             let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
@@ -542,48 +605,64 @@ pub fn render_sidebar(
             }
 
             if codicon_icon_button(ui, Codicon::CollapseAll, 14.0, "Collapse all folders").clicked() {
-                state.expanded_folders.clear();
+                collapse_all_clicked = true;
             }
 
             if codicon_icon_button(ui, Codicon::ExpandAll, 14.0, "Expand all folders").clicked() {
-                let all_folders = TreeNode::collect_all_folder_paths(&tree);
-                state.expanded_folders = all_folders.into_iter().collect();
+                expand_all_clicked = true;
             }
 
             if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Reload files").clicked() {
-                state.repo_files = gitardo_core::get_repo_files(&repo.root).unwrap_or_default();
-                state.last_repo_root = repo.root.clone();
-                state.expanded_folders.clear();
-                state.explorer_initialized = false;
+                reload_clicked = true;
             }
         });
+
+        if collapse_all_clicked {
+            state.expanded_folders.clear();
+        }
+        if expand_all_clicked {
+            if let Some(ref tree) = state.cached_tree {
+                let all_folders = TreeNode::collect_all_folder_paths(tree);
+                state.expanded_folders = all_folders.into_iter().collect();
+            }
+        }
+        if reload_clicked {
+            state.repo_files = gitardo_core::get_repo_files(&repo.root).unwrap_or_default();
+            state.last_repo_root = repo.root.clone();
+            state.expanded_folders.clear();
+            state.explorer_initialized = false;
+            state.cached_tree = None;
+        }
 
         ui.add_space(4.0);
         ui.separator();
 
-        let is_filtering = !filter_lower.is_empty();
-        if is_filtering {
-            let all_matching_folders = TreeNode::collect_all_folder_paths(&tree);
-            for f in all_matching_folders {
-                state.expanded_folders.insert(f);
-            }
-        }
-
-        egui::ScrollArea::vertical().id_salt("sidebar_explorer_scroll").show(ui, |ui| {
-            if matched_files.is_empty() {
-                ui.add_space(20.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new("No files found").color(COLOR_TEXT_DIM).font(font_small()));
-                });
-            } else {
-                for node in tree.values() {
-                    if let Some(path) = render_repo_tree_node(ui, node, state.selected_file.as_deref(), &mut state.expanded_folders, 0) {
-                        state.selected_file = Some(path.clone());
-                        requested_action = Some(SidebarAction::OpenFile(path));
-                    }
+        if let Some(ref tree) = state.cached_tree {
+            let is_filtering = !filter_lower.is_empty();
+            if is_filtering && needs_rebuild {
+                let all_matching_folders = TreeNode::collect_all_folder_paths(tree);
+                for f in all_matching_folders {
+                    state.expanded_folders.insert(f);
                 }
             }
-        });
+
+            let is_empty = tree.is_empty();
+            egui::ScrollArea::vertical().id_salt("sidebar_explorer_scroll").show(ui, |ui| {
+                if is_empty {
+                    ui.add_space(20.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new("No files found").color(COLOR_TEXT_DIM).font(font_small()));
+                    });
+                } else {
+                    for node in tree.values() {
+                        if let Some(path) = render_repo_tree_node(ui, node, state.selected_file.as_deref(), &mut state.expanded_folders, 0) {
+                            state.selected_file = Some(path.clone());
+                            requested_action = Some(SidebarAction::OpenFile(path));
+                        }
+                    }
+                }
+            });
+        }
 
         return requested_action;
     }
@@ -940,9 +1019,18 @@ pub fn render_sidebar(
                         continue;
                     }
 
+                    let is_uninitialized = sub.head.is_none();
                     let is_diverged = sub.ahead.unwrap_or(0) != 0 || sub.behind.unwrap_or(0) != 0 || sub.changes.unwrap_or(0) > 0;
-                    let badge_color = if is_diverged { COLOR_ACCENT_YELLOW } else { COLOR_ACCENT_GREEN };
-                    let badge_text = if is_diverged {
+                    let badge_color = if is_uninitialized {
+                        COLOR_TEXT_MUTED
+                    } else if is_diverged {
+                        COLOR_ACCENT_YELLOW
+                    } else {
+                        COLOR_ACCENT_GREEN
+                    };
+                    let badge_text = if is_uninitialized {
+                        "uninitialized".to_string()
+                    } else if is_diverged {
                         format!("diverged (+{}/-{})", sub.ahead.unwrap_or(0), sub.behind.unwrap_or(0))
                     } else {
                         "synced".to_string()
@@ -955,7 +1043,7 @@ pub fn render_sidebar(
                     }
 
                     let sub_full_path = std::path::Path::new(&repo.root).join(&sub.path).to_string_lossy().to_string();
-                    if resp.double_clicked() {
+                    if resp.double_clicked() || resp.clicked() {
                         requested_action = Some(SidebarAction::OpenSubmodule(sub_full_path.clone()));
                     }
 
@@ -1006,6 +1094,13 @@ pub fn render_sidebar(
                         if ui.button("Open in Terminal").clicked() {
                             requested_action = Some(SidebarAction::TerminalPath(sub_full_path.clone()));
                             ui.close();
+                        }
+                        if gitardo_core::is_editor_available(&config.editor_command) {
+                            let ed_name = if config.editor_command.trim().is_empty() { "Editor" } else { config.editor_command.trim() };
+                            if ui.button(format!("Open in {}", ed_name)).clicked() {
+                                requested_action = Some(SidebarAction::EditorPath(sub_full_path.clone()));
+                                ui.close();
+                            }
                         }
                         ui.separator();
                         if ui.button("Copy Relative Path").clicked() {
@@ -1242,6 +1337,13 @@ pub fn render_sidebar(
                         if ui.button("💻 Open in Terminal").clicked() {
                             requested_action = Some(SidebarAction::TerminalPath(wt_path.clone()));
                             ui.close();
+                        }
+                        if gitardo_core::is_editor_available(&config.editor_command) {
+                            let ed_name = if config.editor_command.trim().is_empty() { "Editor" } else { config.editor_command.trim() };
+                            if ui.button(format!("📝 Open in {}", ed_name)).clicked() {
+                                requested_action = Some(SidebarAction::EditorPath(wt_path.clone()));
+                                ui.close();
+                            }
                         }
                         if ui.button("📋 Copy Worktree Path").clicked() {
                             ui.ctx().copy_text(wt_path.clone());

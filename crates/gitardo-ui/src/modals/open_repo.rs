@@ -19,6 +19,7 @@ pub struct OpenRepoModal {
     pub cached_entries: Vec<FolderItem>,
     pub error_msg: Option<String>,
     pub request_system_picker: bool,
+    pub request_clone_modal: bool,
 }
 
 impl Default for OpenRepoModal {
@@ -32,6 +33,7 @@ impl Default for OpenRepoModal {
             cached_entries: Vec::new(),
             error_msg: None,
             request_system_picker: false,
+            request_clone_modal: false,
         };
         modal.refresh_entries();
         modal
@@ -51,6 +53,7 @@ impl OpenRepoModal {
             cached_entries: Vec::new(),
             error_msg: None,
             request_system_picker: false,
+            request_clone_modal: false,
         };
         modal.refresh_entries();
         modal
@@ -64,6 +67,7 @@ impl OpenRepoModal {
         self.filter.clear();
         self.error_msg = None;
         self.request_system_picker = false;
+        self.request_clone_modal = false;
         self.refresh_entries();
         self.is_open = true;
     }
@@ -71,6 +75,7 @@ impl OpenRepoModal {
     pub fn close(&mut self) {
         self.is_open = false;
         self.request_system_picker = false;
+        self.request_clone_modal = false;
         self.error_msg = None;
     }
 
@@ -361,6 +366,11 @@ impl OpenRepoModal {
                 // System file chooser fallback button
                 if ui.button("🖥 Browse System Dialog...").on_hover_text("Open native file chooser (safe subprocess)").clicked() {
                     self.request_system_picker = true;
+                }
+
+                if ui.button("⬇ Clone from URL...").on_hover_text("Clone a repository from GitHub / GitLab / Git URL").clicked() {
+                    self.request_clone_modal = true;
+                    should_close = true;
                 }
 
                 // Current selection text

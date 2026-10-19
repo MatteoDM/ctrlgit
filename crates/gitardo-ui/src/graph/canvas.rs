@@ -115,6 +115,15 @@ pub enum GraphAction {
     BranchFromStashPrompt(String),
     DeleteBranch(String),
     ForceDeleteBranchPrompt(String),
+    DeleteRemoteBranchPrompt(String),
+    DeleteRemoteBranch(String),
+    DeleteTag(String),
+    DeleteRemoteTagPrompt(String),
+    DeleteAllBranchesPrompt { commit_hash: String, branches: Vec<String> },
+    DeleteAllTagsPrompt { commit_hash: String, tags: Vec<String> },
+    PushTag(String),
+    CopyBranchName(String),
+    CopyTagName(String),
     StageAll,
     UnstageAll,
     DiscardAll,
@@ -140,6 +149,7 @@ pub struct GraphCanvasState {
     pub scroll_anim_start_time: Option<std::time::Instant>,
     pub scroll_anim_duration: f32,
     pub max_lanes: usize,
+    pub last_refs_hash: u64,
     pub last_clicked_index: Option<usize>,
     pub custom_graph_width: Option<f32>,
     pub author_width: f32,
@@ -169,8 +179,9 @@ impl Default for GraphCanvasState {
             target_scroll_y: None,
             scroll_anim_start_y: 0.0,
             scroll_anim_start_time: None,
-            scroll_anim_duration: 0.38,
+            scroll_anim_duration: 0.20,
             max_lanes: 0,
+            last_refs_hash: 0,
             last_clicked_index: None,
             custom_graph_width: None,
             author_width: 130.0,
@@ -202,6 +213,35 @@ impl GraphCanvasState {
             self.last_head = head_hash.to_string();
             self.last_first_hash = first_hash.to_string();
             self.last_has_wip = has_wip;
+        }
+
+        // Fast fingerprint over all references to immediately detect new, renamed, or checked-out branches/tags
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        use std::hash::{Hash, Hasher};
+        for b in &repo.branches {
+            b.name.hash(&mut hasher);
+            b.hash.hash(&mut hasher);
+            b.current.hash(&mut hasher);
+        }
+        for rb in &repo.remote_branches {
+            rb.name.hash(&mut hasher);
+            rb.hash.hash(&mut hasher);
+        }
+        for t in &repo.tags {
+            t.name.hash(&mut hasher);
+            t.hash.hash(&mut hasher);
+        }
+        for s in &repo.stashes {
+            s.hash.hash(&mut hasher);
+        }
+        for wt in &repo.worktrees {
+            wt.path.hash(&mut hasher);
+            wt.branch.hash(&mut hasher);
+        }
+        let refs_hash = hasher.finish();
+
+        if refs_hash != self.last_refs_hash || self.branches_by_hash.is_empty() {
+            self.last_refs_hash = refs_hash;
 
             self.branches_by_hash.clear();
             for b in &repo.branches {
@@ -238,7 +278,7 @@ pub fn render_graph_canvas(
     state: &mut GraphCanvasState,
     repo: &RepoState,
     selected_hashes: &HashSet<String>,
-    branch_label_colors: bool,
+    _branch_label_colors: bool,
 ) -> Option<GraphAction> {
     let mut requested_action = None;
 
@@ -372,10 +412,12 @@ pub fn render_graph_canvas(
 
         if let Some(target_idx) = found_pos {
             let target_y = ((target_idx as f32 * ROW_HEIGHT) - (viewport_h * 0.5) + (ROW_HEIGHT * 0.5)).max(0.0);
-            state.target_scroll_y = Some(target_y);
-            state.scroll_anim_start_y = state.current_scroll_y;
-            state.scroll_anim_start_time = Some(std::time::Instant::now());
-            state.scroll_anim_duration = 0.38; // 380ms: fast start with fluid deceleration
+            if (target_y - state.current_scroll_y).abs() > 4.0 {
+                state.target_scroll_y = Some(target_y);
+                state.scroll_anim_start_y = state.current_scroll_y;
+                state.scroll_anim_start_time = Some(std::time::Instant::now());
+                state.scroll_anim_duration = 0.20; // 200ms: fast and snappy, fluid deceleration
+            }
             state.scroll_to_hash = None;
         } else if !repo.has_more {
             state.scroll_to_hash = None;
@@ -711,12 +753,20 @@ pub fn render_graph_canvas(
                         }
                     }
 
-                    // Branch & Remote Actions on this commit
+                    // Branch, Remote & Tag Actions on this commit
                     let local_branches = state.branches_by_hash.get(row.hash.as_str());
                     let remote_branches = state.remote_branches_by_hash.get(row.hash.as_str());
+                    let tags_on_commit = state.tags_by_hash.get(row.hash.as_str());
 
-                    if local_branches.is_some() || remote_branches.is_some() {
+                    if local_branches.is_some() || remote_branches.is_some() || tags_on_commit.is_some() {
+                        // 1. Local branches section
                         if let Some(branches) = local_branches {
+                            let deletable_branches: Vec<String> = branches
+                                .iter()
+                                .filter(|b| !b.current)
+                                .map(|b| b.name.clone())
+                                .collect();
+
                             for b in branches {
                                 if b.current {
                                     ui.label(egui::RichText::new(format!("✓ Current branch: {}", b.name)).font(font_body()).color(COLOR_SUCCESS));
@@ -731,8 +781,23 @@ pub fn render_graph_canvas(
                                     }
                                 }
                             }
+
+                            if deletable_branches.len() > 1 {
+                                ui.add_space(2.0);
+                                if ui.button(egui::RichText::new(format!("🗑 Delete all local branches on this commit ({} branches)...", deletable_branches.len())).color(COLOR_DANGER).strong())
+                                    .on_hover_text("Delete all non-checked-out local branches pointing to this commit")
+                                    .clicked()
+                                {
+                                    requested_action = Some(GraphAction::DeleteAllBranchesPrompt {
+                                        commit_hash: row.hash.clone(),
+                                        branches: deletable_branches,
+                                    });
+                                    ui.close();
+                                }
+                            }
                         }
 
+                        // 2. Remote branches section (origin, upstream, etc.)
                         if let Some(r_branches) = remote_branches {
                             for rb in r_branches {
                                 let short_name = if let Some(idx) = rb.name.find('/') {
@@ -743,18 +808,75 @@ pub fn render_graph_canvas(
 
                                 let local_exists = repo.branches.iter().any(|b| b.name == short_name);
                                 if local_exists {
-                                    if ui.button(format!("Checkout '{}' (align with '{}')", short_name, rb.name)).on_hover_text("Checkout local branch and fast-forward to remote").clicked() {
+                                    if ui.button(format!("Checkout '{}' (align with '{}')", short_name, rb.name))
+                                        .on_hover_text("Checkout local branch and fast-forward to remote")
+                                        .clicked()
+                                    {
                                         requested_action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
                                         ui.close();
                                     }
                                 } else {
-                                    if ui.button(format!("Checkout '{}' (create tracking branch '{}')", rb.name, short_name)).on_hover_text("Create local tracking branch and checkout").clicked() {
+                                    if ui.button(format!("Checkout '{}' (create tracking branch '{}')", rb.name, short_name))
+                                        .on_hover_text("Create local tracking branch and checkout")
+                                        .clicked()
+                                    {
                                         requested_action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
                                         ui.close();
                                     }
                                 }
+
+                                if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from origin...", rb.name)).color(COLOR_DANGER))
+                                    .on_hover_text(format!("Delete remote branch '{}' on remote server (git push --delete)", rb.name))
+                                    .clicked()
+                                {
+                                    requested_action = Some(GraphAction::DeleteRemoteBranchPrompt(rb.name.clone()));
+                                    ui.close();
+                                }
                             }
                         }
+
+                        // 3. Tags section on this commit
+                        if let Some(tags) = tags_on_commit {
+                            for t in tags {
+                                if ui.button(format!("Checkout tag '{}'", t.name))
+                                    .on_hover_text("Checkout tag commit (detached HEAD)")
+                                    .clicked()
+                                {
+                                    requested_action = Some(GraphAction::CheckoutTag(t.name.clone()));
+                                    ui.close();
+                                }
+                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}'", t.name)).color(COLOR_DANGER))
+                                    .on_hover_text(format!("Delete local tag '{}'", t.name))
+                                    .clicked()
+                                {
+                                    requested_action = Some(GraphAction::DeleteTag(t.name.clone()));
+                                    ui.close();
+                                }
+                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote origin...", t.name)).color(COLOR_DANGER))
+                                    .on_hover_text(format!("Delete tag '{}' on remote origin (git push origin --delete)", t.name))
+                                    .clicked()
+                                {
+                                    requested_action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
+                                    ui.close();
+                                }
+                            }
+
+                            if tags.len() > 1 {
+                                let tag_names: Vec<String> = tags.iter().map(|t| t.name.clone()).collect();
+                                ui.add_space(2.0);
+                                if ui.button(egui::RichText::new(format!("🗑 Delete all tags on this commit ({} tags)...", tags.len())).color(COLOR_DANGER).strong())
+                                    .on_hover_text("Delete all tags pointing to this commit")
+                                    .clicked()
+                                {
+                                    requested_action = Some(GraphAction::DeleteAllTagsPrompt {
+                                        commit_hash: row.hash.clone(),
+                                        tags: tag_names,
+                                    });
+                                    ui.close();
+                                }
+                            }
+                        }
+
                         ui.separator();
                     }
 
@@ -1080,21 +1202,16 @@ pub fn render_graph_canvas(
                 let mut content_x = rect.left() + graph_col_width + 4.0;
                 let max_content_x = right_cursor - 8.0;
 
-                // Branch Chips
+                // Branch Chips (colored identically to the graph point's lane color)
                 if let Some(branches) = state.branches_by_hash.get(row.hash.as_str()) {
-                    for b in branches {
+                    let mut hidden_branches = 0;
+                    for (i, b) in branches.iter().enumerate() {
                         let is_current = b.current;
-                        let chip_color = if branch_label_colors {
-                            dot_color
-                        } else if is_current {
-                            COLOR_SUCCESS
-                        } else {
-                            COLOR_ACCENT
-                        };
+                        let chip_color = dot_color;
 
                         let label_text = if is_current { format!("✓ {}", b.name) } else { b.name.clone() };
-                        let chip_width = label_text.len() as f32 * 7.0 + 14.0;
-                        if content_x + chip_width + 30.0 < max_content_x {
+                        let chip_width = label_text.len() as f32 * 6.5 + 14.0;
+                        if content_x + chip_width + 4.0 <= max_content_x {
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
                             let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "b", b.name.as_str())), egui::Sense::click())
                                 .on_hover_text(if is_current { format!("Current branch: '{}'", b.name) } else { format!("Click to checkout branch '{}'", b.name) });
@@ -1104,22 +1221,28 @@ pub fn render_graph_canvas(
                             }
 
                             let bg_fill = if is_chip_hovered {
-                                chip_color.linear_multiply(0.4)
+                                chip_color.linear_multiply(0.40)
                             } else {
-                                chip_color.linear_multiply(0.2)
+                                chip_color.linear_multiply(0.20)
                             };
                             let border_stroke = if is_chip_hovered {
                                 Stroke::new(1.5, chip_color)
                             } else {
-                                Stroke::new(1.0, chip_color)
+                                Stroke::new(if is_current { 1.5 } else { 1.0 }, chip_color)
                             };
 
                             row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
                             row_painter.rect_stroke(c_rect, CornerRadius::same(3), border_stroke, egui::epaint::StrokeKind::Inside);
-                            row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &label_text, font_small(), Color32::WHITE);
+                            row_painter.text(
+                                c_rect.center(),
+                                Align2::CENTER_CENTER,
+                                &label_text,
+                                font_small(),
+                                if is_current || is_chip_hovered { Color32::WHITE } else { chip_color.linear_multiply(1.35) },
+                            );
 
                             chip_resp.context_menu(|ui| {
-                                ui.set_min_width(200.0);
+                                ui.set_min_width(220.0);
                                 ui.label(egui::RichText::new(format!("Branch: {}", b.name)).font(font_heading()).color(chip_color));
                                 ui.separator();
                                 if is_current {
@@ -1129,10 +1252,66 @@ pub fn render_graph_canvas(
                                         requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
                                         ui.close();
                                     }
+                                }
+                                if ui.button("📋 Copy branch name").clicked() {
+                                    requested_action = Some(GraphAction::CopyBranchName(b.name.clone()));
+                                    ui.close();
+                                }
+                                if !is_current {
                                     ui.separator();
                                     if ui.button(egui::RichText::new(format!("🗑 Delete branch '{}'", b.name)).color(COLOR_DANGER)).clicked() {
                                         requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
                                         ui.close();
+                                    }
+                                }
+
+                                let other_branches: Vec<String> = branches.iter()
+                                    .filter(|other| other.name != b.name && !other.current)
+                                    .map(|other| other.name.clone())
+                                    .collect();
+                                if !other_branches.is_empty() {
+                                    let all_deletable: Vec<String> = branches.iter()
+                                        .filter(|other| !other.current)
+                                        .map(|other| other.name.clone())
+                                        .collect();
+                                    if all_deletable.len() > 1 {
+                                        ui.separator();
+                                        if ui.button(egui::RichText::new(format!("🗑 Delete all local branches on this commit ({} branches)...", all_deletable.len())).color(COLOR_DANGER).strong())
+                                            .on_hover_text("Delete all non-checked-out local branches pointing to this commit")
+                                            .clicked()
+                                        {
+                                            requested_action = Some(GraphAction::DeleteAllBranchesPrompt {
+                                                commit_hash: row.hash.clone(),
+                                                branches: all_deletable,
+                                            });
+                                            ui.close();
+                                        }
+                                    }
+                                }
+
+                                if let Some(r_branches) = state.remote_branches_by_hash.get(row.hash.as_str()) {
+                                    if !r_branches.is_empty() {
+                                        ui.separator();
+                                        ui.label(egui::RichText::new("Remote branches on this commit:").font(font_small()).color(COLOR_TEXT_DIM));
+                                        for rb in r_branches {
+                                            if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from origin...", rb.name)).color(COLOR_DANGER)).clicked() {
+                                                requested_action = Some(GraphAction::DeleteRemoteBranchPrompt(rb.name.clone()));
+                                                ui.close();
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if let Some(tags) = state.tags_by_hash.get(row.hash.as_str()) {
+                                    if !tags.is_empty() {
+                                        ui.separator();
+                                        ui.label(egui::RichText::new("Tags on this commit:").font(font_small()).color(COLOR_TEXT_DIM));
+                                        for t in tags {
+                                            if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}'", t.name)).color(COLOR_DANGER)).clicked() {
+                                                requested_action = Some(GraphAction::DeleteTag(t.name.clone()));
+                                                ui.close();
+                                            }
+                                        }
                                     }
                                 }
                             });
@@ -1141,7 +1320,57 @@ pub fn render_graph_canvas(
                                 requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
                             }
 
-                            content_x += chip_width + 5.0;
+                            content_x += chip_width + 4.0;
+                        } else {
+                            hidden_branches = branches.len() - i;
+                            break;
+                        }
+                    }
+
+                    if hidden_branches > 0 {
+                        let more_label = format!("+{}", hidden_branches);
+                        let more_w = more_label.len() as f32 * 6.5 + 10.0;
+                        if content_x + more_w + 4.0 <= max_content_x {
+                            let m_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(more_w, 18.0));
+                            let all_branch_names: Vec<&str> = branches.iter().map(|b| b.name.as_str()).collect();
+                            let m_resp = ui.interact(m_rect, ui.make_persistent_id((row.hash.as_str(), "b_more")), egui::Sense::click())
+                                .on_hover_text(format!("More branches on this commit:\n{}", all_branch_names.join("\n")));
+                            row_painter.rect_filled(m_rect, CornerRadius::same(3), dot_color.linear_multiply(0.2));
+                            row_painter.rect_stroke(m_rect, CornerRadius::same(3), Stroke::new(1.0, dot_color), egui::epaint::StrokeKind::Inside);
+                            row_painter.text(m_rect.center(), Align2::CENTER_CENTER, &more_label, font_small(), dot_color);
+                            m_resp.context_menu(|ui| {
+                                ui.set_min_width(220.0);
+                                ui.label(egui::RichText::new("Branches on this commit:").font(font_heading()));
+                                ui.separator();
+                                let deletable: Vec<String> = branches.iter().filter(|b| !b.current).map(|b| b.name.clone()).collect();
+                                for b in branches {
+                                    if b.current {
+                                        ui.label(egui::RichText::new(format!("✓ {}", b.name)).color(COLOR_SUCCESS));
+                                    } else {
+                                        ui.horizontal(|ui| {
+                                            if ui.button(format!("Checkout '{}'", b.name)).clicked() {
+                                                requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
+                                                ui.close();
+                                            }
+                                            if ui.button(egui::RichText::new("🗑").color(COLOR_DANGER)).on_hover_text(format!("Delete branch '{}'", b.name)).clicked() {
+                                                requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
+                                                ui.close();
+                                            }
+                                        });
+                                    }
+                                }
+                                if deletable.len() > 1 {
+                                    ui.separator();
+                                    if ui.button(egui::RichText::new(format!("🗑 Delete all local branches ({})...", deletable.len())).color(COLOR_DANGER).strong()).clicked() {
+                                        requested_action = Some(GraphAction::DeleteAllBranchesPrompt {
+                                            commit_hash: row.hash.clone(),
+                                            branches: deletable,
+                                        });
+                                        ui.close();
+                                    }
+                                }
+                            });
+                            content_x += more_w + 4.0;
                         }
                     }
                 }
@@ -1153,7 +1382,7 @@ pub fn render_graph_canvas(
                         if content_x + chip_width + 30.0 < max_content_x {
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
                             let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "rb", rb.name.as_str())), egui::Sense::click())
-                                .on_hover_text(format!("Click to checkout remote branch '{}' (create/update local branch)", rb.name));
+                                .on_hover_text(format!("Remote branch: '{}'\nClick to checkout, right-click for actions (including delete)", rb.name));
                             let is_chip_hovered = chip_resp.hovered();
                             if is_chip_hovered {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1174,6 +1403,76 @@ pub fn render_graph_canvas(
                             row_painter.rect_stroke(c_rect, CornerRadius::same(3), border_stroke, egui::epaint::StrokeKind::Inside);
                             row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &rb.name, font_small(), if is_chip_hovered { Color32::WHITE } else { COLOR_TEXT_PRIMARY });
 
+                            chip_resp.context_menu(|ui| {
+                                ui.set_min_width(240.0);
+                                ui.label(egui::RichText::new(format!("Remote: {}", rb.name)).font(font_heading()).color(COLOR_ACCENT_CYAN));
+                                ui.separator();
+                                if ui.button(format!("Checkout '{}' (create tracking)", rb.name)).clicked() {
+                                    requested_action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("📋 Copy remote branch name").clicked() {
+                                    requested_action = Some(GraphAction::CopyBranchName(rb.name.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from origin...", rb.name)).color(COLOR_DANGER))
+                                    .on_hover_text(format!("Permanently delete branch '{}' on remote server (git push --delete)", rb.name))
+                                    .clicked()
+                                {
+                                    requested_action = Some(GraphAction::DeleteRemoteBranchPrompt(rb.name.clone()));
+                                    ui.close();
+                                }
+
+                                if let Some(branches) = state.branches_by_hash.get(row.hash.as_str()) {
+                                    let deletable: Vec<String> = branches.iter().filter(|b| !b.current).map(|b| b.name.clone()).collect();
+                                    if !deletable.is_empty() {
+                                        ui.separator();
+                                        ui.label(egui::RichText::new("Local branches on this commit:").font(font_small()).color(COLOR_TEXT_DIM));
+                                        for b in branches {
+                                            if !b.current {
+                                                if ui.button(egui::RichText::new(format!("🗑 Delete local branch '{}'", b.name)).color(COLOR_DANGER)).clicked() {
+                                                    requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
+                                                    ui.close();
+                                                }
+                                            }
+                                        }
+                                        if deletable.len() > 1 {
+                                            if ui.button(egui::RichText::new(format!("🗑 Delete all local branches ({})...", deletable.len())).color(COLOR_DANGER).strong()).clicked() {
+                                                requested_action = Some(GraphAction::DeleteAllBranchesPrompt {
+                                                    commit_hash: row.hash.clone(),
+                                                    branches: deletable,
+                                                });
+                                                ui.close();
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if let Some(tags) = state.tags_by_hash.get(row.hash.as_str()) {
+                                    if !tags.is_empty() {
+                                        ui.separator();
+                                        ui.label(egui::RichText::new("Tags on this commit:").font(font_small()).color(COLOR_TEXT_DIM));
+                                        for t in tags {
+                                            if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}'", t.name)).color(COLOR_DANGER)).clicked() {
+                                                requested_action = Some(GraphAction::DeleteTag(t.name.clone()));
+                                                ui.close();
+                                            }
+                                        }
+                                        if tags.len() > 1 {
+                                            let tag_names: Vec<String> = tags.iter().map(|t| t.name.clone()).collect();
+                                            if ui.button(egui::RichText::new(format!("🗑 Delete all tags ({})...", tags.len())).color(COLOR_DANGER).strong()).clicked() {
+                                                requested_action = Some(GraphAction::DeleteAllTagsPrompt {
+                                                    commit_hash: row.hash.clone(),
+                                                    tags: tag_names,
+                                                });
+                                                ui.close();
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+
                             if chip_resp.clicked() {
                                 requested_action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
                             }
@@ -1190,7 +1489,7 @@ pub fn render_graph_canvas(
                         if content_x + chip_width + 30.0 < max_content_x {
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
                             let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "t", t.name.as_str())), egui::Sense::click())
-                                .on_hover_text(format!("Click to checkout tag '{}'", t.name));
+                                .on_hover_text(format!("Tag: '{}'\nClick to checkout, right-click for actions (including delete)", t.name));
                             let is_chip_hovered = chip_resp.hovered();
                             if is_chip_hovered {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1210,6 +1509,74 @@ pub fn render_graph_canvas(
                             row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
                             row_painter.rect_stroke(c_rect, CornerRadius::same(3), border_stroke, egui::epaint::StrokeKind::Inside);
                             row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &t.name, font_small(), COLOR_WARNING);
+
+                            chip_resp.context_menu(|ui| {
+                                ui.set_min_width(240.0);
+                                ui.label(egui::RichText::new(format!("Tag: {}", t.name)).font(font_heading()).color(COLOR_WARNING));
+                                ui.separator();
+                                if ui.button(format!("Checkout tag '{}' (detached HEAD)", t.name)).clicked() {
+                                    requested_action = Some(GraphAction::CheckoutTag(t.name.clone()));
+                                    ui.close();
+                                }
+                                if ui.button(format!("🌿 Create branch from '{}'...", t.name)).clicked() {
+                                    requested_action = Some(GraphAction::CreateBranchPrompt(row.hash.clone()));
+                                    ui.close();
+                                }
+                                if ui.button(format!("⬆ Push tag '{}' to origin", t.name)).clicked() {
+                                    requested_action = Some(GraphAction::PushTag(t.name.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("📋 Copy tag name").clicked() {
+                                    requested_action = Some(GraphAction::CopyTagName(t.name.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' (local)", t.name)).color(COLOR_DANGER)).clicked() {
+                                    requested_action = Some(GraphAction::DeleteTag(t.name.clone()));
+                                    ui.close();
+                                }
+                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote origin...", t.name)).color(COLOR_DANGER)).clicked() {
+                                    requested_action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
+                                    ui.close();
+                                }
+
+                                if tags.len() > 1 {
+                                    let tag_names: Vec<String> = tags.iter().map(|tag| tag.name.clone()).collect();
+                                    ui.separator();
+                                    if ui.button(egui::RichText::new(format!("🗑 Delete all tags on this commit ({} tags)...", tags.len())).color(COLOR_DANGER).strong()).clicked() {
+                                        requested_action = Some(GraphAction::DeleteAllTagsPrompt {
+                                            commit_hash: row.hash.clone(),
+                                            tags: tag_names,
+                                        });
+                                        ui.close();
+                                    }
+                                }
+
+                                if let Some(branches) = state.branches_by_hash.get(row.hash.as_str()) {
+                                    let deletable: Vec<String> = branches.iter().filter(|b| !b.current).map(|b| b.name.clone()).collect();
+                                    if !deletable.is_empty() {
+                                        ui.separator();
+                                        ui.label(egui::RichText::new("Local branches on this commit:").font(font_small()).color(COLOR_TEXT_DIM));
+                                        for b in branches {
+                                            if !b.current {
+                                                if ui.button(egui::RichText::new(format!("🗑 Delete local branch '{}'", b.name)).color(COLOR_DANGER)).clicked() {
+                                                    requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
+                                                    ui.close();
+                                                }
+                                            }
+                                        }
+                                        if deletable.len() > 1 {
+                                            if ui.button(egui::RichText::new(format!("🗑 Delete all local branches ({})...", deletable.len())).color(COLOR_DANGER).strong()).clicked() {
+                                                requested_action = Some(GraphAction::DeleteAllBranchesPrompt {
+                                                    commit_hash: row.hash.clone(),
+                                                    branches: deletable,
+                                                });
+                                                ui.close();
+                                            }
+                                        }
+                                    }
+                                }
+                            });
 
                             if chip_resp.clicked() {
                                 requested_action = Some(GraphAction::CheckoutTag(t.name.clone()));
@@ -1452,4 +1819,69 @@ pub fn render_graph_canvas(
     }
 
     requested_action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gitardo_core::types::{Branch, GraphRow, RepoState, Row};
+
+    #[test]
+    fn test_update_cache_immediately_detects_new_branches() {
+        let mut state = GraphCanvasState::default();
+        let row = Row {
+            hash: "abcd1234ef567890".to_string(),
+            parents: vec![],
+            author: "Author".to_string(),
+            email: "author@test.com".to_string(),
+            date: 1729000000,
+            subject: "Initial commit".to_string(),
+            graph: GraphRow {
+                col: 0,
+                color: 0,
+                top: vec![],
+                bottom: vec![],
+            },
+        };
+
+        let mut repo = RepoState {
+            root: "/repo".to_string(),
+            name: "repo".to_string(),
+            head: Some("abcd1234ef567890".to_string()),
+            branch: Some("main".to_string()),
+            branches: vec![Branch {
+                name: "main".to_string(),
+                hash: "abcd1234ef567890".to_string(),
+                current: true,
+                upstream: None,
+            }],
+            rows: vec![row],
+            ..Default::default()
+        };
+
+        state.update_cache(&repo);
+        assert_eq!(state.branches_by_hash.get("abcd1234ef567890").map(|v| v.len()), Some(1));
+
+        // Create a new branch pointing to the same commit without changing head, rows, or changes
+        repo.branches.push(Branch {
+            name: "feature/new".to_string(),
+            hash: "abcd1234ef567890".to_string(),
+            current: false,
+            upstream: None,
+        });
+
+        // update_cache must immediately update branches_by_hash!
+        state.update_cache(&repo);
+        assert_eq!(
+            state.branches_by_hash.get("abcd1234ef567890").map(|v| v.len()),
+            Some(2),
+            "Newly created branch must be immediately visible in branches_by_hash!"
+        );
+        let branch_names: Vec<&str> = state.branches_by_hash["abcd1234ef567890"]
+            .iter()
+            .map(|b| b.name.as_str())
+            .collect();
+        assert!(branch_names.contains(&"main"));
+        assert!(branch_names.contains(&"feature/new"));
+    }
 }

@@ -75,6 +75,7 @@ pub struct SettingsState {
     pub git_name_input: String,
     pub git_email_input: String,
     pub clone_folder_input: String,
+    pub editor_command_input: String,
     pub initialized: bool,
 }
 
@@ -88,6 +89,7 @@ impl Default for SettingsState {
             git_name_input: String::new(),
             git_email_input: String::new(),
             clone_folder_input: String::new(),
+            editor_command_input: String::new(),
             initialized: false,
         }
     }
@@ -245,6 +247,7 @@ pub fn render_settings_content(
             state.git_email_input = state_repo.identity.email.clone();
         }
         state.clone_folder_input = config.clone_default_folder.clone();
+        state.editor_command_input = config.editor_command.clone();
         state.initialized = true;
     }
 
@@ -545,6 +548,87 @@ fn render_general_section(ui: &mut Ui, config: &mut GitardoConfig, state: &mut S
                 "Recurse submodules on clone (--recurse-submodules)",
                 "Automatically clone and initialize nested git submodules recursively",
                 &mut config.clone_recurse_submodules,
+            );
+        });
+    }
+
+    // External Code Editor card
+    if matches_filter(filter, &["editor", "vscode", "code", "cursor", "ide", "open in", "external"]) {
+        card_frame(ui, "External Code Editor", "Configure external code editor or IDE for opening repositories", |ui| {
+            // Preset quick-select buttons
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Quick presets:").font(font_small()).color(COLOR_TEXT_MUTED));
+                let presets = [
+                    ("VS Code", "code"),
+                    ("Cursor", "cursor"),
+                    ("Zed", "zed"),
+                    ("Sublime", "subl"),
+                    ("IntelliJ", "idea"),
+                ];
+                for (name, cmd) in presets {
+                    let is_active = state.editor_command_input.trim() == cmd;
+                    let is_avail = gitardo_core::is_editor_available(cmd);
+                    let label = if is_avail {
+                        format!("{} ✓", name)
+                    } else {
+                        name.to_string()
+                    };
+                    let text_color = if is_active {
+                        COLOR_ACCENT_CYAN
+                    } else if is_avail {
+                        COLOR_TEXT_PRIMARY
+                    } else {
+                        COLOR_TEXT_MUTED
+                    };
+                    let btn = egui::Button::new(
+                        egui::RichText::new(label).font(font_small()).color(text_color)
+                    ).fill(if is_active { COLOR_BG_SELECTED } else { Color32::TRANSPARENT });
+                    let hover_text = if is_avail {
+                        format!("Use {} (detected on your system)", name)
+                    } else {
+                        format!("Use {}", name)
+                    };
+                    if ui.add(btn).on_hover_text(hover_text).clicked() {
+                        state.editor_command_input = cmd.to_string();
+                        config.editor_command = cmd.to_string();
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+
+            if setting_text_row(
+                ui,
+                "Editor executable command",
+                "Executable name in PATH or full path to binary (e.g. 'code', 'cursor', 'zed', '/usr/bin/code')",
+                &mut state.editor_command_input,
+                "code",
+            ) {
+                config.editor_command = state.editor_command_input.clone();
+                changed = true;
+            }
+
+            // Detection status feedback
+            let detected = gitardo_core::get_editor_detected_path(&state.editor_command_input);
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                if let Some(ref path) = detected {
+                    let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    paint_codicon(ui.painter(), icon_rect, Codicon::Check, COLOR_SUCCESS);
+                    ui.label(egui::RichText::new(format!("Detected on system: {}", path)).font(font_small()).color(COLOR_SUCCESS));
+                } else {
+                    let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    paint_codicon(ui.painter(), icon_rect, Codicon::Warning, COLOR_WARNING);
+                    ui.label(egui::RichText::new("Executable not detected in system PATH").font(font_small()).color(COLOR_WARNING));
+                }
+            });
+            ui.add_space(8.0);
+
+            changed |= setting_toggle_row(
+                ui,
+                "Auto-open in editor when opening repository",
+                "Automatically launch the configured editor whenever a repository is opened in Gitardo",
+                &mut config.auto_open_in_editor,
             );
         });
     }
@@ -922,6 +1006,12 @@ const SHORTCUTS: &[ShortcutDef] = &[
         description: "Open folder picker or recent repository quick modal",
     },
     ShortcutDef {
+        keys: "Ctrl + Shift + O",
+        action: "Clone Repository",
+        context: "Global",
+        description: "Clone remote repository from URL with native folder picker and submodule support",
+    },
+    ShortcutDef {
         keys: "F5",
         action: "Refresh Repository",
         context: "Global",
@@ -952,13 +1042,13 @@ const SHORTCUTS: &[ShortcutDef] = &[
         description: "Exit Settings, close center diff preview, dismiss modals, or clear multi-selection",
     },
     ShortcutDef {
-        keys: "Mouse Back (Thumb / Extra 1)",
+        keys: "Mouse Back",
         action: "Back to Graph",
         context: "Diff / Settings",
-        description: "Return directly to the commit graph while preserving selected file lists",
+        description: "Return directly to commit graph (Thumb / Extra button 1)",
     },
     ShortcutDef {
-        keys: "Alt + Left Arrow",
+        keys: "Alt + Left",
         action: "Back to Graph",
         context: "Diff",
         description: "Navigate back from center diff viewer to graph canvas",
@@ -982,67 +1072,57 @@ const SHORTCUTS: &[ShortcutDef] = &[
         description: "Open contextual actions for branches, tags, commits, submodules, or worktrees",
     },
     ShortcutDef {
-        keys: "Double-Click Splitter",
-        action: "Reset Panel Width",
+        keys: "Double-Click",
+        action: "Reset Splitter Width",
         context: "Splitters",
-        description: "Reset left sidebar or right inspector to standard default width",
+        description: "Reset left sidebar or right inspector splitters to standard default width",
     },
 ];
 
 fn render_shortcuts_section(ui: &mut Ui, filter: Option<&str>) {
     card_frame(ui, "Keyboard & Navigation Shortcuts", "Quick reference cheatsheet for productivity shortcuts", |ui| {
-        let full_w = ui.available_width();
-        let key_col_w = 210.0;
-        let ctx_col_w = 90.0;
-        let act_col_w = (full_w - key_col_w - ctx_col_w - 24.0).max(180.0);
-
-        // Header row
-        ui.horizontal(|ui| {
-            ui.allocate_ui_with_layout(vec2(key_col_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        egui::Grid::new("settings_shortcuts_grid")
+            .num_columns(3)
+            .spacing(vec2(16.0, 8.0))
+            .striped(false)
+            .show(ui, |ui| {
+                // Header row
                 ui.label(egui::RichText::new("SHORTCUT KEY").font(font_small()).strong().color(COLOR_TEXT_MUTED));
-            });
-            ui.allocate_ui_with_layout(vec2(ctx_col_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.label(egui::RichText::new("SCOPE").font(font_small()).strong().color(COLOR_TEXT_MUTED));
-            });
-            ui.allocate_ui_with_layout(vec2(act_col_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.label(egui::RichText::new("ACTION & DESCRIPTION").font(font_small()).strong().color(COLOR_TEXT_MUTED));
-            });
-        });
-        ui.add_space(4.0);
-        ui.separator();
-        ui.add_space(4.0);
+                ui.end_row();
 
-        // Rows
-        for sc in SHORTCUTS {
-            if !matches_filter(filter, &[sc.keys, sc.action, sc.context, sc.description]) {
-                continue;
-            }
+                // Rows
+                for sc in SHORTCUTS {
+                    if !matches_filter(filter, &[sc.keys, sc.action, sc.context, sc.description]) {
+                        continue;
+                    }
 
-            ui.horizontal(|ui| {
-                // Key chips
-                ui.allocate_ui_with_layout(vec2(key_col_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    // Column 1: Key chips
                     render_key_chips(ui, sc.keys);
-                });
 
-                // Context scope badge
-                ui.allocate_ui_with_layout(vec2(ctx_col_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let badge_rect = ui.allocate_exact_size(vec2(ctx_col_w - 10.0, 18.0), Sense::hover()).0;
-                    ui.painter().rect_filled(badge_rect, CornerRadius::same(3), COLOR_BG_HOVER);
-                    ui.painter().rect_stroke(badge_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_BORDER), egui::epaint::StrokeKind::Inside);
-                    ui.painter().text(badge_rect.center(), Align2::CENTER_CENTER, sc.context, font_small(), COLOR_ACCENT_CYAN);
-                });
+                    // Column 2: Scope badge (properly sized to text)
+                    render_scope_badge(ui, sc.context);
 
-                // Action + description
-                ui.allocate_ui_with_layout(vec2(act_col_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    // Column 3: Action + description
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(sc.action).font(font_body()).strong().color(COLOR_TEXT_PRIMARY));
                         ui.label(egui::RichText::new(format!("— {}", sc.description)).font(font_small()).color(COLOR_TEXT_MUTED));
                     });
-                });
+                    ui.end_row();
+                }
             });
-            ui.add_space(4.0);
-        }
     });
+}
+
+fn render_scope_badge(ui: &mut Ui, context: &str) {
+    let font = font_small();
+    let text_w = ui.painter().layout_no_wrap(context.to_string(), font.clone(), COLOR_ACCENT_CYAN).size().x;
+    let badge_w = (text_w + 14.0).max(56.0);
+    let (badge_rect, _) = ui.allocate_exact_size(vec2(badge_w, 18.0), Sense::hover());
+    ui.painter().rect_filled(badge_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+    ui.painter().rect_stroke(badge_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_BORDER), egui::epaint::StrokeKind::Inside);
+    ui.painter().text(badge_rect.center(), Align2::CENTER_CENTER, context, font, COLOR_ACCENT_CYAN);
 }
 
 fn render_key_chips(ui: &mut Ui, keys_str: &str) {
@@ -1093,5 +1173,14 @@ mod tests {
             assert!(!sc.action.is_empty());
             assert!(!sc.description.is_empty());
         }
+    }
+
+    #[test]
+    fn test_editor_setting_filter_and_defaults() {
+        assert!(matches_filter(Some("vscode"), &["editor", "vscode", "code"]));
+        assert!(matches_filter(Some("editor"), &["editor", "vscode", "code"]));
+        let config = GitardoConfig::default();
+        assert_eq!(config.editor_command, "code");
+        assert!(!config.auto_open_in_editor);
     }
 }

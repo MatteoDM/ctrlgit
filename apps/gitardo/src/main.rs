@@ -2,6 +2,9 @@ use std::path::PathBuf;
 use eframe::egui::{vec2, ViewportBuilder};
 use gitardo_ui::GitardoApp;
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn load_app_icon() -> Option<egui::IconData> {
     let png_bytes = include_bytes!("../assets/icon.png");
     eframe::icon_data::from_png_bytes(png_bytes).ok()

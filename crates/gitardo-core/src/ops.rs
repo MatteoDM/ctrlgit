@@ -1,4 +1,5 @@
-use crate::error::AppResult;
+use std::path::Path;
+use crate::error::{AppError, AppResult};
 use crate::git::exec::{git_exec, git_exec_stdin};
 use crate::git::parse::*;
 use crate::types::*;
@@ -107,11 +108,16 @@ pub fn rename_branch(root: &str, old_name: &str, new_name: &str) -> AppResult<()
 }
 
 pub fn delete_remote_branch(root: &str, remote_branch: &str) -> AppResult<()> {
-    let parts: Vec<&str> = remote_branch.splitn(2, '/').collect();
+    let clean = remote_branch
+        .strip_prefix("refs/remotes/")
+        .or_else(|| remote_branch.strip_prefix("remotes/"))
+        .unwrap_or(remote_branch)
+        .trim();
+    let parts: Vec<&str> = clean.splitn(2, '/').collect();
     let (remote, branch) = if parts.len() == 2 {
         (parts[0], parts[1])
     } else {
-        ("origin", remote_branch)
+        ("origin", clean)
     };
     if !branch.is_empty() {
         git_exec(root, &["push", remote, "--delete", branch])?;
@@ -135,6 +141,15 @@ pub fn delete_tag(root: &str, name: &str) -> AppResult<()> {
 
 pub fn push_tag(root: &str, name: &str) -> AppResult<()> {
     git_exec(root, &["push", "origin", name])?;
+    Ok(())
+}
+
+pub fn delete_remote_tag(root: &str, remote: &str, tag_name: &str) -> AppResult<()> {
+    let remote = if remote.trim().is_empty() { "origin" } else { remote.trim() };
+    let tag = tag_name.trim();
+    if !tag.is_empty() {
+        git_exec(root, &["push", remote, "--delete", tag])?;
+    }
     Ok(())
 }
 
@@ -974,6 +989,251 @@ pub fn open_terminal(path: &str) -> Result<(), String> {
     }
 }
 
+pub fn is_editor_available(command: &str) -> bool {
+    get_editor_detected_path(command).is_some()
+}
+
+pub fn get_editor_detected_path(command: &str) -> Option<String> {
+    let clean = command.trim();
+    let cmd_str = if clean.is_empty() { "code" } else { clean };
+
+    let p = std::path::Path::new(cmd_str);
+    if p.is_file() {
+        return Some(p.to_string_lossy().to_string());
+    }
+
+    let bin = cmd_str.split_whitespace().next()?;
+
+    if let Ok(p) = which::which(bin) {
+        return Some(p.to_string_lossy().to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if bin == "code" {
+            for cand in &[
+                "/Applications/Visual Studio Code.app",
+                "/usr/local/bin/code",
+                "/opt/homebrew/bin/code",
+            ] {
+                if std::path::Path::new(cand).exists() {
+                    return Some(cand.to_string());
+                }
+            }
+        } else if bin == "cursor" {
+            if std::path::Path::new("/Applications/Cursor.app").exists() {
+                return Some("/Applications/Cursor.app".to_string());
+            }
+        } else if bin == "subl" {
+            if std::path::Path::new("/Applications/Sublime Text.app").exists() {
+                return Some("/Applications/Sublime Text.app".to_string());
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(p) = which::which(format!("{}.cmd", bin)) {
+            return Some(p.to_string_lossy().to_string());
+        }
+        if let Ok(p) = which::which(format!("{}.exe", bin)) {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+
+    None
+}
+
+pub fn build_editor_args(bin_name: &str, mut args: Vec<String>) -> Vec<String> {
+    let is_vscode_family = bin_name == "code"
+        || bin_name == "code.exe"
+        || bin_name == "code-insiders"
+        || bin_name == "code-insiders.exe"
+        || bin_name == "cursor"
+        || bin_name == "cursor.exe"
+        || bin_name == "vscodium"
+        || bin_name == "vscodium.exe"
+        || bin_name == "codium"
+        || bin_name == "codium.exe";
+
+    let has_window_flag = args.iter().any(|arg| {
+        arg == "-n" || arg == "--new-window" || arg == "-r" || arg == "--reuse-window"
+    });
+
+    // When launching VS Code / Cursor on a submodule or repository, passing -n forces VS Code
+    // to open a dedicated workspace window with the submodule root, rather than ignoring it and focusing
+    // an already-opened parent workspace.
+    if is_vscode_family && !has_window_flag {
+        args.push("-n".to_string());
+    }
+
+    args
+}
+
+pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
+    let clean_path = if path.trim().is_empty() || !std::path::Path::new(path).exists() {
+        return Err("Repository path does not exist".to_string());
+    } else {
+        path
+    };
+
+    let clean_cmd = command.trim();
+    let cmd_str = if clean_cmd.is_empty() { "code" } else { clean_cmd };
+
+    let (bin, mut args) = if std::path::Path::new(cmd_str).is_file() {
+        (cmd_str.to_string(), Vec::new())
+    } else {
+        let mut parts = cmd_str.split_whitespace();
+        let b = parts.next().unwrap_or("code").to_string();
+        let a: Vec<String> = parts.map(|s| s.to_string()).collect();
+        (b, a)
+    };
+
+    let resolved_bin = which::which(&bin)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| bin.clone());
+
+    let bin_name = std::path::Path::new(&resolved_bin)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&bin)
+        .to_lowercase();
+
+    args = build_editor_args(&bin_name, args);
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new(&resolved_bin);
+        cmd.current_dir(clean_path);
+        for a in &args {
+            cmd.arg(a);
+        }
+        cmd.arg(clean_path);
+        cmd.spawn().map_err(|e| format!("Failed to launch '{}': {}", resolved_bin, e))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if which::which(&bin).is_ok() || std::path::Path::new(&resolved_bin).is_file() {
+            let mut cmd = std::process::Command::new(&resolved_bin);
+            cmd.current_dir(clean_path);
+            for a in &args {
+                cmd.arg(a);
+            }
+            cmd.arg(clean_path);
+            cmd.spawn().map_err(|e| format!("Failed to launch '{}': {}", resolved_bin, e))?;
+            return Ok(());
+        }
+        let app_name = match bin.as_str() {
+            "code" => "Visual Studio Code",
+            "cursor" => "Cursor",
+            "subl" => "Sublime Text",
+            "zed" => "Zed",
+            "idea" => "IntelliJ IDEA",
+            "charm" => "PyCharm",
+            other => other,
+        };
+        std::process::Command::new("open")
+            .args(["-a", app_name, clean_path])
+            .spawn()
+            .map_err(|e| format!("Failed to launch app '{}': {}", app_name, e))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::Stdio;
+        #[cfg(unix)]
+        use std::os::unix::process::CommandExt;
+
+        let mut cmd = std::process::Command::new(&resolved_bin);
+        cmd.current_dir(clean_path);
+        for a in &args {
+            cmd.arg(a);
+        }
+        cmd.arg(clean_path);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        cmd.process_group(0);
+
+        cmd.spawn().map_err(|e| format!("Failed to launch '{}': {}", resolved_bin, e))?;
+        return Ok(());
+    }
+}
+
+/// Extracts the base repository name from a git clone URL.
+/// Handles https, ssh, git@, and local file URLs.
+pub fn extract_repo_name_from_url(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let last_segment = if let Some(slash_idx) = trimmed.rfind('/') {
+        &trimmed[slash_idx + 1..]
+    } else if let Some(colon_idx) = trimmed.rfind(':') {
+        &trimmed[colon_idx + 1..]
+    } else {
+        trimmed
+    };
+
+    let name = last_segment.trim_end_matches(".git");
+    name.to_string()
+}
+
+/// Clones a remote repository into `target_dir`.
+/// If `recurse_submodules` is true, `--recurse-submodules` is passed to git clone.
+pub fn clone_repository(
+    url: &str,
+    target_dir: &str,
+    recurse_submodules: bool,
+) -> AppResult<String> {
+    let clean_url = url.trim();
+    if clean_url.is_empty() {
+        return Err(AppError::General("Repository URL cannot be empty".to_string()));
+    }
+
+    let clean_target = target_dir.trim();
+    if clean_target.is_empty() {
+        return Err(AppError::General("Destination directory cannot be empty".to_string()));
+    }
+
+    let target_path = Path::new(clean_target);
+    if target_path.exists() {
+        if target_path.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(target_path) {
+                if entries.count() > 0 {
+                    return Err(AppError::General(format!(
+                        "Destination directory '{}' already exists and is not empty.",
+                        clean_target
+                    )));
+                }
+            }
+        } else {
+            return Err(AppError::General(format!(
+                "Destination path '{}' already exists and is a file.",
+                clean_target
+            )));
+        }
+    }
+
+    let parent_dir = target_path
+        .parent()
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| Path::new("."));
+
+    let mut args = vec!["clone".to_string()];
+    if recurse_submodules {
+        args.push("--recurse-submodules".to_string());
+    }
+    args.push(clean_url.to_string());
+    args.push(clean_target.to_string());
+
+    git_exec(parent_dir, &args)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1235,6 +1495,81 @@ index 84275f9..1913d68 100644
         stash_clear(root).expect("stash clear");
         let list_after_clear = git_exec(root, &["stash", "list"]).expect("stash list");
         assert!(list_after_clear.trim().is_empty(), "stash list should be empty after clear");
+    }
+
+    #[test]
+    fn test_editor_detection_and_open_in_editor() {
+        // Non-existent command should return false / None
+        assert!(!is_editor_available("non_existent_binary_foo_bar_xyz"));
+        assert_eq!(get_editor_detected_path("non_existent_binary_foo_bar_xyz"), None);
+
+        // Path that does not exist should return error on open_in_editor
+        let err = open_in_editor("/path/that/does/not/exist/99999", "code");
+        assert!(err.is_err());
+
+        // Test with a known system binary like 'sh' or 'ls'
+        assert!(is_editor_available("sh"));
+        let sh_path = get_editor_detected_path("sh");
+        assert!(sh_path.is_some());
+
+        // Test build_editor_args automatically adds -n for VS Code family
+        let args = build_editor_args("code", vec![]);
+        assert_eq!(args, vec!["-n"]);
+
+        let args_cursor = build_editor_args("cursor", vec![]);
+        assert_eq!(args_cursor, vec!["-n"]);
+
+        // Does not duplicate -n or override -r
+        let args_existing_n = build_editor_args("code", vec!["-n".to_string()]);
+        assert_eq!(args_existing_n, vec!["-n"]);
+
+        let args_reuse = build_editor_args("code", vec!["-r".to_string()]);
+        assert_eq!(args_reuse, vec!["-r"]);
+
+        // Other editors are untouched
+        let args_zed = build_editor_args("zed", vec![]);
+        assert!(args_zed.is_empty());
+    }
+
+    #[test]
+    fn test_clone_repository_and_name_extraction() {
+        assert_eq!(extract_repo_name_from_url("https://github.com/rust-lang/rust.git"), "rust");
+        assert_eq!(extract_repo_name_from_url("https://github.com/rust-lang/rust"), "rust");
+        assert_eq!(extract_repo_name_from_url("https://github.com/rust-lang/rust/"), "rust");
+        assert_eq!(extract_repo_name_from_url("git@github.com:torvalds/linux.git"), "linux");
+        assert_eq!(extract_repo_name_from_url("ssh://git@gitlab.com/group/subgroup/project.git"), "project");
+        assert_eq!(extract_repo_name_from_url(""), "");
+
+        // Empty URL or target directory should return error
+        assert!(clone_repository("", "/tmp/some_dir", false).is_err());
+        assert!(clone_repository("https://example.com/repo.git", "", false).is_err());
+    }
+
+    #[test]
+    fn test_tag_lifecycle() {
+        let tmp = std::env::temp_dir().join(format!("gitardo_tag_test_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let tmp_str = tmp.to_string_lossy().to_string();
+
+        let _ = git_exec(&tmp_str, &["init"]);
+        let _ = git_exec(&tmp_str, &["config", "user.name", "Tester"]);
+        let _ = git_exec(&tmp_str, &["config", "user.email", "test@example.com"]);
+        let test_file = tmp.join("file.txt");
+        std::fs::write(&test_file, "hello").unwrap();
+        let _ = git_exec(&tmp_str, &["add", "file.txt"]);
+        let _ = git_exec(&tmp_str, &["commit", "-m", "initial"]);
+
+        // Create tag
+        assert!(create_tag(&tmp_str, "v1.0.0", "HEAD", Some("Release 1.0.0")).is_ok());
+        let tags_out = git_exec(&tmp_str, &["tag"]).unwrap();
+        assert!(tags_out.contains("v1.0.0"));
+
+        // Delete tag
+        assert!(delete_tag(&tmp_str, "v1.0.0").is_ok());
+        let tags_out2 = git_exec(&tmp_str, &["tag"]).unwrap();
+        assert!(!tags_out2.contains("v1.0.0"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

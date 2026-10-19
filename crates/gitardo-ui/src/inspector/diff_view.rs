@@ -86,6 +86,7 @@ pub fn render_diff_viewer(
 pub fn render_diff_content(
     ui: &mut Ui,
     diff_text: &str,
+    file_path: &str,
     mode: DiffMode,
 ) {
     if diff_text.trim().is_empty() {
@@ -103,12 +104,7 @@ pub fn render_diff_content(
             let _ = render_unified(ui, &hunks, &mut dummy_sel, false, false);
         }
         DiffMode::SideBySide => {
-            let avail_h = ui.available_height();
-            if avail_h.is_finite() && avail_h < 50_000.0 {
-                let _ = render_side_by_side_viewer(ui, &hunks, "", &mut dummy_sel, false, false);
-            } else {
-                render_side_by_side_embedded(ui, &hunks);
-            }
+            render_side_by_side_embedded(ui, &hunks, file_path);
         }
     }
 }
@@ -775,9 +771,9 @@ fn render_side_by_side_viewer(
 }
 
 /// Embedded Side-by-Side renderer for use inside outer vertical scroll areas (e.g. Compare View consecutive diffs).
-fn render_side_by_side_embedded(ui: &mut Ui, hunks: &[ParsedHunk]) {
+fn render_side_by_side_embedded(ui: &mut Ui, hunks: &[ParsedHunk], file_path: &str) {
     let avail_w = ui.available_width().max(300.0);
-    let split_id = ui.scope_id().with("embedded_split_ratio");
+    let split_id = ui.make_persistent_id(("embedded_split_ratio", file_path));
     let split_ratio: f32 = ui.data(|d| d.get_temp(split_id)).unwrap_or(0.5);
 
     let divider_w = 6.0;
@@ -808,8 +804,8 @@ fn render_side_by_side_embedded(ui: &mut Ui, hunks: &[ParsedHunk]) {
     let left_max_scroll = (left_max_code_w - left_code_avail_w).max(0.0);
     let right_max_scroll = (right_max_code_w - right_code_avail_w).max(0.0);
 
-    let left_scroll_id = ui.scope_id().with("embedded_left_scroll");
-    let right_scroll_id = ui.scope_id().with("embedded_right_scroll");
+    let left_scroll_id = ui.make_persistent_id(("embedded_left_scroll", file_path));
+    let right_scroll_id = ui.make_persistent_id(("embedded_right_scroll", file_path));
     let mut left_scroll_x: f32 = ui.data(|d| d.get_temp(left_scroll_id)).unwrap_or(0.0);
     let mut right_scroll_x: f32 = ui.data(|d| d.get_temp(right_scroll_id)).unwrap_or(0.0);
 
@@ -860,7 +856,7 @@ fn render_side_by_side_embedded(ui: &mut Ui, hunks: &[ParsedHunk]) {
     if show_slides {
         render_slide_bar(
             ui,
-            "embedded",
+            file_path,
             avail_w,
             left_w,
             right_w,

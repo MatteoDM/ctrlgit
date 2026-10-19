@@ -661,87 +661,108 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
         }
     }
 
-    let mut result = Vec::new();
-    for (name, (path, url, branch)) in names_to_props {
-        if path.is_empty() {
-            continue;
-        }
-        let (prefix, status_hash, describe) = status_map.get(&path).cloned().unwrap_or((' ', String::new(), None));
-        let sub_git = Path::new(root).join(&path).join(".git");
-        let recorded_opt = if status_hash.is_empty() { None } else { Some(status_hash.clone()) };
+    let items: Vec<(String, String, String, Option<String>)> = names_to_props
+        .into_iter()
+        .filter(|(_, (p, _, _))| !p.is_empty())
+        .map(|(name, (path, url, branch))| (name, path, url, branch))
+        .collect();
 
-        let (head, head_branch, ahead, behind, changes) = match prefix {
-            '-' => {
-                // Uninitialized submodule
-                (None, describe.or(branch.clone()), None, None, None)
-            }
-            ' ' => {
-                // Synced / clean submodule (instant fast path, zero extra git processes)
-                (Some(status_hash), describe.or(branch.clone()), Some(0), Some(0), Some(0))
-            }
-            _ => {
-                // Diverged (+) or Conflict (U) - inspect specifically
-                let h = if sub_git.exists() {
-                    crate::git::exec::git_exec(root, &["-C", &path, "rev-parse", "--verify", "--quiet", "HEAD"])
-                        .ok()
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                } else {
-                    None
-                };
+    let mut result: Vec<Submodule> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(items.len());
 
-                let hb = if sub_git.exists() {
-                    crate::git::exec::git_exec(root, &["-C", &path, "symbolic-ref", "--quiet", "HEAD"])
-                        .ok()
-                        .map(|s| s.trim().replace("refs/heads/", ""))
-                        .filter(|s| !s.is_empty())
-                        .or(describe)
-                } else {
-                    describe
-                };
+        for (name, path, url, branch) in items {
+            let status_info = status_map.get(&path).cloned();
+            handles.push(s.spawn(move || {
+                let (prefix, status_hash, describe) = status_info.unwrap_or((' ', String::new(), None));
+                let sub_git = Path::new(root).join(&path).join(".git");
+                let recorded_opt = if status_hash.is_empty() { None } else { Some(status_hash.clone()) };
 
-                let (ah, bh) = if let (Some(rec), Some(curr_head)) = (&recorded_opt, &h) {
-                    if rec == curr_head {
-                        (Some(0), Some(0))
-                    } else {
-                        let rev_list = crate::git::exec::git_exec(root, &["-C", &path, "rev-list", "--left-right", "--count", &format!("{}...{}", rec, curr_head), "--"]).unwrap_or_default();
-                        let parts: Vec<&str> = rev_list.split_whitespace().collect();
-                        if parts.len() >= 2 {
-                            (parts[1].parse::<i32>().ok(), parts[0].parse::<i32>().ok())
+                let (head, head_branch, ahead, behind, changes) = match prefix {
+                    '-' => {
+                        // Uninitialized submodule
+                        (None, describe.or(branch.clone()), None, None, None)
+                    }
+                    ' ' => {
+                        // Synced / clean submodule (instant fast path, zero extra git processes)
+                        (Some(status_hash), describe.or(branch.clone()), Some(0), Some(0), Some(0))
+                    }
+                    _ => {
+                        // Diverged (+) or Conflict (U) - inspect specifically
+                        // status_hash is already the checked out commit hash
+                        let h = if !status_hash.is_empty() {
+                            Some(status_hash)
+                        } else if sub_git.exists() {
+                            crate::git::exec::git_exec(root, &["-C", &path, "rev-parse", "--verify", "--quiet", "HEAD"])
+                                .ok()
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                        } else {
+                            None
+                        };
+
+                        let hb = describe.clone().or_else(|| {
+                            if sub_git.exists() {
+                                crate::git::exec::git_exec(root, &["-C", &path, "symbolic-ref", "--quiet", "HEAD"])
+                                    .ok()
+                                    .map(|s| s.trim().replace("refs/heads/", ""))
+                                    .filter(|s| !s.is_empty())
+                            } else {
+                                None
+                            }
+                        }).or(branch.clone());
+
+                        let (ah, bh) = if let (Some(rec), Some(curr_head)) = (&recorded_opt, &h) {
+                            if rec == curr_head {
+                                (Some(0), Some(0))
+                            } else {
+                                let rev_list = crate::git::exec::git_exec(
+                                    root,
+                                    &["-C", &path, "rev-list", "--left-right", "--count", &format!("{}...{}", rec, curr_head), "--"],
+                                ).unwrap_or_default();
+                                let parts: Vec<&str> = rev_list.split_whitespace().collect();
+                                if parts.len() >= 2 {
+                                    (parts[1].parse::<i32>().ok(), parts[0].parse::<i32>().ok())
+                                } else {
+                                    (None, None)
+                                }
+                            }
                         } else {
                             (None, None)
-                        }
+                        };
+
+                        let ch = if sub_git.exists() {
+                            let st = crate::git::exec::git_exec(
+                                root,
+                                &["-C", &path, "status", "--porcelain=v1", "-uno", "--ignore-submodules=dirty"],
+                            ).unwrap_or_default();
+                            Some(st.lines().filter(|l| !l.trim().is_empty()).count() as i32)
+                        } else {
+                            None
+                        };
+
+                        (h, hb, ah, bh, ch)
                     }
-                } else {
-                    (None, None)
                 };
 
-                let ch = if sub_git.exists() {
-                    let st = crate::git::exec::git_exec(root, &["-C", &path, "status", "--porcelain"]).unwrap_or_default();
-                    Some(st.lines().filter(|l| !l.trim().is_empty()).count() as i32)
-                } else {
-                    None
-                };
+                Submodule {
+                    path,
+                    parent: String::new(),
+                    name,
+                    url,
+                    branch,
+                    recorded: recorded_opt,
+                    staged: None,
+                    head,
+                    head_branch,
+                    ahead,
+                    behind,
+                    changes,
+                }
+            }));
+        }
 
-                (h, hb, ah, bh, ch)
-            }
-        };
-
-        result.push(Submodule {
-            path: path.clone(),
-            parent: String::new(),
-            name,
-            url,
-            branch,
-            recorded: recorded_opt,
-            staged: None,
-            head,
-            head_branch,
-            ahead,
-            behind,
-            changes,
-        });
-    }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
 
     result.sort_by(|a, b| a.path.cmp(&b.path));
     result

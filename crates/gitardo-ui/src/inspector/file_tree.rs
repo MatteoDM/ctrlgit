@@ -219,10 +219,10 @@ pub fn render_repo_tree_node(
             // File name
             let text_color = if is_selected { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_PRIMARY };
             let text_left = row_rect.left() + indent + 36.0;
-            let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
+            let text_clip = ui.painter().with_clip_rect(ui.clip_rect().intersect(Rect::from_min_max(
                 pos2(text_left, row_rect.top()),
                 pos2(row_rect.right() - 8.0, row_rect.bottom()),
-            ));
+            )));
             text_clip.text(
                 pos2(text_left, row_rect.center().y),
                 Align2::LEFT_CENTER,

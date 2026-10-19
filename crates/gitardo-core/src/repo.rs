@@ -25,36 +25,94 @@ pub fn assemble_repo_state(
         .unwrap_or("repo")
         .to_string();
 
-    let head = git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"])
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let (
+        head,
+        branch,
+        parsed_refs,
+        stashes,
+        worktrees,
+        remotes,
+        working,
+        identity,
+        op,
+        bisect,
+        parent_repo,
+        submodules,
+        recent_moves,
+    ) = std::thread::scope(|s| {
+        let t_head = s.spawn(|| {
+            git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+        let t_branch = s.spawn(|| {
+            git_exec(root, &["symbolic-ref", "--quiet", "HEAD"])
+                .ok()
+                .map(|s| s.trim().replace("refs/heads/", ""))
+                .filter(|s| !s.is_empty())
+        });
+        let t_refs = s.spawn(|| {
+            let refs_out = git_exec(root, &["for-each-ref", &format!("--format={}", REF_FORMAT)]).unwrap_or_default();
+            parse_refs(&refs_out)
+        });
+        let t_stashes = s.spawn(|| {
+            let stash_out = git_exec(root, &["stash", "list", "-z", &format!("--format={}", STASH_FORMAT)]).unwrap_or_default();
+            parse_stashes(&stash_out)
+        });
+        let t_worktrees = s.spawn(|| {
+            let worktree_out = git_exec(root, &["worktree", "list", "--porcelain"]).unwrap_or_default();
+            parse_worktrees(&worktree_out, root)
+        });
+        let t_remotes = s.spawn(|| {
+            let remote_out = git_exec(root, &["remote"]).unwrap_or_default();
+            parse_remotes(&remote_out)
+        });
+        let t_status = s.spawn(|| {
+            let status_out = git_exec(root, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"]).unwrap_or_default();
+            parse_status(&status_out)
+        });
+        let t_identity = s.spawn(|| {
+            let identity_out = git_exec(root, &["config", "--get-regexp", "^user\\.(name|email)$"]).unwrap_or_default();
+            parse_identity(&identity_out)
+        });
+        let t_op = s.spawn(|| detect_operation(repo_path));
+        let t_bisect = s.spawn(|| detect_bisect(root));
+        let t_parent = s.spawn(|| {
+            git_exec(root, &["rev-parse", "--show-superproject-working-tree"])
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(|p| {
+                    let name = Path::new(&p)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("repo")
+                        .to_string();
+                    RepoInfo { root: p, name }
+                })
+        });
+        let t_submodules = s.spawn(|| detect_submodules(root));
+        let t_reflog = s.spawn(|| {
+            git_exec(root, &["reflog", "--max-count=50", "--format=%gs", "HEAD"]).unwrap_or_default()
+        });
 
-    let branch = git_exec(root, &["symbolic-ref", "--quiet", "HEAD"])
-        .ok()
-        .map(|s| s.trim().replace("refs/heads/", ""))
-        .filter(|s| !s.is_empty());
-
-    let refs_out = git_exec(root, &["for-each-ref", &format!("--format={}", REF_FORMAT)]).unwrap_or_default();
-    let parsed_refs = parse_refs(&refs_out);
-
-    let stash_out = git_exec(root, &["stash", "list", "-z", &format!("--format={}", STASH_FORMAT)]).unwrap_or_default();
-    let stashes = parse_stashes(&stash_out);
-
-    let worktree_out = git_exec(root, &["worktree", "list", "--porcelain"]).unwrap_or_default();
-    let worktrees = parse_worktrees(&worktree_out, root);
-
-    let remote_out = git_exec(root, &["remote"]).unwrap_or_default();
-    let remotes = parse_remotes(&remote_out);
-
-    let status_out = git_exec(root, &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).unwrap_or_default();
-    let working = parse_status(&status_out);
-
-    let identity_out = git_exec(root, &["config", "--get-regexp", "^user\\.(name|email)$"]).unwrap_or_default();
-    let identity = parse_identity(&identity_out);
-
-    let op = detect_operation(repo_path);
-    let bisect = detect_bisect(root);
+        (
+            t_head.join().unwrap(),
+            t_branch.join().unwrap(),
+            t_refs.join().unwrap(),
+            t_stashes.join().unwrap(),
+            t_worktrees.join().unwrap(),
+            t_remotes.join().unwrap(),
+            t_status.join().unwrap(),
+            t_identity.join().unwrap(),
+            t_op.join().unwrap(),
+            t_bisect.join().unwrap(),
+            t_parent.join().unwrap(),
+            t_submodules.join().unwrap(),
+            t_reflog.join().unwrap(),
+        )
+    });
 
     let (commits, has_more) = if let Some(Filter::Message { query }) = filter {
         let search_cap = limit.max(2000);
@@ -68,7 +126,6 @@ pub fn assemble_repo_state(
         let count_arg = format!("--max-count={}", count_to_fetch);
         let mut log_args: Vec<String> = vec![
             "log".to_string(),
-            "--date-order".to_string(),
             "-z".to_string(),
             count_arg,
             format!("--format={}", LOG_FORMAT),
@@ -103,13 +160,13 @@ pub fn assemble_repo_state(
             match scope {
                 Some(Scope::Current) => {
                     log_args.push("HEAD".to_string());
-                    for s in &stashes {
+                    for s in stashes.iter().take(25) {
                         log_args.push(s.hash.clone());
                     }
                 }
                 Some(Scope::Local) => {
                     log_args.push("--branches".to_string());
-                    for s in &stashes {
+                    for s in stashes.iter().take(25) {
                         log_args.push(s.hash.clone());
                     }
                 }
@@ -120,7 +177,7 @@ pub fn assemble_repo_state(
                 }
                 None => {
                     log_args.push("--all".to_string());
-                    for s in &stashes {
+                    for s in stashes.iter().take(25) {
                         log_args.push(s.hash.clone());
                     }
                 }
@@ -160,7 +217,6 @@ pub fn assemble_repo_state(
         })
         .collect();
 
-    let recent_moves = git_exec(root, &["reflog", "--max-count=50", "--format=%gs", "HEAD"]).unwrap_or_default();
     let recent_branches = parse_recent_branches(&recent_moves, &parsed_refs.branches, branch.as_deref());
 
     let conflict_files: Vec<ConflictFile> = working
@@ -176,19 +232,6 @@ pub fn assemble_repo_state(
     let github = detect_github_info(root, &remotes);
     let changes_count = working.staged.len() + working.unstaged.len() + working.conflicts.len();
 
-    let parent_repo = git_exec(root, &["rev-parse", "--show-superproject-working-tree"])
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(|p| {
-            let name = Path::new(&p)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("repo")
-                .to_string();
-            RepoInfo { root: p, name }
-        });
-
     Ok(RepoState {
         root: root.to_string(),
         name,
@@ -199,7 +242,7 @@ pub fn assemble_repo_state(
         tags: parsed_refs.tags,
         stashes,
         worktrees,
-        submodules: detect_submodules(root),
+        submodules,
         remotes,
         rows,
         has_more,
@@ -238,7 +281,7 @@ pub fn get_commits(root: &str, offset: usize, limit: usize) -> AppResult<Vec<Row
 
     let output = git_exec(
         root,
-        &["log", "--date-order", "-z", &skip_arg, &count_arg, &format_arg, "--all"],
+        &["log", "-z", &skip_arg, &count_arg, &format_arg, "--all"],
     )?;
 
     let commits = parse_log(&output);

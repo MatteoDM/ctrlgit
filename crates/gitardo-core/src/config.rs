@@ -84,6 +84,12 @@ pub struct AppConfig {
     #[serde(rename = "gitardo.clone.defaultFolder", default)]
     pub clone_default_folder: String,
 
+    #[serde(rename = "gitardo.editor.command", default = "default_editor_command")]
+    pub editor_command: String,
+
+    #[serde(rename = "gitardo.editor.autoOpen", default = "default_false")]
+    pub auto_open_in_editor: bool,
+
     #[serde(rename = "gitardo.graph.branchLabelColors", default = "default_true")]
     pub graph_branch_label_colors: bool,
 
@@ -126,8 +132,14 @@ pub struct AppConfig {
     #[serde(rename = "gitardo.sidebarWidth", default = "default_sidebar_width")]
     pub sidebar_width: f32,
 
+    #[serde(rename = "gitardo.showSidebar", default = "default_true")]
+    pub show_sidebar: bool,
+
     #[serde(rename = "gitardo.inspectorWidth", default = "default_inspector_width")]
     pub inspector_width: f32,
+
+    #[serde(rename = "gitardo.showInspector", default = "default_true")]
+    pub show_inspector: bool,
 
     #[serde(rename = "gitardo.graph.graphWidth", default)]
     pub graph_width: Option<f32>,
@@ -252,6 +264,7 @@ fn default_true() -> bool { true }
 fn default_false() -> bool { false }
 fn default_diff_style() -> String { "unified".to_string() }
 fn default_command_preview() -> String { "off".to_string() }
+fn default_editor_command() -> String { "code".to_string() }
 fn default_blame_format() -> String { "${date} ${author:20}".to_string() }
 fn default_age_recent_color() -> String { "#e5534b".to_string() }
 fn default_age_old_color() -> String { "#316dca".to_string() }
@@ -284,6 +297,8 @@ impl Default for AppConfig {
             clone_recurse_submodules: default_true(),
             clone_in_background: default_true(),
             clone_default_folder: String::new(),
+            editor_command: default_editor_command(),
+            auto_open_in_editor: default_false(),
             graph_branch_label_colors: default_true(),
             branches_open_in: default_branches_open_in(),
             branches_format: String::new(),
@@ -298,7 +313,9 @@ impl Default for AppConfig {
             cherry_pick_prompt_confirmation: default_true(),
             initial_load_commits: default_load_commits(),
             sidebar_width: default_sidebar_width(),
+            show_sidebar: default_true(),
             inspector_width: default_inspector_width(),
+            show_inspector: default_true(),
             graph_width: None,
             author_width: default_author_width(),
             date_width: default_date_width(),

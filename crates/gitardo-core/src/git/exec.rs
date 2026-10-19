@@ -23,7 +23,7 @@ pub struct GitCommandLogEntry {
 
 static NEXT_CMD_ID: AtomicU64 = AtomicU64::new(1);
 static COMMAND_LOG: RwLock<Option<VecDeque<GitCommandLogEntry>>> = RwLock::new(None);
-const MAX_LOG_ENTRIES: usize = 600;
+const MAX_LOG_ENTRIES: usize = 120;
 
 fn safe_truncate_str(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
@@ -58,14 +58,14 @@ pub fn log_git_command(
         duration_ms,
         success,
         exit_code,
-        stdout: if stdout.len() > 100_000 {
-            let truncated = safe_truncate_str(stdout, 100_000);
+        stdout: if stdout.len() > 8_000 {
+            let truncated = safe_truncate_str(stdout, 8_000);
             format!("{}...\n[truncated {} bytes]", truncated, stdout.len() - truncated.len())
         } else {
             stdout.to_string()
         },
-        stderr: if stderr.len() > 50_000 {
-            let truncated = safe_truncate_str(stderr, 50_000);
+        stderr: if stderr.len() > 4_000 {
+            let truncated = safe_truncate_str(stderr, 4_000);
             format!("{}...\n[truncated {} bytes]", truncated, stderr.len() - truncated.len())
         } else {
             stderr.to_string()
@@ -88,6 +88,17 @@ pub fn get_git_command_log() -> Vec<GitCommandLogEntry> {
         }
     }
     Vec::new()
+}
+
+pub fn get_git_command_log_summary() -> (usize, usize) {
+    if let Ok(lock) = COMMAND_LOG.read() {
+        if let Some(queue) = lock.as_ref() {
+            let total = queue.len();
+            let err_count = queue.iter().filter(|e| !e.success || !e.stderr.trim().is_empty()).count();
+            return (total, err_count);
+        }
+    }
+    (0, 0)
 }
 
 pub fn clear_git_command_log() {

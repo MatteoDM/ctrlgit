@@ -123,3 +123,26 @@ fn test_parse_worktrees_with_locked() {
     assert_eq!(wts[1].locked.as_deref(), Some("locked for maintenance"));
 }
 
+#[test]
+fn test_get_git_command_log_summary() {
+    let (total, errs) = gitardo_core::get_git_command_log_summary();
+    // Verify it runs without panic
+    assert!(total >= errs);
+}
+
+#[test]
+fn test_submodule_assembly_and_superproject() {
+    let submodule_path = "/home/matteo/Work/gen2lvi_fw/src/lib/gen2lvi_lib_fw";
+    if !std::path::Path::new(submodule_path).exists() {
+        return;
+    }
+    let config = AppConfig::default();
+    let state = assemble_repo_state(submodule_path, 50, None, None, &config)
+        .expect("should assemble state for submodule");
+
+    assert!(!state.rows.is_empty(), "Submodule should have commits");
+    assert!(state.parent_repo.is_some(), "Submodule should detect superproject");
+    let parent = state.parent_repo.unwrap();
+    assert_eq!(parent.name, "gen2lvi_fw");
+}
+

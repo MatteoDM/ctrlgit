@@ -35,6 +35,14 @@ pub struct InspectorState {
     pub is_working_tree: bool,
     pub is_staged: bool,
     pub diff_selection: DiffSelectionState,
+    pub cached_commit_hash: Option<String>,
+    pub cached_commit_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
+    pub cached_multi_key: Option<(String, String, usize)>,
+    pub cached_multi_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
+    pub cached_unstaged_len: usize,
+    pub cached_unstaged_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
+    pub cached_staged_len: usize,
+    pub cached_staged_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
 }
 
 impl Default for InspectorState {
@@ -52,6 +60,14 @@ impl Default for InspectorState {
             is_working_tree: false,
             is_staged: false,
             diff_selection: DiffSelectionState::default(),
+            cached_commit_hash: None,
+            cached_commit_tree: None,
+            cached_multi_key: None,
+            cached_multi_tree: None,
+            cached_unstaged_len: usize::MAX,
+            cached_unstaged_tree: None,
+            cached_staged_len: usize::MAX,
+            cached_staged_tree: None,
         }
     }
 }
@@ -168,10 +184,16 @@ pub fn render_inspector(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if state.tree_mode {
-                        let tree = TreeNode::build_tree(&md.files);
-                        for node in tree.values() {
-                            if let Some(file) = render_tree_node(ui, node, selected_path) {
-                                requested_action = Some(InspectorAction::SelectFile(file));
+                        let multi_key = (md.base.clone(), md.target.clone(), md.files.len());
+                        if state.cached_multi_key.as_ref() != Some(&multi_key) || state.cached_multi_tree.is_none() {
+                            state.cached_multi_tree = Some(TreeNode::build_tree(&md.files));
+                            state.cached_multi_key = Some(multi_key);
+                        }
+                        if let Some(ref tree) = state.cached_multi_tree {
+                            for node in tree.values() {
+                                if let Some(file) = render_tree_node(ui, node, selected_path) {
+                                    requested_action = Some(InspectorAction::SelectFile(file));
+                                }
                             }
                         }
                     } else {
@@ -358,10 +380,15 @@ pub fn render_inspector(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if state.tree_mode {
-                        let tree = TreeNode::build_tree(&d.files);
-                        for node in tree.values() {
-                            if let Some(file) = render_tree_node(ui, node, selected_path) {
-                                requested_action = Some(InspectorAction::SelectFile(file));
+                        if state.cached_commit_hash.as_deref() != Some(&d.hash) || state.cached_commit_tree.is_none() {
+                            state.cached_commit_tree = Some(TreeNode::build_tree(&d.files));
+                            state.cached_commit_hash = Some(d.hash.clone());
+                        }
+                        if let Some(ref tree) = state.cached_commit_tree {
+                            for node in tree.values() {
+                                if let Some(file) = render_tree_node(ui, node, selected_path) {
+                                    requested_action = Some(InspectorAction::SelectFile(file));
+                                }
                             }
                         }
                     } else {
@@ -486,118 +513,137 @@ pub fn render_inspector(
             let selected_path = state.selected_file.as_ref().map(|f| f.path.as_str());
 
             // Pinned Bottom Commit Box height calculation (Summary + Description + Button)
-            let commit_box_h = 162.0;
-            let files_area_h = (ui.available_height() - commit_box_h - 10.0).max(120.0);
+            let commit_box_h = 138.0;
+            let files_area_h = (ui.available_height() - commit_box_h - 10.0).max(60.0);
 
             // Files Scroll Area: UNSTAGED FIRST, STAGED SECOND (GitKraken Layout)
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), files_area_h), egui::Layout::top_down(egui::Align::LEFT), |files_ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("inspector_wip_files_scroll")
-                    .auto_shrink([false, false])
-                    .show(files_ui, |ui| {
-                        // Section 1: Unstaged Changes Header
-                        ui.horizontal(|ui| {
-                            let unstaged_count = repo.working.unstaged.len();
-                            let avail_w = ui.available_width();
+            egui::ScrollArea::vertical()
+                .id_salt("inspector_wip_files_scroll")
+                .auto_shrink([false, false])
+                .max_height(files_area_h)
+                .show(ui, |ui| {
+                    // Section 1: Unstaged Changes Header
+                    ui.horizontal(|ui| {
+                        let unstaged_count = repo.working.unstaged.len();
+                        let avail_w = ui.available_width();
 
-                            let unstaged_selected: Vec<String> = if unstaged_count > 0 {
-                                repo.working.unstaged.iter().filter(|f| state.selected_files.contains(&f.path)).map(|f| f.path.clone()).collect()
-                            } else {
-                                Vec::new()
-                            };
-                            let has_multi_selection = unstaged_selected.len() > 1;
+                        let unstaged_selected: Vec<String> = if unstaged_count > 0 {
+                            repo.working.unstaged.iter().filter(|f| state.selected_files.contains(&f.path)).map(|f| f.path.clone()).collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let has_multi_selection = unstaged_selected.len() > 1;
 
-                            let is_compact = avail_w < 300.0;
-                            let right_w = if unstaged_count > 0 {
-                                if has_multi_selection {
-                                    if is_compact { 165.0 } else { 245.0 }
+                        let is_narrow = avail_w < 270.0;
+                        let is_medium = avail_w < 360.0;
+
+                        let stage_all_label = if is_narrow { "+ All" } else { "Stage all" };
+                        let discard_all_label = if is_narrow { "✕ All" } else if is_medium { "Discard" } else { "Discard all" };
+
+                        let mut needed_right_w = 0.0;
+                        if unstaged_count > 0 {
+                            needed_right_w += stage_all_label.len() as f32 * 7.2 + 18.0;
+                            needed_right_w += discard_all_label.len() as f32 * 7.2 + 18.0;
+                            needed_right_w += 6.0;
+
+                            if has_multi_selection {
+                                let count_str = unstaged_selected.len().to_string();
+                                if is_narrow {
+                                    needed_right_w += (count_str.len() as f32 + 3.0) * 7.2 * 2.0 + 32.0;
                                 } else {
-                                    if is_compact { 85.0 } else { 135.0 }
+                                    needed_right_w += (count_str.len() as f32 + 8.0) * 7.2 + 16.0;
+                                    needed_right_w += (count_str.len() as f32 + 10.0) * 7.2 + 16.0;
                                 }
-                            } else {
-                                0.0
-                            };
-                            let left_w = (avail_w - right_w - 4.0).max(10.0);
-
-                            ui.allocate_ui_with_layout(vec2(left_w, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.set_clip_rect(ui.max_rect());
-                                let title = if left_w < 100.0 {
-                                    format!("▼ Unstaged ({})", unstaged_count)
-                                } else {
-                                    format!("▼ Unstaged Files ({})", unstaged_count)
-                                };
-                                ui.add(egui::Label::new(
-                                    egui::RichText::new(title).font(font_body()).color(COLOR_WARNING).strong()
-                                ).truncate());
-                            });
-
-                            if unstaged_count > 0 {
-                                ui.allocate_ui_with_layout(vec2(right_w, 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let all_unstaged: Vec<String> = repo.working.unstaged.iter().map(|f| f.path.clone()).collect();
-
-                                    let stage_all_label = if is_compact { "Stage all" } else { "Stage all changes" };
-                                    let stage_all_btn = egui::Button::new(
-                                        egui::RichText::new(stage_all_label)
-                                            .font(font_small())
-                                            .color(COLOR_SUCCESS)
-                                            .strong()
-                                    )
-                                    .fill(COLOR_SUCCESS.linear_multiply(0.12))
-                                    .stroke(Stroke::new(1.0, COLOR_SUCCESS))
-                                    .corner_radius(CornerRadius::same(3));
-
-                                    if ui.add(stage_all_btn).on_hover_text("Stage all unstaged files into index").clicked() {
-                                        requested_action = Some(InspectorAction::StageFiles(all_unstaged));
-                                    }
-
-                                    let discard_all_label = if is_compact { "Discard" } else { "Discard All" };
-                                    if ui.small_button(discard_all_label).on_hover_text("Discard all working tree modifications").clicked() {
-                                        requested_action = Some(InspectorAction::DiscardAll);
-                                    }
-
-                                    if has_multi_selection {
-                                        let disc_label = if is_compact {
-                                            format!("✕ ({})", unstaged_selected.len())
-                                        } else {
-                                            format!("Discard ({})", unstaged_selected.len())
-                                        };
-                                        if ui.small_button(disc_label).on_hover_text("Discard selected files").clicked() {
-                                            requested_action = Some(InspectorAction::DiscardFiles(unstaged_selected.clone()));
-                                        }
-
-                                        let sel_label = if is_compact {
-                                            format!("+ ({})", unstaged_selected.len())
-                                        } else {
-                                            format!("Stage ({})", unstaged_selected.len())
-                                        };
-                                        if ui.small_button(sel_label).on_hover_text("Stage selected files").clicked() {
-                                            requested_action = Some(InspectorAction::StageFiles(unstaged_selected));
-                                        }
-                                    }
-                                });
+                                needed_right_w += 6.0;
                             }
+                        }
+
+                        let right_w = needed_right_w.min(avail_w - 70.0);
+                        let left_w = (avail_w - right_w - 4.0).max(10.0);
+
+                        ui.allocate_ui_with_layout(vec2(left_w, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let title = if left_w < 90.0 {
+                                format!("▼ ({})", unstaged_count)
+                            } else if left_w < 135.0 {
+                                format!("▼ Unstaged ({})", unstaged_count)
+                            } else {
+                                format!("▼ Unstaged Files ({})", unstaged_count)
+                            };
+                            ui.add(egui::Label::new(
+                                egui::RichText::new(title).font(font_body()).color(COLOR_WARNING).strong()
+                            ).truncate());
                         });
+
+                        if unstaged_count > 0 {
+                            ui.allocate_ui_with_layout(vec2(right_w, 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let all_unstaged: Vec<String> = repo.working.unstaged.iter().map(|f| f.path.clone()).collect();
+
+                                let stage_all_btn = egui::Button::new(
+                                    egui::RichText::new(stage_all_label)
+                                        .font(font_small())
+                                        .color(COLOR_SUCCESS)
+                                        .strong()
+                                )
+                                .fill(COLOR_SUCCESS.linear_multiply(0.12))
+                                .stroke(Stroke::new(1.0, COLOR_SUCCESS))
+                                .corner_radius(CornerRadius::same(3));
+
+                                if ui.add(stage_all_btn).on_hover_text("Stage all unstaged files into index").clicked() {
+                                    requested_action = Some(InspectorAction::StageFiles(all_unstaged));
+                                }
+
+                                if ui.small_button(discard_all_label).on_hover_text("Discard all working tree modifications").clicked() {
+                                    requested_action = Some(InspectorAction::DiscardAll);
+                                }
+
+                                if has_multi_selection {
+                                    let disc_label = if is_narrow {
+                                        format!("✕ ({})", unstaged_selected.len())
+                                    } else {
+                                        format!("Discard ({})", unstaged_selected.len())
+                                    };
+                                    if ui.small_button(disc_label).on_hover_text("Discard selected files").clicked() {
+                                        requested_action = Some(InspectorAction::DiscardFiles(unstaged_selected.clone()));
+                                    }
+
+                                    let sel_label = if is_narrow {
+                                        format!("+ ({})", unstaged_selected.len())
+                                    } else {
+                                        format!("Stage ({})", unstaged_selected.len())
+                                    };
+                                    if ui.small_button(sel_label).on_hover_text("Stage selected files").clicked() {
+                                        requested_action = Some(InspectorAction::StageFiles(unstaged_selected));
+                                    }
+                                }
+                            });
+                        }
+                    });
 
                         ui.add_space(2.0);
 
                         if repo.working.unstaged.is_empty() {
                             ui.label(egui::RichText::new("  (No unstaged changes)").font(font_small()).color(COLOR_TEXT_DIM));
                         } else if state.tree_mode {
-                            let tree = TreeNode::build_tree(&repo.working.unstaged);
-                            for node in tree.values() {
-                                let (file, act) = render_working_tree_node(
-                                    ui,
-                                    node,
-                                    selected_path,
-                                    &mut state.selected_files,
-                                    &mut state.last_clicked_file,
-                                    &repo.working.unstaged,
-                                    false,
-                                );
-                                if let Some(a) = act {
-                                    requested_action = Some(a);
-                                } else if let Some(f) = file {
-                                    requested_action = Some(InspectorAction::SelectWorkingFile { file: f, is_staged: false });
+                            if state.cached_unstaged_len != repo.working.unstaged.len() || state.cached_unstaged_tree.is_none() {
+                                state.cached_unstaged_tree = Some(TreeNode::build_tree(&repo.working.unstaged));
+                                state.cached_unstaged_len = repo.working.unstaged.len();
+                            }
+                            if let Some(ref tree) = state.cached_unstaged_tree {
+                                for node in tree.values() {
+                                    let (file, act) = render_working_tree_node(
+                                        ui,
+                                        node,
+                                        selected_path,
+                                        &mut state.selected_files,
+                                        &mut state.last_clicked_file,
+                                        &repo.working.unstaged,
+                                        false,
+                                    );
+                                    if let Some(a) = act {
+                                        requested_action = Some(a);
+                                    } else if let Some(f) = file {
+                                        requested_action = Some(InspectorAction::SelectWorkingFile { file: f, is_staged: false });
+                                    }
                                 }
                             }
                         } else {
@@ -751,21 +797,27 @@ pub fn render_inspector(
                             };
                             let has_multi_selection = staged_selected.len() > 1;
 
-                            let is_compact = avail_w < 280.0;
-                            let right_w = if staged_count > 0 {
+                            let is_narrow = avail_w < 270.0;
+                            let unstage_all_label = if is_narrow { "- All" } else { "Unstage all" };
+
+                            let mut needed_staged_right_w = 0.0;
+                            if staged_count > 0 {
+                                needed_staged_right_w += unstage_all_label.len() as f32 * 7.2 + 18.0;
                                 if has_multi_selection {
-                                    if is_compact { 110.0 } else { 160.0 }
-                                } else {
-                                    if is_compact { 75.0 } else { 145.0 }
+                                    let count_str = staged_selected.len().to_string();
+                                    let sel_str_len = if is_narrow { count_str.len() + 3 } else { count_str.len() + 10 };
+                                    needed_staged_right_w += sel_str_len as f32 * 7.2 + 18.0;
+                                    needed_staged_right_w += 6.0;
                                 }
-                            } else {
-                                0.0
-                            };
+                            }
+
+                            let right_w = needed_staged_right_w.min(avail_w - 70.0);
                             let left_w = (avail_w - right_w - 4.0).max(10.0);
 
                             ui.allocate_ui_with_layout(vec2(left_w, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.set_clip_rect(ui.max_rect());
-                                let title = if left_w < 95.0 {
+                                let title = if left_w < 90.0 {
+                                    format!("▼ ({})", staged_count)
+                                } else if left_w < 135.0 {
                                     format!("▼ Staged ({})", staged_count)
                                 } else {
                                     format!("▼ Staged Files ({})", staged_count)
@@ -779,7 +831,6 @@ pub fn render_inspector(
                                 ui.allocate_ui_with_layout(vec2(right_w, 22.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let all_staged: Vec<String> = repo.working.staged.iter().map(|f| f.path.clone()).collect();
 
-                                    let unstage_all_label = if is_compact { "Unstage all" } else { "Unstage all changes" };
                                     let unstage_all_btn = egui::Button::new(
                                         egui::RichText::new(unstage_all_label)
                                             .font(font_small())
@@ -795,7 +846,7 @@ pub fn render_inspector(
                                     }
 
                                     if has_multi_selection {
-                                        let sel_label = if is_compact {
+                                        let sel_label = if is_narrow {
                                             format!("Sel ({})", staged_selected.len())
                                         } else {
                                             format!("Unstage ({})", staged_selected.len())
@@ -813,21 +864,26 @@ pub fn render_inspector(
                         if repo.working.staged.is_empty() {
                             ui.label(egui::RichText::new("  (No staged changes)").font(font_small()).color(COLOR_TEXT_DIM));
                         } else if state.tree_mode {
-                            let tree = TreeNode::build_tree(&repo.working.staged);
-                            for node in tree.values() {
-                                let (file, act) = render_working_tree_node(
-                                    ui,
-                                    node,
-                                    selected_path,
-                                    &mut state.selected_files,
-                                    &mut state.last_clicked_file,
-                                    &repo.working.staged,
-                                    true,
-                                );
-                                if let Some(a) = act {
-                                    requested_action = Some(a);
-                                } else if let Some(f) = file {
-                                    requested_action = Some(InspectorAction::SelectWorkingFile { file: f, is_staged: true });
+                            if state.cached_staged_len != repo.working.staged.len() || state.cached_staged_tree.is_none() {
+                                state.cached_staged_tree = Some(TreeNode::build_tree(&repo.working.staged));
+                                state.cached_staged_len = repo.working.staged.len();
+                            }
+                            if let Some(ref tree) = state.cached_staged_tree {
+                                for node in tree.values() {
+                                    let (file, act) = render_working_tree_node(
+                                        ui,
+                                        node,
+                                        selected_path,
+                                        &mut state.selected_files,
+                                        &mut state.last_clicked_file,
+                                        &repo.working.staged,
+                                        true,
+                                    );
+                                    if let Some(a) = act {
+                                        requested_action = Some(a);
+                                    } else if let Some(f) = file {
+                                        requested_action = Some(InspectorAction::SelectWorkingFile { file: f, is_staged: true });
+                                    }
                                 }
                             }
                         } else {
@@ -942,13 +998,13 @@ pub fn render_inspector(
                             }
                         }
                     });
-            });
 
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             ui.separator();
+            ui.add_space(2.0);
 
             // Pinned Bottom Commit Box (GitKraken Commit Panel Action Area)
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), commit_box_h), egui::Layout::top_down(egui::Align::LEFT), |commit_ui| {
+            ui.vertical(|commit_ui| {
                 let staged_count = repo.working.staged.len();
                 let can_commit = !state.commit_message.trim().is_empty() && (staged_count > 0 || state.amend);
 
@@ -1061,6 +1117,27 @@ mod tests {
 
         let mut output = ctx.run_ui(Default::default(), |ui| {
             let act = render_inspector(ui, &mut state, &repo, None, Some(&multi_detail));
+            assert!(act.is_none());
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn test_wip_rendering_layout() {
+        let ctx = egui::Context::default();
+        let mut state = InspectorState::default();
+        let mut repo = RepoState::default();
+        for i in 0..30 {
+            repo.working.unstaged.push(FileChange {
+                path: format!("file_{}.rs", i),
+                status: "M".to_string(),
+                old_path: None,
+            });
+        }
+
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_height(800.0);
+            let act = render_inspector(ui, &mut state, &repo, None, None);
             assert!(act.is_none());
         });
         output.textures_delta.clear();
