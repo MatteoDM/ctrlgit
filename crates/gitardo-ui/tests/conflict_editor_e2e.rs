@@ -254,15 +254,22 @@ fn conflict_editor_selects_side_and_stages_resolution_from_real_git_conflict() {
     assert_eq!(plus_buttons.len(), 2);
     assert_eq!(click_at(&ctx, &mut editor, plus_buttons[1]), None);
     assert_eq!(editor.proposal, "before\nincoming\nafter\n");
-    assert_eq!(click(&ctx, &mut editor, "A only"), None);
+    assert_eq!(click(&ctx, &mut editor, "Clear selections"), None);
+    assert_eq!(editor.proposal, "before\nafter\n");
+    let (_, cleared_frame) = render(&ctx, &mut editor, Vec::new());
+    let plus_buttons = text_centers(&cleared_frame, "＋");
+    assert_eq!(click_at(&ctx, &mut editor, plus_buttons[0]), None);
     assert_eq!(editor.proposal, "before\ncurrent\nafter\n");
-    assert!(editor.completed[0]);
-    assert_eq!(click(&ctx, &mut editor, "B only"), None);
-    assert!(
-        editor.completed[0],
-        "choosing a whole side reviews the conflict"
-    );
+    assert_eq!(click(&ctx, &mut editor, "Mark conflict resolved"), None);
+    assert!(editor.completed[0], "marking the conflict reviews it");
+
+    assert_eq!(click(&ctx, &mut editor, "Clear selections"), None);
+    let (_, cleared_frame) = render(&ctx, &mut editor, Vec::new());
+    let plus_buttons = text_centers(&cleared_frame, "＋");
+    assert_eq!(click_at(&ctx, &mut editor, plus_buttons[1]), None);
     assert_eq!(editor.proposal, "before\nincoming\nafter\n");
+    assert_eq!(click(&ctx, &mut editor, "Mark conflict resolved"), None);
+    assert!(editor.completed[0]);
 
     assert_eq!(
         click(&ctx, &mut editor, "Save"),

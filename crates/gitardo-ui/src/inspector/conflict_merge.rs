@@ -167,9 +167,10 @@ impl ConflictEditorState {
             .is_some_and(|choices| choices.contains(&line))
     }
 
+    /// An empty side is represented by its placeholder row, selectable as index 0.
     fn side_fully_chosen(&self, conflict: usize, side: Side) -> bool {
-        let count = self.side_lines(conflict, side).len();
-        count > 0 && (0..count).all(|index| self.is_selected(conflict, LineRef { side, index }))
+        let count = self.side_lines(conflict, side).len().max(1);
+        (0..count).all(|index| self.is_selected(conflict, LineRef { side, index }))
     }
 
     fn side_all_chosen(&self, side: Side) -> bool {
@@ -181,7 +182,7 @@ impl ConflictEditorState {
         if active >= self.conflict_count() {
             return;
         }
-        let count = self.side_lines(active, side).len();
+        let count = self.side_lines(active, side).len().max(1);
         self.choices[active] = (0..count).map(|index| LineRef { side, index }).collect();
         self.completed[active] = true;
         self.delete_on_resolution = if self.synthetic_conflict {
@@ -612,7 +613,9 @@ pub fn render_conflict_merge(
         let rows = aligned_rows(state);
         let (output, output_starts) = output_rows(state);
         // `show_rows` spaces rows by height + item spacing, so offsets must use that pitch.
-        let row_pitch = monospace_row_height(ui) + ui.spacing().item_spacing.y;
+        let item_gap = ui.spacing().item_spacing.y;
+        let pane_pitch = pane_row_height(ui) + item_gap;
+        let output_pitch = monospace_row_height(ui) + item_gap;
         let panes_height = (ui.available_height() * 0.5).clamp(160.0, 560.0);
         let active = state.active_conflict;
         if state.focus_request || state.last_scrolled_conflict != Some(active) {
@@ -621,10 +624,10 @@ pub fn render_conflict_merge(
             state.pending_pane_y = rows
                 .iter()
                 .position(|row| row.conflict == Some(active))
-                .map(|row| (row as f32 * row_pitch - panes_height * 0.3).max(0.0));
+                .map(|row| (row as f32 * pane_pitch - panes_height * 0.3).max(0.0));
             state.pending_output_y = output_starts
                 .get(active)
-                .map(|row| (*row as f32 * row_pitch - panes_height * 0.3).max(0.0));
+                .map(|row| (*row as f32 * output_pitch - panes_height * 0.3).max(0.0));
         }
 
         let mut events = PaneEvents::default();
@@ -660,18 +663,6 @@ pub fn render_conflict_merge(
 
         let active = state.active_conflict;
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(selections_enabled, egui::Button::new("A only"))
-                .clicked()
-            {
-                state.choose_side(active, Side::Current);
-            }
-            if ui
-                .add_enabled(selections_enabled, egui::Button::new("B only"))
-                .clicked()
-            {
-                state.choose_side(active, Side::Incoming);
-            }
             if ui
                 .add_enabled(selections_enabled, egui::Button::new("Clear selections"))
                 .clicked()
@@ -768,6 +759,11 @@ fn monospace_row_height(ui: &Ui) -> f32 {
     ui.text_style_height(&egui::TextStyle::Monospace) + 4.0
 }
 
+/// Pane rows must be at least as tall as the block checkbox, or the rows below it drift out of line.
+fn pane_row_height(ui: &Ui) -> f32 {
+    monospace_row_height(ui).max(ui.spacing().interact_size.y)
+}
+
 /// Allocates a cell of exactly `width` x `height`. `allocate_ui_with_layout` alone
 /// only reserves the width its content uses, which breaks column alignment.
 fn fixed_cell<R>(
@@ -792,7 +788,7 @@ fn render_panes(
     selections_enabled: bool,
     events: &mut PaneEvents,
 ) {
-    let row_height = monospace_row_height(ui);
+    let row_height = pane_row_height(ui);
     let char_width = monospace_char_width(ui);
     let longest = rows
         .iter()
@@ -942,6 +938,8 @@ fn pane_cell(
     line: Option<&PaneLine>,
     events: &mut PaneEvents,
 ) {
+    // Every column has an exact width, so the default gap would shift text on rows that show a checkbox.
+    ui.spacing_mut().item_spacing.x = 0.0;
     if let Some(conflict) = conflict {
         let strength = if conflict == spec.active { 0.16 } else { 0.07 };
         ui.painter().rect_filled(
@@ -999,15 +997,6 @@ fn pane_cell(
         },
     );
 
-    if line.placeholder {
-        ui.label(
-            egui::RichText::new("(no lines on this side)")
-                .italics()
-                .color(Color32::GRAY),
-        );
-        return;
-    }
-
     match conflict {
         Some(conflict) => {
             let (label, hover) = if selected {
@@ -1036,6 +1025,15 @@ fn pane_cell(
         None => {
             ui.add_space(SELECT_WIDTH);
         }
+    }
+
+    if line.placeholder {
+        ui.label(
+            egui::RichText::new("(no lines on this side)")
+                .italics()
+                .color(Color32::GRAY),
+        );
+        return;
     }
 
     let text = line.text.trim_end_matches(['\r', '\n']);
@@ -1303,6 +1301,112 @@ mod tests {
                 .as_ref()
                 .is_some_and(|line| !line.placeholder)
         );
+    }
+
+    #[test]
+    fn empty_side_can_be_chosen_as_a_resolution() {
+        let mut state = ConflictEditorState::new(
+            "file.txt".into(),
+            versions("before\n<<<<<<< ours\nours\n=======\n>>>>>>> theirs\nafter\n"),
+        );
+        assert!(!state.side_fully_chosen(0, Side::Incoming));
+
+        state.choose_side(0, Side::Incoming);
+        assert!(state.side_fully_chosen(0, Side::Incoming));
+        assert!(state.completed[0]);
+        assert_eq!(state.proposal, "before\nafter\n");
+        let (rows, _) = output_rows(&state);
+        assert!(
+            rows.iter()
+                .all(|row| !matches!(row.origin, Origin::Unresolved(_)))
+        );
+
+        state.toggle_line(0, line(Side::Incoming, 0));
+        assert!(!state.side_fully_chosen(0, Side::Incoming));
+        assert!(!state.completed[0]);
+        let (rows, _) = output_rows(&state);
+        assert_eq!(rows[1].origin, Origin::Unresolved(0));
+    }
+
+    #[test]
+    fn block_checkbox_rows_keep_the_pane_row_pitch_and_column() {
+        let mut text = String::from("top\n");
+        for index in 0..4 {
+            text +=
+                &format!("<<<<<<< ours\na{index}\n=======\nb{index}\n>>>>>>> theirs\nmid{index}\n");
+        }
+        text += "end\n";
+        let mut state = ConflictEditorState::new("file.txt".into(), versions(&text));
+        let ctx = egui::Context::default();
+        let mut output = None;
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1440.0, 900.0),
+                )),
+                ..Default::default()
+            };
+            let mut rendered = ctx.run_ui(input, |ui| {
+                render_conflict_merge(ui, &mut state, false);
+            });
+            rendered.textures_delta.clear();
+            output = Some(rendered);
+        }
+        let output = output.expect("rendered at least once");
+        let texts = |predicate: &dyn Fn(&str) -> bool| {
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(shape) if predicate(&shape.galley.job.text) => {
+                        Some((shape.pos, shape.galley.rect.center()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let output_heading_y = texts(&|text| text.starts_with("Output"))
+            .first()
+            .map(|(pos, _)| pos.y)
+            .expect("output heading rendered");
+        // Top-left corner of a text in the left pane.
+        let left_pos = |label: &str| {
+            texts(&|text| text == label)
+                .into_iter()
+                .find(|(pos, center)| center.x < 720.0 && pos.y < output_heading_y)
+                .unwrap_or_else(|| panic!("left pane row not rendered: {label}"))
+                .0
+        };
+        // Rows: top, then four conflicts each followed by one context row, then end.
+        let labels = [
+            "top", "a0", "mid0", "a1", "mid1", "a2", "mid2", "a3", "mid3", "end",
+        ];
+        let positions: Vec<egui::Pos2> = labels.iter().map(|label| left_pos(label)).collect();
+        let pitches: Vec<f32> = positions
+            .windows(2)
+            .map(|pair| pair[1].y - pair[0].y)
+            .collect();
+        let (min, max) = pitches
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(min, max), pitch| {
+                (min.min(*pitch), max.max(*pitch))
+            });
+        // Text is positioned on whole pixels, so allow rounding; the old 20px-vs-19px rows drifted ~0.9px.
+        assert!(
+            max - min < 0.75,
+            "block checkbox rows must share the pane row pitch: {pitches:?}"
+        );
+
+        // A block checkbox must not push its row's text sideways.
+        let top_x = positions[0].x;
+        for (label, position) in labels.iter().zip(&positions) {
+            assert!(
+                (position.x - top_x).abs() < 0.5,
+                "text in {label} must start in the same column: x={} expected {top_x}",
+                position.x
+            );
+        }
     }
 
     #[test]
