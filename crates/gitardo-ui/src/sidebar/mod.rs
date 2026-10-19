@@ -16,6 +16,7 @@ pub enum SidebarAction {
     CreateTagPrompt(String),
     SoloBranch(String),
     MergeBranch(String),
+    BranchDrop { source: String, target: String },
     RebaseOnto(String),
     FastForward(String),
     ForcePushBranchPrompt(String),
@@ -39,6 +40,7 @@ pub enum SidebarAction {
     BranchFromStashPrompt(String),
     StashPrompt,
     ClearStashes,
+    ResolveConflicts,
     // Repo Header & Switcher Actions
     OpenRepo(String),
     AddRepoPrompt,
@@ -972,6 +974,29 @@ pub fn render_sidebar(
             ui.add_space(4.0);
         }
 
+        if !repo.conflict_files.is_empty() || repo.operation.as_deref() == Some("merge") {
+            let conflict_count = repo.conflict_files.len();
+            let label = if conflict_count > 0 {
+                format!("⚠ Resolve conflicts ({conflict_count})")
+            } else {
+                "↪ Finish merge".to_string()
+            };
+            let button = ui.add(
+                egui::Button::new(
+                    egui::RichText::new(label)
+                        .font(font_body())
+                        .strong()
+                        .color(COLOR_WARNING),
+                )
+                .fill(COLOR_WARNING.linear_multiply(0.14))
+                .min_size(vec2(ui.available_width(), 28.0)),
+            );
+            if button.clicked() {
+                requested_action = Some(SidebarAction::ResolveConflicts);
+            }
+            ui.add_space(4.0);
+        }
+
         // Local Branches (GitKraken: LOCAL)
         let mut add_branch_clicked = false;
         let branches_id = ui.make_persistent_id("sidebar_branches_section");
@@ -994,7 +1019,18 @@ pub fn render_sidebar(
                 let branch_name = b.name.clone();
                 let current_branch = repo.branch.clone();
 
-                let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                let (row_rect, resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click_and_drag());
+                resp.dnd_set_drag_payload(branch_name.clone());
+                let dropped_source = resp.dnd_release_payload::<String>();
+                if let Some(source) = dropped_source.as_ref() {
+                    if source.as_str() != branch_name {
+                        requested_action = Some(SidebarAction::BranchDrop {
+                            source: source.as_str().to_string(),
+                            target: branch_name.clone(),
+                        });
+                    }
+                }
                 if is_current {
                     ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_ACCENT_GREEN.linear_multiply(0.12));
                 }
@@ -1003,11 +1039,11 @@ pub fn render_sidebar(
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
 
-                if resp.clicked() {
+                if resp.clicked() && dropped_source.is_none() {
                     requested_action = Some(SidebarAction::SelectCommit(b.hash.clone()));
                 }
 
-                if resp.double_clicked() && !is_current {
+                if resp.double_clicked() && !is_current && dropped_source.is_none() {
                     requested_action = Some(SidebarAction::CheckoutBranch(branch_name.clone()));
                 }
 
@@ -1084,7 +1120,10 @@ pub fn render_sidebar(
                     tracking_color,
                 );
                 let text_max_x = badge_rect.left() - 5.0;
-                let branch_row = resp.clone().on_hover_text(tracking_tooltip);
+                let branch_row = resp.clone().on_hover_text(format!(
+                    "{}\nDrag this branch onto another local branch for merge, fast-forward, rebase, or checkout actions.",
+                    tracking_tooltip
+                ));
 
                 let text_clip = painter.with_clip_rect(Rect::from_min_max(
                     pos2(text_x, row_rect.top()),

@@ -42,6 +42,8 @@ Inspired by the polished visual organization of modern tools like GitKraken and 
   - **Right-Click**: Opens dedicated stash actions (*Apply*, *Pop*, *Branch from Stash*, *Drop*, *View Diff*).
 - **Interactive Tag Badges**: Warning-yellow badges with one-click checkout.
 - **Worktree Badges**: Cyan chips displaying linked worktrees with quick jump.
+- **Local Branch Actions**: Right-click a local branch or drag it onto another branch to choose checkout, merge, fast-forward, or rebase actions.
+- **Visual Conflict Resolver**: Resolve merge and stash-apply conflicts file by file with current/incoming/base previews, a built-in editable resolution, external-editor support, and merge continue/abort controls.
 
 ### 📝 Diff Viewer & Selective Partial Line Staging
 - **Unified & Side-by-Side (Split) Diff Modes**: Seamless switching with syntax highlighting and 5 lines of surrounding context (`-U5`).
@@ -89,12 +91,13 @@ Inspired by the polished visual organization of modern tools like GitKraken and 
 - **Dual-Tab Left Sidebar**:
   - **Refs Tab**:
     - **Repositories**: Active repository info, quick recent-repo switcher, and group categories with lag-free category creation.
-    - **Local Branches**: Checkmarked active branch, status pill, checkout, merge, rebase, rename, delete.
+    - **Local Branches**: Checkmarked active branch, status pill, checkout, merge, rebase, drag-and-drop actions, rename, delete.
     - **Remote Branches**: Remote tracking indicators, fast-forward alignment, delete remote branch.
     - **Tags**: Version tags, checkout, push, delete.
     - **Submodules**: Ahead/behind indicators, recursive updates, commit alignment.
     - **Worktrees**: Linked worktree manager, add worktree, lock/unlock with reason, prune stale worktrees.
     - **Stashes**: Complete stash inventory with right-click actions.
+    - **Conflicts**: Direct access to per-file conflict resolution when Git reports unmerged paths.
   - **File Explorer Tab**: Complete filesystem tree of the repository with whole-row clicking and double-click to reveal.
 - **Settings & Preferences View**:
   - Dedicated full-workbench settings interface with categorized navigation (General, Git, Appearance, Keybindings, Graph, Terminal).

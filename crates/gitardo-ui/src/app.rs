@@ -74,6 +74,11 @@ pub enum PromptModal {
         stash_ref: String,
         branch_name: String,
     },
+    BranchDropMenu {
+        source_branch: String,
+        target_branch: String,
+        current_branch: Option<String>,
+    },
     DeleteBranchConfirm {
         name: String,
         unmerged: bool,
@@ -92,6 +97,14 @@ pub enum PromptModal {
     DeleteAllTagsConfirm {
         commit_hash: String,
         tags: Vec<String>,
+    },
+    ConflictResolver {
+        paths: Vec<String>,
+        selected_path: Option<String>,
+        versions: Option<ConflictVersions>,
+        draft: String,
+        error: Option<String>,
+        confirm_abort: bool,
     },
 }
 
@@ -1125,7 +1138,10 @@ impl eframe::App for GitardoApp {
                         ui.separator();
 
                         if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Open in System File Manager (Explorer)").clicked() {
-                            let _ = open::that(&self.repo_root);
+                            match open::that_detached(&self.repo_root) {
+                                Ok(()) => self.set_status("Opened repository in file manager"),
+                                Err(e) => self.set_status(format!("Could not open file manager: {}", e)),
+                            }
                         }
 
                         if codicon_icon_button(ui, Codicon::Terminal, 14.0, "Open System Terminal in repository root").clicked() {
@@ -1179,7 +1195,10 @@ impl eframe::App for GitardoApp {
                         // 3. System Tools
                         if is_wide {
                             if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Open in System File Manager (Explorer)").clicked() {
-                                let _ = open::that(&self.repo_root);
+                                match open::that_detached(&self.repo_root) {
+                                    Ok(()) => self.set_status("Opened repository in file manager"),
+                                    Err(e) => self.set_status(format!("Could not open file manager: {}", e)),
+                                }
                             }
 
                             if codicon_icon_button(ui, Codicon::Terminal, 14.0, "Open System Terminal in repository root").clicked() {
@@ -1270,6 +1289,38 @@ impl eframe::App for GitardoApp {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.label(egui::RichText::new("Git").font(font_small()).strong().color(COLOR_TEXT_MUTED));
                         ui.separator();
+
+                        let conflict_count = self
+                            .repo_state
+                            .as_ref()
+                            .map(|repo| repo.conflict_files.len())
+                            .unwrap_or(0);
+                        let merge_in_progress = self
+                            .repo_state
+                            .as_ref()
+                            .is_some_and(|repo| repo.operation.as_deref() == Some("merge"));
+                        if conflict_count > 0 || merge_in_progress {
+                            let label = if conflict_count > 0 {
+                                format!("Resolve conflicts ({conflict_count})")
+                            } else {
+                                "Finish merge".to_string()
+                            };
+                            if ui
+                                .button(
+                                    egui::RichText::new(label)
+                                        .strong()
+                                        .color(COLOR_WARNING),
+                                )
+                                .clicked()
+                            {
+                                match new_conflict_resolver(&self.repo_root) {
+                                    Ok(modal) => self.prompt_modal = Some(modal),
+                                    Err(error) => {
+                                        self.set_status(format!("Could not load conflicts: {}", error))
+                                    }
+                                }
+                            }
+                        }
 
                         let undo_button = codicon_button(ui, Codicon::Undo, "Undo");
                         if undo_button.on_hover_text("Undo last action (Ctrl+Z)").clicked() {
@@ -1794,6 +1845,24 @@ impl eframe::App for GitardoApp {
                                 self.select_commit(hash);
                                 self.active_tab = AppTab::Graph;
                             }
+                            SidebarAction::ResolveConflicts => {
+                                match new_conflict_resolver(&self.repo_root) {
+                                    Ok(modal) => self.prompt_modal = Some(modal),
+                                    Err(error) => self.set_status(format!("Could not load conflicts: {}", error)),
+                                }
+                            }
+                            SidebarAction::BranchDrop { source, target } => {
+                                if source != target {
+                                    self.prompt_modal = Some(PromptModal::BranchDropMenu {
+                                        source_branch: source,
+                                        target_branch: target,
+                                        current_branch: self
+                                            .repo_state
+                                            .as_ref()
+                                            .and_then(|repo| repo.branch.clone()),
+                                    });
+                                }
+                            }
                             SidebarAction::DeleteTag(name) => {
                                 match delete_tag(&self.repo_root, &name) {
                                     Ok(_) => self.set_status(format!("Deleted tag '{}'", name)),
@@ -1832,7 +1901,10 @@ impl eframe::App for GitardoApp {
                                 next_open_repo = Some(parent_root);
                             }
                             SidebarAction::RevealPath(path) => {
-                                let _ = open::that(&path);
+                                match open::that_detached(&path) {
+                                    Ok(()) => self.set_status(format!("Opened '{}' in file manager", path)),
+                                    Err(e) => self.set_status(format!("Could not reveal '{}' in file manager: {}", path, e)),
+                                }
                             }
                             SidebarAction::TerminalPath(path) => {
                                 if let Err(e) = open_terminal(&path) {
@@ -1848,13 +1920,9 @@ impl eframe::App for GitardoApp {
                                 }
                             }
                             SidebarAction::MergeBranch(branch) => {
-                                match merge(&self.repo_root, &branch) {
-                                    Ok(_) => {
-                                        self.set_status(format!("Merged '{}'", branch));
-                                        self.refresh_state();
-                                    }
-                                    Err(e) => self.set_status(format!("Merge failed: {}", e)),
-                                }
+                                self.run_git_action_async("Merge branch", move |root| {
+                                    merge(&root, &branch).map_err(|e| e.to_string())
+                                });
                             }
                             SidebarAction::RebaseOnto(branch) => {
                                 match rebase(&self.repo_root, &branch, None) {
@@ -3665,7 +3733,18 @@ impl eframe::App for GitardoApp {
             }
         }
 
-        if let Some(msg) = render_prompt_modal(&ctx, &mut self.prompt_modal, &self.repo_root) {
+        let active_operation = self
+            .repo_state
+            .as_ref()
+            .and_then(|repo| repo.operation.clone());
+        let editor_command = self.config.editor_command.clone();
+        if let Some(msg) = render_prompt_modal(
+            &ctx,
+            &mut self.prompt_modal,
+            &self.repo_root,
+            &editor_command,
+            active_operation.as_deref(),
+        ) {
             self.set_status(msg);
             self.refresh_state();
         }
@@ -3747,10 +3826,60 @@ impl eframe::App for GitardoApp {
     }
 }
 
+fn new_conflict_resolver(repo_root: &str) -> Result<PromptModal, String> {
+    let paths = get_unresolved_conflict_paths(repo_root).map_err(|error| error.to_string())?;
+    let selected_path = paths.first().cloned();
+    let versions = selected_path
+        .as_deref()
+        .map(|path| get_conflict_versions(repo_root, path).map_err(|error| error.to_string()))
+        .transpose()?;
+    let draft = versions
+        .as_ref()
+        .and_then(|versions| versions.working.clone())
+        .unwrap_or_default();
+    Ok(PromptModal::ConflictResolver {
+        paths,
+        selected_path,
+        versions,
+        draft,
+        error: None,
+        confirm_abort: false,
+    })
+}
+
+fn reload_conflict_resolver(
+    repo_root: &str,
+    paths: &mut Vec<String>,
+    selected_path: &mut Option<String>,
+    versions: &mut Option<ConflictVersions>,
+    draft: &mut String,
+    error: &mut Option<String>,
+) -> Result<(), String> {
+    *paths = get_unresolved_conflict_paths(repo_root).map_err(|e| e.to_string())?;
+    let next_path = selected_path
+        .as_ref()
+        .filter(|path| paths.contains(path))
+        .cloned()
+        .or_else(|| paths.first().cloned());
+    *selected_path = next_path.clone();
+    *versions = next_path
+        .as_deref()
+        .map(|path| get_conflict_versions(repo_root, path).map_err(|e| e.to_string()))
+        .transpose()?;
+    *draft = versions
+        .as_ref()
+        .and_then(|versions| versions.working.clone())
+        .unwrap_or_default();
+    *error = None;
+    Ok(())
+}
+
 fn render_prompt_modal(
     ctx: &egui::Context,
     modal: &mut Option<PromptModal>,
     repo_root: &str,
+    editor_command: &str,
+    active_operation: Option<&str>,
 ) -> Option<String> {
     let mut status_update = None;
     let mut close = false;
@@ -3766,6 +3895,7 @@ fn render_prompt_modal(
             PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
             PromptModal::StashSave { .. } => "Stash Changes",
             PromptModal::BranchFromStash { .. } => "Branch from Stash",
+            PromptModal::BranchDropMenu { .. } => "Branch Actions",
             PromptModal::DeleteBranchConfirm { unmerged, .. } => {
                 if *unmerged {
                     "Confirm Force Delete Branch"
@@ -3777,14 +3907,24 @@ fn render_prompt_modal(
             PromptModal::DeleteRemoteTagConfirm { .. } => "Confirm Delete Remote Tag",
             PromptModal::DeleteAllBranchesConfirm { .. } => "Delete All Branches on Commit",
             PromptModal::DeleteAllTagsConfirm { .. } => "Delete All Tags on Commit",
+            PromptModal::ConflictResolver { .. } => "Resolve Conflicts",
         };
 
         egui::Window::new(title)
             .collapsible(false)
-            .resizable(false)
+            .resizable(matches!(m, PromptModal::ConflictResolver { .. }))
+            .default_size(if matches!(m, PromptModal::ConflictResolver { .. }) {
+                vec2(1000.0, 760.0)
+            } else {
+                vec2(420.0, 320.0)
+            })
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
-                ui.set_min_width(320.0);
+                ui.set_min_width(if matches!(m, PromptModal::ConflictResolver { .. }) {
+                    820.0
+                } else {
+                    320.0
+                });
                 match m {
                     PromptModal::CreateBranch { at, name } => {
                         let short_at = at.char_indices().nth(7).map(|(i, _)| &at[..i]).unwrap_or(at);
@@ -4324,6 +4464,393 @@ fn render_prompt_modal(
                                     close = true;
                                 }
                             });
+                        });
+                    }
+                    PromptModal::BranchDropMenu {
+                        source_branch,
+                        target_branch,
+                        current_branch,
+                    } => {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Choose an action for '{}' relative to '{}'.",
+                                source_branch, target_branch
+                            ))
+                            .color(COLOR_TEXT_DIM),
+                        );
+                        ui.add_space(8.0);
+                        if current_branch.as_deref() != Some(target_branch.as_str()) {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "This action will first check out '{}'.",
+                                    target_branch
+                                ))
+                                .color(COLOR_WARNING),
+                            );
+                        }
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| {
+                            if ui
+                                .button(format!(
+                                    "Merge '{}' into '{}'",
+                                    source_branch, target_branch
+                                ))
+                                .clicked()
+                            {
+                                let result = (|| {
+                                    if current_branch.as_deref()
+                                        != Some(target_branch.as_str())
+                                    {
+                                        checkout(repo_root, target_branch, false, false)?;
+                                    }
+                                    merge(repo_root, source_branch)
+                                })();
+                                status_update = Some(match result {
+                                    Ok(()) => format!(
+                                        "Merged '{}' into '{}'",
+                                        source_branch, target_branch
+                                    ),
+                                    Err(e) => format!(
+                                        "Merge into '{}' failed: {}",
+                                        target_branch, e
+                                    ),
+                                });
+                                close = true;
+                            }
+                            if ui
+                                .button(format!(
+                                    "Fast-forward '{}' to '{}'",
+                                    target_branch, source_branch
+                                ))
+                                .clicked()
+                            {
+                                let result = (|| {
+                                    if current_branch.as_deref()
+                                        != Some(target_branch.as_str())
+                                    {
+                                        checkout(repo_root, target_branch, false, false)?;
+                                    }
+                                    fast_forward(repo_root, source_branch)
+                                })();
+                                status_update = Some(match result {
+                                    Ok(()) => format!(
+                                        "Fast-forwarded '{}' to '{}'",
+                                        target_branch, source_branch
+                                    ),
+                                    Err(e) => format!(
+                                        "Fast-forward failed: {}",
+                                        e
+                                    ),
+                                });
+                                close = true;
+                            }
+                            if ui
+                                .button(format!(
+                                    "Rebase '{}' onto '{}'",
+                                    source_branch, target_branch
+                                ))
+                                .clicked()
+                            {
+                                let result = (|| {
+                                    if current_branch.as_deref()
+                                        != Some(source_branch.as_str())
+                                    {
+                                        checkout(repo_root, source_branch, false, false)?;
+                                    }
+                                    rebase(repo_root, target_branch, None)
+                                })();
+                                status_update = Some(match result {
+                                    Ok(()) => format!(
+                                        "Rebased '{}' onto '{}'",
+                                        source_branch, target_branch
+                                    ),
+                                    Err(e) => format!("Rebase failed: {}", e),
+                                });
+                                close = true;
+                            }
+                            if ui.button(format!("Checkout '{}'", source_branch)).clicked() {
+                                match checkout(repo_root, source_branch, false, false) {
+                                    Ok(()) => {
+                                        status_update =
+                                            Some(format!("Checked out '{}'", source_branch));
+                                    }
+                                    Err(e) => {
+                                        status_update = Some(format!("Checkout failed: {}", e));
+                                    }
+                                }
+                                close = true;
+                            }
+                        });
+                        ui.add_space(10.0);
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    }
+                    PromptModal::ConflictResolver {
+                        paths,
+                        selected_path,
+                        versions,
+                        draft,
+                        error,
+                        confirm_abort,
+                    } => {
+                        let mut choose_side = None;
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(220.0);
+                                ui.label(
+                                    egui::RichText::new(format!("Unresolved files ({})", paths.len()))
+                                        .strong()
+                                        .color(COLOR_WARNING),
+                                );
+                                ui.separator();
+                                egui::ScrollArea::vertical()
+                                    .max_height(440.0)
+                                    .show(ui, |ui| {
+                                        for path in paths.iter() {
+                                            if ui
+                                                .selectable_label(
+                                                    selected_path.as_deref() == Some(path.as_str()),
+                                                    path,
+                                                )
+                                                .clicked()
+                                            {
+                                                *selected_path = Some(path.clone());
+                                                match get_conflict_versions(repo_root, path) {
+                                                    Ok(new_versions) => {
+                                                        *draft = new_versions
+                                                            .working
+                                                            .clone()
+                                                            .unwrap_or_default();
+                                                        *versions = Some(new_versions);
+                                                        *error = None;
+                                                    }
+                                                    Err(e) => *error = Some(e.to_string()),
+                                                }
+                                            }
+                                        }
+                                    });
+                            });
+                            ui.separator();
+                            ui.vertical(|ui| {
+                                ui.set_min_width(560.0);
+                                if let (Some(path), Some(file_versions)) =
+                                    (selected_path.as_deref(), versions.as_ref())
+                                {
+                                    ui.label(
+                                        egui::RichText::new(path)
+                                            .font(font_code())
+                                            .strong()
+                                            .color(COLOR_ACCENT_CYAN),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        if ui.button("Use Current").clicked() {
+                                            choose_side = Some(true);
+                                        }
+                                        if ui.button("Use Incoming").clicked() {
+                                            choose_side = Some(false);
+                                        }
+                                        if ui.button("Open in External Editor").clicked() {
+                                            let full_path =
+                                                std::path::Path::new(repo_root).join(path);
+                                            let full_path = full_path.to_string_lossy();
+                                            match gitardo_core::open_in_editor(
+                                                &full_path,
+                                                editor_command,
+                                            ) {
+                                                Ok(()) => {
+                                                    status_update = Some(format!(
+                                                        "Opened '{}' in external editor",
+                                                        path
+                                                    ));
+                                                }
+                                                Err(e) => *error = Some(e),
+                                            }
+                                        }
+                                    });
+                                    ui.columns(2, |columns| {
+                                        columns[0].label(
+                                            egui::RichText::new("CURRENT (ours)")
+                                                .strong()
+                                                .color(COLOR_ACCENT_GREEN),
+                                        );
+                                        columns[1].label(
+                                            egui::RichText::new("INCOMING (theirs)")
+                                                .strong()
+                                                .color(COLOR_ACCENT_CYAN),
+                                        );
+                                        let mut current_text = file_versions
+                                            .current
+                                            .clone()
+                                            .unwrap_or_else(|| "(deleted on current side)".into());
+                                        let mut incoming_text = file_versions
+                                            .incoming
+                                            .clone()
+                                            .unwrap_or_else(|| "(deleted on incoming side)".into());
+                                        columns[0].add_enabled(
+                                            false,
+                                            egui::TextEdit::multiline(&mut current_text)
+                                                .desired_rows(9)
+                                                .code_editor()
+                                                .desired_width(f32::INFINITY),
+                                        );
+                                        columns[1].add_enabled(
+                                            false,
+                                            egui::TextEdit::multiline(&mut incoming_text)
+                                                .desired_rows(9)
+                                                .code_editor()
+                                                .desired_width(f32::INFINITY),
+                                        );
+                                    });
+                                    egui::CollapsingHeader::new("Common ancestor (base)")
+                                        .default_open(false)
+                                        .show(ui, |ui| {
+                                            let mut base_text = file_versions
+                                                .base
+                                                .clone()
+                                                .unwrap_or_else(|| {
+                                                    "(no common ancestor version)".into()
+                                                });
+                                            ui.add_enabled(
+                                                false,
+                                                egui::TextEdit::multiline(&mut base_text)
+                                                    .desired_rows(5)
+                                                    .code_editor()
+                                                    .desired_width(f32::INFINITY),
+                                            );
+                                        });
+                                    if let Some(message) = file_versions.working_error.as_deref() {
+                                        ui.colored_label(COLOR_WARNING, message);
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        egui::RichText::new("Resolution")
+                                            .strong()
+                                            .color(COLOR_TEXT_PRIMARY),
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::multiline(draft)
+                                            .desired_rows(12)
+                                            .code_editor()
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                } else {
+                                    ui.label(
+                                        egui::RichText::new("All conflicts are resolved.")
+                                            .strong()
+                                            .color(COLOR_SUCCESS),
+                                    );
+                                }
+                            });
+                        });
+
+                        if let (Some(use_current), Some(path)) =
+                            (choose_side, selected_path.as_deref())
+                        {
+                            match resolve_conflict_with_side(repo_root, path, use_current) {
+                                Ok(()) => {
+                                    status_update = Some(format!(
+                                        "Used {} version for '{}'",
+                                        if use_current { "current" } else { "incoming" },
+                                        path
+                                    ));
+                                    if let Err(e) = reload_conflict_resolver(
+                                        repo_root,
+                                        paths,
+                                        selected_path,
+                                        versions,
+                                        draft,
+                                        error,
+                                    ) {
+                                        *error = Some(e);
+                                    }
+                                }
+                                Err(e) => *error = Some(e.to_string()),
+                            }
+                        }
+
+                        if let Some(message) = error.as_deref() {
+                            ui.colored_label(COLOR_DANGER, message);
+                        }
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if let Some(path) = selected_path.clone() {
+                                if ui.button("Mark resolved (external editor)").clicked() {
+                                    match mark_conflict_resolved(repo_root, &path) {
+                                        Ok(()) => {
+                                            status_update =
+                                                Some(format!("Marked '{}' as resolved", path));
+                                            if let Err(e) = reload_conflict_resolver(
+                                                repo_root,
+                                                paths,
+                                                selected_path,
+                                                versions,
+                                                draft,
+                                                error,
+                                            ) {
+                                                *error = Some(e);
+                                            }
+                                        }
+                                        Err(e) => *error = Some(e.to_string()),
+                                    }
+                                }
+                                if ui.button("Save resolution & stage").clicked() {
+                                    match save_conflict_resolution(repo_root, &path, draft) {
+                                        Ok(()) => {
+                                            status_update = Some(format!("Resolved '{}'", path));
+                                            if let Err(e) = reload_conflict_resolver(
+                                                repo_root,
+                                                paths,
+                                                selected_path,
+                                                versions,
+                                                draft,
+                                                error,
+                                            ) {
+                                                *error = Some(e);
+                                            }
+                                        }
+                                        Err(e) => *error = Some(e.to_string()),
+                                    }
+                                }
+                            }
+                            if active_operation == Some("merge") {
+                                if ui
+                                    .add_enabled(
+                                        paths.is_empty(),
+                                        egui::Button::new("Continue merge"),
+                                    )
+                                    .clicked()
+                                {
+                                    match merge_continue(repo_root) {
+                                        Ok(()) => {
+                                            status_update = Some("Merge completed".to_string());
+                                            close = true;
+                                        }
+                                        Err(e) => *error = Some(e.to_string()),
+                                    }
+                                }
+                                if *confirm_abort {
+                                    if ui.button("Confirm abort").clicked() {
+                                        match merge_abort(repo_root) {
+                                            Ok(()) => {
+                                                status_update = Some("Merge aborted".to_string());
+                                                close = true;
+                                            }
+                                            Err(e) => *error = Some(e.to_string()),
+                                        }
+                                    }
+                                    if ui.button("Keep merge").clicked() {
+                                        *confirm_abort = false;
+                                    }
+                                } else if ui.button("Abort merge…").clicked() {
+                                    *confirm_abort = true;
+                                }
+                            }
+                            if ui.button("Close").clicked() {
+                                close = true;
+                            }
                         });
                     }
                     PromptModal::DeleteAllBranchesConfirm { commit_hash, branches, force } => {

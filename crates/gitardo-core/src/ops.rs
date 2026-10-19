@@ -367,6 +367,14 @@ pub fn stash_push_with_options(
     include_untracked: bool,
     message: Option<&str>,
 ) -> AppResult<()> {
+    let unresolved = get_unresolved_conflict_paths(root)?;
+    if !unresolved.is_empty() {
+        return Err(AppError::GitError(format!(
+            "Cannot stash while {} file(s) have unresolved conflicts. Resolve or abort the current operation first.",
+            unresolved.len()
+        )));
+    }
+
     let mut args = vec!["stash", "push"];
     if staged {
         args.push("--staged");
@@ -398,6 +406,181 @@ pub fn stash_push_with_options(
         ));
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictVersions {
+    pub base: Option<String>,
+    pub current: Option<String>,
+    pub incoming: Option<String>,
+    pub working: Option<String>,
+    pub working_error: Option<String>,
+}
+
+pub fn get_unresolved_conflict_paths(root: &str) -> AppResult<Vec<String>> {
+    let output = git_exec(root, &["ls-files", "--unmerged", "-z"])?;
+    let mut paths = std::collections::BTreeSet::new();
+    for entry in output.split('\0').filter(|entry| !entry.is_empty()) {
+        if let Some((_, path)) = entry.split_once('\t') {
+            paths.insert(path.to_string());
+        }
+    }
+    Ok(paths.into_iter().collect())
+}
+
+pub fn get_conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
+    let stages = conflict_stage_numbers(root, path)?;
+    let stage_content = |stage: u8| -> AppResult<Option<String>> {
+        if stages.contains(&stage) {
+            git_exec(root, &["show", &format!(":{stage}:{path}")]).map(Some)
+        } else {
+            Ok(None)
+        }
+    };
+
+    let relative_path = std::path::Path::new(path);
+    if relative_path
+        .components()
+        .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(AppError::General(
+            "Conflict path must be relative to the repository".to_string(),
+        ));
+    }
+    let canonical_root = std::path::Path::new(root).canonicalize()?;
+    let full_path = canonical_root.join(relative_path);
+    let parent_missing = match full_path
+        .parent()
+        .ok_or_else(|| AppError::General("Conflict path has no parent directory".to_string()))?
+        .canonicalize()
+    {
+        Ok(parent) if parent.starts_with(&canonical_root) => false,
+        Ok(_) => {
+            return Err(AppError::General(
+                "Conflict path resolves outside the repository".to_string(),
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => return Err(AppError::IoError(error)),
+    };
+    if parent_missing {
+        return Ok(ConflictVersions {
+            base: stage_content(1)?,
+            current: stage_content(2)?,
+            incoming: stage_content(3)?,
+            working: None,
+            working_error: None,
+        });
+    }
+    let working_result = match std::fs::symlink_metadata(&full_path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => (
+            None,
+            Some("The working-tree entry is a symbolic link; text preview is disabled.".into()),
+        ),
+        Ok(metadata) if !metadata.is_file() => (
+            None,
+            Some("The working-tree entry is not a regular file.".into()),
+        ),
+        Ok(_) => match std::fs::read_to_string(full_path) {
+            Ok(content) => (Some(content), None),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => (
+                None,
+                Some(
+                    "The working file is binary or not UTF-8; use a side or external editor."
+                        .into(),
+                ),
+            ),
+            Err(error) => return Err(AppError::IoError(error)),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None),
+        Err(error) => return Err(AppError::IoError(error)),
+    };
+
+    Ok(ConflictVersions {
+        base: stage_content(1)?,
+        current: stage_content(2)?,
+        incoming: stage_content(3)?,
+        working: working_result.0,
+        working_error: working_result.1,
+    })
+}
+
+pub fn resolve_conflict_with_side(root: &str, path: &str, use_current: bool) -> AppResult<()> {
+    let stages = conflict_stage_numbers(root, path)?;
+    let stage = if use_current { 2 } else { 3 };
+    let literal_path = format!(":(literal){path}");
+    if stages.contains(&stage) {
+        let side = if use_current { "--ours" } else { "--theirs" };
+        git_exec(root, &["checkout", side, "--", &literal_path])?;
+        git_exec(root, &["add", "--", &literal_path])?;
+    } else {
+        git_exec(root, &["rm", "-f", "--", &literal_path])?;
+    }
+    Ok(())
+}
+
+pub fn mark_conflict_resolved(root: &str, path: &str) -> AppResult<()> {
+    conflict_stage_numbers(root, path)?;
+    let literal_path = format!(":(literal){path}");
+    git_exec(root, &["add", "--", &literal_path])?;
+    Ok(())
+}
+
+pub fn save_conflict_resolution(root: &str, path: &str, content: &str) -> AppResult<()> {
+    conflict_stage_numbers(root, path)?;
+    let relative_path = std::path::Path::new(path);
+    if relative_path
+        .components()
+        .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(AppError::General(
+            "Conflict path must be relative to the repository".to_string(),
+        ));
+    }
+
+    let canonical_root = std::path::Path::new(root).canonicalize()?;
+    let full_path = canonical_root.join(relative_path);
+    let parent = full_path
+        .parent()
+        .ok_or_else(|| AppError::General("Conflict path has no parent directory".to_string()))?
+        .canonicalize()?;
+    if !parent.starts_with(&canonical_root) {
+        return Err(AppError::General(
+            "Conflict path resolves outside the repository".to_string(),
+        ));
+    }
+    if let Ok(metadata) = std::fs::symlink_metadata(&full_path) {
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(AppError::General(
+                "The built-in conflict editor only supports regular text files".to_string(),
+            ));
+        }
+    }
+    std::fs::write(&full_path, content)?;
+    mark_conflict_resolved(root, path)
+}
+
+fn conflict_stage_numbers(root: &str, path: &str) -> AppResult<std::collections::HashSet<u8>> {
+    let literal_path = format!(":(literal){path}");
+    let output = git_exec(root, &["ls-files", "--unmerged", "-z", "--", &literal_path])?;
+    let stages: std::collections::HashSet<u8> = output
+        .split('\0')
+        .filter_map(|entry| {
+            entry.split_once('\t').and_then(|(metadata, _)| {
+                metadata
+                    .split_whitespace()
+                    .nth(2)
+                    .and_then(|stage| stage.parse().ok())
+            })
+        })
+        .collect();
+    if stages.is_empty() {
+        return Err(AppError::GitError(format!(
+            "'{}' is not an unresolved conflict",
+            path
+        )));
+    }
+    Ok(stages)
 }
 
 pub fn stash_apply(root: &str, ref_name: &str) -> AppResult<()> {
@@ -961,6 +1144,11 @@ pub fn rebase_abort(root: &str) -> AppResult<()> {
 
 pub fn merge_abort(root: &str) -> AppResult<()> {
     git_exec(root, &["merge", "--abort"])?;
+    Ok(())
+}
+
+pub fn merge_continue(root: &str) -> AppResult<()> {
+    git_exec(root, &["commit", "--no-edit"])?;
     Ok(())
 }
 

@@ -87,6 +87,9 @@ git push --set-upstream origin <branch>
 ```
 For branches that already track a remote, the row shows `↑N` commits to push and `↓N` commits to pull; hover the badge to see the upstream and both counts. A `SYNC` badge means the local and remote branches are aligned.
 
+### Local Branch Actions
+Right-click a local branch to check it out, merge it into the current branch, fast-forward, or rebase. You can also drag one local branch onto another to open an action menu. Merge and fast-forward check out the target branch first when needed; Git's normal safety checks still apply.
+
 ### Fast-Forward via Context Menu
 Right-click any commit row in the graph:
 - If your current branch can be fast-forwarded to this commit, a dedicated action appears:
@@ -138,6 +141,10 @@ Stashes are rendered in the graph as distinct dashed purple branches off their b
   - **Stash Staged Only**: Stashes only files in the index (`git stash push --staged`).
   - **Stash with Options...**: Opens a prompt modal where you can enter a descriptive stash message and toggle flags.
 - **Pop Latest Stash**: Accessible via the top toolbar button or context menu on any graph row.
+- **Unresolved conflicts**: Git cannot stash unmerged index entries. Gitardo reports this directly and provides a conflict-resolution button instead of relying on Git's generic “needs merge” error.
+
+### Merge and Stash Conflict Resolution
+When a merge or stash application creates conflicts, use **Resolve conflicts** in the Git action bar or sidebar. The resolver lists conflicted files and shows the current side, incoming side, and common ancestor. You can take either side, edit a resolution in the built-in text area, open the file in your configured external editor and mark it resolved, or save and stage the built-in resolution. For an in-progress merge, the resolver also offers **Continue merge** after every conflict is staged and a confirmation-protected **Abort merge** action.
 
 ---
 
