@@ -415,6 +415,7 @@ pub fn render_tree_node(
             }
 
             let status_color = match file.status.as_str() {
+                "C" => Color32::from_rgb(100, 230, 222),
                 "A" => COLOR_SUCCESS,
                 "D" => COLOR_DANGER,
                 "M" => COLOR_WARNING,
@@ -707,6 +708,7 @@ pub fn render_working_tree_node(
 
             // Status badge
             let status_color = match file.status.as_str() {
+                "C" => Color32::from_rgb(100, 230, 222),
                 "A" => COLOR_SUCCESS,
                 "D" => COLOR_DANGER,
                 "M" => COLOR_WARNING,

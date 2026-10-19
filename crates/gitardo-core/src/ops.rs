@@ -417,6 +417,51 @@ pub struct ConflictVersions {
     pub working_error: Option<String>,
 }
 
+/// Labels for the two merge sides, e.g. `Commit 9b67bc on dev`.
+/// Falls back to the generic names when the repository has no merge state.
+pub fn get_merge_side_labels(root: &str) -> (String, String) {
+    let short_hash = |rev: &str| {
+        git_exec(root, &["rev-parse", "--short", rev])
+            .ok()
+            .map(|hash| hash.trim().to_string())
+            .filter(|hash| !hash.is_empty())
+    };
+    let current_branch = git_exec(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .map(|branch| branch.trim().to_string())
+        .filter(|branch| !branch.is_empty() && branch != "HEAD");
+    let mut incoming_refs: Vec<String> = git_exec(
+        root,
+        &[
+            "for-each-ref",
+            "--points-at",
+            "MERGE_HEAD",
+            "--format=%(refname:short)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .unwrap_or_default()
+    .lines()
+    .map(|line| line.trim().to_string())
+    .filter(|line| !line.is_empty())
+    .collect();
+    incoming_refs.sort_by_key(|name| !name.contains('/'));
+    let incoming_branch = incoming_refs.into_iter().next();
+
+    let current = match (short_hash("HEAD"), current_branch) {
+        (Some(hash), Some(branch)) => format!("Commit {hash} on {branch}"),
+        (Some(hash), None) => format!("Commit {hash}"),
+        _ => "Current (ours)".to_string(),
+    };
+    let incoming = match (short_hash("MERGE_HEAD"), incoming_branch) {
+        (Some(hash), Some(branch)) => format!("Commit {hash} on {branch}"),
+        (Some(hash), None) => format!("Commit {hash}"),
+        _ => "Incoming (theirs)".to_string(),
+    };
+    (current, incoming)
+}
+
 pub fn get_unresolved_conflict_paths(root: &str) -> AppResult<Vec<String>> {
     let output = git_exec(root, &["ls-files", "--unmerged", "-z"])?;
     let mut paths = std::collections::BTreeSet::new();
@@ -521,6 +566,30 @@ pub fn resolve_conflict_with_side(root: &str, path: &str, use_current: bool) -> 
 
 pub fn mark_conflict_resolved(root: &str, path: &str) -> AppResult<()> {
     conflict_stage_numbers(root, path)?;
+    let file_path = std::path::Path::new(root).join(path);
+    match std::fs::read_to_string(file_path) {
+        Ok(content) => {
+            if content.lines().any(|line| {
+                let marker = line.trim_start();
+                marker.starts_with("<<<<<<<")
+                    || marker.starts_with("|||||||")
+                    || marker == "======="
+                    || marker.starts_with(">>>>>>>")
+            }) {
+                return Err(AppError::General(
+                    "Conflict markers remain in the working file; resolve them before staging."
+                        .to_string(),
+                ));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let literal_path = format!(":(literal){path}");
+            git_exec(root, &["rm", "-f", "--", &literal_path])?;
+            return Ok(());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {}
+        Err(error) => return Err(AppError::IoError(error)),
+    }
     let literal_path = format!(":(literal){path}");
     git_exec(root, &["add", "--", &literal_path])?;
     Ok(())

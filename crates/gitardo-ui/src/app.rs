@@ -14,6 +14,9 @@ use crate::dialog::{spawn_safe_folder_dialog, spawn_safe_folder_dialog_with_titl
 use crate::graph::{GraphAction, GraphCanvasState, render_graph_canvas};
 use crate::icons::*;
 use crate::inspector::blame_view::{render_file_editor_view, render_interactive_blame};
+use crate::inspector::conflict_merge::{
+    ConflictEditorState, ConflictMergeAction, render_conflict_merge,
+};
 use crate::inspector::diff_view::{DiffAction, DiffMode, render_diff_content, render_diff_viewer};
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
 use crate::modals::{
@@ -341,6 +344,30 @@ impl GitardoApp {
             .unwrap_or_else(|| "pull".to_string())
     }
 
+    fn open_conflict_file(&mut self, mut file: FileChange) {
+        match new_conflict_editor(&self.repo_root, &file.path) {
+            Ok(editor) => {
+                file.status = "C".to_string();
+                self.inspector_state.selected_file = Some(file.clone());
+                self.inspector_state.is_working_tree = true;
+                self.inspector_state.is_staged = false;
+                self.inspector_state.diff_content = None;
+                self.inspector_state.diff_selection.clear();
+                self.inspector_state.conflict_editor = Some(editor);
+                self.inspector_state.selected_files.clear();
+                self.inspector_state.selected_files.insert(file.path);
+                self.selected_hashes.clear();
+                self.selected_hashes.insert("WORKTREE".to_string());
+                self.commit_detail = None;
+                self.multi_commit_detail = None;
+                self.active_tab = AppTab::Graph;
+            }
+            Err(error) => {
+                self.set_status(format!("Could not open conflict: {}", error));
+            }
+        }
+    }
+
     fn run_git_action_async<F>(&mut self, label: &'static str, action: F)
     where
         F: FnOnce(String) -> Result<(), String> + Send + 'static,
@@ -368,6 +395,7 @@ impl GitardoApp {
 
     pub fn open_editor_file(&mut self, path: String) {
         self.active_tab = AppTab::Graph;
+        self.inspector_state.conflict_editor = None;
         self.inspector_state.selected_file = None;
         self.inspector_state.diff_content = None;
         self.diff_blame_active = false;
@@ -432,6 +460,7 @@ impl GitardoApp {
         self.multi_commit_detail = None;
         self.inspector_state.selected_file = None;
         self.inspector_state.diff_content = None;
+        self.inspector_state.conflict_editor = None;
         self.inspector_state.diff_selection.clear();
         self.compare_diff_cache.clear();
         self.compare_files.clear();
@@ -497,6 +526,7 @@ impl GitardoApp {
             // allowing multi-selection with Control / Shift and browsing the commit's changed files in the inspector.
             self.inspector_state.selected_file = None;
             self.inspector_state.diff_content = None;
+            self.inspector_state.conflict_editor = None;
             self.inspector_state.diff_selection.clear();
             self.inspector_state.is_working_tree = false;
             self.inspector_state.is_staged = false;
@@ -1313,11 +1343,16 @@ impl eframe::App for GitardoApp {
                                 )
                                 .clicked()
                             {
-                                match new_conflict_resolver(&self.repo_root) {
-                                    Ok(modal) => self.prompt_modal = Some(modal),
-                                    Err(error) => {
-                                        self.set_status(format!("Could not load conflicts: {}", error))
-                                    }
+                                if let Some(file) = self
+                                    .repo_state
+                                    .as_ref()
+                                    .and_then(|repo| repo.working.conflicts.first().cloned())
+                                {
+                                    self.open_conflict_file(file);
+                                } else if merge_in_progress {
+                                    self.run_git_action_async("Continue merge", |root| {
+                                        merge_continue(&root).map_err(|error| error.to_string())
+                                    });
                                 }
                             }
                         }
@@ -1846,9 +1881,18 @@ impl eframe::App for GitardoApp {
                                 self.active_tab = AppTab::Graph;
                             }
                             SidebarAction::ResolveConflicts => {
-                                match new_conflict_resolver(&self.repo_root) {
-                                    Ok(modal) => self.prompt_modal = Some(modal),
-                                    Err(error) => self.set_status(format!("Could not load conflicts: {}", error)),
+                                if let Some(file) = self
+                                    .repo_state
+                                    .as_ref()
+                                    .and_then(|repo| repo.working.conflicts.first().cloned())
+                                {
+                                    self.open_conflict_file(file);
+                                } else if self.repo_state.as_ref().is_some_and(|repo| {
+                                    repo.operation.as_deref() == Some("merge")
+                                }) {
+                                    self.run_git_action_async("Continue merge", |root| {
+                                        merge_continue(&root).map_err(|error| error.to_string())
+                                    });
                                 }
                             }
                             SidebarAction::BranchDrop { source, target } => {
@@ -2141,6 +2185,7 @@ impl eframe::App for GitardoApp {
                                 ) {
                                     match action {
                                         InspectorAction::SelectFile(file) => {
+                                            self.inspector_state.conflict_editor = None;
                                             self.inspector_state.selected_file = Some(file.clone());
                                             self.inspector_state.is_working_tree = false;
                                             self.inspector_state.is_staged = false;
@@ -2185,6 +2230,7 @@ impl eframe::App for GitardoApp {
                                             }
                                         }
                                         InspectorAction::SelectWorkingFile { file, is_staged } => {
+                                            self.inspector_state.conflict_editor = None;
                                             self.inspector_state.selected_file = Some(file.clone());
                                             self.inspector_state.is_working_tree = true;
                                             self.inspector_state.is_staged = is_staged;
@@ -2202,6 +2248,9 @@ impl eframe::App for GitardoApp {
                                             ) {
                                                 self.inspector_state.diff_content = Some(diff);
                                             }
+                                        }
+                                        InspectorAction::SelectConflictFile(file) => {
+                                            self.open_conflict_file(file);
                                         }
                                         InspectorAction::StageFiles(paths) => {
                                             let _ = stage_files(&self.repo_root, &paths);
@@ -2303,7 +2352,187 @@ impl eframe::App for GitardoApp {
 
                 // Central View: Center-Stage Diff Viewer OR Graph Canvas
                 egui::CentralPanel::default().show(ui, |ui| {
-                    if let (Some(file), Some(diff)) = (&self.inspector_state.selected_file.clone(), &self.inspector_state.diff_content.clone()) {
+                    if let (Some(file), Some(editor)) = (
+                        self.inspector_state.selected_file.clone(),
+                        self.inspector_state.conflict_editor.as_mut(),
+                    ) {
+                        let mut close_conflict = false;
+                        let mut conflict_action = None;
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                if render_tab_item(ui, false, Codicon::GitCommit, "Graph (Esc)", None) {
+                                    close_conflict = true;
+                                }
+                                let badge_color = egui::Color32::from_rgb(100, 230, 222);
+                                let (badge, _) =
+                                    ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                ui.painter().rect_filled(
+                                    badge,
+                                    CornerRadius::same(3),
+                                    badge_color.linear_multiply(0.18),
+                                );
+                                ui.painter().text(
+                                    badge.center(),
+                                    Align2::CENTER_CENTER,
+                                    "C",
+                                    font_small(),
+                                    badge_color,
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&file.path)
+                                            .font(font_heading())
+                                            .strong(),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if codicon_icon_button(
+                                            ui,
+                                            Codicon::Close,
+                                            14.0,
+                                            "Close conflict editor (Esc)",
+                                        )
+                                        .clicked()
+                                        {
+                                            close_conflict = true;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.separator();
+                            let merge_in_progress = self
+                                .repo_state
+                                .as_ref()
+                                .is_some_and(|repo| repo.operation.as_deref() == Some("merge"));
+                            conflict_action =
+                                render_conflict_merge(ui, editor, merge_in_progress);
+                        });
+
+                        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                            close_conflict = true;
+                        }
+                        match conflict_action {
+                            Some(ConflictMergeAction::OpenExternal) => {
+                                let full_path = std::path::Path::new(&self.repo_root).join(&file.path);
+                                let full_path = full_path.to_string_lossy();
+                                match gitardo_core::open_in_editor(
+                                    &full_path,
+                                    &self.config.editor_command,
+                                ) {
+                                    Ok(()) => self.set_status(format!("Opened '{}' in editor", file.path)),
+                                    Err(error) => self.set_status(format!("Could not open conflict in editor: {}", error)),
+                                }
+                            }
+                            Some(ConflictMergeAction::MarkResolved) => {
+                                match mark_conflict_resolved(&self.repo_root, &file.path) {
+                                    Ok(()) => match get_unresolved_conflict_paths(&self.repo_root) {
+                                        Ok(paths) => {
+                                            if let Some(next_path) = paths.first() {
+                                                self.open_conflict_file(FileChange {
+                                                    status: "C".to_string(),
+                                                    path: next_path.clone(),
+                                                    old_path: None,
+                                                });
+                                            } else {
+                                                self.set_status(format!(
+                                                    "Resolved '{}'",
+                                                    file.path
+                                                ));
+                                                self.inspector_state.conflict_editor = None;
+                                                self.inspector_state.selected_file = None;
+                                                self.inspector_state.diff_content = None;
+                                                self.refresh_state();
+                                            }
+                                        }
+                                        Err(error) => self.set_status(format!(
+                                            "File staged as resolved, but could not load remaining conflicts: {}",
+                                            error
+                                        )),
+                                    },
+                                    Err(error) => self.set_status(format!(
+                                        "Could not stage external resolution: {}",
+                                        error
+                                    )),
+                                }
+                            }
+                            Some(ConflictMergeAction::AbortMerge) => {
+                                match merge_abort(&self.repo_root) {
+                                    Ok(()) => {
+                                        self.inspector_state.conflict_editor = None;
+                                        self.inspector_state.selected_file = None;
+                                        self.inspector_state.diff_content = None;
+                                        self.set_status("Merge aborted");
+                                        self.refresh_state();
+                                    }
+                                    Err(error) => self.set_status(format!(
+                                        "Could not abort merge: {}",
+                                        error
+                                    )),
+                                }
+                            }
+                            Some(ConflictMergeAction::Save) => {
+                                if let Some(editor) = self.inspector_state.conflict_editor.as_ref() {
+                                    if editor.conflict_count() == 0 {
+                                        self.set_status("No text conflict markers were detected; use the external editor and mark the file resolved");
+                                    } else if editor.completed.iter().any(|completed| !completed) {
+                                        self.set_status("Review each conflict section before saving this file");
+                                    } else {
+                                        let resolution_result = match editor.delete_on_resolution {
+                                            Some(use_current) => resolve_conflict_with_side(
+                                                &self.repo_root,
+                                                &file.path,
+                                                use_current,
+                                            ),
+                                            None => save_conflict_resolution(
+                                                &self.repo_root,
+                                                &file.path,
+                                                &editor.proposal,
+                                            ),
+                                        };
+                                        match resolution_result {
+                                            Ok(()) => {
+                                                self.set_status(format!("Resolved '{}'", file.path));
+                                                match get_unresolved_conflict_paths(&self.repo_root) {
+                                                    Ok(paths) => {
+                                                        if let Some(next_path) = paths.first() {
+                                                            self.open_conflict_file(FileChange {
+                                                                status: "C".to_string(),
+                                                                path: next_path.clone(),
+                                                                old_path: None,
+                                                            });
+                                                        } else {
+                                                            self.inspector_state.conflict_editor = None;
+                                                            self.inspector_state.selected_file = None;
+                                                            self.inspector_state.diff_content = None;
+                                                            self.refresh_state();
+                                                        }
+                                                    }
+                                                    Err(error) => self.set_status(format!(
+                                                        "Conflict resolved, but remaining conflicts could not be loaded: {}",
+                                                        error
+                                                    )),
+                                                }
+                                            }
+                                            Err(error) => self.set_status(format!(
+                                                "Could not save conflict resolution: {}",
+                                                error
+                                            )),
+                                        }
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+
+                        if close_conflict {
+                            self.inspector_state.conflict_editor = None;
+                            self.inspector_state.selected_file = None;
+                            self.inspector_state.diff_content = None;
+                        }
+                    } else if let (Some(file), Some(diff)) = (&self.inspector_state.selected_file.clone(), &self.inspector_state.diff_content.clone()) {
                         let mut close_diff = false;
                         let mut diff_action = None;
                         ui.vertical(|ui| {
@@ -2323,6 +2552,7 @@ impl eframe::App for GitardoApp {
                                     }
 
                                     let status_color = match file.status.as_str() {
+                                        "C" => egui::Color32::from_rgb(100, 230, 222),
                                         "A" => COLOR_SUCCESS,
                                         "D" => COLOR_DANGER,
                                         "M" => COLOR_WARNING,
@@ -3826,25 +4056,13 @@ impl eframe::App for GitardoApp {
     }
 }
 
-fn new_conflict_resolver(repo_root: &str) -> Result<PromptModal, String> {
-    let paths = get_unresolved_conflict_paths(repo_root).map_err(|error| error.to_string())?;
-    let selected_path = paths.first().cloned();
-    let versions = selected_path
-        .as_deref()
-        .map(|path| get_conflict_versions(repo_root, path).map_err(|error| error.to_string()))
-        .transpose()?;
-    let draft = versions
-        .as_ref()
-        .and_then(|versions| versions.working.clone())
-        .unwrap_or_default();
-    Ok(PromptModal::ConflictResolver {
-        paths,
-        selected_path,
-        versions,
-        draft,
-        error: None,
-        confirm_abort: false,
-    })
+fn new_conflict_editor(repo_root: &str, path: &str) -> Result<ConflictEditorState, String> {
+    let versions = get_conflict_versions(repo_root, path).map_err(|error| error.to_string())?;
+    let mut editor = ConflictEditorState::new(path.to_string(), versions);
+    let (current_label, incoming_label) = get_merge_side_labels(repo_root);
+    editor.current_label = current_label;
+    editor.incoming_label = incoming_label;
+    Ok(editor)
 }
 
 fn reload_conflict_resolver(

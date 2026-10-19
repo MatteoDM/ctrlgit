@@ -43,7 +43,7 @@ Inspired by the polished visual organization of modern tools like GitKraken and 
 - **Interactive Tag Badges**: Warning-yellow badges with one-click checkout.
 - **Worktree Badges**: Cyan chips displaying linked worktrees with quick jump.
 - **Local Branch Actions**: Right-click a local branch or drag it onto another branch to choose checkout, merge, fast-forward, or rebase actions.
-- **Visual Conflict Resolver**: Resolve merge and stash-apply conflicts file by file with current/incoming/base previews, a built-in editable resolution, external-editor support, and merge continue/abort controls.
+- **In-place Merge Conflict Editor**: Working Changes marks conflicted files with a cyan `C`; selecting one opens side-by-side current/incoming panels with line and whole-side selection, a conflict navigator, editable output, protected manual edits, save-and-stage, external-editor actions, and confirmed merge abort.
 
 ### 📝 Diff Viewer & Selective Partial Line Staging
 - **Unified & Side-by-Side (Split) Diff Modes**: Seamless switching with syntax highlighting and 5 lines of surrounding context (`-U5`).
@@ -97,7 +97,7 @@ Inspired by the polished visual organization of modern tools like GitKraken and 
     - **Submodules**: Ahead/behind indicators, recursive updates, commit alignment.
     - **Worktrees**: Linked worktree manager, add worktree, lock/unlock with reason, prune stale worktrees.
     - **Stashes**: Complete stash inventory with right-click actions.
-    - **Conflicts**: Direct access to per-file conflict resolution when Git reports unmerged paths.
+    - **Conflicts**: Per-file cyan status badges; select a conflicted file to open the central three-way editor.
   - **File Explorer Tab**: Complete filesystem tree of the repository with whole-row clicking and double-click to reveal.
 - **Settings & Preferences View**:
   - Dedicated full-workbench settings interface with categorized navigation (General, Git, Appearance, Keybindings, Graph, Terminal).
@@ -208,6 +208,12 @@ Execute the full test suite across all workspace crates:
 ```bash
 cargo test --workspace
 ```
+
+The UI suite includes a headless end-to-end conflict-resolution test. It creates an isolated temporary Git repository, drives real pointer events through the egui editor, checks that both merge sides and the output are visible in the viewport, saves the selected result, and verifies the Git index and working tree. Run only this scenario with:
+```bash
+cargo test -p gitardo-ui --test conflict_editor_e2e
+```
+All Git fixtures use temporary repositories and are removed after each test; no user repository is changed.
 
 ---
 

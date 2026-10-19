@@ -1,8 +1,10 @@
 pub mod blame_view;
+pub mod conflict_merge;
 pub mod diff_view;
 pub mod file_tree;
 
 use crate::icons::*;
+use crate::inspector::conflict_merge::ConflictEditorState;
 use crate::inspector::diff_view::{DiffMode, DiffSelectionState};
 use crate::inspector::file_tree::{TreeNode, render_tree_node, render_working_tree_node};
 use crate::theme::*;
@@ -13,6 +15,7 @@ use std::collections::HashSet;
 pub enum InspectorAction {
     SelectFile(FileChange),
     SelectWorkingFile { file: FileChange, is_staged: bool },
+    SelectConflictFile(FileChange),
     StageFiles(Vec<String>),
     UnstageFiles(Vec<String>),
     DiscardFiles(Vec<String>),
@@ -34,6 +37,7 @@ pub struct InspectorState {
     pub amend: bool,
     pub is_working_tree: bool,
     pub is_staged: bool,
+    pub conflict_editor: Option<ConflictEditorState>,
     pub diff_selection: DiffSelectionState,
     pub cached_commit_hash: Option<String>,
     pub cached_commit_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
@@ -59,6 +63,7 @@ impl Default for InspectorState {
             amend: false,
             is_working_tree: false,
             is_staged: false,
+            conflict_editor: None,
             diff_selection: DiffSelectionState::default(),
             cached_commit_hash: None,
             cached_commit_tree: None,
@@ -266,6 +271,7 @@ pub fn render_inspector(
                         for file in &md.files {
                             let is_selected = selected_path == Some(&file.path);
                             let status_color = match file.status.as_str() {
+                                "C" => Color32::from_rgb(100, 230, 222),
                                 "A" => COLOR_SUCCESS,
                                 "D" => COLOR_DANGER,
                                 "M" => COLOR_WARNING,
@@ -587,6 +593,7 @@ pub fn render_inspector(
                         for file in &d.files {
                             let is_selected = selected_path == Some(&file.path);
                             let status_color = match file.status.as_str() {
+                                "C" => Color32::from_rgb(100, 230, 222),
                                 "A" => COLOR_SUCCESS,
                                 "D" => COLOR_DANGER,
                                 "M" => COLOR_WARNING,
@@ -806,6 +813,81 @@ pub fn render_inspector(
                 .auto_shrink([false, false])
                 .max_height(files_area_h)
                 .show(ui, |ui| {
+                    if !repo.working.conflicts.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "▼ Conflicts ({})",
+                                    repo.working.conflicts.len()
+                                ))
+                                .font(font_body())
+                                .strong()
+                                .color(Color32::from_rgb(100, 230, 222)),
+                            );
+                        });
+                        for file in &repo.working.conflicts {
+                            let is_selected = selected_path == Some(file.path.as_str());
+                            let (row_rect, response) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 22.0),
+                                Sense::click(),
+                            );
+                            if is_selected {
+                                paint_azzurrino_selection(ui.painter(), row_rect);
+                            } else if response.hovered() {
+                                ui.painter().rect_filled(
+                                    row_rect,
+                                    CornerRadius::same(2),
+                                    COLOR_BG_HOVER,
+                                );
+                            }
+                            if response.clicked() || response.secondary_clicked() {
+                                requested_action =
+                                    Some(InspectorAction::SelectConflictFile(file.clone()));
+                            }
+
+                            let badge_rect = Rect::from_min_size(
+                                pos2(row_rect.left() + 3.0, row_rect.center().y - 8.0),
+                                vec2(18.0, 16.0),
+                            );
+                            let conflict_color = Color32::from_rgb(100, 230, 222);
+                            ui.painter().rect_filled(
+                                badge_rect,
+                                CornerRadius::same(3),
+                                conflict_color.linear_multiply(0.18),
+                            );
+                            ui.painter().rect_stroke(
+                                badge_rect,
+                                CornerRadius::same(3),
+                                Stroke::new(1.0, conflict_color),
+                                egui::epaint::StrokeKind::Inside,
+                            );
+                            ui.painter().text(
+                                badge_rect.center(),
+                                Align2::CENTER_CENTER,
+                                "C",
+                                font_small(),
+                                conflict_color,
+                            );
+                            let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
+                                pos2(row_rect.left() + 26.0, row_rect.top()),
+                                row_rect.max,
+                            ));
+                            text_clip.text(
+                                pos2(row_rect.left() + 26.0, row_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                &file.path,
+                                font_small(),
+                                if is_selected {
+                                    Color32::WHITE
+                                } else {
+                                    COLOR_TEXT_PRIMARY
+                                },
+                            );
+                        }
+                        ui.add_space(4.0);
+                        ui.separator();
+                    }
+
                     // Section 1: Unstaged Changes Header
                     ui.horizontal(|ui| {
                         let unstaged_count = repo.working.unstaged.len();
@@ -1126,6 +1208,7 @@ pub fn render_inspector(
 
                             // Clean GitKraken status indicator
                             let (status_symbol, status_color) = match file.status.as_str() {
+                                "C" => ("C", Color32::from_rgb(100, 230, 222)),
                                 "A" => ("+", COLOR_SUCCESS),
                                 "D" => ("-", COLOR_DANGER),
                                 "M" => ("●", COLOR_WARNING),
@@ -1471,6 +1554,7 @@ pub fn render_inspector(
 
                             // Clean GitKraken status indicator
                             let (status_symbol, status_color) = match file.status.as_str() {
+                                "C" => ("C", Color32::from_rgb(100, 230, 222)),
                                 "A" => ("+", COLOR_SUCCESS),
                                 "D" => ("-", COLOR_DANGER),
                                 "M" => ("●", COLOR_WARNING),

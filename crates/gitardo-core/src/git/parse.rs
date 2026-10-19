@@ -116,7 +116,7 @@ pub fn parse_status(output: &str) -> WorkingState {
             });
         } else if conflict_codes.contains(code.as_str()) {
             conflicts.push(FileChange {
-                status: "U".to_string(),
+                status: "C".to_string(),
                 path,
                 old_path: None,
             });

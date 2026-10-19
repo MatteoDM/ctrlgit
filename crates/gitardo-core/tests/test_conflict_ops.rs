@@ -1,6 +1,6 @@
 use gitardo_core::ops::{
-    get_conflict_versions, get_unresolved_conflict_paths, merge_abort, merge_continue,
-    resolve_conflict_with_side, save_conflict_resolution, stash_push,
+    get_conflict_versions, get_unresolved_conflict_paths, mark_conflict_resolved, merge_abort,
+    merge_continue, resolve_conflict_with_side, save_conflict_resolution, stash_push,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -75,6 +75,33 @@ fn repo_with_merge_conflict() -> TestRepo {
     repo
 }
 
+fn repo_with_delete_modify_conflict() -> TestRepo {
+    let repo = TestRepo::new();
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    git(repo.path(), &["config", "user.name", "Gitardo Test"]);
+    git(
+        repo.path(),
+        &["config", "user.email", "gitardo@example.invalid"],
+    );
+    std::fs::write(repo.path().join("conflict.txt"), "base\n").expect("write base");
+    git(repo.path(), &["add", "conflict.txt"]);
+    git(repo.path(), &["commit", "-qm", "base"]);
+    git(repo.path(), &["checkout", "-qb", "incoming"]);
+    std::fs::write(repo.path().join("conflict.txt"), "incoming\n").expect("write incoming");
+    git(repo.path(), &["commit", "-qam", "incoming change"]);
+    git(repo.path(), &["checkout", "-q", "main"]);
+    git(repo.path(), &["rm", "-q", "conflict.txt"]);
+    git(repo.path(), &["commit", "-qm", "delete file"]);
+
+    let output = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(repo.path())
+        .output()
+        .expect("start delete/modify merge");
+    assert!(!output.status.success(), "merge should have a conflict");
+    repo
+}
+
 #[test]
 fn conflict_versions_can_be_selected_and_stash_explains_blocker() {
     let repo = repo_with_merge_conflict();
@@ -133,6 +160,21 @@ fn edited_conflict_resolution_is_written_and_staged() {
 }
 
 #[test]
+fn refuses_to_mark_file_resolved_while_markers_remain() {
+    let repo = repo_with_merge_conflict();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+
+    let error =
+        mark_conflict_resolved(root, "conflict.txt").expect_err("markers must be removed first");
+
+    assert!(error.to_string().contains("Conflict markers remain"));
+    assert_eq!(
+        get_unresolved_conflict_paths(root).expect("list unresolved"),
+        vec!["conflict.txt".to_string()]
+    );
+}
+
+#[test]
 fn merge_can_be_aborted_after_conflicts() {
     let repo = repo_with_merge_conflict();
     let root = repo.path().to_str().expect("UTF-8 temp path");
@@ -147,5 +189,27 @@ fn merge_can_be_aborted_after_conflicts() {
     assert_eq!(
         std::fs::read_to_string(repo.path().join("conflict.txt")).expect("read restored file"),
         "current\n"
+    );
+}
+
+#[test]
+fn choosing_deleted_side_stages_file_deletion() {
+    let repo = repo_with_delete_modify_conflict();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+    let versions = get_conflict_versions(root, "conflict.txt").expect("read conflict versions");
+
+    assert!(versions.current.is_none());
+    assert_eq!(versions.incoming.as_deref(), Some("incoming\n"));
+    resolve_conflict_with_side(root, "conflict.txt", true).expect("choose deleted current side");
+
+    assert!(!repo.path().join("conflict.txt").exists());
+    assert!(
+        get_unresolved_conflict_paths(root)
+            .expect("list remaining conflicts")
+            .is_empty()
+    );
+    assert_eq!(
+        git(repo.path(), &["ls-files", "--stage", "--", "conflict.txt"]),
+        ""
     );
 }
