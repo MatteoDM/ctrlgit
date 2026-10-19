@@ -1,5 +1,5 @@
-use std::collections::HashSet;
 use gitardo_core::types::Row;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphLine {
@@ -252,7 +252,10 @@ mod tests {
         assert_eq!(rc1.col, 0);
         // rc1 should have top lines showing convergence from lane 1 to 0
         let has_convergence = rc1.top.iter().any(|line| line.from == 1 && line.to == 0);
-        assert!(has_convergence, "Expected convergence line from lane 1 into col 0 at base commit");
+        assert!(
+            has_convergence,
+            "Expected convergence line from lane 1 into col 0 at base commit"
+        );
     }
 
     #[test]
@@ -322,4 +325,3 @@ mod tests {
         assert!(rc1.top.iter().any(|l| l.is_dashed));
     }
 }
-

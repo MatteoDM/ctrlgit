@@ -1,5 +1,5 @@
-use std::path::PathBuf;
 use crossbeam_channel::Sender;
+use std::path::PathBuf;
 
 /// Safely spawns a folder picker.
 /// On Linux, prioritizes out-of-process `zenity` or `kdialog` to eliminate
@@ -10,7 +10,11 @@ pub fn spawn_safe_folder_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBu
 }
 
 /// Safely spawns a folder picker with custom title.
-pub fn spawn_safe_folder_dialog_with_title(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>, title: &str) {
+pub fn spawn_safe_folder_dialog_with_title(
+    tx: Sender<PathBuf>,
+    starting_dir: Option<PathBuf>,
+    title: &str,
+) {
     let title_string = title.to_string();
     std::thread::Builder::new()
         .name("safe-folder-picker".into())
@@ -28,7 +32,8 @@ pub fn spawn_safe_folder_dialog_with_title(tx: Sender<PathBuf>, starting_dir: Op
                     }
                     if let Ok(output) = cmd.output() {
                         if output.status.success() {
-                            let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                            let path_str =
+                                String::from_utf8_lossy(&output.stdout).trim().to_string();
                             if !path_str.is_empty() {
                                 picked = Some(PathBuf::from(path_str));
                             }
@@ -46,7 +51,8 @@ pub fn spawn_safe_folder_dialog_with_title(tx: Sender<PathBuf>, starting_dir: Op
                     cmd.args(["--title", &title_string]);
                     if let Ok(output) = cmd.output() {
                         if output.status.success() {
-                            let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                            let path_str =
+                                String::from_utf8_lossy(&output.stdout).trim().to_string();
                             if !path_str.is_empty() {
                                 picked = Some(PathBuf::from(path_str));
                             }
@@ -94,7 +100,8 @@ pub fn spawn_safe_file_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>
                     }
                     if let Ok(output) = cmd.output() {
                         if output.status.success() {
-                            let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                            let path_str =
+                                String::from_utf8_lossy(&output.stdout).trim().to_string();
                             if !path_str.is_empty() {
                                 picked = Some(PathBuf::from(path_str));
                             }
@@ -111,7 +118,8 @@ pub fn spawn_safe_file_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>
                     cmd.args(["--title", &title_string]);
                     if let Ok(output) = cmd.output() {
                         if output.status.success() {
-                            let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                            let path_str =
+                                String::from_utf8_lossy(&output.stdout).trim().to_string();
                             if !path_str.is_empty() {
                                 picked = Some(PathBuf::from(path_str));
                             }

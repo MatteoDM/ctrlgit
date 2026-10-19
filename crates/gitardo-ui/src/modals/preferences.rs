@@ -1,6 +1,6 @@
-use egui::{vec2, Window};
-use gitardo_core::config::{save_config, GitardoConfig};
 use crate::theme::*;
+use egui::{Window, vec2};
+use gitardo_core::config::{GitardoConfig, save_config};
 
 pub struct PreferencesModalState {
     pub is_open: bool,
@@ -28,19 +28,45 @@ pub fn render_preferences_modal(
         .resizable(false)
         .default_size(vec2(450.0, 360.0))
         .show(ctx, |ui| {
-            ui.label(egui::RichText::new("General Settings").font(font_heading()).strong());
+            ui.label(
+                egui::RichText::new("General Settings")
+                    .font(font_heading())
+                    .strong(),
+            );
             ui.add_space(6.0);
             ui.separator();
 
             // Submodules
-            ui.label(egui::RichText::new("Git Submodules").font(font_body()).strong());
-            if ui.checkbox(&mut config.submodules_update_on_checkout, "Auto-update submodules on branch checkout").changed() {
+            ui.label(
+                egui::RichText::new("Git Submodules")
+                    .font(font_body())
+                    .strong(),
+            );
+            if ui
+                .checkbox(
+                    &mut config.submodules_update_on_checkout,
+                    "Auto-update submodules on branch checkout",
+                )
+                .changed()
+            {
                 changed = true;
             }
-            if ui.checkbox(&mut config.submodules_recurse, "Recursive submodule updates (--recursive)").changed() {
+            if ui
+                .checkbox(
+                    &mut config.submodules_recurse,
+                    "Recursive submodule updates (--recursive)",
+                )
+                .changed()
+            {
                 changed = true;
             }
-            if ui.checkbox(&mut config.submodules_update_in_background, "Run submodule updates in background thread").changed() {
+            if ui
+                .checkbox(
+                    &mut config.submodules_update_in_background,
+                    "Run submodule updates in background thread",
+                )
+                .changed()
+            {
                 changed = true;
             }
 
@@ -51,7 +77,10 @@ pub fn render_preferences_modal(
             ui.label(egui::RichText::new("Git Graph").font(font_body()).strong());
             ui.horizontal(|ui| {
                 ui.label("Default commits to load:");
-                if ui.add(egui::DragValue::new(&mut config.initial_load_commits).range(50..=1000)).changed() {
+                if ui
+                    .add(egui::DragValue::new(&mut config.initial_load_commits).range(50..=1000))
+                    .changed()
+                {
                     changed = true;
                 }
             });
@@ -60,11 +89,24 @@ pub fn render_preferences_modal(
             ui.separator();
 
             // Pull defaults
-            ui.label(egui::RichText::new("Pull Defaults").font(font_body()).strong());
-            if ui.checkbox(&mut config.pull_rebase, "Pull with rebase (--rebase)").changed() {
+            ui.label(
+                egui::RichText::new("Pull Defaults")
+                    .font(font_body())
+                    .strong(),
+            );
+            if ui
+                .checkbox(&mut config.pull_rebase, "Pull with rebase (--rebase)")
+                .changed()
+            {
                 changed = true;
             }
-            if ui.checkbox(&mut config.pull_autostash, "Pull with autostash (--autostash)").changed() {
+            if ui
+                .checkbox(
+                    &mut config.pull_autostash,
+                    "Pull with autostash (--autostash)",
+                )
+                .changed()
+            {
                 changed = true;
             }
 

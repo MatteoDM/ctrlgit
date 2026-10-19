@@ -1,8 +1,8 @@
-use std::fs;
-use std::path::{Path, PathBuf};
-use egui::{vec2, pos2, Align2, CornerRadius, CursorIcon, Key, Rect, Sense, Stroke};
 use crate::icons::*;
 use crate::theme::*;
+use egui::{Align2, CornerRadius, CursorIcon, Key, Rect, Sense, Stroke, pos2, vec2};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
 pub struct FolderItem {
@@ -113,12 +113,10 @@ impl OpenRepoModal {
                 }
 
                 // Sort: Git repositories first, then alphabetically
-                items.sort_by(|a, b| {
-                    match (a.is_git_repo, b.is_git_repo) {
-                        (true, false) => std::cmp::Ordering::Less,
-                        (false, true) => std::cmp::Ordering::Greater,
-                        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                    }
+                items.sort_by(|a, b| match (a.is_git_repo, b.is_git_repo) {
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
                 });
                 self.cached_entries = items;
             }
@@ -130,11 +128,7 @@ impl OpenRepoModal {
     }
 
     /// Renders the modal window. Returns Some(PathBuf) if a repository is confirmed to open.
-    pub fn render(
-        &mut self,
-        ctx: &egui::Context,
-        recent_repos: &[String],
-    ) -> Option<PathBuf> {
+    pub fn render(&mut self, ctx: &egui::Context, recent_repos: &[String]) -> Option<PathBuf> {
         if !self.is_open {
             return None;
         }
@@ -172,7 +166,11 @@ impl OpenRepoModal {
             // 1. Recent Repositories Chips
             if !recent_repos.is_empty() {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Recent:").font(font_small()).color(COLOR_TEXT_DIM));
+                    ui.label(
+                        egui::RichText::new("Recent:")
+                            .font(font_small())
+                            .color(COLOR_TEXT_DIM),
+                    );
                     egui::ScrollArea::horizontal().show(ui, |ui| {
                         for repo_path in recent_repos.iter().take(6) {
                             let folder_name = Path::new(repo_path)
@@ -181,7 +179,9 @@ impl OpenRepoModal {
                                 .unwrap_or_else(|| repo_path.clone());
 
                             let tooltip = format!("Open {}", repo_path);
-                            let btn = ui.small_button(format!("📦 {}", folder_name)).on_hover_text(tooltip);
+                            let btn = ui
+                                .small_button(format!("📦 {}", folder_name))
+                                .on_hover_text(tooltip);
                             if btn.clicked() {
                                 confirmed_repo = Some(PathBuf::from(repo_path));
                             }
@@ -197,7 +197,8 @@ impl OpenRepoModal {
             ui.horizontal(|ui| {
                 // Up button
                 let has_parent = self.current_dir.parent().is_some();
-                let up_btn = codicon_icon_button(ui, Codicon::ArrowUp, 14.0, "Up to parent directory");
+                let up_btn =
+                    codicon_icon_button(ui, Codicon::ArrowUp, 14.0, "Up to parent directory");
                 if up_btn.clicked() && has_parent {
                     if let Some(parent) = self.current_dir.parent() {
                         navigate_to = Some(parent.to_path_buf());
@@ -205,7 +206,9 @@ impl OpenRepoModal {
                 }
 
                 // Refresh button
-                if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Refresh directory listing").clicked() {
+                if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Refresh directory listing")
+                    .clicked()
+                {
                     should_refresh = true;
                 }
 
@@ -225,9 +228,17 @@ impl OpenRepoModal {
 
                         let target_path = accum.clone();
                         let is_last = target_path == self.current_dir;
-                        let text_color = if is_last { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_SECONDARY };
+                        let text_color = if is_last {
+                            COLOR_TEXT_BRIGHT
+                        } else {
+                            COLOR_TEXT_SECONDARY
+                        };
 
-                        let resp = ui.link(egui::RichText::new(&display_name).color(text_color).strong());
+                        let resp = ui.link(
+                            egui::RichText::new(&display_name)
+                                .color(text_color)
+                                .strong(),
+                        );
                         if resp.clicked() && !is_last {
                             navigate_to = Some(target_path);
                         }
@@ -247,7 +258,11 @@ impl OpenRepoModal {
                 paint_codicon(ui.painter(), icon_rect, Codicon::Search, COLOR_TEXT_MUTED);
 
                 let filter_w = (ui.available_width() - 28.0).max(100.0);
-                ui.add(egui::TextEdit::singleline(&mut self.filter).desired_width(filter_w).hint_text("Filter folders..."));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .desired_width(filter_w)
+                        .hint_text("Filter folders..."),
+                );
                 if !self.filter.is_empty() {
                     if ui.small_button("✕").clicked() {
                         self.filter.clear();
@@ -260,7 +275,11 @@ impl OpenRepoModal {
 
             // Error display
             if let Some(ref err) = self.error_msg {
-                ui.label(egui::RichText::new(err).color(COLOR_DANGER).font(font_small()));
+                ui.label(
+                    egui::RichText::new(err)
+                        .color(COLOR_DANGER)
+                        .font(font_small()),
+                );
                 ui.add_space(4.0);
             }
 
@@ -273,27 +292,44 @@ impl OpenRepoModal {
                 .max_height(available_h.max(160.0))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let matching_entries: Vec<&FolderItem> = self.cached_entries
+                    let matching_entries: Vec<&FolderItem> = self
+                        .cached_entries
                         .iter()
-                        .filter(|e| filter_lower.is_empty() || e.name.to_lowercase().contains(&filter_lower))
+                        .filter(|e| {
+                            filter_lower.is_empty() || e.name.to_lowercase().contains(&filter_lower)
+                        })
                         .collect();
 
                     if matching_entries.is_empty() {
                         ui.vertical_centered(|ui| {
                             ui.add_space(24.0);
-                            ui.label(egui::RichText::new("No matching folders found").color(COLOR_TEXT_MUTED));
+                            ui.label(
+                                egui::RichText::new("No matching folders found")
+                                    .color(COLOR_TEXT_MUTED),
+                            );
                         });
                     } else {
                         for item in matching_entries {
                             let is_selected = self.selected_dir.as_ref() == Some(&item.path);
 
-                            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+                            let (row_rect, resp) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 26.0),
+                                Sense::click(),
+                            );
                             if resp.hovered() {
-                                ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                                ui.painter().rect_filled(
+                                    row_rect,
+                                    CornerRadius::same(3),
+                                    COLOR_BG_HOVER,
+                                );
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
                             if is_selected {
-                                ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_SELECTED);
+                                ui.painter().rect_filled(
+                                    row_rect,
+                                    CornerRadius::same(3),
+                                    COLOR_BG_SELECTED,
+                                );
                             }
 
                             if resp.clicked() {
@@ -311,7 +347,12 @@ impl OpenRepoModal {
                             );
 
                             if item.is_git_repo {
-                                paint_codicon(painter, icon_rect, Codicon::GitBranch, COLOR_SUCCESS);
+                                paint_codicon(
+                                    painter,
+                                    icon_rect,
+                                    Codicon::GitBranch,
+                                    COLOR_SUCCESS,
+                                );
                             } else {
                                 paint_codicon(painter, icon_rect, Codicon::Folder, COLOR_WARNING);
                             }
@@ -324,12 +365,30 @@ impl OpenRepoModal {
                                 let badge_text = "Git Repo";
                                 let badge_w = 64.0;
                                 let b_rect = Rect::from_min_size(
-                                    pos2(row_rect.right() - badge_w - 6.0, row_rect.center().y - 8.0),
+                                    pos2(
+                                        row_rect.right() - badge_w - 6.0,
+                                        row_rect.center().y - 8.0,
+                                    ),
                                     vec2(badge_w, 16.0),
                                 );
-                                painter.rect_filled(b_rect, CornerRadius::same(3), COLOR_SUCCESS.linear_multiply(0.2));
-                                painter.rect_stroke(b_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_SUCCESS), egui::epaint::StrokeKind::Inside);
-                                painter.text(b_rect.center(), Align2::CENTER_CENTER, badge_text, font_small(), COLOR_SUCCESS);
+                                painter.rect_filled(
+                                    b_rect,
+                                    CornerRadius::same(3),
+                                    COLOR_SUCCESS.linear_multiply(0.2),
+                                );
+                                painter.rect_stroke(
+                                    b_rect,
+                                    CornerRadius::same(3),
+                                    Stroke::new(1.0, COLOR_SUCCESS),
+                                    egui::epaint::StrokeKind::Inside,
+                                );
+                                painter.text(
+                                    b_rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    badge_text,
+                                    font_small(),
+                                    COLOR_SUCCESS,
+                                );
                                 text_right = b_rect.left() - 6.0;
                             }
 
@@ -337,7 +396,11 @@ impl OpenRepoModal {
                                 pos2(row_rect.left() + 26.0, row_rect.top()),
                                 pos2(text_right, row_rect.bottom()),
                             ));
-                            let text_color = if item.is_git_repo { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_PRIMARY };
+                            let text_color = if item.is_git_repo {
+                                COLOR_TEXT_BRIGHT
+                            } else {
+                                COLOR_TEXT_PRIMARY
+                            };
                             text_clip.text(
                                 pos2(row_rect.left() + 26.0, row_rect.center().y),
                                 Align2::LEFT_CENTER,
@@ -364,11 +427,19 @@ impl OpenRepoModal {
             // 5. Bottom Action Bar
             ui.horizontal(|ui| {
                 // System file chooser fallback button
-                if ui.button("🖥 Browse System Dialog...").on_hover_text("Open native file chooser (safe subprocess)").clicked() {
+                if ui
+                    .button("🖥 Browse System Dialog...")
+                    .on_hover_text("Open native file chooser (safe subprocess)")
+                    .clicked()
+                {
                     self.request_system_picker = true;
                 }
 
-                if ui.button("⬇ Clone from URL...").on_hover_text("Clone a repository from GitHub / GitLab / Git URL").clicked() {
+                if ui
+                    .button("⬇ Clone from URL...")
+                    .on_hover_text("Clone a repository from GitHub / GitLab / Git URL")
+                    .clicked()
+                {
                     self.request_clone_modal = true;
                     should_close = true;
                 }
@@ -380,12 +451,24 @@ impl OpenRepoModal {
                     self.current_dir.to_string_lossy().to_string()
                 };
                 let sel_label = format!("📁 {}", selection_text);
-                ui.label(egui::RichText::new(sel_label).font(font_small()).color(COLOR_TEXT_DIM).italics());
+                ui.label(
+                    egui::RichText::new(sel_label)
+                        .font(font_small())
+                        .color(COLOR_TEXT_DIM)
+                        .italics(),
+                );
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let target_to_open = self.selected_dir.clone().unwrap_or_else(|| self.current_dir.clone());
+                    let target_to_open = self
+                        .selected_dir
+                        .clone()
+                        .unwrap_or_else(|| self.current_dir.clone());
                     let is_git = target_to_open.join(".git").exists();
-                    let open_label = if is_git { "Open Repository" } else { "Open Folder" };
+                    let open_label = if is_git {
+                        "Open Repository"
+                    } else {
+                        "Open Folder"
+                    };
 
                     if ui.button(open_label).clicked() || enter_pressed {
                         confirmed_repo = Some(target_to_open);

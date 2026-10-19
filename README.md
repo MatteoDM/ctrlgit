@@ -8,7 +8,7 @@
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-orange.svg)](https://www.rust-lang.org/)
 [![GUI](https://img.shields.io/badge/GUI-egui%200.37%20%2B%20wgpu-blue.svg)](https://github.com/emilk/egui)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-27%20passed-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/tests-cargo%20test%20--workspace-brightgreen.svg)]()
 
 </div>
 
@@ -28,7 +28,7 @@ Inspired by the polished visual organization of modern tools like GitKraken and 
 - **16-Lane Color Palette**: Beautiful high-contrast palette adapted from VS Code Dark+ for crystal-clear branch tracking.
 - **Topological Merge Routing**: Automatic convergence detection, curved cubic Bézier connectors, pass-through routing, and trailing empty lane trimming.
 - **Dedicated Stash Lanes**: Stashes visually branch off their parent base commit via distinct dashed purple curves and hollow purple commit dots.
-- **Top WIP (Working Copy) Node**: Direct real-time visual connection from uncommitted working tree changes to `HEAD`.
+- **Top WIP (Working Copy) Node**: Direct real-time visual connection from actual staged, unstaged, and conflict entries to `HEAD`; Git's synthetic stash snapshot commits are filtered out of normal graph history.
 - **Full-Height Column Splitters**: Drag interactive column dividers to customize widths for Commit Graph, Author, Date, and SHA with automatic persistent layout.
 - **Smooth Animated Scrolling**: Click any reference or search result to trigger smooth animated navigation to the target commit.
 
@@ -66,7 +66,7 @@ Inspired by the polished visual organization of modern tools like GitKraken and 
   - Stash Staged changes only (`--staged`).
   - Custom Stash Modal: Prompt for custom stash messages and flag toggles.
   - Quick Pop & Apply latest stash (`stash@{0}`) from the graph context menu or toolbar.
-- **Sidebar Stashes Section**: Collapsible list showing ref and message, with `+` quick-stash header action and *Clear all stashes* context action.
+- **Sidebar Stashes Section**: Always-visible collapsible section showing the stash count (including `0`), an empty-state hint, a `+` quick-stash action, and a clear-all control when stashes exist.
 
 ### 🛡️ Safety & Guardrails
 - **Never-Automatic Force Push**: When Git rejects a push due to divergence or rebasing, Gitardo prompts an explicit confirmation modal with:
@@ -80,7 +80,9 @@ Inspired by the polished visual organization of modern tools like GitKraken and 
 - **Top Toolbar**:
   - **Integrated Commit Search**: Instant filtering by commit subject, author, or SHA directly from the top bar.
   - **Solo Branch View**: Restrict graph view to show only commits reachable from the selected branch.
-  - **Fast Actions**: Quick Fetch, Pull, Push, Stash, and Pop buttons with right-click context menus.
+  - **Fast Actions**: Undo, Fetch All, Pull, Push, Branch, Stash, and Pop stay together in a dedicated wrapped Git action bar below the main toolbar at every window width, including full screen.
+  - **Configured Pull**: The primary Pull action honors the configured rebase and autostash preferences; right-click offers fast-forward-only and rebase variants.
+  - **Responsive behavior**: Network operations and stash creation run in the background so the UI remains responsive while Git works.
   - **External Directory Reveal**: One-click reveal of repository root in the system file manager.
   - **Terminal Launcher**: Launches configured terminal in the repo root.
   - **Diagnostic Console Drawer**: Bottom sliding drawer showing a live, searchable log of all executed Git commands, exit codes, execution times, and stdout/stderr output.

@@ -1,4 +1,4 @@
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, Ui};
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codicon {
@@ -61,9 +61,7 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
     let scale = size / 16.0;
     let offset = rect.min + vec2((w - 16.0 * scale) * 0.5, (h - 16.0 * scale) * 0.5);
 
-    let pt = |x: f32, y: f32| -> Pos2 {
-        offset + vec2(x * scale, y * scale)
-    };
+    let pt = |x: f32, y: f32| -> Pos2 { offset + vec2(x * scale, y * scale) };
 
     let stroke_w = (1.3 * scale).max(1.0);
     let stroke = Stroke::new(stroke_w, color);
@@ -165,12 +163,7 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
             ));
 
             // Open front flap
-            let flap_pts = vec![
-                pt(1.2, 6.8),
-                pt(13.2, 6.8),
-                pt(14.8, 13.5),
-                pt(2.8, 13.5),
-            ];
+            let flap_pts = vec![pt(1.2, 6.8), pt(13.2, 6.8), pt(14.8, 13.5), pt(2.8, 13.5)];
             painter.add(egui::epaint::PathShape::convex_polygon(
                 flap_pts,
                 color.linear_multiply(0.32),
@@ -213,7 +206,12 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
                 stroke,
             ));
             painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                [pt(12.5, 10.0), pt(14.0, 11.5), pt(13.0, 12.0), pt(11.5, 12.0)],
+                [
+                    pt(12.5, 10.0),
+                    pt(14.0, 11.5),
+                    pt(13.0, 12.0),
+                    pt(11.5, 12.0),
+                ],
                 false,
                 Color32::TRANSPARENT,
                 stroke,
@@ -339,7 +337,12 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
 
         Codicon::DiffUnified => {
             let r = Rect::from_min_max(pt(2.5, 2.5), pt(13.5, 13.5));
-            painter.rect_stroke(r, CornerRadius::same(1), stroke, egui::epaint::StrokeKind::Inside);
+            painter.rect_stroke(
+                r,
+                CornerRadius::same(1),
+                stroke,
+                egui::epaint::StrokeKind::Inside,
+            );
             painter.line_segment([pt(4.5, 5.5), pt(11.5, 5.5)], thin_stroke);
             painter.line_segment([pt(4.5, 8.0), pt(11.5, 8.0)], thin_stroke);
             painter.line_segment([pt(4.5, 10.5), pt(9.0, 10.5)], thin_stroke);
@@ -347,7 +350,12 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
 
         Codicon::DiffSplit => {
             let r = Rect::from_min_max(pt(2.5, 2.5), pt(13.5, 13.5));
-            painter.rect_stroke(r, CornerRadius::same(1), stroke, egui::epaint::StrokeKind::Inside);
+            painter.rect_stroke(
+                r,
+                CornerRadius::same(1),
+                stroke,
+                egui::epaint::StrokeKind::Inside,
+            );
             painter.line_segment([pt(8.0, 2.5), pt(8.0, 13.5)], stroke);
         }
 
@@ -437,16 +445,32 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
         }
         Codicon::Lock => {
             let shackle = Rect::from_min_max(pt(5.0, 2.5), pt(11.0, 8.0));
-            painter.rect_stroke(shackle, CornerRadius::same(3), stroke, egui::epaint::StrokeKind::Middle);
+            painter.rect_stroke(
+                shackle,
+                CornerRadius::same(3),
+                stroke,
+                egui::epaint::StrokeKind::Middle,
+            );
             let body = Rect::from_min_max(pt(3.5, 7.5), pt(12.5, 14.0));
             painter.rect_filled(body, CornerRadius::same(2), color.linear_multiply(0.2));
-            painter.rect_stroke(body, CornerRadius::same(2), stroke, egui::epaint::StrokeKind::Inside);
+            painter.rect_stroke(
+                body,
+                CornerRadius::same(2),
+                stroke,
+                egui::epaint::StrokeKind::Inside,
+            );
             painter.circle_filled(pt(8.0, 10.5), 1.2 * scale, color);
         }
         Codicon::Repo => {
-            let book_pts = [pt(3.5, 2.5), pt(12.5, 2.5), pt(12.5, 13.5), pt(3.5, 13.5), pt(3.5, 2.5)];
+            let book_pts = [
+                pt(3.5, 2.5),
+                pt(12.5, 2.5),
+                pt(12.5, 13.5),
+                pt(3.5, 13.5),
+                pt(3.5, 2.5),
+            ];
             for i in 0..4 {
-                painter.line_segment([book_pts[i], book_pts[i+1]], stroke);
+                painter.line_segment([book_pts[i], book_pts[i + 1]], stroke);
             }
             painter.line_segment([pt(6.0, 2.5), pt(6.0, 13.5)], thin_stroke);
         }
@@ -487,7 +511,12 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
         }
         Codicon::Keyboard => {
             let kb_rect = Rect::from_min_max(pt(2.0, 4.0), pt(14.0, 12.0));
-            painter.rect_stroke(kb_rect, CornerRadius::same(2), stroke, egui::epaint::StrokeKind::Inside);
+            painter.rect_stroke(
+                kb_rect,
+                CornerRadius::same(2),
+                stroke,
+                egui::epaint::StrokeKind::Inside,
+            );
             painter.line_segment([pt(4.0, 6.5), pt(6.0, 6.5)], thin_stroke);
             painter.line_segment([pt(7.5, 6.5), pt(9.5, 6.5)], thin_stroke);
             painter.line_segment([pt(11.0, 6.5), pt(12.0, 6.5)], thin_stroke);
@@ -506,7 +535,12 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
 
         Codicon::LayoutSidebarLeft => {
             let r = Rect::from_min_max(pt(2.0, 2.5), pt(14.0, 13.5));
-            painter.rect_stroke(r, CornerRadius::same(2), stroke, egui::epaint::StrokeKind::Inside);
+            painter.rect_stroke(
+                r,
+                CornerRadius::same(2),
+                stroke,
+                egui::epaint::StrokeKind::Inside,
+            );
             painter.line_segment([pt(6.0, 2.5), pt(6.0, 13.5)], stroke);
             let left_r = Rect::from_min_max(pt(2.5, 3.0), pt(5.5, 13.0));
             painter.rect_filled(left_r, CornerRadius::same(1), color.linear_multiply(0.35));
@@ -514,7 +548,12 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
 
         Codicon::LayoutSidebarRight => {
             let r = Rect::from_min_max(pt(2.0, 2.5), pt(14.0, 13.5));
-            painter.rect_stroke(r, CornerRadius::same(2), stroke, egui::epaint::StrokeKind::Inside);
+            painter.rect_stroke(
+                r,
+                CornerRadius::same(2),
+                stroke,
+                egui::epaint::StrokeKind::Inside,
+            );
             painter.line_segment([pt(10.0, 2.5), pt(10.0, 13.5)], stroke);
             let right_r = Rect::from_min_max(pt(10.5, 3.0), pt(13.5, 13.0));
             painter.rect_filled(right_r, CornerRadius::same(1), color.linear_multiply(0.35));
@@ -523,7 +562,10 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
         Codicon::Info => {
             painter.circle_stroke(pt(8.0, 8.0), 6.0 * scale, stroke);
             painter.circle_filled(pt(8.0, 5.2), 0.9 * scale, color);
-            painter.line_segment([pt(8.0, 7.5), pt(8.0, 11.2)], Stroke::new(1.3 * scale, color));
+            painter.line_segment(
+                [pt(8.0, 7.5), pt(8.0, 11.2)],
+                Stroke::new(1.3 * scale, color),
+            );
         }
     }
 }
@@ -541,7 +583,14 @@ pub fn ui_codicon(ui: &mut Ui, icon: Codicon, size: f32, color: Color32) -> Resp
 pub fn codicon_button(ui: &mut Ui, icon: Codicon, label: &str) -> Response {
     let padding = vec2(6.0, 4.0);
     let icon_size = 14.0;
-    let text_size = ui.painter().layout_no_wrap(label.to_string(), ui.style().text_styles[&egui::TextStyle::Button].clone(), Color32::WHITE).size();
+    let text_size = ui
+        .painter()
+        .layout_no_wrap(
+            label.to_string(),
+            ui.style().text_styles[&egui::TextStyle::Button].clone(),
+            Color32::WHITE,
+        )
+        .size();
 
     let total_width = icon_size + 6.0 + text_size.x + padding.x * 2.0;
     let total_height = icon_size.max(text_size.y) + padding.y * 2.0;
@@ -550,15 +599,29 @@ pub fn codicon_button(ui: &mut Ui, icon: Codicon, label: &str) -> Response {
 
     if ui.is_rect_visible(rect) {
         let (bg, fg) = if resp.is_pointer_button_down_on() {
-            (ui.visuals().widgets.active.bg_fill, ui.visuals().widgets.active.fg_stroke.color)
+            (
+                ui.visuals().widgets.active.bg_fill,
+                ui.visuals().widgets.active.fg_stroke.color,
+            )
         } else if resp.hovered() {
-            (ui.visuals().widgets.hovered.bg_fill, ui.visuals().widgets.hovered.fg_stroke.color)
+            (
+                ui.visuals().widgets.hovered.bg_fill,
+                ui.visuals().widgets.hovered.fg_stroke.color,
+            )
         } else {
-            (ui.visuals().widgets.inactive.bg_fill, ui.visuals().widgets.inactive.fg_stroke.color)
+            (
+                ui.visuals().widgets.inactive.bg_fill,
+                ui.visuals().widgets.inactive.fg_stroke.color,
+            )
         };
 
         ui.painter().rect_filled(rect, CornerRadius::same(3), bg);
-        ui.painter().rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, ui.visuals().widgets.inactive.bg_stroke.color), egui::epaint::StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(3),
+            Stroke::new(1.0, ui.visuals().widgets.inactive.bg_stroke.color),
+            egui::epaint::StrokeKind::Inside,
+        );
 
         let icon_rect = Rect::from_min_size(
             pos2(rect.left() + padding.x, rect.center().y - icon_size * 0.5),
@@ -567,7 +630,13 @@ pub fn codicon_button(ui: &mut Ui, icon: Codicon, label: &str) -> Response {
         paint_codicon(ui.painter(), icon_rect, icon, fg);
 
         let text_pos = pos2(icon_rect.right() + 6.0, rect.center().y);
-        ui.painter().text(text_pos, Align2::LEFT_CENTER, label, ui.style().text_styles[&egui::TextStyle::Button].clone(), fg);
+        ui.painter().text(
+            text_pos,
+            Align2::LEFT_CENTER,
+            label,
+            ui.style().text_styles[&egui::TextStyle::Button].clone(),
+            fg,
+        );
     }
 
     resp
@@ -580,7 +649,11 @@ pub fn codicon_icon_button(ui: &mut Ui, icon: Codicon, size: f32, tooltip: &str)
         let fg = if resp.is_pointer_button_down_on() {
             ui.visuals().widgets.active.fg_stroke.color
         } else if resp.hovered() {
-            ui.painter().rect_filled(rect, CornerRadius::same(3), ui.visuals().widgets.hovered.bg_fill);
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(3),
+                ui.visuals().widgets.hovered.bg_fill,
+            );
             ui.visuals().widgets.hovered.fg_stroke.color
         } else {
             ui.visuals().widgets.inactive.fg_stroke.color
@@ -597,23 +670,44 @@ pub fn codicon_icon_button(ui: &mut Ui, icon: Codicon, size: f32, tooltip: &str)
 }
 
 /// Icon-only clickable square button with active/selected highlight state
-pub fn codicon_icon_toggle_button(ui: &mut Ui, icon: Codicon, size: f32, active: bool, tooltip: &str) -> Response {
+pub fn codicon_icon_toggle_button(
+    ui: &mut Ui,
+    icon: Codicon,
+    size: f32,
+    active: bool,
+    tooltip: &str,
+) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size + 6.0, size + 6.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let (bg, fg) = if active {
-            (Some(Color32::from_rgb(4, 57, 94)), Color32::from_rgb(88, 166, 255))
+            (
+                Some(Color32::from_rgb(4, 57, 94)),
+                Color32::from_rgb(88, 166, 255),
+            )
         } else if resp.is_pointer_button_down_on() {
-            (Some(ui.visuals().widgets.active.bg_fill), ui.visuals().widgets.active.fg_stroke.color)
+            (
+                Some(ui.visuals().widgets.active.bg_fill),
+                ui.visuals().widgets.active.fg_stroke.color,
+            )
         } else if resp.hovered() {
-            (Some(ui.visuals().widgets.hovered.bg_fill), ui.visuals().widgets.hovered.fg_stroke.color)
+            (
+                Some(ui.visuals().widgets.hovered.bg_fill),
+                ui.visuals().widgets.hovered.fg_stroke.color,
+            )
         } else {
             (None, ui.visuals().widgets.inactive.fg_stroke.color)
         };
 
         if let Some(bg_color) = bg {
-            ui.painter().rect_filled(rect, CornerRadius::same(3), bg_color);
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(3), bg_color);
             if active {
-                ui.painter().rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, Color32::from_rgb(0, 122, 204)), egui::epaint::StrokeKind::Inside);
+                ui.painter().rect_stroke(
+                    rect,
+                    CornerRadius::same(3),
+                    Stroke::new(1.0, Color32::from_rgb(0, 122, 204)),
+                    egui::epaint::StrokeKind::Inside,
+                );
             }
         }
 
@@ -626,4 +720,3 @@ pub fn codicon_icon_toggle_button(ui: &mut Ui, icon: Codicon, size: f32, active:
         resp
     }
 }
-

@@ -1,10 +1,10 @@
-use std::collections::HashSet;
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui};
+use crate::icons::*;
+use crate::inspector::file_tree::{TreeNode, render_repo_tree_node};
+use crate::theme::*;
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use gitardo_core::config::GitardoConfig;
 use gitardo_core::types::RepoState;
-use crate::icons::*;
-use crate::inspector::file_tree::{render_repo_tree_node, TreeNode};
-use crate::theme::*;
+use std::collections::HashSet;
 
 pub enum SidebarAction {
     SelectCommit(String),
@@ -117,7 +117,6 @@ impl Default for SidebarState {
     }
 }
 
-
 fn render_collapsing_section_header(
     ui: &mut Ui,
     icon: Codicon,
@@ -135,29 +134,37 @@ fn render_collapsing_section_header(
 
     let mut add_clicked = false;
 
-    ui.allocate_ui_with_layout(vec2(left_w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-        paint_codicon(ui.painter(), icon_rect, icon, COLOR_TEXT_MUTED);
-        ui.label(
-            egui::RichText::new(title)
-                .font(font_small())
-                .strong()
-                .color(COLOR_TEXT_SECONDARY),
-        );
-    });
+    ui.allocate_ui_with_layout(
+        vec2(left_w, 18.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+            paint_codicon(ui.painter(), icon_rect, icon, COLOR_TEXT_MUTED);
+            ui.label(
+                egui::RichText::new(title)
+                    .font(font_small())
+                    .strong()
+                    .color(COLOR_TEXT_SECONDARY),
+            );
+        },
+    );
 
-    ui.allocate_ui_with_layout(vec2(right_total_w, 18.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if let Some(tooltip) = add_tooltip {
-            if codicon_icon_button(ui, Codicon::Add, 11.0, tooltip).clicked() {
-                add_clicked = true;
+    ui.allocate_ui_with_layout(
+        vec2(right_total_w, 18.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            if let Some(tooltip) = add_tooltip {
+                if codicon_icon_button(ui, Codicon::Add, 11.0, tooltip).clicked() {
+                    add_clicked = true;
+                }
             }
-        }
-        ui.label(
-            egui::RichText::new(count_text)
-                .font(font_small())
-                .color(COLOR_TEXT_MUTED),
-        );
-    });
+            ui.label(
+                egui::RichText::new(count_text)
+                    .font(font_small())
+                    .color(COLOR_TEXT_MUTED),
+            );
+        },
+    );
 
     add_clicked
 }
@@ -180,18 +187,38 @@ pub fn render_sidebar(
         let add_btn_w = 26.0;
         let title_w = (avail_w - right_w - add_btn_w - 6.0).max(10.0);
 
-        ui.allocate_ui_with_layout(vec2(title_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_clip_rect(ui.max_rect());
-            let title_label = if state.show_repo_manager {
-                egui::RichText::new("📁 Repositories").font(font_heading()).strong().color(COLOR_ACCENT)
-            } else {
-                egui::RichText::new(&repo.name).font(font_heading()).strong()
-            };
-            let title_resp = ui.add(egui::Label::new(title_label).sense(Sense::click()).truncate());
-            if title_resp.on_hover_text(if state.show_repo_manager { "Back to repository view" } else { "Switch repository / Manage projects" }).clicked() {
-                state.show_repo_manager = !state.show_repo_manager;
-            }
-        });
+        ui.allocate_ui_with_layout(
+            vec2(title_w, 24.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_clip_rect(ui.max_rect());
+                let title_label = if state.show_repo_manager {
+                    egui::RichText::new("📁 Repositories")
+                        .font(font_heading())
+                        .strong()
+                        .color(COLOR_ACCENT)
+                } else {
+                    egui::RichText::new(&repo.name)
+                        .font(font_heading())
+                        .strong()
+                };
+                let title_resp = ui.add(
+                    egui::Label::new(title_label)
+                        .sense(Sense::click())
+                        .truncate(),
+                );
+                if title_resp
+                    .on_hover_text(if state.show_repo_manager {
+                        "Back to repository view"
+                    } else {
+                        "Switch repository / Manage projects"
+                    })
+                    .clicked()
+                {
+                    state.show_repo_manager = !state.show_repo_manager;
+                }
+            },
+        );
 
         // [+] button to add/link other repositories
         if codicon_icon_button(ui, Codicon::Add, 14.0, "Add or Link Repository").clicked() {
@@ -199,27 +226,42 @@ pub fn render_sidebar(
         }
 
         if has_right_btn {
-            ui.allocate_ui_with_layout(vec2(right_w, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if state.show_repo_manager {
-                    if ui.small_button("← Back").on_hover_text("Return to repository view").clicked() {
-                        state.show_repo_manager = false;
+            ui.allocate_ui_with_layout(
+                vec2(right_w, 24.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    if state.show_repo_manager {
+                        if ui
+                            .small_button("← Back")
+                            .on_hover_text("Return to repository view")
+                            .clicked()
+                        {
+                            state.show_repo_manager = false;
+                        }
+                    } else if let Some(ref parent) = repo.parent_repo {
+                        let main_btn = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new("↖ Main")
+                                    .font(font_small())
+                                    .color(COLOR_WARNING)
+                                    .strong(),
+                            )
+                            .fill(COLOR_WARNING.linear_multiply(0.15))
+                            .stroke(egui::Stroke::new(1.0, COLOR_WARNING.linear_multiply(0.4))),
+                        );
+                        if main_btn
+                            .on_hover_text(format!(
+                                "Return to main repository: {} (Alt+Up or Alt+Left)",
+                                parent.name
+                            ))
+                            .clicked()
+                        {
+                            requested_action =
+                                Some(SidebarAction::OpenParentRepo(parent.root.clone()));
+                        }
                     }
-                } else if let Some(ref parent) = repo.parent_repo {
-                    let main_btn = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new("↖ Main")
-                                .font(font_small())
-                                .color(COLOR_WARNING)
-                                .strong(),
-                        )
-                        .fill(COLOR_WARNING.linear_multiply(0.15))
-                        .stroke(egui::Stroke::new(1.0, COLOR_WARNING.linear_multiply(0.4))),
-                    );
-                    if main_btn.on_hover_text(format!("Return to main repository: {} (Alt+Up or Alt+Left)", parent.name)).clicked() {
-                        requested_action = Some(SidebarAction::OpenParentRepo(parent.root.clone()));
-                    }
-                }
-            });
+                },
+            );
         }
     });
 
@@ -227,13 +269,25 @@ pub fn render_sidebar(
     if state.show_repo_manager {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("+ Add Repo").on_hover_text("Link an existing git repository").clicked() {
+            if ui
+                .button("+ Add Repo")
+                .on_hover_text("Link an existing git repository")
+                .clicked()
+            {
                 requested_action = Some(SidebarAction::AddRepoPrompt);
             }
-            if ui.button("⬇ Clone Repo").on_hover_text("Clone a remote repository from URL").clicked() {
+            if ui
+                .button("⬇ Clone Repo")
+                .on_hover_text("Clone a remote repository from URL")
+                .clicked()
+            {
                 requested_action = Some(SidebarAction::CloneRepoPrompt);
             }
-            if ui.button("+ New Category").on_hover_text("Create a new project category").clicked() {
+            if ui
+                .button("+ New Category")
+                .on_hover_text("Create a new project category")
+                .clicked()
+            {
                 state.show_new_group_row = true;
                 state.new_group_buffer.clear();
                 state.new_group_focus = true;
@@ -243,16 +297,26 @@ pub fn render_sidebar(
         if state.show_new_group_row {
             ui.add_space(4.0);
             ui.group(|ui| {
-                ui.label(egui::RichText::new("New Category Name:").font(font_small()).color(COLOR_TEXT_DIM));
+                ui.label(
+                    egui::RichText::new("New Category Name:")
+                        .font(font_small())
+                        .color(COLOR_TEXT_DIM),
+                );
                 ui.horizontal(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut state.new_group_buffer).desired_width(120.0).hint_text("Category name"));
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut state.new_group_buffer)
+                            .desired_width(120.0)
+                            .hint_text("Category name"),
+                    );
                     if state.new_group_focus {
                         r.request_focus();
                         state.new_group_focus = false;
                     }
                     let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                    if ui.button("✔").clicked() || (enter_pressed && (r.has_focus() || r.lost_focus())) {
+                    if ui.button("✔").clicked()
+                        || (enter_pressed && (r.has_focus() || r.lost_focus()))
+                    {
                         if !state.new_group_buffer.trim().is_empty() {
                             config.add_group(state.new_group_buffer.trim());
                             let _ = gitardo_core::config::save_config(config);
@@ -272,7 +336,11 @@ pub fn render_sidebar(
             paint_codicon(ui.painter(), icon_rect, Codicon::Search, COLOR_TEXT_MUTED);
             let clear_w = if state.filter.is_empty() { 0.0 } else { 22.0 };
             let input_w = (ui.available_width() - 26.0 - clear_w).max(40.0);
-            ui.add(egui::TextEdit::singleline(&mut state.filter).desired_width(input_w).hint_text("Filter repos..."));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.filter)
+                    .desired_width(input_w)
+                    .hint_text("Filter repos..."),
+            );
             if !state.filter.is_empty() && ui.small_button("✕").clicked() {
                 state.filter.clear();
             }
@@ -301,16 +369,24 @@ pub fn render_sidebar(
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if is_editing {
-                        let r = ui.add(egui::TextEdit::singleline(&mut state.edit_group_buffer).desired_width(120.0));
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut state.edit_group_buffer)
+                                .desired_width(120.0),
+                        );
                         if state.edit_group_focus {
                             r.request_focus();
                             state.edit_group_focus = false;
                         }
                         let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                        if ui.button("✔").clicked() || (enter_pressed && (r.has_focus() || r.lost_focus())) {
+                        if ui.button("✔").clicked()
+                            || (enter_pressed && (r.has_focus() || r.lost_focus()))
+                        {
                             if !state.edit_group_buffer.trim().is_empty() {
-                                group_rename = Some((group.name.clone(), state.edit_group_buffer.trim().to_string()));
+                                group_rename = Some((
+                                    group.name.clone(),
+                                    state.edit_group_buffer.trim().to_string(),
+                                ));
                             }
                             state.editing_group = None;
                         }
@@ -322,30 +398,62 @@ pub fn render_sidebar(
                         let right_w = 20.0;
                         let left_w = (avail_w - right_w - 4.0).max(10.0);
 
-                        ui.allocate_ui_with_layout(vec2(left_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.set_clip_rect(ui.max_rect());
-                            let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                            paint_codicon(ui.painter(), icon_rect, Codicon::Folder, COLOR_ACCENT_CYAN);
-                            ui.add(egui::Label::new(egui::RichText::new(&group.name).font(font_body()).strong().color(Color32::WHITE)).truncate());
-                            ui.label(egui::RichText::new(format!("({})", group.repos.len())).font(font_small()).color(COLOR_TEXT_MUTED));
-                        });
+                        ui.allocate_ui_with_layout(
+                            vec2(left_w, 20.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_clip_rect(ui.max_rect());
+                                let (icon_rect, _) =
+                                    ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                paint_codicon(
+                                    ui.painter(),
+                                    icon_rect,
+                                    Codicon::Folder,
+                                    COLOR_ACCENT_CYAN,
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&group.name)
+                                            .font(font_body())
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!("({})", group.repos.len()))
+                                        .font(font_small())
+                                        .color(COLOR_TEXT_MUTED),
+                                );
+                            },
+                        );
 
-                        ui.allocate_ui_with_layout(vec2(right_w, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let (opt_rect, opt_resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
-                            paint_codicon(ui.painter(), opt_rect, Codicon::Ellipsis, COLOR_TEXT_MUTED);
-                            opt_resp.context_menu(|ui| {
-                                if ui.button("✏ Rename Category").clicked() {
-                                    state.editing_group = Some(group.name.clone());
-                                    state.edit_group_buffer = group.name.clone();
-                                    state.edit_group_focus = true;
-                                    ui.close();
-                                }
-                                if ui.button("🗑 Delete Category").clicked() {
-                                    group_to_delete = Some(group.name.clone());
-                                    ui.close();
-                                }
-                            });
-                        });
+                        ui.allocate_ui_with_layout(
+                            vec2(right_w, 20.0),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                let (opt_rect, opt_resp) =
+                                    ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+                                paint_codicon(
+                                    ui.painter(),
+                                    opt_rect,
+                                    Codicon::Ellipsis,
+                                    COLOR_TEXT_MUTED,
+                                );
+                                opt_resp.context_menu(|ui| {
+                                    if ui.button("✏ Rename Category").clicked() {
+                                        state.editing_group = Some(group.name.clone());
+                                        state.edit_group_buffer = group.name.clone();
+                                        state.edit_group_focus = true;
+                                        ui.close();
+                                    }
+                                    if ui.button("🗑 Delete Category").clicked() {
+                                        group_to_delete = Some(group.name.clone());
+                                        ui.close();
+                                    }
+                                });
+                            },
+                        );
                     }
                 });
 
@@ -363,12 +471,18 @@ pub fn render_sidebar(
                     }
 
                     let is_current = repo.root == *repo_path;
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+                    let (row_rect, resp) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
 
                     if is_current {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_SELECTED);
+                        ui.painter().rect_filled(
+                            row_rect,
+                            CornerRadius::same(3),
+                            COLOR_BG_SELECTED,
+                        );
                     } else if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                        ui.painter()
+                            .rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
@@ -392,21 +506,53 @@ pub fn render_sidebar(
                         pos2(row_rect.left() + 6.0, row_rect.center().y - 7.0),
                         vec2(14.0, 14.0),
                     );
-                    paint_codicon(painter, icon_rect, Codicon::Repo, if is_current { COLOR_ACCENT_CYAN } else { COLOR_TEXT_MUTED });
+                    paint_codicon(
+                        painter,
+                        icon_rect,
+                        Codicon::Repo,
+                        if is_current {
+                            COLOR_ACCENT_CYAN
+                        } else {
+                            COLOR_TEXT_MUTED
+                        },
+                    );
 
                     if del_resp.hovered() {
                         painter.rect_filled(del_btn_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
                     }
-                    painter.text(del_btn_rect.center(), Align2::CENTER_CENTER, "✕", font_small(), if del_resp.hovered() { COLOR_DANGER } else { COLOR_TEXT_MUTED });
+                    painter.text(
+                        del_btn_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "✕",
+                        font_small(),
+                        if del_resp.hovered() {
+                            COLOR_DANGER
+                        } else {
+                            COLOR_TEXT_MUTED
+                        },
+                    );
 
                     // Active badge if current
                     let mut text_right = row_rect.right() - 24.0;
                     if is_current {
                         let active_tag = "Active";
                         let w = active_tag.len() as f32 * 6.5 + 8.0;
-                        let b_rect = Rect::from_min_size(pos2(text_right - w, row_rect.center().y - 7.0), vec2(w, 14.0));
-                        painter.rect_filled(b_rect, CornerRadius::same(2), COLOR_SUCCESS.linear_multiply(0.2));
-                        painter.text(b_rect.center(), Align2::CENTER_CENTER, active_tag, font_small(), COLOR_SUCCESS);
+                        let b_rect = Rect::from_min_size(
+                            pos2(text_right - w, row_rect.center().y - 7.0),
+                            vec2(w, 14.0),
+                        );
+                        painter.rect_filled(
+                            b_rect,
+                            CornerRadius::same(2),
+                            COLOR_SUCCESS.linear_multiply(0.2),
+                        );
+                        painter.text(
+                            b_rect.center(),
+                            Align2::CENTER_CENTER,
+                            active_tag,
+                            font_small(),
+                            COLOR_SUCCESS,
+                        );
                         text_right -= w + 4.0;
                     }
 
@@ -419,12 +565,17 @@ pub fn render_sidebar(
                         Align2::LEFT_CENTER,
                         base_name,
                         font_body(),
-                        if is_current { Color32::WHITE } else { COLOR_TEXT_PRIMARY },
+                        if is_current {
+                            Color32::WHITE
+                        } else {
+                            COLOR_TEXT_PRIMARY
+                        },
                     );
 
                     let path_owned = repo_path.clone();
                     let current_grp = group.name.clone();
-                    let all_groups: Vec<String> = config.repo_groups.iter().map(|g| g.name.clone()).collect();
+                    let all_groups: Vec<String> =
+                        config.repo_groups.iter().map(|g| g.name.clone()).collect();
                     resp.context_menu(|ui| {
                         if ui.button("Open Repository").clicked() {
                             requested_action = Some(SidebarAction::OpenRepo(path_owned.clone()));
@@ -447,13 +598,19 @@ pub fn render_sidebar(
                             ui.close();
                         }
                         if ui.button("💻 Open in Terminal").clicked() {
-                            requested_action = Some(SidebarAction::TerminalPath(path_owned.clone()));
+                            requested_action =
+                                Some(SidebarAction::TerminalPath(path_owned.clone()));
                             ui.close();
                         }
                         if gitardo_core::is_editor_available(&config.editor_command) {
-                            let ed_name = if config.editor_command.trim().is_empty() { "Editor" } else { config.editor_command.trim() };
+                            let ed_name = if config.editor_command.trim().is_empty() {
+                                "Editor"
+                            } else {
+                                config.editor_command.trim()
+                            };
                             if ui.button(format!("📝 Open in {}", ed_name)).clicked() {
-                                requested_action = Some(SidebarAction::EditorPath(path_owned.clone()));
+                                requested_action =
+                                    Some(SidebarAction::EditorPath(path_owned.clone()));
                                 ui.close();
                             }
                         }
@@ -505,7 +662,13 @@ pub fn render_sidebar(
             .stroke(egui::Stroke::new(1.0, COLOR_WARNING.linear_multiply(0.35)))
             .min_size(vec2(ui.available_width(), 26.0)),
         );
-        if return_btn.on_hover_text(format!("Return to main repository: {}\nPath: {} (Alt+Up or Alt+Left)", parent.name, parent.root)).clicked() {
+        if return_btn
+            .on_hover_text(format!(
+                "Return to main repository: {}\nPath: {} (Alt+Up or Alt+Left)",
+                parent.name, parent.root
+            ))
+            .clicked()
+        {
             requested_action = Some(SidebarAction::OpenParentRepo(parent.root.clone()));
         }
         ui.add_space(4.0);
@@ -521,24 +684,82 @@ pub fn render_sidebar(
 
         let refs_label = if btn_w < 65.0 { "Refs" } else { "Git Refs" };
         let (refs_rect, refs_resp) = ui.allocate_exact_size(vec2(btn_w, 22.0), Sense::click());
-        let refs_bg = if is_refs { COLOR_BG_SELECTED } else if refs_resp.hovered() { COLOR_BG_HOVER } else { Color32::TRANSPARENT };
-        ui.painter().rect_filled(refs_rect, CornerRadius::same(3), refs_bg);
-        let icon_rect = Rect::from_min_size(pos2(refs_rect.left() + 6.0, refs_rect.center().y - 7.0), vec2(14.0, 14.0));
-        paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, if is_refs { COLOR_ACCENT } else { COLOR_TEXT_MUTED });
+        let refs_bg = if is_refs {
+            COLOR_BG_SELECTED
+        } else if refs_resp.hovered() {
+            COLOR_BG_HOVER
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter()
+            .rect_filled(refs_rect, CornerRadius::same(3), refs_bg);
+        let icon_rect = Rect::from_min_size(
+            pos2(refs_rect.left() + 6.0, refs_rect.center().y - 7.0),
+            vec2(14.0, 14.0),
+        );
+        paint_codicon(
+            ui.painter(),
+            icon_rect,
+            Codicon::GitBranch,
+            if is_refs {
+                COLOR_ACCENT
+            } else {
+                COLOR_TEXT_MUTED
+            },
+        );
         if btn_w >= 45.0 {
-            ui.painter().text(pos2(refs_rect.left() + 24.0, refs_rect.center().y), Align2::LEFT_CENTER, refs_label, font_small(), if is_refs { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_MUTED });
+            ui.painter().text(
+                pos2(refs_rect.left() + 24.0, refs_rect.center().y),
+                Align2::LEFT_CENTER,
+                refs_label,
+                font_small(),
+                if is_refs {
+                    COLOR_TEXT_BRIGHT
+                } else {
+                    COLOR_TEXT_MUTED
+                },
+            );
         }
         if refs_resp.clicked() {
             state.tab = SidebarTab::Refs;
         }
 
         let (exp_rect, exp_resp) = ui.allocate_exact_size(vec2(btn_w, 22.0), Sense::click());
-        let exp_bg = if is_explorer { COLOR_BG_SELECTED } else if exp_resp.hovered() { COLOR_BG_HOVER } else { Color32::TRANSPARENT };
-        ui.painter().rect_filled(exp_rect, CornerRadius::same(3), exp_bg);
-        let icon_rect = Rect::from_min_size(pos2(exp_rect.left() + 6.0, exp_rect.center().y - 7.0), vec2(14.0, 14.0));
-        paint_codicon(ui.painter(), icon_rect, Codicon::Folder, if is_explorer { COLOR_ACCENT } else { COLOR_TEXT_MUTED });
+        let exp_bg = if is_explorer {
+            COLOR_BG_SELECTED
+        } else if exp_resp.hovered() {
+            COLOR_BG_HOVER
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter()
+            .rect_filled(exp_rect, CornerRadius::same(3), exp_bg);
+        let icon_rect = Rect::from_min_size(
+            pos2(exp_rect.left() + 6.0, exp_rect.center().y - 7.0),
+            vec2(14.0, 14.0),
+        );
+        paint_codicon(
+            ui.painter(),
+            icon_rect,
+            Codicon::Folder,
+            if is_explorer {
+                COLOR_ACCENT
+            } else {
+                COLOR_TEXT_MUTED
+            },
+        );
         if btn_w >= 45.0 {
-            ui.painter().text(pos2(exp_rect.left() + 24.0, exp_rect.center().y), Align2::LEFT_CENTER, "Files", font_small(), if is_explorer { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_MUTED });
+            ui.painter().text(
+                pos2(exp_rect.left() + 24.0, exp_rect.center().y),
+                Align2::LEFT_CENTER,
+                "Files",
+                font_small(),
+                if is_explorer {
+                    COLOR_TEXT_BRIGHT
+                } else {
+                    COLOR_TEXT_MUTED
+                },
+            );
         }
         if exp_resp.clicked() {
             state.tab = SidebarTab::Explorer;
@@ -562,7 +783,8 @@ pub fn render_sidebar(
             || state.cached_files_len != state.repo_files.len();
 
         if needs_rebuild {
-            let matched_files: Vec<String> = state.repo_files
+            let matched_files: Vec<String> = state
+                .repo_files
                 .iter()
                 .filter(|f| filter_lower.is_empty() || f.to_lowercase().contains(&filter_lower))
                 .cloned()
@@ -596,7 +818,11 @@ pub fn render_sidebar(
             let clear_w = if state.filter.is_empty() { 0.0 } else { 20.0 };
             let buttons_w = 66.0;
             let input_w = (ui.available_width() - 24.0 - clear_w - buttons_w).max(40.0);
-            ui.add(egui::TextEdit::singleline(&mut state.filter).desired_width(input_w).hint_text("Filter files..."));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.filter)
+                    .desired_width(input_w)
+                    .hint_text("Filter files..."),
+            );
 
             if !state.filter.is_empty() {
                 if ui.small_button("✕").clicked() {
@@ -604,7 +830,8 @@ pub fn render_sidebar(
                 }
             }
 
-            if codicon_icon_button(ui, Codicon::CollapseAll, 14.0, "Collapse all folders").clicked() {
+            if codicon_icon_button(ui, Codicon::CollapseAll, 14.0, "Collapse all folders").clicked()
+            {
                 collapse_all_clicked = true;
             }
 
@@ -647,21 +874,33 @@ pub fn render_sidebar(
             }
 
             let is_empty = tree.is_empty();
-            egui::ScrollArea::vertical().id_salt("sidebar_explorer_scroll").show(ui, |ui| {
-                if is_empty {
-                    ui.add_space(20.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(egui::RichText::new("No files found").color(COLOR_TEXT_DIM).font(font_small()));
-                    });
-                } else {
-                    for node in tree.values() {
-                        if let Some(path) = render_repo_tree_node(ui, node, state.selected_file.as_deref(), &mut state.expanded_folders, 0) {
-                            state.selected_file = Some(path.clone());
-                            requested_action = Some(SidebarAction::OpenFile(path));
+            egui::ScrollArea::vertical()
+                .id_salt("sidebar_explorer_scroll")
+                .show(ui, |ui| {
+                    if is_empty {
+                        ui.add_space(20.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                egui::RichText::new("No files found")
+                                    .color(COLOR_TEXT_DIM)
+                                    .font(font_small()),
+                            );
+                        });
+                    } else {
+                        for node in tree.values() {
+                            if let Some(path) = render_repo_tree_node(
+                                ui,
+                                node,
+                                state.selected_file.as_deref(),
+                                &mut state.expanded_folders,
+                                0,
+                            ) {
+                                state.selected_file = Some(path.clone());
+                                requested_action = Some(SidebarAction::OpenFile(path));
+                            }
                         }
                     }
-                }
-            });
+                });
         }
 
         return requested_action;
@@ -678,7 +917,11 @@ pub fn render_sidebar(
 
         let clear_w = if state.filter.is_empty() { 0.0 } else { 22.0 };
         let input_w = (ui.available_width() - 26.0 - clear_w).max(40.0);
-        ui.add(egui::TextEdit::singleline(&mut state.filter).desired_width(input_w).hint_text("Filter refs..."));
+        ui.add(
+            egui::TextEdit::singleline(&mut state.filter)
+                .desired_width(input_w)
+                .hint_text("Filter refs..."),
+        );
 
         if !state.filter.is_empty() {
             if ui.small_button("✕").clicked() {
@@ -686,7 +929,12 @@ pub fn render_sidebar(
             }
         }
 
-        let any_open = state.branches_open || state.remotes_open || state.tags_open || state.worktrees_open || state.submodules_open || state.stashes_open;
+        let any_open = state.branches_open
+            || state.remotes_open
+            || state.tags_open
+            || state.worktrees_open
+            || state.submodules_open
+            || state.stashes_open;
         let (btn_icon, tooltip) = if any_open {
             (Codicon::CollapseAll, "Collapse all sections")
         } else {
@@ -1359,19 +1607,21 @@ pub fn render_sidebar(
             ui.add_space(6.0);
         }
 
-        // Stashes (GitKraken: STASHES)
-        if !repo.stashes.is_empty() {
-            let stashes_id = ui.make_persistent_id("sidebar_stashes_section");
-            let mut stashes_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), stashes_id, state.stashes_open);
-            if let Some(open) = toggle_all {
-                stashes_collapsing.set_open(open);
+        // Keep the section visible even when empty so users can discover stash actions.
+        let stashes_id = ui.make_persistent_id("sidebar_stashes_section");
+        let mut stashes_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), stashes_id, state.stashes_open);
+        if let Some(open) = toggle_all {
+            stashes_collapsing.set_open(open);
+        }
+        let mut add_stash_clicked = false;
+        let (_, _, body_opt) = stashes_collapsing.show_header(ui, |ui| {
+            if render_collapsing_section_header(ui, Codicon::Stash, "STASHES", repo.stashes.len(), Some("Stash changes...")) {
+                add_stash_clicked = true;
             }
-            let mut add_stash_clicked = false;
-            let (_, _, body_opt) = stashes_collapsing.show_header(ui, |ui| {
-                if render_collapsing_section_header(ui, Codicon::Stash, "STASHES", repo.stashes.len(), Some("Stash changes...")) {
-                    add_stash_clicked = true;
-                }
-            }).body(|ui| {
+        }).body(|ui| {
+            if repo.stashes.is_empty() {
+                ui.label(egui::RichText::new("No stashes").font(font_small()).color(COLOR_TEXT_MUTED));
+            } else {
                 for s in &repo.stashes {
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
                     if resp.hovered() {
@@ -1425,12 +1675,17 @@ pub fn render_sidebar(
                         }
                     });
                 }
-            });
-            if add_stash_clicked {
-                requested_action = Some(SidebarAction::StashPrompt);
             }
-            state.stashes_open = body_opt.is_some();
+            ui.separator();
+            let clear_enabled = !repo.stashes.is_empty();
+            if ui.add_enabled(clear_enabled, egui::Button::new("Clear all stashes").small()).clicked() {
+                requested_action = Some(SidebarAction::ClearStashes);
+            }
+        });
+        if add_stash_clicked {
+            requested_action = Some(SidebarAction::StashPrompt);
         }
+        state.stashes_open = body_opt.is_some();
     });
 
     requested_action

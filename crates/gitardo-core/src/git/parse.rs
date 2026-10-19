@@ -1,5 +1,5 @@
-use std::collections::{HashMap, HashSet};
 use crate::types::*;
+use std::collections::{HashMap, HashSet};
 
 pub const FIELD_SEP: char = '\x1f';
 pub const LOG_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s";
@@ -84,7 +84,9 @@ pub fn parse_status(output: &str) -> WorkingState {
     let mut unstaged = Vec::new();
     let mut conflicts = Vec::new();
 
-    let conflict_codes: HashSet<&str> = ["DD", "AU", "UD", "UA", "DU", "AA", "UU"].into_iter().collect();
+    let conflict_codes: HashSet<&str> = ["DD", "AU", "UD", "UA", "DU", "AA", "UU"]
+        .into_iter()
+        .collect();
 
     let mut i = 0;
     while i < tokens.len() {
@@ -249,7 +251,9 @@ pub fn parse_stashes(output: &str) -> Vec<Stash> {
             if parts.len() < 4 {
                 return None;
             }
-            let parent_hash = parts.get(4).and_then(|p| p.split_whitespace().next().map(|s| s.to_string()));
+            let parent_hash = parts
+                .get(4)
+                .and_then(|p| p.split_whitespace().next().map(|s| s.to_string()));
             Some(Stash {
                 hash: parts[0].to_string(),
                 r#ref: parts[1].to_string(),
@@ -308,7 +312,12 @@ pub fn parse_worktrees(output: &str, current_root: &str) -> Vec<Worktree> {
             .map(|b| b.trim_start_matches("refs/heads/").to_string());
         let prunable = fields.contains_key("prunable");
         let locked = if fields.contains_key("locked") {
-            let reason = fields.get("locked").copied().unwrap_or("").trim().to_string();
+            let reason = fields
+                .get("locked")
+                .copied()
+                .unwrap_or("")
+                .trim()
+                .to_string();
             Some(reason)
         } else {
             None
@@ -407,9 +416,9 @@ pub fn parse_blame(output: &str) -> Vec<BlameLine> {
             let num_lines = parts[3].parse::<usize>().unwrap_or(1);
 
             let is_committed = !current_hash.chars().all(|c| c == '0');
-            commits.entry(current_hash.clone()).or_insert_with(|| {
-                (String::new(), 0, String::new(), is_committed)
-            });
+            commits
+                .entry(current_hash.clone())
+                .or_insert_with(|| (String::new(), 0, String::new(), is_committed));
 
             // Expand lines vector if needed
             while lines.len() < final_line - 1 + num_lines {
@@ -474,9 +483,9 @@ pub fn parse_hunks(output: &str) -> FileHunks {
         String::new()
     };
 
-    let binary = header_lines.iter().any(|l| {
-        l.starts_with("Binary files") || l.starts_with("GIT binary patch")
-    });
+    let binary = header_lines
+        .iter()
+        .any(|l| l.starts_with("Binary files") || l.starts_with("GIT binary patch"));
 
     let mut hunks = Vec::new();
     let mut current_hunk: Option<Hunk> = None;
@@ -614,8 +623,15 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
     // Read .gitmodules with git config
     let config_out = crate::git::exec::git_exec(
         root,
-        &["config", "--file", ".gitmodules", "--get-regexp", "^submodule\\."],
-    ).unwrap_or_default();
+        &[
+            "config",
+            "--file",
+            ".gitmodules",
+            "--get-regexp",
+            "^submodule\\.",
+        ],
+    )
+    .unwrap_or_default();
 
     // Map: name -> (path, url, branch)
     let mut names_to_props: HashMap<String, (String, String, Option<String>)> = HashMap::new();
@@ -628,7 +644,9 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
             if key_parts.len() >= 3 && key_parts[0] == "submodule" {
                 let prop = key_parts[key_parts.len() - 1];
                 let name = key_parts[1..key_parts.len() - 1].join(".");
-                let entry = names_to_props.entry(name).or_insert_with(|| (String::new(), String::new(), None));
+                let entry = names_to_props
+                    .entry(name)
+                    .or_insert_with(|| (String::new(), String::new(), None));
                 match prop {
                     "path" => entry.0 = val.to_string(),
                     "url" => entry.1 = val.to_string(),
@@ -650,7 +668,9 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
         let prefix = line.chars().next().unwrap_or(' ');
         let parts: Vec<&str> = trimmed.split_whitespace().collect();
         if parts.len() >= 2 {
-            let hash = parts[0].trim_start_matches(|c| c == '-' || c == '+' || c == 'U').to_string();
+            let hash = parts[0]
+                .trim_start_matches(|c| c == '-' || c == '+' || c == 'U')
+                .to_string();
             let path = parts[1].to_string();
             let describe = if parts.len() > 2 {
                 Some(parts[2].trim_matches(|c| c == '(' || c == ')').to_string())
@@ -673,9 +693,14 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
         for (name, path, url, branch) in items {
             let status_info = status_map.get(&path).cloned();
             handles.push(s.spawn(move || {
-                let (prefix, status_hash, describe) = status_info.unwrap_or((' ', String::new(), None));
+                let (prefix, status_hash, describe) =
+                    status_info.unwrap_or((' ', String::new(), None));
                 let sub_git = Path::new(root).join(&path).join(".git");
-                let recorded_opt = if status_hash.is_empty() { None } else { Some(status_hash.clone()) };
+                let recorded_opt = if status_hash.is_empty() {
+                    None
+                } else {
+                    Some(status_hash.clone())
+                };
 
                 let (head, head_branch, ahead, behind, changes) = match prefix {
                     '-' => {
@@ -684,7 +709,13 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
                     }
                     ' ' => {
                         // Synced / clean submodule (instant fast path, zero extra git processes)
-                        (Some(status_hash), describe.or(branch.clone()), Some(0), Some(0), Some(0))
+                        (
+                            Some(status_hash),
+                            describe.or(branch.clone()),
+                            Some(0),
+                            Some(0),
+                            Some(0),
+                        )
                     }
                     _ => {
                         // Diverged (+) or Conflict (U) - inspect specifically
@@ -692,24 +723,33 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
                         let h = if !status_hash.is_empty() {
                             Some(status_hash)
                         } else if sub_git.exists() {
-                            crate::git::exec::git_exec(root, &["-C", &path, "rev-parse", "--verify", "--quiet", "HEAD"])
-                                .ok()
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty())
+                            crate::git::exec::git_exec(
+                                root,
+                                &["-C", &path, "rev-parse", "--verify", "--quiet", "HEAD"],
+                            )
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
                         } else {
                             None
                         };
 
-                        let hb = describe.clone().or_else(|| {
-                            if sub_git.exists() {
-                                crate::git::exec::git_exec(root, &["-C", &path, "symbolic-ref", "--quiet", "HEAD"])
+                        let hb = describe
+                            .clone()
+                            .or_else(|| {
+                                if sub_git.exists() {
+                                    crate::git::exec::git_exec(
+                                        root,
+                                        &["-C", &path, "symbolic-ref", "--quiet", "HEAD"],
+                                    )
                                     .ok()
                                     .map(|s| s.trim().replace("refs/heads/", ""))
                                     .filter(|s| !s.is_empty())
-                            } else {
-                                None
-                            }
-                        }).or(branch.clone());
+                                } else {
+                                    None
+                                }
+                            })
+                            .or(branch.clone());
 
                         let (ah, bh) = if let (Some(rec), Some(curr_head)) = (&recorded_opt, &h) {
                             if rec == curr_head {
@@ -717,8 +757,17 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
                             } else {
                                 let rev_list = crate::git::exec::git_exec(
                                     root,
-                                    &["-C", &path, "rev-list", "--left-right", "--count", &format!("{}...{}", rec, curr_head), "--"],
-                                ).unwrap_or_default();
+                                    &[
+                                        "-C",
+                                        &path,
+                                        "rev-list",
+                                        "--left-right",
+                                        "--count",
+                                        &format!("{}...{}", rec, curr_head),
+                                        "--",
+                                    ],
+                                )
+                                .unwrap_or_default();
                                 let parts: Vec<&str> = rev_list.split_whitespace().collect();
                                 if parts.len() >= 2 {
                                     (parts[1].parse::<i32>().ok(), parts[0].parse::<i32>().ok())
@@ -733,8 +782,16 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
                         let ch = if sub_git.exists() {
                             let st = crate::git::exec::git_exec(
                                 root,
-                                &["-C", &path, "status", "--porcelain=v1", "-uno", "--ignore-submodules=dirty"],
-                            ).unwrap_or_default();
+                                &[
+                                    "-C",
+                                    &path,
+                                    "status",
+                                    "--porcelain=v1",
+                                    "-uno",
+                                    "--ignore-submodules=dirty",
+                                ],
+                            )
+                            .unwrap_or_default();
                             Some(st.lines().filter(|l| !l.trim().is_empty()).count() as i32)
                         } else {
                             None

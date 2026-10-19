@@ -1,8 +1,8 @@
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui};
-use gitardo_core::types::FileBlameResult;
 use crate::app::render_tab_item;
 use crate::icons::*;
 use crate::theme::*;
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
+use gitardo_core::types::FileBlameResult;
 
 const COLOR_BLAME_BG_GUTTER: Color32 = Color32::from_rgb(17, 19, 23);
 const COLOR_BLAME_GUTTER_SEP: Color32 = Color32::from_rgb(44, 49, 58);
@@ -37,58 +37,103 @@ pub fn render_file_editor_view(
 
         ui.horizontal(|ui| {
             // Left: Back button, File Icon & Path, Line Count
-            ui.allocate_ui_with_layout(vec2(left_w, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if render_tab_item(ui, false, Codicon::GitCommit, "Graph (Esc)", None) {
-                    *on_close = true;
-                }
+            ui.allocate_ui_with_layout(
+                vec2(left_w, 28.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    if render_tab_item(ui, false, Codicon::GitCommit, "Graph (Esc)", None) {
+                        *on_close = true;
+                    }
 
-                ui.add_space(6.0);
-                let (f_icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                let ext = file_path.rsplit('.').next().unwrap_or("");
-                let icon_color = match ext {
-                    "rs" => Color32::from_rgb(222, 106, 54),
-                    "toml" | "yaml" | "yml" | "json" => Color32::from_rgb(203, 166, 247),
-                    "md" | "txt" => Color32::from_rgb(137, 180, 250),
-                    "ts" | "tsx" | "js" | "jsx" => Color32::from_rgb(249, 226, 175),
-                    _ => Color32::from_rgb(160, 165, 180),
-                };
-                paint_codicon(ui.painter(), f_icon_rect, Codicon::File, icon_color);
+                    ui.add_space(6.0);
+                    let (f_icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    let ext = file_path.rsplit('.').next().unwrap_or("");
+                    let icon_color = match ext {
+                        "rs" => Color32::from_rgb(222, 106, 54),
+                        "toml" | "yaml" | "yml" | "json" => Color32::from_rgb(203, 166, 247),
+                        "md" | "txt" => Color32::from_rgb(137, 180, 250),
+                        "ts" | "tsx" | "js" | "jsx" => Color32::from_rgb(249, 226, 175),
+                        _ => Color32::from_rgb(160, 165, 180),
+                    };
+                    paint_codicon(ui.painter(), f_icon_rect, Codicon::File, icon_color);
 
-                ui.label(egui::RichText::new(file_path).font(font_heading()).strong().color(Color32::WHITE));
-                ui.label(egui::RichText::new(format!("({} lines)", total_lines)).font(font_small()).color(COLOR_TEXT_DIM));
-            });
+                    ui.label(
+                        egui::RichText::new(file_path)
+                            .font(font_heading())
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("({} lines)", total_lines))
+                            .font(font_small())
+                            .color(COLOR_TEXT_DIM),
+                    );
+                },
+            );
 
             // Right: Blame Toggle, External Editor, Close Button
-            ui.allocate_ui_with_layout(vec2(right_w, 28.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if codicon_icon_button(ui, Codicon::Close, 14.0, "Close Editor (Esc)").clicked() {
-                    *on_close = true;
-                }
+            ui.allocate_ui_with_layout(
+                vec2(right_w, 28.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    if codicon_icon_button(ui, Codicon::Close, 14.0, "Close Editor (Esc)").clicked()
+                    {
+                        *on_close = true;
+                    }
 
-                ui.separator();
+                    ui.separator();
 
-                if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Open in External Editor / System Application").clicked() {
-                    let _ = open::that(&full_path);
-                }
-
-                ui.separator();
-
-                // Blame Toggle Button with active highlight
-                if codicon_icon_toggle_button(ui, Codicon::Search, 14.0, is_blame_active, "Toggle Git Blame").clicked() {
-                    *on_toggle_blame = true;
-                }
-                let blame_btn = ui.add(
-                    egui::Button::new(
-                        egui::RichText::new(if is_blame_active { "Hide Blame" } else { "Show Blame" })
-                            .font(font_small())
-                            .color(if is_blame_active { COLOR_ACCENT_CYAN } else { COLOR_TEXT_MUTED })
-                            .strong(),
+                    if codicon_icon_button(
+                        ui,
+                        Codicon::FolderOpen,
+                        14.0,
+                        "Open in External Editor / System Application",
                     )
-                    .fill(if is_blame_active { COLOR_BG_SELECTED } else { Color32::TRANSPARENT })
-                );
-                if blame_btn.clicked() {
-                    *on_toggle_blame = true;
-                }
-            });
+                    .clicked()
+                    {
+                        let _ = open::that(&full_path);
+                    }
+
+                    ui.separator();
+
+                    // Blame Toggle Button with active highlight
+                    if codicon_icon_toggle_button(
+                        ui,
+                        Codicon::Search,
+                        14.0,
+                        is_blame_active,
+                        "Toggle Git Blame",
+                    )
+                    .clicked()
+                    {
+                        *on_toggle_blame = true;
+                    }
+                    let blame_btn = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new(if is_blame_active {
+                                "Hide Blame"
+                            } else {
+                                "Show Blame"
+                            })
+                            .font(font_small())
+                            .color(if is_blame_active {
+                                COLOR_ACCENT_CYAN
+                            } else {
+                                COLOR_TEXT_MUTED
+                            })
+                            .strong(),
+                        )
+                        .fill(if is_blame_active {
+                            COLOR_BG_SELECTED
+                        } else {
+                            Color32::TRANSPARENT
+                        }),
+                    );
+                    if blame_btn.clicked() {
+                        *on_toggle_blame = true;
+                    }
+                },
+            );
         });
 
         ui.separator();
@@ -99,7 +144,11 @@ pub fn render_file_editor_view(
                 render_interactive_blame(ui, file_path, blame, on_select_commit);
             } else {
                 ui.centered_and_justified(|ui| {
-                    ui.label(egui::RichText::new("Loading Git Blame annotations...").font(font_body()).color(COLOR_TEXT_DIM));
+                    ui.label(
+                        egui::RichText::new("Loading Git Blame annotations...")
+                            .font(font_body())
+                            .color(COLOR_TEXT_DIM),
+                    );
                 });
             }
         } else {
@@ -121,25 +170,33 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str) {
     egui::ScrollArea::both()
         .id_salt(salt)
         .auto_shrink([false, false])
-        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        .scroll_bar_visibility(
+            egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+        )
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
             for (idx, line) in lines.iter().enumerate() {
                 let line_num = idx + 1;
-                let (row_rect, _) = ui.allocate_exact_size(vec2(content_w, row_height), Sense::hover());
+                let (row_rect, _) =
+                    ui.allocate_exact_size(vec2(content_w, row_height), Sense::hover());
                 let draw_bottom = row_rect.bottom() + 0.5;
 
                 let view_left = ui.clip_rect().left();
                 let view_right = ui.clip_rect().right();
 
                 // 1. Row background
-                let full_row = Rect::from_min_max(row_rect.min, pos2(row_rect.right(), draw_bottom));
-                ui.painter().rect_filled(full_row, CornerRadius::ZERO, COLOR_BLAME_CODE_BG);
+                let full_row =
+                    Rect::from_min_max(row_rect.min, pos2(row_rect.right(), draw_bottom));
+                ui.painter()
+                    .rect_filled(full_row, CornerRadius::ZERO, COLOR_BLAME_CODE_BG);
 
                 // 2. Code text (scrolled)
                 let code_start_x = row_rect.left() + gutter_w + 14.0;
-                let code_clip = Rect::from_min_max(pos2(view_left + gutter_w, row_rect.top()), pos2(view_right, draw_bottom));
+                let code_clip = Rect::from_min_max(
+                    pos2(view_left + gutter_w, row_rect.top()),
+                    pos2(view_right, draw_bottom),
+                );
                 let text_painter = ui.painter().with_clip_rect(code_clip);
                 let clean_text = line.replace('\t', "    ");
                 text_painter.text(
@@ -151,8 +208,12 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str) {
                 );
 
                 // 3. Sticky line number gutter
-                let gutter_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + gutter_w, draw_bottom));
-                ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, COLOR_BLAME_BG_GUTTER);
+                let gutter_rect = Rect::from_min_max(
+                    pos2(view_left, row_rect.top()),
+                    pos2(view_left + gutter_w, draw_bottom),
+                );
+                ui.painter()
+                    .rect_filled(gutter_rect, CornerRadius::ZERO, COLOR_BLAME_BG_GUTTER);
 
                 ui.painter().text(
                     pos2(view_left + 42.0, row_rect.center().y),
@@ -163,7 +224,10 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str) {
                 );
 
                 ui.painter().line_segment(
-                    [pos2(view_left + gutter_w, row_rect.top()), pos2(view_left + gutter_w, draw_bottom)],
+                    [
+                        pos2(view_left + gutter_w, row_rect.top()),
+                        pos2(view_left + gutter_w, draw_bottom),
+                    ],
                     Stroke::new(1.0, COLOR_BLAME_GUTTER_SEP),
                 );
             }
@@ -189,7 +253,10 @@ pub fn render_interactive_blame(
 
     let content_w = (max_len as f32 * 8.0 + blame_gutter_w + 60.0).max(ui.available_width());
 
-    let salt = ui.scope_id().with("interactive_blame_scroll").with(file_path);
+    let salt = ui
+        .scope_id()
+        .with("interactive_blame_scroll")
+        .with(file_path);
     egui::ScrollArea::both()
         .id_salt(salt)
         .auto_shrink([false, false])

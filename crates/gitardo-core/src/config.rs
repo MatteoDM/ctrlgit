@@ -1,8 +1,8 @@
+use crate::error::AppResult;
+use directories::BaseDirs;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use serde::{Deserialize, Serialize};
-use directories::BaseDirs;
-use crate::error::AppResult;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RepoGroup {
@@ -30,7 +30,10 @@ pub struct AppConfig {
     #[serde(rename = "gitardo.blame.enabled", default = "default_true")]
     pub blame_enabled: bool,
 
-    #[serde(rename = "gitardo.blame.ignoreWhitespaceAndMoves", default = "default_false")]
+    #[serde(
+        rename = "gitardo.blame.ignoreWhitespaceAndMoves",
+        default = "default_false"
+    )]
     pub blame_ignore_whitespace_and_moves: bool,
 
     #[serde(rename = "gitardo.fileBlame.everyFile", default = "default_false")]
@@ -45,13 +48,22 @@ pub struct AppConfig {
     #[serde(rename = "gitardo.fileBlame.age.enabled", default = "default_true")]
     pub file_blame_age_enabled: bool,
 
-    #[serde(rename = "gitardo.fileBlame.age.recentColor", default = "default_age_recent_color")]
+    #[serde(
+        rename = "gitardo.fileBlame.age.recentColor",
+        default = "default_age_recent_color"
+    )]
     pub file_blame_age_recent_color: String,
 
-    #[serde(rename = "gitardo.fileBlame.age.oldColor", default = "default_age_old_color")]
+    #[serde(
+        rename = "gitardo.fileBlame.age.oldColor",
+        default = "default_age_old_color"
+    )]
     pub file_blame_age_old_color: String,
 
-    #[serde(rename = "gitardo.fileBlame.age.oldAfterDays", default = "default_age_old_after_days")]
+    #[serde(
+        rename = "gitardo.fileBlame.age.oldAfterDays",
+        default = "default_age_old_after_days"
+    )]
     pub file_blame_age_old_after_days: u32,
 
     #[serde(rename = "gitardo.scm.stashButtons", default = "default_true")]
@@ -63,16 +75,25 @@ pub struct AppConfig {
     #[serde(rename = "gitardo.pull.rebase", default = "default_true")]
     pub pull_rebase: bool,
 
-    #[serde(rename = "gitardo.submodules.updateOnCheckout", default = "default_true")]
+    #[serde(
+        rename = "gitardo.submodules.updateOnCheckout",
+        default = "default_true"
+    )]
     pub submodules_update_on_checkout: bool,
 
-    #[serde(rename = "gitardo.submodules.updateInBackground", default = "default_true")]
+    #[serde(
+        rename = "gitardo.submodules.updateInBackground",
+        default = "default_true"
+    )]
     pub submodules_update_in_background: bool,
 
     #[serde(rename = "gitardo.submodules.recurse", default = "default_true")]
     pub submodules_recurse: bool,
 
-    #[serde(rename = "gitardo.submodules.showStatusBadges", default = "default_true")]
+    #[serde(
+        rename = "gitardo.submodules.showStatusBadges",
+        default = "default_true"
+    )]
     pub submodules_show_status_badges: bool,
 
     #[serde(rename = "gitardo.clone.recurseSubmodules", default = "default_true")]
@@ -93,7 +114,10 @@ pub struct AppConfig {
     #[serde(rename = "gitardo.graph.branchLabelColors", default = "default_true")]
     pub graph_branch_label_colors: bool,
 
-    #[serde(rename = "gitardo.branches.openIn", default = "default_branches_open_in")]
+    #[serde(
+        rename = "gitardo.branches.openIn",
+        default = "default_branches_open_in"
+    )]
     pub branches_open_in: String,
 
     #[serde(rename = "gitardo.branches.format", default)]
@@ -102,10 +126,16 @@ pub struct AppConfig {
     #[serde(rename = "gitardo.branches.inputs", default)]
     pub branches_inputs: Vec<serde_json::Value>,
 
-    #[serde(rename = "gitardo.worktrees.openIn", default = "default_worktrees_open_in")]
+    #[serde(
+        rename = "gitardo.worktrees.openIn",
+        default = "default_worktrees_open_in"
+    )]
     pub worktrees_open_in: String,
 
-    #[serde(rename = "gitardo.worktrees.folder", default = "default_worktrees_folder")]
+    #[serde(
+        rename = "gitardo.worktrees.folder",
+        default = "default_worktrees_folder"
+    )]
     pub worktrees_folder: String,
 
     #[serde(rename = "gitardo.worktrees.linkFolders", default)]
@@ -117,16 +147,25 @@ pub struct AppConfig {
     #[serde(rename = "gitardo.conflicts.autoResolve", default = "default_false")]
     pub conflicts_auto_resolve: bool,
 
-    #[serde(rename = "gitardo.flowDiff.collapseUnchanged", default = "default_true")]
+    #[serde(
+        rename = "gitardo.flowDiff.collapseUnchanged",
+        default = "default_true"
+    )]
     pub flow_diff_collapse_unchanged: bool,
 
     #[serde(rename = "gitardo.diff.style", default = "default_diff_style")]
     pub diff_style: String,
 
-    #[serde(rename = "gitardo.cherryPick.promptConfirmation", default = "default_true")]
+    #[serde(
+        rename = "gitardo.cherryPick.promptConfirmation",
+        default = "default_true"
+    )]
     pub cherry_pick_prompt_confirmation: bool,
 
-    #[serde(rename = "gitardo.graph.initialLoadCommits", default = "default_load_commits")]
+    #[serde(
+        rename = "gitardo.graph.initialLoadCommits",
+        default = "default_load_commits"
+    )]
     pub initial_load_commits: u32,
 
     #[serde(rename = "gitardo.sidebarWidth", default = "default_sidebar_width")]
@@ -253,25 +292,61 @@ impl AppConfig {
     }
 }
 
-fn default_load_commits() -> u32 { 1000 }
-fn default_sidebar_width() -> f32 { 240.0 }
-fn default_inspector_width() -> f32 { 340.0 }
-fn default_author_width() -> f32 { 130.0 }
-fn default_date_width() -> f32 { 85.0 }
-fn default_sha_width() -> f32 { 68.0 }
+fn default_load_commits() -> u32 {
+    1000
+}
+fn default_sidebar_width() -> f32 {
+    240.0
+}
+fn default_inspector_width() -> f32 {
+    340.0
+}
+fn default_author_width() -> f32 {
+    130.0
+}
+fn default_date_width() -> f32 {
+    85.0
+}
+fn default_sha_width() -> f32 {
+    68.0
+}
 
-fn default_true() -> bool { true }
-fn default_false() -> bool { false }
-fn default_diff_style() -> String { "unified".to_string() }
-fn default_command_preview() -> String { "off".to_string() }
-fn default_editor_command() -> String { "code".to_string() }
-fn default_blame_format() -> String { "${date} ${author:20}".to_string() }
-fn default_age_recent_color() -> String { "#e5534b".to_string() }
-fn default_age_old_color() -> String { "#316dca".to_string() }
-fn default_age_old_after_days() -> u32 { 730 }
-fn default_branches_open_in() -> String { "checkout".to_string() }
-fn default_worktrees_open_in() -> String { "window".to_string() }
-fn default_worktrees_folder() -> String { "${repo}.worktrees".to_string() }
+fn default_true() -> bool {
+    true
+}
+fn default_false() -> bool {
+    false
+}
+fn default_diff_style() -> String {
+    "unified".to_string()
+}
+fn default_command_preview() -> String {
+    "off".to_string()
+}
+fn default_editor_command() -> String {
+    "code".to_string()
+}
+fn default_blame_format() -> String {
+    "${date} ${author:20}".to_string()
+}
+fn default_age_recent_color() -> String {
+    "#e5534b".to_string()
+}
+fn default_age_old_color() -> String {
+    "#316dca".to_string()
+}
+fn default_age_old_after_days() -> u32 {
+    730
+}
+fn default_branches_open_in() -> String {
+    "checkout".to_string()
+}
+fn default_worktrees_open_in() -> String {
+    "window".to_string()
+}
+fn default_worktrees_folder() -> String {
+    "${repo}.worktrees".to_string()
+}
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -371,4 +446,3 @@ pub fn save_config(config: &AppConfig) -> AppResult<()> {
     Ok(())
 }
 pub type GitardoConfig = AppConfig;
-

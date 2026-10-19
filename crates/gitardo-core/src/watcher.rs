@@ -1,11 +1,11 @@
-use std::path::PathBuf;
-use std::sync::mpsc::channel;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
-use crossbeam_channel::Sender;
 use crate::error::{AppError, AppResult};
+use crossbeam_channel::Sender;
+use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
 
 pub struct WatcherHandle {
     shutdown: Arc<AtomicBool>,
@@ -33,7 +33,8 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
             let _ = event_tx.send(res);
         },
         Config::default(),
-    ).map_err(|e| AppError::General(format!("Failed to create watcher: {}", e)))?;
+    )
+    .map_err(|e| AppError::General(format!("Failed to create watcher: {}", e)))?;
 
     let git_path = repo_path.join(".git");
     let actual_git_dir = if git_path.is_file() {
@@ -91,7 +92,8 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
                         }
                         let is_relevant = event.paths.iter().any(|p| {
                             let p_str = p.to_string_lossy();
-                            (p_str.ends_with("HEAD") || p_str.contains("refs")) && !p_str.ends_with(".lock")
+                            (p_str.ends_with("HEAD") || p_str.contains("refs"))
+                                && !p_str.ends_with(".lock")
                         });
                         if is_relevant {
                             had_events = true;

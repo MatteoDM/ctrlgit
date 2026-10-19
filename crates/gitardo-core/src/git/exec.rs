@@ -1,12 +1,12 @@
+use crate::error::{AppError, AppResult};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
-use serde::{Deserialize, Serialize};
-use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitCommandLogEntry {
@@ -60,13 +60,21 @@ pub fn log_git_command(
         exit_code,
         stdout: if stdout.len() > 8_000 {
             let truncated = safe_truncate_str(stdout, 8_000);
-            format!("{}...\n[truncated {} bytes]", truncated, stdout.len() - truncated.len())
+            format!(
+                "{}...\n[truncated {} bytes]",
+                truncated,
+                stdout.len() - truncated.len()
+            )
         } else {
             stdout.to_string()
         },
         stderr: if stderr.len() > 4_000 {
             let truncated = safe_truncate_str(stderr, 4_000);
-            format!("{}...\n[truncated {} bytes]", truncated, stderr.len() - truncated.len())
+            format!(
+                "{}...\n[truncated {} bytes]",
+                truncated,
+                stderr.len() - truncated.len()
+            )
         } else {
             stderr.to_string()
         },
@@ -94,7 +102,10 @@ pub fn get_git_command_log_summary() -> (usize, usize) {
     if let Ok(lock) = COMMAND_LOG.read() {
         if let Some(queue) = lock.as_ref() {
             let total = queue.len();
-            let err_count = queue.iter().filter(|e| !e.success || !e.stderr.trim().is_empty()).count();
+            let err_count = queue
+                .iter()
+                .filter(|e| !e.success || !e.stderr.trim().is_empty())
+                .count();
             return (total, err_count);
         }
     }
@@ -111,7 +122,8 @@ pub fn clear_git_command_log() {
 
 /// Finds the `git` executable on the host system using the `which` crate.
 pub fn find_git() -> AppResult<PathBuf> {
-    which::which("git").map_err(|e| AppError::GitError(format!("Git executable not found in PATH: {}", e)))
+    which::which("git")
+        .map_err(|e| AppError::GitError(format!("Git executable not found in PATH: {}", e)))
 }
 
 /// Executes a git command in the given repository path.
@@ -163,7 +175,15 @@ fn git_exec_internal<S: AsRef<str>>(
 
     let mut child = cmd.spawn().map_err(|e| {
         let duration_ms = start_time.elapsed().as_millis() as u64;
-        log_git_command(repo_path, &str_args, duration_ms, false, None, "", &format!("Failed to start git process: {}", e));
+        log_git_command(
+            repo_path,
+            &str_args,
+            duration_ms,
+            false,
+            None,
+            "",
+            &format!("Failed to start git process: {}", e),
+        );
         AppError::GitError(format!("Failed to start git process: {}", e))
     })?;
 
@@ -175,7 +195,15 @@ fn git_exec_internal<S: AsRef<str>>(
 
     let output = child.wait_with_output().map_err(|e| {
         let duration_ms = start_time.elapsed().as_millis() as u64;
-        log_git_command(repo_path, &str_args, duration_ms, false, None, "", &format!("Failed reading git output: {}", e));
+        log_git_command(
+            repo_path,
+            &str_args,
+            duration_ms,
+            false,
+            None,
+            "",
+            &format!("Failed reading git output: {}", e),
+        );
         AppError::GitError(format!("Failed reading git output: {}", e))
     })?;
 
@@ -183,9 +211,20 @@ fn git_exec_internal<S: AsRef<str>>(
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     let duration_ms = start_time.elapsed().as_millis() as u64;
 
-    let success = output.status.success() || (str_args.first() == Some(&"diff") && output.status.code() == Some(1) && !stdout.is_empty());
+    let success = output.status.success()
+        || (str_args.first() == Some(&"diff")
+            && output.status.code() == Some(1)
+            && !stdout.is_empty());
 
-    log_git_command(repo_path, &str_args, duration_ms, success, output.status.code(), &stdout, &stderr);
+    log_git_command(
+        repo_path,
+        &str_args,
+        duration_ms,
+        success,
+        output.status.code(),
+        &stdout,
+        &stderr,
+    );
 
     if success {
         Ok(stdout)
@@ -244,4 +283,3 @@ mod tests {
         assert!(!logs.is_empty());
     }
 }
-

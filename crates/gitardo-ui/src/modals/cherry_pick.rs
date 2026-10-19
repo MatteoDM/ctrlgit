@@ -1,6 +1,6 @@
-use egui::{vec2, Window};
-use gitardo_core::ops::InteractiveCherryPickItem;
 use crate::theme::*;
+use egui::{Window, vec2};
+use gitardo_core::ops::InteractiveCherryPickItem;
 
 #[derive(Debug, Clone)]
 pub struct CherryPickModalItem {
@@ -47,33 +47,68 @@ pub fn render_cherry_pick_modal(
             ui.add_space(8.0);
             ui.separator();
 
-            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                for (idx, item) in state.items.iter_mut().enumerate() {
-                    ui.group(|ui| {
-                        ui.horizontal(|ui| {
-                            let short_sha = &item.hash[..7.min(item.hash.len())];
-                            ui.label(egui::RichText::new(format!("#{}: {}", idx + 1, short_sha)).font(font_code()).strong());
+            egui::ScrollArea::vertical()
+                .max_height(300.0)
+                .show(ui, |ui| {
+                    for (idx, item) in state.items.iter_mut().enumerate() {
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                let short_sha = &item.hash[..7.min(item.hash.len())];
+                                ui.label(
+                                    egui::RichText::new(format!("#{}: {}", idx + 1, short_sha))
+                                        .font(font_code())
+                                        .strong(),
+                                );
 
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.selectable_value(&mut item.action, "drop".to_string(), "Drop");
-                                ui.selectable_value(&mut item.action, "reword".to_string(), "Reword");
-                                ui.selectable_value(&mut item.action, "pick".to_string(), "Pick");
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.selectable_value(
+                                            &mut item.action,
+                                            "drop".to_string(),
+                                            "Drop",
+                                        );
+                                        ui.selectable_value(
+                                            &mut item.action,
+                                            "reword".to_string(),
+                                            "Reword",
+                                        );
+                                        ui.selectable_value(
+                                            &mut item.action,
+                                            "pick".to_string(),
+                                            "Pick",
+                                        );
+                                    },
+                                );
                             });
-                        });
 
-                        ui.add_space(2.0);
-                        if item.action == "reword" {
-                            ui.label(egui::RichText::new("Edited message:").font(font_small()).color(COLOR_ACCENT_YELLOW));
-                            ui.add(egui::TextEdit::multiline(&mut item.message).desired_rows(2));
-                        } else if item.action == "drop" {
-                            ui.label(egui::RichText::new(format!("(Dropped) {}", item.subject)).font(font_small()).color(COLOR_TEXT_DIM));
-                        } else {
-                            ui.label(egui::RichText::new(&item.subject).font(font_small()).color(COLOR_TEXT_PRIMARY));
-                        }
-                    });
-                    ui.add_space(4.0);
-                }
-            });
+                            ui.add_space(2.0);
+                            if item.action == "reword" {
+                                ui.label(
+                                    egui::RichText::new("Edited message:")
+                                        .font(font_small())
+                                        .color(COLOR_ACCENT_YELLOW),
+                                );
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut item.message).desired_rows(2),
+                                );
+                            } else if item.action == "drop" {
+                                ui.label(
+                                    egui::RichText::new(format!("(Dropped) {}", item.subject))
+                                        .font(font_small())
+                                        .color(COLOR_TEXT_DIM),
+                                );
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(&item.subject)
+                                        .font(font_small())
+                                        .color(COLOR_TEXT_PRIMARY),
+                                );
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                });
 
             ui.add_space(8.0);
             ui.separator();
@@ -91,7 +126,11 @@ pub fn render_cherry_pick_modal(
                             .map(|it| InteractiveCherryPickItem {
                                 hash: it.hash.clone(),
                                 action: it.action.clone(),
-                                message: if it.action == "reword" { Some(it.message.clone()) } else { None },
+                                message: if it.action == "reword" {
+                                    Some(it.message.clone())
+                                } else {
+                                    None
+                                },
                             })
                             .collect();
                         result = Some(ops_items);

@@ -1,8 +1,8 @@
-use std::path::{Path, PathBuf};
-use egui::{vec2, Align2, Key, Sense};
-use gitardo_core::extract_repo_name_from_url;
 use crate::icons::*;
 use crate::theme::*;
+use egui::{Align2, Key, Sense, vec2};
+use gitardo_core::extract_repo_name_from_url;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
 pub struct CloneRepoModal {

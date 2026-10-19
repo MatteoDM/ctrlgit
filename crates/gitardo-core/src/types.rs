@@ -401,10 +401,7 @@ pub enum DiffSource {
     #[serde(rename = "conflict")]
     Conflict,
     #[serde(rename = "compare")]
-    Compare {
-        from: String,
-        to: String,
-    },
+    Compare { from: String, to: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,30 +1,30 @@
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
-use crossbeam_channel::{unbounded, Receiver};
-use gitardo_core::config::{load_config, GitardoConfig};
+use crossbeam_channel::{Receiver, unbounded};
+use gitardo_core::config::{GitardoConfig, load_config};
 use gitardo_core::git_exec;
 use gitardo_core::ops::*;
 use gitardo_core::repo::{assemble_repo_state, get_commit_detail};
 use gitardo_core::types::{CommitDetail, DiffSource, FileChange, Filter, RepoState, Row, Scope};
-use gitardo_core::watcher::{start_watcher, WatcherHandle};
+use gitardo_core::watcher::{WatcherHandle, start_watcher};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use egui::{pos2, vec2, Align2, CornerRadius, Rect, Sense, Stroke};
-use crate::console::{render_console_drawer, ConsoleDrawerState};
-use crate::graph::{render_graph_canvas, GraphAction, GraphCanvasState};
+use crate::console::{ConsoleDrawerState, render_console_drawer};
+use crate::dialog::{spawn_safe_folder_dialog, spawn_safe_folder_dialog_with_title};
+use crate::graph::{GraphAction, GraphCanvasState, render_graph_canvas};
 use crate::icons::*;
 use crate::inspector::blame_view::{render_file_editor_view, render_interactive_blame};
-use crate::inspector::diff_view::{render_diff_content, render_diff_viewer, DiffAction, DiffMode};
-use crate::inspector::{render_inspector, InspectorAction, InspectorState, MultiCommitDetail};
-use crate::dialog::{spawn_safe_folder_dialog, spawn_safe_folder_dialog_with_title};
-use gitardo_core::types::FileBlameResult;
+use crate::inspector::diff_view::{DiffAction, DiffMode, render_diff_content, render_diff_viewer};
+use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
 use crate::modals::{
-    render_cherry_pick_modal, render_preferences_modal, CherryPickModalItem, CherryPickModalState,
-    CloneRepoModal, OpenRepoModal, PreferencesModalState,
+    CherryPickModalItem, CherryPickModalState, CloneRepoModal, OpenRepoModal,
+    PreferencesModalState, render_cherry_pick_modal, render_preferences_modal,
 };
-use crate::settings::{render_settings_content, render_settings_sidebar, SettingsState};
-use crate::sidebar::{render_sidebar, SidebarAction, SidebarState};
+use crate::settings::{SettingsState, render_settings_content, render_settings_sidebar};
+use crate::sidebar::{SidebarAction, SidebarState, render_sidebar};
 use crate::theme::*;
+use egui::{Align2, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
+use gitardo_core::types::FileBlameResult;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppTab {
@@ -36,20 +36,63 @@ pub enum AppTab {
 
 #[derive(Debug, Clone)]
 pub enum PromptModal {
-    CreateBranch { at: String, name: String },
-    CreateTag { at: String, name: String },
-    RenameBranch { old: String, new: String },
-    RewordCommit { hash: String, message: String },
-    AddWorktree { path: String, branch: String, create_branch: bool },
-    LockWorktree { path: String, reason: String },
-    ForcePushConfirm { branch: String, reason: String },
-    StashSave { message: String, staged_only: bool, include_untracked: bool },
-    BranchFromStash { stash_ref: String, branch_name: String },
-    DeleteBranchConfirm { name: String, unmerged: bool },
-    DeleteRemoteBranchConfirm { name: String },
-    DeleteRemoteTagConfirm { tag: String },
-    DeleteAllBranchesConfirm { commit_hash: String, branches: Vec<String>, force: bool },
-    DeleteAllTagsConfirm { commit_hash: String, tags: Vec<String> },
+    CreateBranch {
+        at: String,
+        name: String,
+    },
+    CreateTag {
+        at: String,
+        name: String,
+    },
+    RenameBranch {
+        old: String,
+        new: String,
+    },
+    RewordCommit {
+        hash: String,
+        message: String,
+    },
+    AddWorktree {
+        path: String,
+        branch: String,
+        create_branch: bool,
+    },
+    LockWorktree {
+        path: String,
+        reason: String,
+    },
+    ForcePushConfirm {
+        branch: String,
+        reason: String,
+    },
+    StashSave {
+        message: String,
+        staged_only: bool,
+        include_untracked: bool,
+    },
+    BranchFromStash {
+        stash_ref: String,
+        branch_name: String,
+    },
+    DeleteBranchConfirm {
+        name: String,
+        unmerged: bool,
+    },
+    DeleteRemoteBranchConfirm {
+        name: String,
+    },
+    DeleteRemoteTagConfirm {
+        tag: String,
+    },
+    DeleteAllBranchesConfirm {
+        commit_hash: String,
+        branches: Vec<String>,
+        force: bool,
+    },
+    DeleteAllTagsConfirm {
+        commit_hash: String,
+        tags: Vec<String>,
+    },
 }
 
 pub struct GitardoApp {
@@ -116,6 +159,10 @@ pub struct GitardoApp {
     pub refresh_tx: crossbeam_channel::Sender<(u64, String, Option<RepoState>)>,
     pub refresh_rx: crossbeam_channel::Receiver<(u64, String, Option<RepoState>)>,
 
+    pub git_action_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
+    pub git_action_rx: crossbeam_channel::Receiver<(String, Result<(), String>)>,
+    pub git_action_running: bool,
+
     pub folder_pick_tx: crossbeam_channel::Sender<PathBuf>,
     pub folder_pick_rx: crossbeam_channel::Receiver<PathBuf>,
 
@@ -149,9 +196,8 @@ impl GitardoApp {
             None
         };
 
-
-
         let (refresh_tx, refresh_rx) = unbounded();
+        let (git_action_tx, git_action_rx) = unbounded();
         let (folder_pick_tx, folder_pick_rx) = unbounded();
         let (clone_dest_pick_tx, clone_dest_pick_rx) = unbounded();
         let (clone_res_tx, clone_res_rx) = unbounded();
@@ -233,6 +279,9 @@ impl GitardoApp {
             refresh_epoch: 0,
             refresh_tx,
             refresh_rx,
+            git_action_tx,
+            git_action_rx,
+            git_action_running: false,
 
             folder_pick_tx,
             folder_pick_rx,
@@ -270,6 +319,38 @@ impl GitardoApp {
         self.status_message = Some((msg.into(), Instant::now()));
     }
 
+    fn configured_pull_action(&self) -> String {
+        self.repo_state
+            .as_ref()
+            .map(|repo| repo.default_pull.clone())
+            .unwrap_or_else(|| "pull".to_string())
+    }
+
+    fn run_git_action_async<F>(&mut self, label: &'static str, action: F)
+    where
+        F: FnOnce(String) -> Result<(), String> + Send + 'static,
+    {
+        if self.git_action_running {
+            self.set_status("A Git operation is already running");
+            return;
+        }
+
+        self.git_action_running = true;
+        self.set_status(format!("{}…", label));
+        let tx = self.git_action_tx.clone();
+        let root = self.repo_root.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("gitardo-git-action".into())
+            .spawn(move || {
+                let result = action(root).map_err(|error| error.to_string());
+                let _ = tx.send((label.to_string(), result));
+            })
+        {
+            self.git_action_running = false;
+            self.set_status(format!("Could not start {}: {}", label, error));
+        }
+    }
+
     pub fn open_editor_file(&mut self, path: String) {
         self.active_tab = AppTab::Graph;
         self.inspector_state.selected_file = None;
@@ -302,10 +383,8 @@ impl GitardoApp {
         let config = self.config.clone();
         let tx = self.refresh_tx.clone();
 
-        let scope = self.solo_branch.as_ref().map(|b| {
-            Scope::Refs {
-                refs: vec![format!("refs/heads/{}", b)],
-            }
+        let scope = self.solo_branch.as_ref().map(|b| Scope::Refs {
+            refs: vec![format!("refs/heads/{}", b)],
         });
         let filter = if !self.search_query.trim().is_empty() {
             Some(Filter::Message {
@@ -318,7 +397,8 @@ impl GitardoApp {
         std::thread::Builder::new()
             .name("gitardo-bg-refresh".into())
             .spawn(move || {
-                let res = assemble_repo_state(&root, limit, filter.as_ref(), scope.as_ref(), &config);
+                let res =
+                    assemble_repo_state(&root, limit, filter.as_ref(), scope.as_ref(), &config);
                 let _ = tx.send((epoch, root, res.ok()));
             })
             .ok();
@@ -386,7 +466,9 @@ impl GitardoApp {
         }
         let _ = gitardo_core::config::save_config(&self.config);
 
-        if self.config.auto_open_in_editor && gitardo_core::is_editor_available(&self.config.editor_command) {
+        if self.config.auto_open_in_editor
+            && gitardo_core::is_editor_available(&self.config.editor_command)
+        {
             let _ = gitardo_core::open_in_editor(&path, &self.config.editor_command);
         }
     }
@@ -412,11 +494,20 @@ impl GitardoApp {
 
         match checkout(&self.repo_root, branch_or_ref, false, false) {
             Ok(_) => {
-                let has_submodules = self.repo_state.as_ref().map(|r| !r.submodules.is_empty()).unwrap_or(false)
-                    || std::path::Path::new(&self.repo_root).join(".gitmodules").exists();
+                let has_submodules = self
+                    .repo_state
+                    .as_ref()
+                    .map(|r| !r.submodules.is_empty())
+                    .unwrap_or(false)
+                    || std::path::Path::new(&self.repo_root)
+                        .join(".gitmodules")
+                        .exists();
 
                 if has_submodules && update_sub {
-                    self.set_status(format!("Checked out '{}' (updating submodules in background...)", branch_or_ref));
+                    self.set_status(format!(
+                        "Checked out '{}' (updating submodules in background...)",
+                        branch_or_ref
+                    ));
                     let root = self.repo_root.clone();
                     let tx = self.watcher_tx.clone();
 
@@ -474,11 +565,16 @@ impl GitardoApp {
         self.graph_state.scroll_to_hash = Some(hash.clone());
 
         if let Some(ref repo) = self.repo_state {
-            let is_present = repo.rows.iter().any(|r| r.hash == hash || r.hash.starts_with(&hash) || hash.starts_with(&r.hash));
+            let is_present = repo
+                .rows
+                .iter()
+                .any(|r| r.hash == hash || r.hash.starts_with(&hash) || hash.starts_with(&r.hash));
             if !is_present {
                 if let Some(stash) = repo.stashes.iter().find(|s| s.hash == hash) {
                     if let Some(ref p) = stash.parent_hash {
-                        if repo.rows.iter().any(|r| r.hash == *p || r.hash.starts_with(p) || p.starts_with(&r.hash)) {
+                        if repo.rows.iter().any(|r| {
+                            r.hash == *p || r.hash.starts_with(p) || p.starts_with(&r.hash)
+                        }) {
                             self.graph_state.scroll_to_hash = Some(p.clone());
                             return;
                         }
@@ -486,7 +582,10 @@ impl GitardoApp {
                 }
 
                 if repo.has_more {
-                    let needed_count = match git_exec(&self.repo_root, &["rev-list", "--count", "--all", &format!("^{}", hash)]) {
+                    let needed_count = match git_exec(
+                        &self.repo_root,
+                        &["rev-list", "--count", "--all", &format!("^{}", hash)],
+                    ) {
                         Ok(out) => out.trim().parse::<usize>().unwrap_or(1000) + 150,
                         Err(_) => 1000,
                     };
@@ -515,7 +614,8 @@ impl GitardoApp {
         } else {
             self.commit_detail = None;
             if let Some(ref repo) = self.repo_state {
-                let mut selected_indices: Vec<usize> = repo.rows
+                let mut selected_indices: Vec<usize> = repo
+                    .rows
                     .iter()
                     .enumerate()
                     .filter(|(_, r)| self.selected_hashes.contains(&r.hash))
@@ -538,7 +638,8 @@ impl GitardoApp {
 
                     let files = match get_compare_files(&self.repo_root, &base, &target) {
                         Ok(f) => f,
-                        Err(_) => get_compare_files(&self.repo_root, &oldest_row.hash, &target).unwrap_or_default(),
+                        Err(_) => get_compare_files(&self.repo_root, &oldest_row.hash, &target)
+                            .unwrap_or_default(),
                     };
 
                     self.multi_commit_detail = Some(MultiCommitDetail {
@@ -586,6 +687,31 @@ impl eframe::App for GitardoApp {
             ctx.request_repaint();
         }
 
+        while let Ok((label, result)) = self.git_action_rx.try_recv() {
+            self.git_action_running = false;
+            // Discard any repository snapshot started while the Git action was
+            // in progress, then start a fresh one from the completed state.
+            self.refresh_epoch = self.refresh_epoch.wrapping_add(1);
+            self.is_refreshing = false;
+            match result {
+                Ok(()) => self.set_status(format!("{} completed", label)),
+                Err(error) if label == "Push" && is_push_rejection(&error) => {
+                    let branch = self
+                        .repo_state
+                        .as_ref()
+                        .and_then(|repo| repo.branch.clone())
+                        .unwrap_or_else(|| "HEAD".to_string());
+                    self.prompt_modal = Some(PromptModal::ForcePushConfirm {
+                        branch,
+                        reason: "Push rejected by remote (remote has commits not present locally). Force push confirmation required:".to_string(),
+                    });
+                }
+                Err(error) => self.set_status(format!("{} failed: {}", label, error)),
+            }
+            self.refresh_state();
+            ctx.request_repaint();
+        }
+
         while let Ok(path) = self.folder_pick_rx.try_recv() {
             if path.is_dir() {
                 self.open_repository(path.to_string_lossy().to_string());
@@ -619,6 +745,10 @@ impl eframe::App for GitardoApp {
             }
             ctx.request_repaint();
         }
+
+        if self.git_action_running {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -626,11 +756,18 @@ impl eframe::App for GitardoApp {
         let mut next_open_repo = None;
 
         // Keyboard Shortcuts
-        if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.modifiers.shift && i.key_pressed(egui::Key::O)) {
+        if ui.input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && i.modifiers.shift
+                && i.key_pressed(egui::Key::O)
+        }) {
             let default_dir = self.default_clone_dir();
             self.clone_repo_modal.open(default_dir);
-        } else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::O)) {
-            self.open_repo_modal.open(Some(PathBuf::from(&self.repo_root)));
+        } else if ui
+            .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::O))
+        {
+            self.open_repo_modal
+                .open(Some(PathBuf::from(&self.repo_root)));
         }
         if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::F)) {
             self.graph_search_open = true;
@@ -647,17 +784,28 @@ impl eframe::App for GitardoApp {
             }
             self.refresh_state();
         }
-        if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && (i.key_pressed(egui::Key::Backtick) || i.key_pressed(egui::Key::J))) {
+        if ui.input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && (i.key_pressed(egui::Key::Backtick) || i.key_pressed(egui::Key::J))
+        }) {
             self.console_state.is_open = !self.console_state.is_open;
         }
-        if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.modifiers.shift && i.key_pressed(egui::Key::B)) {
+        if ui.input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && i.modifiers.shift
+                && i.key_pressed(egui::Key::B)
+        }) {
             self.config.show_sidebar = !self.config.show_sidebar;
             let _ = gitardo_core::config::save_config(&self.config);
-        } else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::B)) {
+        } else if ui
+            .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::B))
+        {
             self.config.show_inspector = !self.config.show_inspector;
             let _ = gitardo_core::config::save_config(&self.config);
         }
-        if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Comma)) {
+        if ui
+            .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Comma))
+        {
             if self.active_tab == AppTab::Settings {
                 self.active_tab = AppTab::Graph;
             } else {
@@ -680,15 +828,24 @@ impl eframe::App for GitardoApp {
         if mouse_back {
             if self.active_tab == AppTab::Settings {
                 self.active_tab = AppTab::Graph;
-            } else if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref()) {
+            } else if let Some(parent) = self
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.parent_repo.as_ref())
+            {
                 next_open_repo = Some(parent.root.clone());
             }
         }
         let return_to_parent_key = ui.input(|i| {
-            i.modifiers.alt && (i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::ArrowLeft))
+            i.modifiers.alt
+                && (i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::ArrowLeft))
         });
         if return_to_parent_key {
-            if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref()) {
+            if let Some(parent) = self
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.parent_repo.as_ref())
+            {
                 next_open_repo = Some(parent.root.clone());
             }
         }
@@ -734,24 +891,21 @@ impl eframe::App for GitardoApp {
         egui::Panel::top("top_menu").show(ui, |ui| {
             let avail_w = ui.available_width();
             let is_wide = avail_w >= 1200.0 && !self.graph_search_open;
-            let is_compact_topbar = !is_wide;
 
             let mut needed_right_w: f32 = 0.0;
             needed_right_w += 26.0 * 2.0 + 4.0; // Panel toggles
-            needed_right_w += 26.0 * 4.0 + 8.0 * 2.0; // Settings, Refresh, Separators, Explorer, Terminal
-            if gitardo_core::is_editor_available(&self.config.editor_command) {
-                needed_right_w += 26.0;
-            }
-            if is_compact_topbar {
-                needed_right_w += 26.0 * 8.0 + 8.0;
-                if self.graph_search_open {
-                    needed_right_w += 180.0;
+            needed_right_w += 26.0 * 2.0 + 8.0; // Settings, Refresh, Separator
+            if is_wide {
+                needed_right_w += 26.0 * 2.0 + 8.0; // Explorer, Terminal
+                if gitardo_core::is_editor_available(&self.config.editor_command) {
+                    needed_right_w += 26.0;
                 }
-            } else {
-                needed_right_w += 55.0 + 60.0 + 55.0 + 60.0 + 65.0 + 60.0 + 55.0 + 26.0 + 8.0;
+            }
+            if self.graph_search_open {
+                needed_right_w += 210.0;
             }
 
-            let right_w = needed_right_w.min((avail_w * 0.62).max(180.0));
+            let right_w = needed_right_w.min((avail_w * 0.88).max(180.0));
             let left_w = (avail_w - right_w - 6.0).max(10.0);
 
             ui.horizontal(|ui| {
@@ -805,19 +959,17 @@ impl eframe::App for GitardoApp {
                                 ui.close();
                             }
                             ui.separator();
-                            if ui.button("Fetch All").clicked() {
-                                let _ = fetch(&self.repo_root);
-                                self.refresh_state();
+                            if ui.button("Fetch All Remotes").clicked() {
+                                self.run_git_action_async("Fetch all remotes", |root| fetch(&root).map_err(|e| e.to_string()));
                                 ui.close();
                             }
                             if ui.button("Pull").clicked() {
-                                let _ = pull(&self.repo_root, None);
-                                self.refresh_state();
+                                let action = self.configured_pull_action();
+                                self.run_git_action_async("Pull", move |root| pull(&root, Some(&action)).map_err(|e| e.to_string()));
                                 ui.close();
                             }
                             if ui.button("Push").clicked() {
-                                let _ = push(&self.repo_root, None);
-                                self.refresh_state();
+                                self.run_git_action_async("Push", |root| push(&root, None).map_err(|e| e.to_string()));
                                 ui.close();
                             }
                             ui.separator();
@@ -1013,247 +1165,32 @@ impl eframe::App for GitardoApp {
                         ui.separator();
 
                         // 3. System Tools
-                        if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Open in System File Manager (Explorer)").clicked() {
-                            let _ = open::that(&self.repo_root);
-                        }
-
-                        if codicon_icon_button(ui, Codicon::Terminal, 14.0, "Open System Terminal in repository root").clicked() {
-                            if let Err(e) = open_terminal(&self.repo_root) {
-                                self.set_status(format!("Failed to open terminal: {}", e));
+                        if is_wide {
+                            if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Open in System File Manager (Explorer)").clicked() {
+                                let _ = open::that(&self.repo_root);
                             }
-                        }
 
-                        if gitardo_core::is_editor_available(&self.config.editor_command) {
-                            let editor_name = if self.config.editor_command.trim().is_empty() {
-                                "code"
-                            } else {
-                                self.config.editor_command.trim()
-                            };
-                            let tooltip = format!("Open repository in {} ({})", editor_name, &self.repo_root);
-                            if codicon_icon_button(ui, Codicon::Code, 14.0, &tooltip).clicked() {
-                                if let Err(e) = gitardo_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
-                                    self.set_status(format!("Failed to open editor: {}", e));
+                            if codicon_icon_button(ui, Codicon::Terminal, 14.0, "Open System Terminal in repository root").clicked() {
+                                if let Err(e) = open_terminal(&self.repo_root) {
+                                    self.set_status(format!("Failed to open terminal: {}", e));
+                                }
+                            }
+
+                            if gitardo_core::is_editor_available(&self.config.editor_command) {
+                                let editor_name = if self.config.editor_command.trim().is_empty() {
+                                    "code"
                                 } else {
-                                    self.set_status(format!("Opened in {}", editor_name));
-                                }
-                            }
-                        }
-
-                        ui.separator();
-
-                        let is_compact_topbar = ui.available_width() < 700.0 || self.graph_search_open;
-
-                        // Undo Button
-                        let btn_undo = if is_compact_topbar {
-                            codicon_icon_button(ui, Codicon::Undo, 14.0, "Undo last action (Ctrl+Z)")
-                        } else {
-                            codicon_button(ui, Codicon::Undo, "Undo").on_hover_text("Undo last action (Ctrl+Z)")
-                        };
-                        if btn_undo.clicked() {
-                            match undo(&self.repo_root) {
-                                Ok(msg) => self.set_status(msg),
-                                Err(e) => self.set_status(format!("Undo failed: {}", e)),
-                            }
-                            self.refresh_state();
-                        }
-
-                        // Fetch Button
-                        let btn_fetch = if is_compact_topbar {
-                            codicon_icon_button(ui, Codicon::RepoFetch, 14.0, "Fetch all remotes")
-                        } else {
-                            codicon_button(ui, Codicon::RepoFetch, "Fetch").on_hover_text("Fetch all remotes")
-                        };
-                        if btn_fetch.clicked() {
-                            match fetch(&self.repo_root) {
-                                Ok(_) => self.set_status("Fetched all remotes"),
-                                Err(e) => self.set_status(format!("Fetch failed: {}", e)),
-                            }
-                            self.refresh_state();
-                        }
-
-                        // Pull Button
-                        let btn_pull = if is_compact_topbar {
-                            codicon_icon_button(ui, Codicon::RepoPull, 14.0, "Pull latest commits")
-                        } else {
-                            codicon_button(ui, Codicon::RepoPull, "Pull").on_hover_text("Pull latest commits (Right-click for options)")
-                        };
-                        btn_pull.context_menu(|ui| {
-                            if ui.button("⬇ Pull (default)").clicked() {
-                                match pull(&self.repo_root, None) {
-                                    Ok(_) => self.set_status("Pulled successfully"),
-                                    Err(e) => self.set_status(format!("Pull failed: {}", e)),
-                                }
-                                self.refresh_state();
-                                ui.close();
-                            }
-                            if ui.button("⏩ Pull (Fast-Forward only)").clicked() {
-                                match pull(&self.repo_root, Some("pullFfOnly")) {
-                                    Ok(_) => self.set_status("Pulled (fast-forward) successfully"),
-                                    Err(e) => self.set_status(format!("Pull (ff-only) failed: {}", e)),
-                                }
-                                self.refresh_state();
-                                ui.close();
-                            }
-                            if ui.button("🔄 Pull (Rebase)").clicked() {
-                                match pull(&self.repo_root, Some("pullRebase")) {
-                                    Ok(_) => self.set_status("Pulled (rebase) successfully"),
-                                    Err(e) => self.set_status(format!("Pull (rebase) failed: {}", e)),
-                                }
-                                self.refresh_state();
-                                ui.close();
-                            }
-                        });
-                        if btn_pull.clicked() {
-                            match pull(&self.repo_root, None) {
-                                Ok(_) => self.set_status("Pulled successfully"),
-                                Err(e) => self.set_status(format!("Pull failed: {}", e)),
-                            }
-                            self.refresh_state();
-                        }
-
-                        // Push Button
-                        let btn_push = if is_compact_topbar {
-                            codicon_icon_button(ui, Codicon::RepoPush, 14.0, "Push to remote")
-                        } else {
-                            codicon_button(ui, Codicon::RepoPush, "Push").on_hover_text("Push to remote (Right-click for options)")
-                        };
-                        btn_push.context_menu(|ui| {
-                            if ui.button("⬆ Push (normal)").clicked() {
-                                match push(&self.repo_root, None) {
-                                    Ok(_) => self.set_status("Pushed successfully"),
-                                    Err(e) => self.set_status(format!("Push failed: {}", e)),
-                                }
-                                self.refresh_state();
-                                ui.close();
-                            }
-                            if ui.button("⚠️ Force Push...").clicked() {
-                                let current_branch = self.repo_state.as_ref().and_then(|r| r.branch.clone()).unwrap_or_else(|| "HEAD".to_string());
-                                self.prompt_modal = Some(PromptModal::ForcePushConfirm {
-                                    branch: current_branch,
-                                    reason: "Force push requested from toolbar options.".to_string(),
-                                });
-                                ui.close();
-                            }
-                        });
-                        if btn_push.clicked() {
-                            match push(&self.repo_root, None) {
-                                Ok(_) => {
-                                    self.set_status("Pushed successfully");
-                                    self.refresh_state();
-                                }
-                                Err(e) => {
-                                    let err_str = e.to_string();
-                                    let is_rejected = err_str.contains("rejected")
-                                        || err_str.contains("fetch first")
-                                        || err_str.contains("non-fast-forward")
-                                        || err_str.contains("diverged")
-                                        || err_str.contains("Updates were rejected");
-                                    if is_rejected {
-                                        let current_branch = self.repo_state.as_ref().and_then(|r| r.branch.clone()).unwrap_or_else(|| "HEAD".to_string());
-                                        self.prompt_modal = Some(PromptModal::ForcePushConfirm {
-                                            branch: current_branch,
-                                            reason: "Push rejected by remote (remote has commits not present locally). Force push confirmation required:".to_string(),
-                                        });
+                                    self.config.editor_command.trim()
+                                };
+                                let tooltip = format!("Open repository in {} ({})", editor_name, &self.repo_root);
+                                if codicon_icon_button(ui, Codicon::Code, 14.0, &tooltip).clicked() {
+                                    if let Err(e) = gitardo_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
+                                        self.set_status(format!("Failed to open editor: {}", e));
                                     } else {
-                                        self.set_status(format!("Push failed: {}", err_str));
-                                        self.refresh_state();
+                                        self.set_status(format!("Opened in {}", editor_name));
                                     }
                                 }
                             }
-                        }
-
-                        // Create Branch Button
-                        let btn_branch = if is_compact_topbar {
-                            codicon_icon_button(ui, Codicon::GitBranch, 14.0, "Create Branch...")
-                        } else {
-                            codicon_button(ui, Codicon::GitBranch, "Branch").on_hover_text("Create Branch...")
-                        };
-                        if btn_branch.clicked() {
-                            self.prompt_modal = Some(PromptModal::CreateBranch {
-                                at: "HEAD".to_string(),
-                                name: String::new(),
-                            });
-                        }
-
-                        // Stashes
-                        let has_stashes = self.repo_state.as_ref().map(|r| !r.stashes.is_empty()).unwrap_or(false);
-                        let stashes_list: Vec<(String, String)> = self.repo_state.as_ref()
-                            .map(|r| r.stashes.iter().map(|s| (s.r#ref.clone(), s.message.clone())).collect())
-                            .unwrap_or_default();
-
-                        let mut pop_target: Option<String> = None;
-                        let mut stash_modal_requested = false;
-                        let mut quick_stash_requested = false;
-
-                        // Quick Stash Button
-                        let btn_stash = if is_compact_topbar {
-                            codicon_icon_button(ui, Codicon::Stash, 14.0, "Stash working directory (Right-click for options)")
-                        } else {
-                            codicon_button(ui, Codicon::Stash, "Stash").on_hover_text("Stash working directory (Right-click for options)")
-                        };
-                        btn_stash.context_menu(|ui| {
-                            if ui.button("📦 Quick Stash All").clicked() {
-                                quick_stash_requested = true;
-                                ui.close();
-                            }
-                            if ui.button("📦 Stash with Message / Options...").clicked() {
-                                stash_modal_requested = true;
-                                ui.close();
-                            }
-                        });
-                        if btn_stash.clicked() {
-                            quick_stash_requested = true;
-                        }
-
-                        // Pop Stash Button
-                        let btn_pop = if is_compact_topbar {
-                            codicon_icon_button(ui, Codicon::Stash, 14.0, "Pop latest stash (Right-click for all stashes)")
-                        } else {
-                            codicon_button(ui, Codicon::Stash, "Pop").on_hover_text("Pop latest stash (Right-click for all stashes)")
-                        };
-                        btn_pop.context_menu(|ui| {
-                            if stashes_list.is_empty() {
-                                ui.label(egui::RichText::new("No stashes saved").color(COLOR_TEXT_DIM));
-                            } else {
-                                ui.label(egui::RichText::new("Pop specific stash:").font(font_small()).color(COLOR_TEXT_DIM));
-                                for (s_ref, s_msg) in &stashes_list {
-                                    if ui.button(format!("🍿 Pop '{}' ({})", s_ref, s_msg)).clicked() {
-                                        pop_target = Some(s_ref.clone());
-                                        ui.close();
-                                    }
-                                }
-                            }
-                        });
-                        if btn_pop.clicked() {
-                            if has_stashes {
-                                pop_target = Some("stash@{0}".to_string());
-                            } else {
-                                self.set_status("No stashes to pop");
-                            }
-                        }
-
-                        if let Some(ref r) = pop_target {
-                            match stash_pop(&self.repo_root, r) {
-                                Ok(_) => self.set_status(format!("Applied and popped {}", r)),
-                                Err(e) => self.set_status(format!("Stash pop failed: {}", e)),
-                            }
-                            self.refresh_state();
-                        }
-
-                        if quick_stash_requested {
-                            match stash_push(&self.repo_root, None, false, Some("Gitardo quick stash")) {
-                                Ok(_) => self.set_status("Stashed working directory"),
-                                Err(e) => self.set_status(format!("Stash failed: {}", e)),
-                            }
-                            self.refresh_state();
-                        }
-
-                        if stash_modal_requested {
-                            self.prompt_modal = Some(PromptModal::StashSave {
-                                message: String::new(),
-                                staged_only: false,
-                                include_untracked: true,
-                            });
                         }
 
                         ui.separator();
@@ -1307,7 +1244,117 @@ impl eframe::App for GitardoApp {
                         }
                     }
                 });
+
             });
+
+                if self.active_tab != AppTab::Settings {
+                    egui::Frame::new()
+                        .fill(COLOR_BG_SECONDARY)
+                        .stroke(Stroke::new(1.0, COLOR_BORDER_SUBTLE))
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(egui::RichText::new("Git").font(font_small()).strong().color(COLOR_TEXT_MUTED));
+                        ui.separator();
+
+                        let undo_button = codicon_button(ui, Codicon::Undo, "Undo");
+                        if undo_button.on_hover_text("Undo last action (Ctrl+Z)").clicked() {
+                            match undo(&self.repo_root) {
+                                Ok(msg) => self.set_status(msg),
+                                Err(e) => self.set_status(format!("Undo failed: {}", e)),
+                            }
+                            self.refresh_state();
+                        }
+
+                        let fetch_button = codicon_button(ui, Codicon::RepoFetch, "Fetch All");
+                        if fetch_button.on_hover_text("Fetch all remotes and prune deleted remote branches").clicked() {
+                            self.run_git_action_async("Fetch all remotes", |root| fetch(&root).map_err(|e| e.to_string()));
+                        }
+
+                        let pull_button = codicon_button(ui, Codicon::RepoPull, "Pull");
+                        if pull_button.clone().on_hover_text("Pull using the configured rebase/autostash options; right-click for variants").clicked() {
+                            let action = self.configured_pull_action();
+                            self.run_git_action_async("Pull", move |root| pull(&root, Some(&action)).map_err(|e| e.to_string()));
+                        }
+                        pull_button.context_menu(|ui| {
+                            if ui.button("Pull (fast-forward only)").clicked() {
+                                self.run_git_action_async("Pull (fast-forward only)", |root| pull(&root, Some("pullFfOnly")).map_err(|e| e.to_string()));
+                                ui.close();
+                            }
+                            if ui.button("Pull (rebase)").clicked() {
+                                self.run_git_action_async("Pull (rebase)", |root| pull(&root, Some("pullRebase")).map_err(|e| e.to_string()));
+                                ui.close();
+                            }
+                        });
+
+                        let push_button = codicon_button(ui, Codicon::RepoPush, "Push");
+                        if push_button.clone().on_hover_text("Push current branch to its upstream").clicked() {
+                            self.run_git_action_async("Push", |root| push(&root, None).map_err(|e| e.to_string()));
+                        }
+                        push_button.context_menu(|ui| {
+                            if ui.button("Force Push…").clicked() {
+                                let branch = self.repo_state.as_ref().and_then(|repo| repo.branch.clone()).unwrap_or_else(|| "HEAD".to_string());
+                                self.prompt_modal = Some(PromptModal::ForcePushConfirm {
+                                    branch,
+                                    reason: "Force push requested from toolbar options.".to_string(),
+                                });
+                                ui.close();
+                            }
+                        });
+
+                        let branch_button = codicon_button(ui, Codicon::GitBranch, "Branch");
+                        if branch_button.on_hover_text("Create Branch...").clicked() {
+                            self.prompt_modal = Some(PromptModal::CreateBranch {
+                                at: "HEAD".to_string(),
+                                name: String::new(),
+                            });
+                        }
+
+                        let changes_exist = self.repo_state.as_ref().is_some_and(|repo| repo.changes > 0);
+                        if self.config.scm_stash_buttons {
+                            let stash_button = codicon_button(ui, Codicon::Stash, "Stash");
+                            if stash_button.clone().on_hover_text(if changes_exist { "Stash working tree changes (right-click for options)" } else { "Working tree is clean; click to check for changes" }).clicked() {
+                                self.run_git_action_async("Stash", |root| stash_push(&root, None, false, Some("Gitardo quick stash")).map_err(|e| e.to_string()));
+                            }
+                            stash_button.context_menu(|ui| {
+                                if ui.button("Quick stash all changes").clicked() {
+                                    self.run_git_action_async("Stash", |root| stash_push(&root, None, false, Some("Gitardo quick stash")).map_err(|e| e.to_string()));
+                                    ui.close();
+                                }
+                                if ui.button("Stash with message / options…").clicked() {
+                                    self.prompt_modal = Some(PromptModal::StashSave { message: String::new(), staged_only: false, include_untracked: true });
+                                    ui.close();
+                                }
+                            });
+                        }
+
+                        let has_stashes = self.repo_state.as_ref().is_some_and(|repo| !repo.stashes.is_empty());
+                        let stashes: Vec<(String, String)> = self.repo_state.as_ref()
+                            .map(|repo| repo.stashes.iter().map(|stash| (stash.r#ref.clone(), stash.message.clone())).collect())
+                            .unwrap_or_default();
+                        let pop_button = codicon_button(ui, Codicon::Stash, "Pop");
+                        pop_button.context_menu(|ui| {
+                            if stashes.is_empty() {
+                                ui.label(egui::RichText::new("No stashes saved").color(COLOR_TEXT_DIM));
+                            } else {
+                                ui.label(egui::RichText::new("Pop specific stash:").font(font_small()).color(COLOR_TEXT_DIM));
+                                for (stash_ref, message) in &stashes {
+                                    if ui.button(format!("🍿 Pop '{}' ({})", stash_ref, message)).clicked() {
+                                        let stash_ref = stash_ref.clone();
+                                        self.run_git_action_async("Pop stash", move |root| stash_pop(&root, &stash_ref).map_err(|e| e.to_string()));
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        });
+                        if pop_button.on_hover_text(if has_stashes { "Apply and remove the latest stash" } else { "No stashes shown; click to check" }).clicked() {
+                            self.run_git_action_async("Pop stash", |root| stash_pop(&root, "stash@{0}").map_err(|e| e.to_string()));
+                        }
+                    });
+                        });
+                }
         });
 
         // Solo Mode Banner
@@ -1316,8 +1363,15 @@ impl eframe::App for GitardoApp {
                 let solo_name = solo.clone();
                 egui::Panel::top("solo_banner").show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("🎯 Solo Mode:").strong().color(COLOR_ACCENT_CYAN));
-                        ui.label(egui::RichText::new(format!("Only history of '{}'", solo_name)).color(COLOR_TEXT_PRIMARY));
+                        ui.label(
+                            egui::RichText::new("🎯 Solo Mode:")
+                                .strong()
+                                .color(COLOR_ACCENT_CYAN),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!("Only history of '{}'", solo_name))
+                                .color(COLOR_TEXT_PRIMARY),
+                        );
                         if ui.small_button("✕ Exit Solo Mode").clicked() {
                             self.solo_branch = None;
                             self.refresh_state();
@@ -1339,34 +1393,61 @@ impl eframe::App for GitardoApp {
             if let Some(ref repo) = self.repo_state {
                 if let Some(ref bisect) = repo.bisect {
                     egui::Panel::top("bisect_banner").show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("🔀 Git Bisect Active").strong().color(COLOR_WARNING));
-                        if let Some(ref bad) = bisect.bad {
-                            ui.label(egui::RichText::new(format!("Bad: {}", &bad[..7.min(bad.len())])).font(font_small()).color(COLOR_DANGER));
-                        }
-                        if !bisect.good.is_empty() {
-                            let good_str = bisect.good.iter().map(|g| &g[..7.min(g.len())]).collect::<Vec<_>>().join(", ");
-                            ui.label(egui::RichText::new(format!("Good: {}", good_str)).font(font_small()).color(COLOR_SUCCESS));
-                        }
-                        if let Some(steps) = bisect.suspects {
-                            ui.label(egui::RichText::new(format!("(~{} steps left)", steps)).font(font_small()).color(COLOR_TEXT_MUTED));
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("⏹ Abort Bisect").clicked() {
-                                bisect_action = Some(BisectBannerAction::Abort);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("🔀 Git Bisect Active")
+                                    .strong()
+                                    .color(COLOR_WARNING),
+                            );
+                            if let Some(ref bad) = bisect.bad {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Bad: {}",
+                                        &bad[..7.min(bad.len())]
+                                    ))
+                                    .font(font_small())
+                                    .color(COLOR_DANGER),
+                                );
                             }
-                            if ui.button("✗ Mark Bad").clicked() {
-                                bisect_action = Some(BisectBannerAction::Bad);
+                            if !bisect.good.is_empty() {
+                                let good_str = bisect
+                                    .good
+                                    .iter()
+                                    .map(|g| &g[..7.min(g.len())])
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                ui.label(
+                                    egui::RichText::new(format!("Good: {}", good_str))
+                                        .font(font_small())
+                                        .color(COLOR_SUCCESS),
+                                );
                             }
-                            if ui.button("✓ Mark Good").clicked() {
-                                bisect_action = Some(BisectBannerAction::Good);
+                            if let Some(steps) = bisect.suspects {
+                                ui.label(
+                                    egui::RichText::new(format!("(~{} steps left)", steps))
+                                        .font(font_small())
+                                        .color(COLOR_TEXT_MUTED),
+                                );
                             }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("⏹ Abort Bisect").clicked() {
+                                        bisect_action = Some(BisectBannerAction::Abort);
+                                    }
+                                    if ui.button("✗ Mark Bad").clicked() {
+                                        bisect_action = Some(BisectBannerAction::Bad);
+                                    }
+                                    if ui.button("✓ Mark Good").clicked() {
+                                        bisect_action = Some(BisectBannerAction::Good);
+                                    }
+                                },
+                            );
                         });
                     });
-                });
+                }
             }
         }
-    }
 
         if let Some(act) = bisect_action {
             match act {
@@ -1757,22 +1838,11 @@ impl eframe::App for GitardoApp {
                                 });
                             }
                             SidebarAction::PullBranch => {
-                                match pull(&self.repo_root, None) {
-                                    Ok(_) => {
-                                        self.set_status("Pulled latest changes");
-                                        self.refresh_state();
-                                    }
-                                    Err(e) => self.set_status(format!("Pull failed: {}", e)),
-                                }
+                                let action = self.configured_pull_action();
+                                self.run_git_action_async("Pull", move |root| pull(&root, Some(&action)).map_err(|e| e.to_string()));
                             }
                             SidebarAction::PushBranch => {
-                                match push(&self.repo_root, None) {
-                                    Ok(_) => {
-                                        self.set_status("Pushed to remote");
-                                        self.refresh_state();
-                                    }
-                                    Err(e) => self.set_status(format!("Push failed: {}", e)),
-                                }
+                                self.run_git_action_async("Push", |root| push(&root, None).map_err(|e| e.to_string()));
                             }
                             SidebarAction::CopyBranchName(name) => {
                                 ui.ctx().copy_text(name.clone());
@@ -1783,25 +1853,13 @@ impl eframe::App for GitardoApp {
                                 self.set_status(format!("Copied tag name: {}", name));
                             }
                             SidebarAction::ApplyStash(r) => {
-                                match stash_apply(&self.repo_root, &r) {
-                                    Ok(_) => self.set_status(format!("Applied stash {}", r)),
-                                    Err(e) => self.set_status(format!("Failed to apply stash {}: {}", r, e)),
-                                }
-                                self.refresh_state();
+                                self.run_git_action_async("Apply stash", move |root| stash_apply(&root, &r).map_err(|e| e.to_string()));
                             }
                             SidebarAction::PopStash(r) => {
-                                match stash_pop(&self.repo_root, &r) {
-                                    Ok(_) => self.set_status(format!("Applied and popped stash {}", r)),
-                                    Err(e) => self.set_status(format!("Failed to pop stash {}: {}", r, e)),
-                                }
-                                self.refresh_state();
+                                self.run_git_action_async("Pop stash", move |root| stash_pop(&root, &r).map_err(|e| e.to_string()));
                             }
                             SidebarAction::DropStash(r) => {
-                                match stash_drop(&self.repo_root, &r) {
-                                    Ok(_) => self.set_status(format!("Dropped stash {}", r)),
-                                    Err(e) => self.set_status(format!("Failed to drop stash {}: {}", r, e)),
-                                }
-                                self.refresh_state();
+                                self.run_git_action_async("Drop stash", move |root| stash_drop(&root, &r).map_err(|e| e.to_string()));
                             }
                             SidebarAction::BranchFromStashPrompt(r) => {
                                 self.prompt_modal = Some(PromptModal::BranchFromStash {
@@ -1817,11 +1875,7 @@ impl eframe::App for GitardoApp {
                                 });
                             }
                             SidebarAction::ClearStashes => {
-                                match stash_clear(&self.repo_root) {
-                                    Ok(_) => self.set_status("Cleared all stashes"),
-                                    Err(e) => self.set_status(format!("Failed to clear stashes: {}", e)),
-                                }
-                                self.refresh_state();
+                                self.run_git_action_async("Clear stashes", |root| stash_clear(&root).map_err(|e| e.to_string()));
                             }
                             SidebarAction::OpenRepo(path) => {
                                 next_open_repo = Some(path);
@@ -1905,30 +1959,37 @@ impl eframe::App for GitardoApp {
                 }
             });
 
-        let sb_rect = sidebar_response.response.rect;
-        let sb_sep_rect = Rect::from_min_max(
-            pos2(sb_rect.right() - 4.0, sb_rect.top()),
-            pos2(sb_rect.right() + 4.0, sb_rect.bottom()),
-        );
-        let sb_sep_resp = ui.interact(sb_sep_rect, ui.make_persistent_id("sidebar_resize_splitter"), Sense::click_and_drag());
-        if sb_sep_resp.hovered() || sb_sep_resp.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            ui.painter().line_segment(
-                [pos2(sb_rect.right(), sb_rect.top()), pos2(sb_rect.right(), sb_rect.bottom())],
-                Stroke::new(2.0, COLOR_ACCENT),
+            let sb_rect = sidebar_response.response.rect;
+            let sb_sep_rect = Rect::from_min_max(
+                pos2(sb_rect.right() - 4.0, sb_rect.top()),
+                pos2(sb_rect.right() + 4.0, sb_rect.bottom()),
             );
-        }
-        if sb_sep_resp.dragged() {
-            let delta = sb_sep_resp.drag_delta().x;
-            self.config.sidebar_width = (self.config.sidebar_width + delta).clamp(140.0, 600.0);
-            if ui.input(|i| i.pointer.any_released()) {
+            let sb_sep_resp = ui.interact(
+                sb_sep_rect,
+                ui.make_persistent_id("sidebar_resize_splitter"),
+                Sense::click_and_drag(),
+            );
+            if sb_sep_resp.hovered() || sb_sep_resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                ui.painter().line_segment(
+                    [
+                        pos2(sb_rect.right(), sb_rect.top()),
+                        pos2(sb_rect.right(), sb_rect.bottom()),
+                    ],
+                    Stroke::new(2.0, COLOR_ACCENT),
+                );
+            }
+            if sb_sep_resp.dragged() {
+                let delta = sb_sep_resp.drag_delta().x;
+                self.config.sidebar_width = (self.config.sidebar_width + delta).clamp(140.0, 600.0);
+                if ui.input(|i| i.pointer.any_released()) {
+                    let _ = gitardo_core::config::save_config(&self.config);
+                }
+            }
+            if sb_sep_resp.double_clicked() {
+                self.config.sidebar_width = 240.0;
                 let _ = gitardo_core::config::save_config(&self.config);
             }
-        }
-        if sb_sep_resp.double_clicked() {
-            self.config.sidebar_width = 240.0;
-            let _ = gitardo_core::config::save_config(&self.config);
-        }
         }
 
         if let Some(p) = next_open_repo {
@@ -1959,133 +2020,174 @@ impl eframe::App for GitardoApp {
                         .resizable(false)
                         .show_separator_line(true)
                         .show(ui, |ui| {
-                        if let Some(ref repo) = self.repo_state {
-                            if let Some(action) = render_inspector(
-                                ui,
-                                &mut self.inspector_state,
-                                repo,
-                                self.commit_detail.as_ref(),
-                                self.multi_commit_detail.as_ref(),
-                            ) {
-                                match action {
-                                    InspectorAction::SelectFile(file) => {
-                                        self.inspector_state.selected_file = Some(file.clone());
-                                        self.inspector_state.is_working_tree = false;
-                                        self.inspector_state.is_staged = false;
-                                        self.inspector_state.diff_selection.clear();
-                                        let diff_source = if let Some(ref md) = self.multi_commit_detail {
-                                            DiffSource::Compare {
-                                                from: md.base.clone(),
-                                                to: md.target.clone(),
+                            if let Some(ref repo) = self.repo_state {
+                                if let Some(action) = render_inspector(
+                                    ui,
+                                    &mut self.inspector_state,
+                                    repo,
+                                    self.commit_detail.as_ref(),
+                                    self.multi_commit_detail.as_ref(),
+                                ) {
+                                    match action {
+                                        InspectorAction::SelectFile(file) => {
+                                            self.inspector_state.selected_file = Some(file.clone());
+                                            self.inspector_state.is_working_tree = false;
+                                            self.inspector_state.is_staged = false;
+                                            self.inspector_state.diff_selection.clear();
+                                            let diff_source =
+                                                if let Some(ref md) = self.multi_commit_detail {
+                                                    DiffSource::Compare {
+                                                        from: md.base.clone(),
+                                                        to: md.target.clone(),
+                                                    }
+                                                } else if let Some(ref d) = self.commit_detail {
+                                                    DiffSource::Commit {
+                                                        hash: d.hash.clone(),
+                                                        parent: d.parents.first().cloned(),
+                                                    }
+                                                } else {
+                                                    let is_staged = self
+                                                        .repo_state
+                                                        .as_ref()
+                                                        .map(|r| {
+                                                            r.working
+                                                                .staged
+                                                                .iter()
+                                                                .any(|f| f.path == file.path)
+                                                        })
+                                                        .unwrap_or(false);
+                                                    self.inspector_state.is_working_tree = true;
+                                                    self.inspector_state.is_staged = is_staged;
+                                                    if is_staged {
+                                                        DiffSource::Staged
+                                                    } else {
+                                                        DiffSource::Unstaged
+                                                    }
+                                                };
+                                            if let Ok(diff) = get_file_diff(
+                                                &self.repo_root,
+                                                &diff_source,
+                                                &file.path,
+                                                &file.status,
+                                            ) {
+                                                self.inspector_state.diff_content = Some(diff);
                                             }
-                                        } else if let Some(ref d) = self.commit_detail {
-                                            DiffSource::Commit {
-                                                hash: d.hash.clone(),
-                                                parent: d.parents.first().cloned(),
-                                            }
-                                        } else {
-                                            let is_staged = self.repo_state.as_ref().map(|r| r.working.staged.iter().any(|f| f.path == file.path)).unwrap_or(false);
+                                        }
+                                        InspectorAction::SelectWorkingFile { file, is_staged } => {
+                                            self.inspector_state.selected_file = Some(file.clone());
                                             self.inspector_state.is_working_tree = true;
                                             self.inspector_state.is_staged = is_staged;
-                                            if is_staged {
+                                            self.inspector_state.diff_selection.clear();
+                                            let diff_source = if is_staged {
                                                 DiffSource::Staged
                                             } else {
                                                 DiffSource::Unstaged
-                                            }
-                                        };
-                                        if let Ok(diff) = get_file_diff(&self.repo_root, &diff_source, &file.path, &file.status) {
-                                            self.inspector_state.diff_content = Some(diff);
-                                        }
-                                    }
-                                    InspectorAction::SelectWorkingFile { file, is_staged } => {
-                                        self.inspector_state.selected_file = Some(file.clone());
-                                        self.inspector_state.is_working_tree = true;
-                                        self.inspector_state.is_staged = is_staged;
-                                        self.inspector_state.diff_selection.clear();
-                                        let diff_source = if is_staged {
-                                            DiffSource::Staged
-                                        } else {
-                                            DiffSource::Unstaged
-                                        };
-                                        if let Ok(diff) = get_file_diff(&self.repo_root, &diff_source, &file.path, &file.status) {
-                                            self.inspector_state.diff_content = Some(diff);
-                                        }
-                                    }
-                                    InspectorAction::StageFiles(paths) => {
-                                        let _ = stage_files(&self.repo_root, &paths);
-                                        self.refresh_state();
-                                    }
-                                    InspectorAction::UnstageFiles(paths) => {
-                                        let _ = unstage_files(&self.repo_root, &paths);
-                                        self.refresh_state();
-                                    }
-                                    InspectorAction::DiscardFiles(paths) => {
-                                        let _ = discard_files(&self.repo_root, &paths);
-                                        if let Some(ref sel) = self.inspector_state.selected_file {
-                                            if paths.contains(&sel.path) {
-                                                self.inspector_state.selected_file = None;
-                                                self.inspector_state.diff_content = None;
+                                            };
+                                            if let Ok(diff) = get_file_diff(
+                                                &self.repo_root,
+                                                &diff_source,
+                                                &file.path,
+                                                &file.status,
+                                            ) {
+                                                self.inspector_state.diff_content = Some(diff);
                                             }
                                         }
-                                        for p in &paths {
-                                            self.inspector_state.selected_files.remove(p);
+                                        InspectorAction::StageFiles(paths) => {
+                                            let _ = stage_files(&self.repo_root, &paths);
+                                            self.refresh_state();
                                         }
-                                        self.set_status(format!("Discarded {} file(s)", paths.len()));
-                                        self.refresh_state();
-                                    }
-                                    InspectorAction::DiscardAll => {
-                                        let _ = discard_all(&self.repo_root);
-                                        self.inspector_state.selected_file = None;
-                                        self.inspector_state.diff_content = None;
-                                        self.inspector_state.selected_files.clear();
-                                        self.set_status("Discarded all working tree changes");
-                                        self.refresh_state();
-                                    }
-                                    InspectorAction::Commit { message, amend } => {
-                                        match commit_changes(&self.repo_root, &message, amend) {
-                                            Ok(_) => {
-                                                self.set_status("Changes committed");
-                                                self.refresh_state();
+                                        InspectorAction::UnstageFiles(paths) => {
+                                            let _ = unstage_files(&self.repo_root, &paths);
+                                            self.refresh_state();
+                                        }
+                                        InspectorAction::DiscardFiles(paths) => {
+                                            let _ = discard_files(&self.repo_root, &paths);
+                                            if let Some(ref sel) =
+                                                self.inspector_state.selected_file
+                                            {
+                                                if paths.contains(&sel.path) {
+                                                    self.inspector_state.selected_file = None;
+                                                    self.inspector_state.diff_content = None;
+                                                }
                                             }
-                                            Err(e) => self.set_status(format!("Commit failed: {}", e)),
+                                            for p in &paths {
+                                                self.inspector_state.selected_files.remove(p);
+                                            }
+                                            self.set_status(format!(
+                                                "Discarded {} file(s)",
+                                                paths.len()
+                                            ));
+                                            self.refresh_state();
                                         }
-                                    }
-                                    InspectorAction::RewordCommitPrompt { hash, current_msg } => {
-                                        self.prompt_modal = Some(PromptModal::RewordCommit { hash, message: current_msg });
-                                    }
-                                    InspectorAction::CopyHash(hash) => {
-                                        ui.ctx().copy_text(hash.clone());
-                                        self.set_status(format!("Copied {}", hash));
+                                        InspectorAction::DiscardAll => {
+                                            let _ = discard_all(&self.repo_root);
+                                            self.inspector_state.selected_file = None;
+                                            self.inspector_state.diff_content = None;
+                                            self.inspector_state.selected_files.clear();
+                                            self.set_status("Discarded all working tree changes");
+                                            self.refresh_state();
+                                        }
+                                        InspectorAction::Commit { message, amend } => {
+                                            match commit_changes(&self.repo_root, &message, amend) {
+                                                Ok(_) => {
+                                                    self.set_status("Changes committed");
+                                                    self.refresh_state();
+                                                }
+                                                Err(e) => {
+                                                    self.set_status(format!("Commit failed: {}", e))
+                                                }
+                                            }
+                                        }
+                                        InspectorAction::RewordCommitPrompt {
+                                            hash,
+                                            current_msg,
+                                        } => {
+                                            self.prompt_modal = Some(PromptModal::RewordCommit {
+                                                hash,
+                                                message: current_msg,
+                                            });
+                                        }
+                                        InspectorAction::CopyHash(hash) => {
+                                            ui.ctx().copy_text(hash.clone());
+                                            self.set_status(format!("Copied {}", hash));
+                                        }
                                     }
                                 }
                             }
-                        }
-                    });
+                        });
 
-                let insp_rect = insp_response.response.rect;
-                let insp_sep_rect = Rect::from_min_max(
-                    pos2(insp_rect.left() - 4.0, insp_rect.top()),
-                    pos2(insp_rect.left() + 4.0, insp_rect.bottom()),
-                );
-                let insp_sep_resp = ui.interact(insp_sep_rect, ui.make_persistent_id("inspector_resize_splitter"), Sense::click_and_drag());
-                if insp_sep_resp.hovered() || insp_sep_resp.dragged() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                    ui.painter().line_segment(
-                        [pos2(insp_rect.left(), insp_rect.top()), pos2(insp_rect.left(), insp_rect.bottom())],
-                        Stroke::new(2.0, COLOR_ACCENT),
+                    let insp_rect = insp_response.response.rect;
+                    let insp_sep_rect = Rect::from_min_max(
+                        pos2(insp_rect.left() - 4.0, insp_rect.top()),
+                        pos2(insp_rect.left() + 4.0, insp_rect.bottom()),
                     );
-                }
-                if insp_sep_resp.dragged() {
-                    let delta = insp_sep_resp.drag_delta().x;
-                    self.config.inspector_width = (self.config.inspector_width - delta).clamp(200.0, 750.0);
-                    if ui.input(|i| i.pointer.any_released()) {
+                    let insp_sep_resp = ui.interact(
+                        insp_sep_rect,
+                        ui.make_persistent_id("inspector_resize_splitter"),
+                        Sense::click_and_drag(),
+                    );
+                    if insp_sep_resp.hovered() || insp_sep_resp.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                        ui.painter().line_segment(
+                            [
+                                pos2(insp_rect.left(), insp_rect.top()),
+                                pos2(insp_rect.left(), insp_rect.bottom()),
+                            ],
+                            Stroke::new(2.0, COLOR_ACCENT),
+                        );
+                    }
+                    if insp_sep_resp.dragged() {
+                        let delta = insp_sep_resp.drag_delta().x;
+                        self.config.inspector_width =
+                            (self.config.inspector_width - delta).clamp(200.0, 750.0);
+                        if ui.input(|i| i.pointer.any_released()) {
+                            let _ = gitardo_core::config::save_config(&self.config);
+                        }
+                    }
+                    if insp_sep_resp.double_clicked() {
+                        self.config.inspector_width = 340.0;
                         let _ = gitardo_core::config::save_config(&self.config);
                     }
-                }
-                if insp_sep_resp.double_clicked() {
-                    self.config.inspector_width = 340.0;
-                    let _ = gitardo_core::config::save_config(&self.config);
-                }
                 }
 
                 // Central View: Center-Stage Diff Viewer OR Graph Canvas
@@ -2486,18 +2588,10 @@ impl eframe::App for GitardoApp {
                                     }
                                 }
                                 GraphAction::StashChanges => {
-                                    match stash_push(&self.repo_root, None, false, Some("Gitardo quick stash")) {
-                                        Ok(_) => self.set_status("Stashed uncommitted changes"),
-                                        Err(e) => self.set_status(format!("Stash failed: {}", e)),
-                                    }
-                                    self.refresh_state();
+                                    self.run_git_action_async("Stash", |root| stash_push(&root, None, false, Some("Gitardo quick stash")).map_err(|e| e.to_string()));
                                 }
                                 GraphAction::StashStaged => {
-                                    match stash_push(&self.repo_root, None, true, Some("Gitardo staged stash")) {
-                                        Ok(_) => self.set_status("Stashed staged changes"),
-                                        Err(e) => self.set_status(format!("Stash failed: {}", e)),
-                                    }
-                                    self.refresh_state();
+                                    self.run_git_action_async("Stash staged changes", |root| stash_push(&root, None, true, Some("Gitardo staged stash")).map_err(|e| e.to_string()));
                                 }
                                 GraphAction::StashPrompt => {
                                     self.prompt_modal = Some(PromptModal::StashSave {
@@ -2507,25 +2601,13 @@ impl eframe::App for GitardoApp {
                                     });
                                 }
                                 GraphAction::ApplyStash(ref_name) => {
-                                    match stash_apply(&self.repo_root, &ref_name) {
-                                        Ok(_) => self.set_status(format!("Applied stash {}", ref_name)),
-                                        Err(e) => self.set_status(format!("Failed to apply stash {}: {}", ref_name, e)),
-                                    }
-                                    self.refresh_state();
+                                    self.run_git_action_async("Apply stash", move |root| stash_apply(&root, &ref_name).map_err(|e| e.to_string()));
                                 }
                                 GraphAction::PopStash(ref_name) => {
-                                    match stash_pop(&self.repo_root, &ref_name) {
-                                        Ok(_) => self.set_status(format!("Applied and popped stash {}", ref_name)),
-                                        Err(e) => self.set_status(format!("Failed to pop stash {}: {}", ref_name, e)),
-                                    }
-                                    self.refresh_state();
+                                    self.run_git_action_async("Pop stash", move |root| stash_pop(&root, &ref_name).map_err(|e| e.to_string()));
                                 }
                                 GraphAction::DropStash(ref_name) => {
-                                    match stash_drop(&self.repo_root, &ref_name) {
-                                        Ok(_) => self.set_status(format!("Dropped stash {}", ref_name)),
-                                        Err(e) => self.set_status(format!("Failed to drop stash {}: {}", ref_name, e)),
-                                    }
-                                    self.refresh_state();
+                                    self.run_git_action_async("Drop stash", move |root| stash_drop(&root, &ref_name).map_err(|e| e.to_string()));
                                 }
                                 GraphAction::BranchFromStashPrompt(ref_name) => {
                                     self.prompt_modal = Some(PromptModal::BranchFromStash {
@@ -2784,69 +2866,122 @@ impl eframe::App for GitardoApp {
                         let left_w = (total_w - right_w - 10.0).max(100.0);
 
                         ui.horizontal(|ui| {
-                            ui.allocate_ui_with_layout(vec2(left_w, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.label(egui::RichText::new("From:").font(font_small()).color(COLOR_TEXT_MUTED).strong());
-                                if render_ref_picker(
-                                    ui,
-                                    "compare_base_picker",
-                                    &mut self.compare_base,
-                                    &mut self.compare_base_open,
-                                    self.repo_state.as_ref(),
-                                ) {
-                                    run_compare = true;
-                                }
+                            ui.allocate_ui_with_layout(
+                                vec2(left_w, 28.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new("From:")
+                                            .font(font_small())
+                                            .color(COLOR_TEXT_MUTED)
+                                            .strong(),
+                                    );
+                                    if render_ref_picker(
+                                        ui,
+                                        "compare_base_picker",
+                                        &mut self.compare_base,
+                                        &mut self.compare_base_open,
+                                        self.repo_state.as_ref(),
+                                    ) {
+                                        run_compare = true;
+                                    }
 
-                                let swap_btn = ui.add(
-                                    egui::Button::new(egui::RichText::new("⇄ Swap").strong().color(COLOR_TEXT_BRIGHT))
+                                    let swap_btn = ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new("⇄ Swap")
+                                                .strong()
+                                                .color(COLOR_TEXT_BRIGHT),
+                                        )
                                         .fill(COLOR_BG_TERTIARY)
                                         .stroke(Stroke::new(1.0, COLOR_BORDER))
-                                        .corner_radius(CornerRadius::same(3))
-                                );
-                                if swap_btn.on_hover_text("Swap From and To").clicked() {
-                                    std::mem::swap(&mut self.compare_base, &mut self.compare_target);
-                                    run_compare = true;
-                                }
+                                        .corner_radius(CornerRadius::same(3)),
+                                    );
+                                    if swap_btn.on_hover_text("Swap From and To").clicked() {
+                                        std::mem::swap(
+                                            &mut self.compare_base,
+                                            &mut self.compare_target,
+                                        );
+                                        run_compare = true;
+                                    }
 
-                                ui.label(egui::RichText::new("To:").font(font_small()).color(COLOR_TEXT_MUTED).strong());
-                                if render_ref_picker(
-                                    ui,
-                                    "compare_target_picker",
-                                    &mut self.compare_target,
-                                    &mut self.compare_target_open,
-                                    self.repo_state.as_ref(),
-                                ) {
-                                    run_compare = true;
-                                }
+                                    ui.label(
+                                        egui::RichText::new("To:")
+                                            .font(font_small())
+                                            .color(COLOR_TEXT_MUTED)
+                                            .strong(),
+                                    );
+                                    if render_ref_picker(
+                                        ui,
+                                        "compare_target_picker",
+                                        &mut self.compare_target,
+                                        &mut self.compare_target_open,
+                                        self.repo_state.as_ref(),
+                                    ) {
+                                        run_compare = true;
+                                    }
 
-                                let cmp_btn = ui.add(
-                                    egui::Button::new(egui::RichText::new("🔍 Compare").strong().color(egui::Color32::WHITE))
+                                    let cmp_btn = ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new("🔍 Compare")
+                                                .strong()
+                                                .color(egui::Color32::WHITE),
+                                        )
                                         .fill(COLOR_ACCENT)
-                                        .corner_radius(CornerRadius::same(3))
-                                );
-                                if cmp_btn.clicked() {
-                                    run_compare = true;
-                                }
-                            });
+                                        .corner_radius(CornerRadius::same(3)),
+                                    );
+                                    if cmp_btn.clicked() {
+                                        run_compare = true;
+                                    }
+                                },
+                            );
 
-                            ui.allocate_ui_with_layout(vec2(right_w, 28.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if codicon_icon_button(ui, Codicon::DiffSplit, 14.0, "Side-by-Side Diff").clicked() {
-                                    self.inspector_state.diff_mode = DiffMode::SideBySide;
-                                }
-                                if codicon_icon_button(ui, Codicon::DiffUnified, 14.0, "Unified Diff").clicked() {
-                                    self.inspector_state.diff_mode = DiffMode::Unified;
-                                }
-                                ui.label(egui::RichText::new("Mode:").font(font_small()).color(COLOR_TEXT_DIM));
-                            });
+                            ui.allocate_ui_with_layout(
+                                vec2(right_w, 28.0),
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if codicon_icon_button(
+                                        ui,
+                                        Codicon::DiffSplit,
+                                        14.0,
+                                        "Side-by-Side Diff",
+                                    )
+                                    .clicked()
+                                    {
+                                        self.inspector_state.diff_mode = DiffMode::SideBySide;
+                                    }
+                                    if codicon_icon_button(
+                                        ui,
+                                        Codicon::DiffUnified,
+                                        14.0,
+                                        "Unified Diff",
+                                    )
+                                    .clicked()
+                                    {
+                                        self.inspector_state.diff_mode = DiffMode::Unified;
+                                    }
+                                    ui.label(
+                                        egui::RichText::new("Mode:")
+                                            .font(font_small())
+                                            .color(COLOR_TEXT_DIM),
+                                    );
+                                },
+                            );
                         });
 
                         ui.separator();
 
                         if run_compare {
-                            self.compare_last_key = Some((self.compare_base.clone(), self.compare_target.clone()));
-                            match get_compare_files(&self.repo_root, &self.compare_base, &self.compare_target) {
+                            self.compare_last_key =
+                                Some((self.compare_base.clone(), self.compare_target.clone()));
+                            match get_compare_files(
+                                &self.repo_root,
+                                &self.compare_base,
+                                &self.compare_target,
+                            ) {
                                 Ok(files) => {
                                     self.compare_files = files;
-                                    self.compare_selected_file = self.compare_files.first().cloned();
+                                    self.compare_selected_file =
+                                        self.compare_files.first().cloned();
                                     self.compare_diff_cache.clear();
                                     self.compare_collapsed_files.clear();
                                     self.compare_stream_files.clear();
@@ -2856,7 +2991,12 @@ impl eframe::App for GitardoApp {
                                     }
 
                                     if let Some(ref sel) = self.compare_selected_file {
-                                        if let Ok(d) = get_compare_file_diff(&self.repo_root, &self.compare_base, &self.compare_target, &sel.path) {
+                                        if let Ok(d) = get_compare_file_diff(
+                                            &self.repo_root,
+                                            &self.compare_base,
+                                            &self.compare_target,
+                                            &sel.path,
+                                        ) {
                                             self.compare_diff_cache.insert(sel.path.clone(), d);
                                         }
                                     }
@@ -2877,13 +3017,34 @@ impl eframe::App for GitardoApp {
                         if self.compare_files.is_empty() {
                             ui.centered_and_justified(|ui| {
                                 ui.vertical_centered(|ui| {
-                                    let (icon_rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                                    paint_codicon(ui.painter(), icon_rect, Codicon::Check, COLOR_SUCCESS);
+                                    let (icon_rect, _) =
+                                        ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                                    paint_codicon(
+                                        ui.painter(),
+                                        icon_rect,
+                                        Codicon::Check,
+                                        COLOR_SUCCESS,
+                                    );
                                     ui.add_space(8.0);
-                                    ui.label(egui::RichText::new(format!("No differences between '{}' and '{}'", self.compare_base, self.compare_target)).font(font_heading()).color(egui::Color32::WHITE));
-                                    ui.label(egui::RichText::new("Both revisions are identical or have no file changes.").font(font_body()).color(COLOR_TEXT_MUTED));
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "No differences between '{}' and '{}'",
+                                            self.compare_base, self.compare_target
+                                        ))
+                                        .font(font_heading())
+                                        .color(egui::Color32::WHITE),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Both revisions are identical or have no file changes.",
+                                        )
+                                        .font(font_body())
+                                        .color(COLOR_TEXT_MUTED),
+                                    );
                                     ui.add_space(12.0);
-                                    if codicon_button(ui, Codicon::GitCompare, "Run Comparison").clicked() {
+                                    if codicon_button(ui, Codicon::GitCompare, "Run Comparison")
+                                        .clicked()
+                                    {
                                         run_compare = true;
                                     }
                                 });
@@ -2910,36 +3071,88 @@ impl eframe::App for GitardoApp {
                                                 .color(COLOR_TEXT_DIM),
                                             );
 
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                let is_split = self.inspector_state.diff_mode == DiffMode::SideBySide;
-                                                let is_unified = self.inspector_state.diff_mode == DiffMode::Unified;
-                                                if codicon_icon_toggle_button(ui, Codicon::DiffSplit, 14.0, is_split, "Side-by-Side Diff").clicked() {
-                                                    self.inspector_state.diff_mode = DiffMode::SideBySide;
-                                                }
-                                                if codicon_icon_toggle_button(ui, Codicon::DiffUnified, 14.0, is_unified, "Unified Diff").clicked() {
-                                                    self.inspector_state.diff_mode = DiffMode::Unified;
-                                                }
-                                                ui.separator();
-                                                if ui.button(egui::RichText::new("Collapse All").font(font_small())).clicked() {
-                                                    for f in &self.compare_files {
-                                                        self.compare_collapsed_files.insert(f.path.clone());
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    let is_split = self.inspector_state.diff_mode
+                                                        == DiffMode::SideBySide;
+                                                    let is_unified = self.inspector_state.diff_mode
+                                                        == DiffMode::Unified;
+                                                    if codicon_icon_toggle_button(
+                                                        ui,
+                                                        Codicon::DiffSplit,
+                                                        14.0,
+                                                        is_split,
+                                                        "Side-by-Side Diff",
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        self.inspector_state.diff_mode =
+                                                            DiffMode::SideBySide;
                                                     }
-                                                }
-                                                if ui.button(egui::RichText::new("Expand All").font(font_small())).clicked() {
-                                                    self.compare_collapsed_files.clear();
-                                                }
-                                                if self.compare_stream_files.len() < self.compare_files.len() {
-                                                    if ui.button(egui::RichText::new("+ Load Next 25 Files").font(font_small())).clicked() {
-                                                        let next_files: Vec<String> = self.compare_files
-                                                            .iter()
-                                                            .filter(|f| !self.compare_stream_files.contains(&f.path))
-                                                            .take(25)
-                                                            .map(|f| f.path.clone())
-                                                            .collect();
-                                                        self.compare_stream_files.extend(next_files);
+                                                    if codicon_icon_toggle_button(
+                                                        ui,
+                                                        Codicon::DiffUnified,
+                                                        14.0,
+                                                        is_unified,
+                                                        "Unified Diff",
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        self.inspector_state.diff_mode =
+                                                            DiffMode::Unified;
                                                     }
-                                                }
-                                            });
+                                                    ui.separator();
+                                                    if ui
+                                                        .button(
+                                                            egui::RichText::new("Collapse All")
+                                                                .font(font_small()),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        for f in &self.compare_files {
+                                                            self.compare_collapsed_files
+                                                                .insert(f.path.clone());
+                                                        }
+                                                    }
+                                                    if ui
+                                                        .button(
+                                                            egui::RichText::new("Expand All")
+                                                                .font(font_small()),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.compare_collapsed_files.clear();
+                                                    }
+                                                    if self.compare_stream_files.len()
+                                                        < self.compare_files.len()
+                                                    {
+                                                        if ui
+                                                            .button(
+                                                                egui::RichText::new(
+                                                                    "+ Load Next 25 Files",
+                                                                )
+                                                                .font(font_small()),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            let next_files: Vec<String> = self
+                                                                .compare_files
+                                                                .iter()
+                                                                .filter(|f| {
+                                                                    !self
+                                                                        .compare_stream_files
+                                                                        .contains(&f.path)
+                                                                })
+                                                                .take(25)
+                                                                .map(|f| f.path.clone())
+                                                                .collect();
+                                                            self.compare_stream_files
+                                                                .extend(next_files);
+                                                        }
+                                                    }
+                                                },
+                                            );
                                         });
 
                                         ui.separator();
@@ -2952,9 +3165,16 @@ impl eframe::App for GitardoApp {
                                                 let stream_list = self.compare_stream_files.clone();
                                                 for file_path in &stream_list {
                                                     ui.push_id(file_path, |ui| {
-                                                        let is_collapsed = self.compare_collapsed_files.contains(file_path);
-                                                        let file_entry = self.compare_files.iter().find(|f| &f.path == file_path);
-                                                        let status_str = file_entry.map(|f| f.status.as_str()).unwrap_or("M");
+                                                        let is_collapsed = self
+                                                            .compare_collapsed_files
+                                                            .contains(file_path);
+                                                        let file_entry = self
+                                                            .compare_files
+                                                            .iter()
+                                                            .find(|f| &f.path == file_path);
+                                                        let status_str = file_entry
+                                                            .map(|f| f.status.as_str())
+                                                            .unwrap_or("M");
                                                         let status_color = match status_str {
                                                             "A" => COLOR_SUCCESS,
                                                             "D" => COLOR_DANGER,
@@ -2964,20 +3184,36 @@ impl eframe::App for GitardoApp {
                                                         };
 
                                                         let header_h = 28.0;
-                                                        let (h_rect, h_resp) = ui.allocate_exact_size(
-                                                            vec2(ui.available_width().max(640.0), header_h),
-                                                            Sense::click(),
-                                                        );
+                                                        let (h_rect, h_resp) = ui
+                                                            .allocate_exact_size(
+                                                                vec2(
+                                                                    ui.available_width().max(640.0),
+                                                                    header_h,
+                                                                ),
+                                                                Sense::click(),
+                                                            );
 
-                                                        if self.compare_scroll_to_file.as_deref() == Some(file_path.as_str()) {
-                                                            h_resp.scroll_to_me(Some(egui::Align::TOP));
+                                                        if self.compare_scroll_to_file.as_deref()
+                                                            == Some(file_path.as_str())
+                                                        {
+                                                            h_resp.scroll_to_me(Some(
+                                                                egui::Align::TOP,
+                                                            ));
                                                             self.compare_scroll_to_file = None;
                                                         }
 
                                                         let is_hov = h_resp.hovered();
-                                                        let bg_color = if is_hov { COLOR_BG_HOVER } else { COLOR_BG_TERTIARY };
+                                                        let bg_color = if is_hov {
+                                                            COLOR_BG_HOVER
+                                                        } else {
+                                                            COLOR_BG_TERTIARY
+                                                        };
 
-                                                        ui.painter().rect_filled(h_rect, CornerRadius::same(3), bg_color);
+                                                        ui.painter().rect_filled(
+                                                            h_rect,
+                                                            CornerRadius::same(3),
+                                                            bg_color,
+                                                        );
                                                         ui.painter().rect_stroke(
                                                             h_rect,
                                                             CornerRadius::same(3),
@@ -2987,28 +3223,56 @@ impl eframe::App for GitardoApp {
 
                                                         // Chevron toggle icon
                                                         let ic_r = Rect::from_min_size(
-                                                            pos2(h_rect.left() + 8.0, h_rect.center().y - 6.0),
+                                                            pos2(
+                                                                h_rect.left() + 8.0,
+                                                                h_rect.center().y - 6.0,
+                                                            ),
                                                             vec2(12.0, 12.0),
                                                         );
                                                         paint_codicon(
                                                             ui.painter(),
                                                             ic_r,
-                                                            if is_collapsed { Codicon::ChevronRight } else { Codicon::ChevronDown },
+                                                            if is_collapsed {
+                                                                Codicon::ChevronRight
+                                                            } else {
+                                                                Codicon::ChevronDown
+                                                            },
                                                             COLOR_TEXT_MUTED,
                                                         );
 
                                                         // Status badge
                                                         let b_r = Rect::from_min_size(
-                                                            pos2(h_rect.left() + 26.0, h_rect.center().y - 8.0),
+                                                            pos2(
+                                                                h_rect.left() + 26.0,
+                                                                h_rect.center().y - 8.0,
+                                                            ),
                                                             vec2(16.0, 16.0),
                                                         );
-                                                        ui.painter().rect_filled(b_r, CornerRadius::same(2), status_color.linear_multiply(0.2));
-                                                        ui.painter().rect_stroke(b_r, CornerRadius::same(2), Stroke::new(1.0, status_color), egui::epaint::StrokeKind::Inside);
-                                                        ui.painter().text(b_r.center(), Align2::CENTER_CENTER, status_str, font_small(), status_color);
+                                                        ui.painter().rect_filled(
+                                                            b_r,
+                                                            CornerRadius::same(2),
+                                                            status_color.linear_multiply(0.2),
+                                                        );
+                                                        ui.painter().rect_stroke(
+                                                            b_r,
+                                                            CornerRadius::same(2),
+                                                            Stroke::new(1.0, status_color),
+                                                            egui::epaint::StrokeKind::Inside,
+                                                        );
+                                                        ui.painter().text(
+                                                            b_r.center(),
+                                                            Align2::CENTER_CENTER,
+                                                            status_str,
+                                                            font_small(),
+                                                            status_color,
+                                                        );
 
                                                         // File path
                                                         ui.painter().text(
-                                                            pos2(h_rect.left() + 48.0, h_rect.center().y),
+                                                            pos2(
+                                                                h_rect.left() + 48.0,
+                                                                h_rect.center().y,
+                                                            ),
                                                             Align2::LEFT_CENTER,
                                                             file_path,
                                                             font_body(),
@@ -3017,25 +3281,43 @@ impl eframe::App for GitardoApp {
 
                                                         if h_resp.clicked() {
                                                             if is_collapsed {
-                                                                self.compare_collapsed_files.remove(file_path);
+                                                                self.compare_collapsed_files
+                                                                    .remove(file_path);
                                                             } else {
-                                                                self.compare_collapsed_files.insert(file_path.clone());
+                                                                self.compare_collapsed_files
+                                                                    .insert(file_path.clone());
                                                             }
                                                         }
 
                                                         if !is_collapsed {
-                                                            if !self.compare_diff_cache.contains_key(file_path) {
-                                                                let diff_content = get_compare_file_diff(
-                                                                    &self.repo_root,
-                                                                    &self.compare_base,
-                                                                    &self.compare_target,
-                                                                    file_path,
-                                                                ).unwrap_or_default();
-                                                                self.compare_diff_cache.insert(file_path.clone(), diff_content);
+                                                            if !self
+                                                                .compare_diff_cache
+                                                                .contains_key(file_path)
+                                                            {
+                                                                let diff_content =
+                                                                    get_compare_file_diff(
+                                                                        &self.repo_root,
+                                                                        &self.compare_base,
+                                                                        &self.compare_target,
+                                                                        file_path,
+                                                                    )
+                                                                    .unwrap_or_default();
+                                                                self.compare_diff_cache.insert(
+                                                                    file_path.clone(),
+                                                                    diff_content,
+                                                                );
                                                             }
 
-                                                            if let Some(diff) = self.compare_diff_cache.get(file_path) {
-                                                                render_diff_content(ui, diff, file_path, self.inspector_state.diff_mode);
+                                                            if let Some(diff) = self
+                                                                .compare_diff_cache
+                                                                .get(file_path)
+                                                            {
+                                                                render_diff_content(
+                                                                    ui,
+                                                                    diff,
+                                                                    file_path,
+                                                                    self.inspector_state.diff_mode,
+                                                                );
                                                             }
                                                             ui.add_space(14.0);
                                                         } else {
@@ -3045,30 +3327,58 @@ impl eframe::App for GitardoApp {
                                                 }
 
                                                 // Bottom batch loader
-                                                if self.compare_stream_files.len() < self.compare_files.len() {
+                                                if self.compare_stream_files.len()
+                                                    < self.compare_files.len()
+                                                {
                                                     ui.add_space(16.0);
                                                     ui.vertical_centered(|ui| {
-                                                        let remaining = self.compare_files.len() - self.compare_stream_files.len();
+                                                        let remaining = self.compare_files.len()
+                                                            - self.compare_stream_files.len();
                                                         ui.label(
-                                                            egui::RichText::new(format!("... and {} more changed files", remaining))
-                                                                .font(font_body())
-                                                                .color(COLOR_TEXT_MUTED),
+                                                            egui::RichText::new(format!(
+                                                                "... and {} more changed files",
+                                                                remaining
+                                                            ))
+                                                            .font(font_body())
+                                                            .color(COLOR_TEXT_MUTED),
                                                         );
                                                         ui.add_space(6.0);
                                                         ui.horizontal(|ui| {
-                                                            if ui.button(format!("Load Next {} Files", remaining.min(25))).clicked() {
-                                                                let next_files: Vec<String> = self.compare_files
+                                                            if ui
+                                                                .button(format!(
+                                                                    "Load Next {} Files",
+                                                                    remaining.min(25)
+                                                                ))
+                                                                .clicked()
+                                                            {
+                                                                let next_files: Vec<String> = self
+                                                                    .compare_files
                                                                     .iter()
-                                                                    .filter(|f| !self.compare_stream_files.contains(&f.path))
+                                                                    .filter(|f| {
+                                                                        !self
+                                                                            .compare_stream_files
+                                                                            .contains(&f.path)
+                                                                    })
                                                                     .take(25)
                                                                     .map(|f| f.path.clone())
                                                                     .collect();
-                                                                self.compare_stream_files.extend(next_files);
+                                                                self.compare_stream_files
+                                                                    .extend(next_files);
                                                             }
-                                                            if ui.button(format!("Load All Remaining ({})", remaining)).clicked() {
+                                                            if ui
+                                                                .button(format!(
+                                                                    "Load All Remaining ({})",
+                                                                    remaining
+                                                                ))
+                                                                .clicked()
+                                                            {
                                                                 for f in &self.compare_files {
-                                                                    if !self.compare_stream_files.contains(&f.path) {
-                                                                        self.compare_stream_files.push(f.path.clone());
+                                                                    if !self
+                                                                        .compare_stream_files
+                                                                        .contains(&f.path)
+                                                                    {
+                                                                        self.compare_stream_files
+                                                                            .push(f.path.clone());
                                                                     }
                                                                 }
                                                             }
@@ -3081,22 +3391,32 @@ impl eframe::App for GitardoApp {
                                 });
 
                                 // Splitter handle between center diffs and right file list
-                                let (sep_rect, sep_resp) = ui.allocate_exact_size(vec2(6.0, total_h), Sense::click_and_drag());
+                                let (sep_rect, sep_resp) = ui.allocate_exact_size(
+                                    vec2(6.0, total_h),
+                                    Sense::click_and_drag(),
+                                );
                                 if sep_resp.hovered() || sep_resp.dragged() {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                                     ui.painter().line_segment(
-                                        [pos2(sep_rect.center().x, sep_rect.top()), pos2(sep_rect.center().x, sep_rect.bottom())],
+                                        [
+                                            pos2(sep_rect.center().x, sep_rect.top()),
+                                            pos2(sep_rect.center().x, sep_rect.bottom()),
+                                        ],
                                         Stroke::new(2.0, COLOR_ACCENT),
                                     );
                                 } else {
                                     ui.painter().line_segment(
-                                        [pos2(sep_rect.center().x, sep_rect.top()), pos2(sep_rect.center().x, sep_rect.bottom())],
+                                        [
+                                            pos2(sep_rect.center().x, sep_rect.top()),
+                                            pos2(sep_rect.center().x, sep_rect.bottom()),
+                                        ],
                                         Stroke::new(1.0, COLOR_BORDER),
                                     );
                                 }
                                 if sep_resp.dragged() {
                                     let delta = sep_resp.drag_delta().x;
-                                    self.config.inspector_width = (self.config.inspector_width - delta).clamp(220.0, 600.0);
+                                    self.config.inspector_width =
+                                        (self.config.inspector_width - delta).clamp(220.0, 600.0);
                                     if ui.input(|i| i.pointer.any_released()) {
                                         let _ = gitardo_core::config::save_config(&self.config);
                                     }
@@ -3110,85 +3430,157 @@ impl eframe::App for GitardoApp {
                                 let actual_right_w = ui.available_width();
                                 ui.allocate_ui(vec2(actual_right_w, total_h), |right_ui| {
                                     right_ui.vertical(|ui| {
-                                        let filter_str = self.compare_files_filter.trim().to_lowercase();
-                                        let filtered_indices: Vec<usize> = self.compare_files
+                                        let filter_str =
+                                            self.compare_files_filter.trim().to_lowercase();
+                                        let filtered_indices: Vec<usize> = self
+                                            .compare_files
                                             .iter()
                                             .enumerate()
-                                            .filter(|(_, f)| filter_str.is_empty() || f.path.to_lowercase().contains(&filter_str))
+                                            .filter(|(_, f)| {
+                                                filter_str.is_empty()
+                                                    || f.path.to_lowercase().contains(&filter_str)
+                                            })
                                             .map(|(i, _)| i)
                                             .collect();
 
                                         ui.horizontal(|ui| {
                                             ui.label(
-                                                egui::RichText::new(format!("Changed Files ({})", self.compare_files.len()))
-                                                    .font(font_body())
-                                                    .strong(),
+                                                egui::RichText::new(format!(
+                                                    "Changed Files ({})",
+                                                    self.compare_files.len()
+                                                ))
+                                                .font(font_body())
+                                                .strong(),
                                             );
                                             if !filter_str.is_empty() {
                                                 ui.label(
-                                                    egui::RichText::new(format!("({} matched)", filtered_indices.len()))
-                                                        .font(font_small())
-                                                        .color(COLOR_TEXT_MUTED),
+                                                    egui::RichText::new(format!(
+                                                        "({} matched)",
+                                                        filtered_indices.len()
+                                                    ))
+                                                    .font(font_small())
+                                                    .color(COLOR_TEXT_MUTED),
                                                 );
                                             }
                                         });
 
                                         ui.add_space(4.0);
                                         ui.add(
-                                            egui::TextEdit::singleline(&mut self.compare_files_filter)
-                                                .hint_text("Filter files...")
-                                                .desired_width(ui.available_width()),
+                                            egui::TextEdit::singleline(
+                                                &mut self.compare_files_filter,
+                                            )
+                                            .hint_text("Filter files...")
+                                            .desired_width(ui.available_width()),
                                         );
                                         ui.add_space(4.0);
                                         ui.separator();
 
                                         let row_height = 24.0;
-                                        let active_path = self.compare_selected_file.as_ref().map(|f| f.path.clone());
+                                        let active_path = self
+                                            .compare_selected_file
+                                            .as_ref()
+                                            .map(|f| f.path.clone());
                                         let mut file_to_select = None;
 
                                         egui::ScrollArea::vertical()
                                             .id_salt("compare_files_right_scroll")
-                                            .show_rows(ui, row_height, filtered_indices.len(), |ui, row_range| {
-                                                for &idx in &filtered_indices[row_range] {
-                                                    let f = &self.compare_files[idx];
-                                                    let is_selected = active_path.as_deref() == Some(&f.path);
-                                                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
-                                                    if is_selected {
-                                                        ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_SELECTED);
-                                                    } else if resp.hovered() {
-                                                        ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
-                                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            .show_rows(
+                                                ui,
+                                                row_height,
+                                                filtered_indices.len(),
+                                                |ui, row_range| {
+                                                    for &idx in &filtered_indices[row_range] {
+                                                        let f = &self.compare_files[idx];
+                                                        let is_selected =
+                                                            active_path.as_deref() == Some(&f.path);
+                                                        let (row_rect, resp) = ui
+                                                            .allocate_exact_size(
+                                                                vec2(
+                                                                    ui.available_width(),
+                                                                    row_height,
+                                                                ),
+                                                                Sense::click(),
+                                                            );
+                                                        if is_selected {
+                                                            ui.painter().rect_filled(
+                                                                row_rect,
+                                                                CornerRadius::same(2),
+                                                                COLOR_BG_SELECTED,
+                                                            );
+                                                        } else if resp.hovered() {
+                                                            ui.painter().rect_filled(
+                                                                row_rect,
+                                                                CornerRadius::same(2),
+                                                                COLOR_BG_HOVER,
+                                                            );
+                                                            ui.ctx().set_cursor_icon(
+                                                                egui::CursorIcon::PointingHand,
+                                                            );
+                                                        }
+
+                                                        let status_color = match f.status.as_str() {
+                                                            "A" => COLOR_SUCCESS,
+                                                            "D" => COLOR_DANGER,
+                                                            "M" => COLOR_WARNING,
+                                                            "R" => COLOR_ACCENT_CYAN,
+                                                            _ => COLOR_TEXT_MUTED,
+                                                        };
+                                                        let b_rect = Rect::from_min_size(
+                                                            pos2(
+                                                                row_rect.left() + 4.0,
+                                                                row_rect.center().y - 8.0,
+                                                            ),
+                                                            vec2(16.0, 16.0),
+                                                        );
+                                                        ui.painter().rect_filled(
+                                                            b_rect,
+                                                            CornerRadius::same(2),
+                                                            status_color.linear_multiply(0.2),
+                                                        );
+                                                        ui.painter().rect_stroke(
+                                                            b_rect,
+                                                            CornerRadius::same(2),
+                                                            Stroke::new(1.0, status_color),
+                                                            egui::epaint::StrokeKind::Inside,
+                                                        );
+                                                        ui.painter().text(
+                                                            b_rect.center(),
+                                                            Align2::CENTER_CENTER,
+                                                            &f.status,
+                                                            font_small(),
+                                                            status_color,
+                                                        );
+
+                                                        let text_clip = ui
+                                                            .painter()
+                                                            .with_clip_rect(Rect::from_min_max(
+                                                                pos2(
+                                                                    row_rect.left() + 26.0,
+                                                                    row_rect.top(),
+                                                                ),
+                                                                row_rect.max,
+                                                            ));
+                                                        text_clip.text(
+                                                            pos2(
+                                                                row_rect.left() + 26.0,
+                                                                row_rect.center().y,
+                                                            ),
+                                                            Align2::LEFT_CENTER,
+                                                            &f.path,
+                                                            font_small(),
+                                                            if is_selected {
+                                                                egui::Color32::WHITE
+                                                            } else {
+                                                                COLOR_TEXT_PRIMARY
+                                                            },
+                                                        );
+
+                                                        if resp.clicked() {
+                                                            file_to_select = Some(f.clone());
+                                                        }
                                                     }
-
-                                                    let status_color = match f.status.as_str() {
-                                                        "A" => COLOR_SUCCESS,
-                                                        "D" => COLOR_DANGER,
-                                                        "M" => COLOR_WARNING,
-                                                        "R" => COLOR_ACCENT_CYAN,
-                                                        _ => COLOR_TEXT_MUTED,
-                                                    };
-                                                    let b_rect = Rect::from_min_size(
-                                                        pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0),
-                                                        vec2(16.0, 16.0),
-                                                    );
-                                                    ui.painter().rect_filled(b_rect, CornerRadius::same(2), status_color.linear_multiply(0.2));
-                                                    ui.painter().rect_stroke(b_rect, CornerRadius::same(2), Stroke::new(1.0, status_color), egui::epaint::StrokeKind::Inside);
-                                                    ui.painter().text(b_rect.center(), Align2::CENTER_CENTER, &f.status, font_small(), status_color);
-
-                                                    let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(row_rect.left() + 26.0, row_rect.top()), row_rect.max));
-                                                    text_clip.text(
-                                                        pos2(row_rect.left() + 26.0, row_rect.center().y),
-                                                        Align2::LEFT_CENTER,
-                                                        &f.path,
-                                                        font_small(),
-                                                        if is_selected { egui::Color32::WHITE } else { COLOR_TEXT_PRIMARY },
-                                                    );
-
-                                                    if resp.clicked() {
-                                                        file_to_select = Some(f.clone());
-                                                    }
-                                                }
-                                            });
+                                                },
+                                            );
 
                                         if let Some(file) = file_to_select {
                                             self.compare_selected_file = Some(file.clone());
@@ -3204,7 +3596,8 @@ impl eframe::App for GitardoApp {
                                                     &self.compare_target,
                                                     &file.path,
                                                 ) {
-                                                    self.compare_diff_cache.insert(file.path.clone(), d);
+                                                    self.compare_diff_cache
+                                                        .insert(file.path.clone(), d);
                                                 }
                                             }
                                             ui.ctx().request_repaint();
@@ -3632,7 +4025,7 @@ fn render_prompt_modal(
                         }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             let msg_opt = if message.trim().is_empty() { None } else { Some(message.trim()) };
-                            match stash_push(repo_root, None, *staged_only, msg_opt) {
+                                match stash_push_with_options(repo_root, None, *staged_only, *include_untracked, msg_opt) {
                                 Ok(_) => status_update = Some("Saved changes to stash".to_string()),
                                 Err(e) => status_update = Some(format!("Stash save failed: {}", e)),
                             }
@@ -3646,7 +4039,7 @@ fn render_prompt_modal(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.button("Save Stash").clicked() {
                                     let msg_opt = if message.trim().is_empty() { None } else { Some(message.trim()) };
-                                    match stash_push(repo_root, None, *staged_only, msg_opt) {
+                                    match stash_push_with_options(repo_root, None, *staged_only, *include_untracked, msg_opt) {
                                         Ok(_) => status_update = Some("Saved changes to stash".to_string()),
                                         Err(e) => status_update = Some(format!("Stash save failed: {}", e)),
                                     }
@@ -4019,11 +4412,48 @@ fn render_prompt_modal(
     status_update
 }
 
-pub(crate) fn render_tab_item(ui: &mut egui::Ui, active: bool, icon: Codicon, label: &str, badge: Option<usize>) -> bool {
+fn is_push_rejection(error: &str) -> bool {
+    [
+        "rejected",
+        "fetch first",
+        "non-fast-forward",
+        "diverged",
+        "Updates were rejected",
+    ]
+    .iter()
+    .any(|needle| error.contains(needle))
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::is_push_rejection;
+
+    #[test]
+    fn push_rejections_offer_force_push_confirmation() {
+        assert!(is_push_rejection(
+            "Updates were rejected because the remote contains work"
+        ));
+        assert!(is_push_rejection("non-fast-forward"));
+        assert!(!is_push_rejection(
+            "Could not resolve host: example.invalid"
+        ));
+    }
+}
+
+pub(crate) fn render_tab_item(
+    ui: &mut egui::Ui,
+    active: bool,
+    icon: Codicon,
+    label: &str,
+    badge: Option<usize>,
+) -> bool {
     let padding = vec2(8.0, 4.0);
     let icon_size = 14.0;
     let font = font_body();
-    let text_size = ui.painter().layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE).size();
+    let text_size = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE)
+        .size();
     let has_badge = badge.map(|c| c > 0).unwrap_or(false);
     let badge_w = if has_badge { 24.0 } else { 0.0 };
 
@@ -4048,10 +4478,16 @@ pub(crate) fn render_tab_item(ui: &mut egui::Ui, active: bool, icon: Codicon, la
             pos2(rect.left() + padding.x, rect.center().y - icon_size * 0.5),
             vec2(icon_size, icon_size),
         );
-        paint_codicon(ui.painter(), icon_rect, icon, if active { COLOR_ACCENT } else { fg });
+        paint_codicon(
+            ui.painter(),
+            icon_rect,
+            icon,
+            if active { COLOR_ACCENT } else { fg },
+        );
 
         let text_pos = pos2(icon_rect.right() + 6.0, rect.center().y);
-        ui.painter().text(text_pos, Align2::LEFT_CENTER, label, font, fg);
+        ui.painter()
+            .text(text_pos, Align2::LEFT_CENTER, label, font, fg);
 
         if let Some(count) = badge {
             if count > 0 {
@@ -4060,8 +4496,15 @@ pub(crate) fn render_tab_item(ui: &mut egui::Ui, active: bool, icon: Codicon, la
                     pos2(rect.right() - padding.x - 20.0, rect.center().y - 8.0),
                     vec2(20.0, 16.0),
                 );
-                ui.painter().rect_filled(b_rect, CornerRadius::same(8), COLOR_ACCENT);
-                ui.painter().text(b_rect.center(), Align2::CENTER_CENTER, &count_str, font_small(), egui::Color32::WHITE);
+                ui.painter()
+                    .rect_filled(b_rect, CornerRadius::same(8), COLOR_ACCENT);
+                ui.painter().text(
+                    b_rect.center(),
+                    Align2::CENTER_CENTER,
+                    &count_str,
+                    font_small(),
+                    egui::Color32::WHITE,
+                );
             }
         }
     }
@@ -4159,12 +4602,17 @@ fn render_ref_picker(
 
         let (toggle_rect, toggle_resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
         if toggle_resp.hovered() {
-            ui.painter().rect_filled(toggle_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+            ui.painter()
+                .rect_filled(toggle_rect, CornerRadius::same(2), COLOR_BG_HOVER);
         }
         paint_codicon(
             ui.painter(),
             toggle_rect,
-            if *is_open { Codicon::ChevronUp } else { Codicon::ChevronDown },
+            if *is_open {
+                Codicon::ChevronUp
+            } else {
+                Codicon::ChevronDown
+            },
             COLOR_TEXT_MUTED,
         );
         if toggle_resp.clicked() {
@@ -4205,13 +4653,28 @@ fn render_ref_picker(
 
                                 // Custom entered option
                                 if !s_query.is_empty() {
-                                    let (row_r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                                    let (row_r, resp) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), 22.0),
+                                        Sense::click(),
+                                    );
                                     if resp.hovered() {
-                                        ui.painter().rect_filled(row_r, CornerRadius::same(2), COLOR_BG_HOVER);
+                                        ui.painter().rect_filled(
+                                            row_r,
+                                            CornerRadius::same(2),
+                                            COLOR_BG_HOVER,
+                                        );
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                     }
-                                    let ic_r = Rect::from_min_size(pos2(row_r.left() + 4.0, row_r.center().y - 6.0), vec2(12.0, 12.0));
-                                    paint_codicon(ui.painter(), ic_r, Codicon::Check, COLOR_SUCCESS);
+                                    let ic_r = Rect::from_min_size(
+                                        pos2(row_r.left() + 4.0, row_r.center().y - 6.0),
+                                        vec2(12.0, 12.0),
+                                    );
+                                    paint_codicon(
+                                        ui.painter(),
+                                        ic_r,
+                                        Codicon::Check,
+                                        COLOR_SUCCESS,
+                                    );
                                     ui.painter().text(
                                         pos2(ic_r.right() + 6.0, row_r.center().y),
                                         Align2::LEFT_CENTER,
@@ -4228,34 +4691,79 @@ fn render_ref_picker(
 
                                 if let Some(repo) = repo {
                                     // Tags (first priority in compare selection)
-                                    let mut matching_tags: Vec<(&gitardo_core::types::NamedRef, (u8, usize))> = repo.tags
+                                    let mut matching_tags: Vec<(
+                                        &gitardo_core::types::NamedRef,
+                                        (u8, usize),
+                                    )> = repo
+                                        .tags
                                         .iter()
-                                        .filter_map(|t| ref_match_rank(&t.name, &s_query).map(|rank| (t, rank)))
+                                        .filter_map(|t| {
+                                            ref_match_rank(&t.name, &s_query).map(|rank| (t, rank))
+                                        })
                                         .collect();
-                                    matching_tags.sort_by(|(a, ra), (b, rb)| ra.cmp(rb).then_with(|| a.name.cmp(&b.name)));
+                                    matching_tags.sort_by(|(a, ra), (b, rb)| {
+                                        ra.cmp(rb).then_with(|| a.name.cmp(&b.name))
+                                    });
 
                                     if !matching_tags.is_empty() {
                                         ui.add_space(2.0);
-                                        ui.label(egui::RichText::new(format!("Tags ({})", matching_tags.len())).font(font_small()).color(COLOR_TEXT_DIM).strong());
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Tags ({})",
+                                                matching_tags.len()
+                                            ))
+                                            .font(font_small())
+                                            .color(COLOR_TEXT_DIM)
+                                            .strong(),
+                                        );
                                         for (t, _) in matching_tags {
                                             any_item = true;
                                             let is_curr = selected.as_str() == t.name.as_str();
-                                            let (row_r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+                                            let (row_r, resp) = ui.allocate_exact_size(
+                                                vec2(ui.available_width(), 20.0),
+                                                Sense::click(),
+                                            );
                                             if is_curr {
-                                                ui.painter().rect_filled(row_r, CornerRadius::same(2), COLOR_BG_SELECTED);
+                                                ui.painter().rect_filled(
+                                                    row_r,
+                                                    CornerRadius::same(2),
+                                                    COLOR_BG_SELECTED,
+                                                );
                                             } else if resp.hovered() {
-                                                ui.painter().rect_filled(row_r, CornerRadius::same(2), COLOR_BG_HOVER);
-                                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                                ui.painter().rect_filled(
+                                                    row_r,
+                                                    CornerRadius::same(2),
+                                                    COLOR_BG_HOVER,
+                                                );
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
                                             }
-                                            let ic_r = Rect::from_min_size(pos2(row_r.left() + 4.0, row_r.center().y - 6.0), vec2(12.0, 12.0));
-                                            paint_codicon(ui.painter(), ic_r, Codicon::Tag, COLOR_WARNING);
-                                            let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(ic_r.right() + 6.0, row_r.top()), row_r.max));
+                                            let ic_r = Rect::from_min_size(
+                                                pos2(row_r.left() + 4.0, row_r.center().y - 6.0),
+                                                vec2(12.0, 12.0),
+                                            );
+                                            paint_codicon(
+                                                ui.painter(),
+                                                ic_r,
+                                                Codicon::Tag,
+                                                COLOR_WARNING,
+                                            );
+                                            let text_clip =
+                                                ui.painter().with_clip_rect(Rect::from_min_max(
+                                                    pos2(ic_r.right() + 6.0, row_r.top()),
+                                                    row_r.max,
+                                                ));
                                             text_clip.text(
                                                 pos2(ic_r.right() + 6.0, row_r.center().y),
                                                 Align2::LEFT_CENTER,
                                                 &t.name,
                                                 font_body(),
-                                                if is_curr { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_PRIMARY },
+                                                if is_curr {
+                                                    COLOR_TEXT_BRIGHT
+                                                } else {
+                                                    COLOR_TEXT_PRIMARY
+                                                },
                                             );
                                             if resp.clicked() {
                                                 *selected = t.name.clone();
@@ -4266,34 +4774,79 @@ fn render_ref_picker(
                                     }
 
                                     // Local branches
-                                    let mut matching_local: Vec<(&gitardo_core::types::Branch, (u8, usize))> = repo.branches
+                                    let mut matching_local: Vec<(
+                                        &gitardo_core::types::Branch,
+                                        (u8, usize),
+                                    )> = repo
+                                        .branches
                                         .iter()
-                                        .filter_map(|b| ref_match_rank(&b.name, &s_query).map(|rank| (b, rank)))
+                                        .filter_map(|b| {
+                                            ref_match_rank(&b.name, &s_query).map(|rank| (b, rank))
+                                        })
                                         .collect();
-                                    matching_local.sort_by(|(a, ra), (b, rb)| ra.cmp(rb).then_with(|| a.name.cmp(&b.name)));
+                                    matching_local.sort_by(|(a, ra), (b, rb)| {
+                                        ra.cmp(rb).then_with(|| a.name.cmp(&b.name))
+                                    });
 
                                     if !matching_local.is_empty() {
                                         ui.add_space(4.0);
-                                        ui.label(egui::RichText::new(format!("Local Branches ({})", matching_local.len())).font(font_small()).color(COLOR_TEXT_DIM).strong());
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Local Branches ({})",
+                                                matching_local.len()
+                                            ))
+                                            .font(font_small())
+                                            .color(COLOR_TEXT_DIM)
+                                            .strong(),
+                                        );
                                         for (b, _) in matching_local {
                                             any_item = true;
                                             let is_curr = selected.as_str() == b.name.as_str();
-                                            let (row_r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+                                            let (row_r, resp) = ui.allocate_exact_size(
+                                                vec2(ui.available_width(), 20.0),
+                                                Sense::click(),
+                                            );
                                             if is_curr {
-                                                ui.painter().rect_filled(row_r, CornerRadius::same(2), COLOR_BG_SELECTED);
+                                                ui.painter().rect_filled(
+                                                    row_r,
+                                                    CornerRadius::same(2),
+                                                    COLOR_BG_SELECTED,
+                                                );
                                             } else if resp.hovered() {
-                                                ui.painter().rect_filled(row_r, CornerRadius::same(2), COLOR_BG_HOVER);
-                                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                                ui.painter().rect_filled(
+                                                    row_r,
+                                                    CornerRadius::same(2),
+                                                    COLOR_BG_HOVER,
+                                                );
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
                                             }
-                                            let ic_r = Rect::from_min_size(pos2(row_r.left() + 4.0, row_r.center().y - 6.0), vec2(12.0, 12.0));
-                                            paint_codicon(ui.painter(), ic_r, Codicon::GitBranch, COLOR_ACCENT);
-                                            let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(ic_r.right() + 6.0, row_r.top()), row_r.max));
+                                            let ic_r = Rect::from_min_size(
+                                                pos2(row_r.left() + 4.0, row_r.center().y - 6.0),
+                                                vec2(12.0, 12.0),
+                                            );
+                                            paint_codicon(
+                                                ui.painter(),
+                                                ic_r,
+                                                Codicon::GitBranch,
+                                                COLOR_ACCENT,
+                                            );
+                                            let text_clip =
+                                                ui.painter().with_clip_rect(Rect::from_min_max(
+                                                    pos2(ic_r.right() + 6.0, row_r.top()),
+                                                    row_r.max,
+                                                ));
                                             text_clip.text(
                                                 pos2(ic_r.right() + 6.0, row_r.center().y),
                                                 Align2::LEFT_CENTER,
                                                 &b.name,
                                                 font_body(),
-                                                if is_curr { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_PRIMARY },
+                                                if is_curr {
+                                                    COLOR_TEXT_BRIGHT
+                                                } else {
+                                                    COLOR_TEXT_PRIMARY
+                                                },
                                             );
                                             if resp.clicked() {
                                                 *selected = b.name.clone();
@@ -4304,34 +4857,79 @@ fn render_ref_picker(
                                     }
 
                                     // Remote branches
-                                    let mut matching_remote: Vec<(&gitardo_core::types::NamedRef, (u8, usize))> = repo.remote_branches
+                                    let mut matching_remote: Vec<(
+                                        &gitardo_core::types::NamedRef,
+                                        (u8, usize),
+                                    )> = repo
+                                        .remote_branches
                                         .iter()
-                                        .filter_map(|b| ref_match_rank(&b.name, &s_query).map(|rank| (b, rank)))
+                                        .filter_map(|b| {
+                                            ref_match_rank(&b.name, &s_query).map(|rank| (b, rank))
+                                        })
                                         .collect();
-                                    matching_remote.sort_by(|(a, ra), (b, rb)| ra.cmp(rb).then_with(|| a.name.cmp(&b.name)));
+                                    matching_remote.sort_by(|(a, ra), (b, rb)| {
+                                        ra.cmp(rb).then_with(|| a.name.cmp(&b.name))
+                                    });
 
                                     if !matching_remote.is_empty() {
                                         ui.add_space(4.0);
-                                        ui.label(egui::RichText::new(format!("Remote Branches ({})", matching_remote.len())).font(font_small()).color(COLOR_TEXT_DIM).strong());
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Remote Branches ({})",
+                                                matching_remote.len()
+                                            ))
+                                            .font(font_small())
+                                            .color(COLOR_TEXT_DIM)
+                                            .strong(),
+                                        );
                                         for (b, _) in matching_remote {
                                             any_item = true;
                                             let is_curr = selected.as_str() == b.name.as_str();
-                                            let (row_r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+                                            let (row_r, resp) = ui.allocate_exact_size(
+                                                vec2(ui.available_width(), 20.0),
+                                                Sense::click(),
+                                            );
                                             if is_curr {
-                                                ui.painter().rect_filled(row_r, CornerRadius::same(2), COLOR_BG_SELECTED);
+                                                ui.painter().rect_filled(
+                                                    row_r,
+                                                    CornerRadius::same(2),
+                                                    COLOR_BG_SELECTED,
+                                                );
                                             } else if resp.hovered() {
-                                                ui.painter().rect_filled(row_r, CornerRadius::same(2), COLOR_BG_HOVER);
-                                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                                ui.painter().rect_filled(
+                                                    row_r,
+                                                    CornerRadius::same(2),
+                                                    COLOR_BG_HOVER,
+                                                );
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
                                             }
-                                            let ic_r = Rect::from_min_size(pos2(row_r.left() + 4.0, row_r.center().y - 6.0), vec2(12.0, 12.0));
-                                            paint_codicon(ui.painter(), ic_r, Codicon::Cloud, COLOR_ACCENT_CYAN);
-                                            let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(ic_r.right() + 6.0, row_r.top()), row_r.max));
+                                            let ic_r = Rect::from_min_size(
+                                                pos2(row_r.left() + 4.0, row_r.center().y - 6.0),
+                                                vec2(12.0, 12.0),
+                                            );
+                                            paint_codicon(
+                                                ui.painter(),
+                                                ic_r,
+                                                Codicon::Cloud,
+                                                COLOR_ACCENT_CYAN,
+                                            );
+                                            let text_clip =
+                                                ui.painter().with_clip_rect(Rect::from_min_max(
+                                                    pos2(ic_r.right() + 6.0, row_r.top()),
+                                                    row_r.max,
+                                                ));
                                             text_clip.text(
                                                 pos2(ic_r.right() + 6.0, row_r.center().y),
                                                 Align2::LEFT_CENTER,
                                                 &b.name,
                                                 font_body(),
-                                                if is_curr { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_PRIMARY },
+                                                if is_curr {
+                                                    COLOR_TEXT_BRIGHT
+                                                } else {
+                                                    COLOR_TEXT_PRIMARY
+                                                },
                                             );
                                             if resp.clicked() {
                                                 *selected = b.name.clone();
@@ -4342,12 +4940,17 @@ fn render_ref_picker(
                                     }
 
                                     // Commits
-                                    let mut matching_commits: Vec<(&gitardo_core::types::Row, (u8, usize))> = if s_query.is_empty() {
+                                    let mut matching_commits: Vec<(
+                                        &gitardo_core::types::Row,
+                                        (u8, usize),
+                                    )> = if s_query.is_empty() {
                                         repo.rows.iter().take(25).map(|r| (r, (3, 0))).collect()
                                     } else {
                                         repo.rows
                                             .iter()
-                                            .filter_map(|c| commit_match_rank(c, &s_query).map(|rank| (c, rank)))
+                                            .filter_map(|c| {
+                                                commit_match_rank(c, &s_query).map(|rank| (c, rank))
+                                            })
                                             .take(60)
                                             .collect()
                                     };
@@ -4357,28 +4960,66 @@ fn render_ref_picker(
 
                                     if !matching_commits.is_empty() {
                                         ui.add_space(4.0);
-                                        ui.label(egui::RichText::new(format!("Commits ({})", matching_commits.len())).font(font_small()).color(COLOR_TEXT_DIM).strong());
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Commits ({})",
+                                                matching_commits.len()
+                                            ))
+                                            .font(font_small())
+                                            .color(COLOR_TEXT_DIM)
+                                            .strong(),
+                                        );
                                         for (c, _) in matching_commits {
                                             any_item = true;
                                             let short_sha = &c.hash[..7.min(c.hash.len())];
-                                            let is_curr = selected.as_str() == c.hash.as_str() || selected.as_str() == short_sha;
-                                            let (row_r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+                                            let is_curr = selected.as_str() == c.hash.as_str()
+                                                || selected.as_str() == short_sha;
+                                            let (row_r, resp) = ui.allocate_exact_size(
+                                                vec2(ui.available_width(), 20.0),
+                                                Sense::click(),
+                                            );
                                             if is_curr {
-                                                ui.painter().rect_filled(row_r, CornerRadius::same(2), COLOR_BG_SELECTED);
+                                                ui.painter().rect_filled(
+                                                    row_r,
+                                                    CornerRadius::same(2),
+                                                    COLOR_BG_SELECTED,
+                                                );
                                             } else if resp.hovered() {
-                                                ui.painter().rect_filled(row_r, CornerRadius::same(2), COLOR_BG_HOVER);
-                                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                                ui.painter().rect_filled(
+                                                    row_r,
+                                                    CornerRadius::same(2),
+                                                    COLOR_BG_HOVER,
+                                                );
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
                                             }
-                                            let ic_r = Rect::from_min_size(pos2(row_r.left() + 4.0, row_r.center().y - 6.0), vec2(12.0, 12.0));
-                                            paint_codicon(ui.painter(), ic_r, Codicon::GitCommit, COLOR_TEXT_MUTED);
+                                            let ic_r = Rect::from_min_size(
+                                                pos2(row_r.left() + 4.0, row_r.center().y - 6.0),
+                                                vec2(12.0, 12.0),
+                                            );
+                                            paint_codicon(
+                                                ui.painter(),
+                                                ic_r,
+                                                Codicon::GitCommit,
+                                                COLOR_TEXT_MUTED,
+                                            );
                                             let label_text = format!("{} {}", short_sha, c.subject);
-                                            let clip_text = ui.painter().with_clip_rect(Rect::from_min_max(pos2(ic_r.right() + 6.0, row_r.top()), row_r.max));
+                                            let clip_text =
+                                                ui.painter().with_clip_rect(Rect::from_min_max(
+                                                    pos2(ic_r.right() + 6.0, row_r.top()),
+                                                    row_r.max,
+                                                ));
                                             clip_text.text(
                                                 pos2(ic_r.right() + 6.0, row_r.center().y),
                                                 Align2::LEFT_CENTER,
                                                 label_text,
                                                 font_small(),
-                                                if is_curr { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_PRIMARY },
+                                                if is_curr {
+                                                    COLOR_TEXT_BRIGHT
+                                                } else {
+                                                    COLOR_TEXT_PRIMARY
+                                                },
                                             );
                                             if resp.clicked() {
                                                 *selected = short_sha.to_string();
@@ -4390,7 +5031,11 @@ fn render_ref_picker(
                                 }
 
                                 if !any_item {
-                                    ui.label(egui::RichText::new("No matching references").font(font_small()).color(COLOR_TEXT_MUTED));
+                                    ui.label(
+                                        egui::RichText::new("No matching references")
+                                            .font(font_small())
+                                            .color(COLOR_TEXT_MUTED),
+                                    );
                                 }
                             });
                     });
@@ -4401,7 +5046,12 @@ fn render_ref_picker(
             *is_open = false;
         } else if ui.input(|i| i.pointer.any_pressed()) {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                if !area_resp.response.rect.contains(pos) && (pos.x < start_pos.x || pos.x > start_pos.x + field_w || pos.y < start_pos.y || pos.y > start_pos.y + 26.0) {
+                if !area_resp.response.rect.contains(pos)
+                    && (pos.x < start_pos.x
+                        || pos.x > start_pos.x + field_w
+                        || pos.y < start_pos.y
+                        || pos.y > start_pos.y + 26.0)
+                {
                     *is_open = false;
                 }
             }
@@ -4445,7 +5095,11 @@ mod tests {
                     if !search_query.trim().is_empty() {
                         let count = 5;
                         let badge_txt = format!("{}", count);
-                        ui.label(egui::RichText::new(badge_txt).font(font_small()).color(COLOR_TEXT_DIM));
+                        ui.label(
+                            egui::RichText::new(badge_txt)
+                                .font(font_small())
+                                .color(COLOR_TEXT_DIM),
+                        );
                     }
 
                     codicon_icon_button(ui, Codicon::Close, 11.0, "Close search (Esc)");
@@ -4455,4 +5109,3 @@ mod tests {
         output.textures_delta.clear();
     }
 }
-

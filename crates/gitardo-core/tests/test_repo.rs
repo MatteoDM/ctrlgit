@@ -1,5 +1,82 @@
 use gitardo_core::config::AppConfig;
 use gitardo_core::repo::assemble_repo_state;
+use std::process::Command;
+
+fn run_git(root: &std::path::Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("git should start");
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn stash_internal_commits_are_hidden_but_user_commits_remain() {
+    let root =
+        std::env::temp_dir().join(format!("gitardo_stash_graph_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create temp repo");
+
+    run_git(&root, &["init", "-b", "main"]);
+    run_git(&root, &["config", "user.name", "Gitardo Test"]);
+    run_git(&root, &["config", "user.email", "gitardo@example.invalid"]);
+    std::fs::write(root.join("tracked.txt"), "base\n").expect("write tracked file");
+    run_git(&root, &["add", "tracked.txt"]);
+    run_git(&root, &["commit", "-m", "base"]);
+
+    std::fs::write(root.join("tracked.txt"), "changed\n").expect("modify tracked file");
+    std::fs::write(root.join("untracked.txt"), "scratch\n").expect("write untracked file");
+    run_git(
+        &root,
+        &[
+            "stash",
+            "push",
+            "--include-untracked",
+            "-m",
+            "stash fixture",
+        ],
+    );
+
+    std::fs::write(
+        root.join("tracked.txt"),
+        "index on main: this is a real user commit title\n",
+    )
+    .expect("modify tracked file");
+    run_git(&root, &["add", "tracked.txt"]);
+    run_git(
+        &root,
+        &[
+            "commit",
+            "-m",
+            "index on main: this is a real user commit title",
+        ],
+    );
+
+    let state = assemble_repo_state(
+        root.to_str().unwrap(),
+        100,
+        None,
+        None,
+        &AppConfig::default(),
+    )
+    .expect("assemble repository state");
+    let subjects: Vec<&str> = state.rows.iter().map(|row| row.subject.as_str()).collect();
+    assert!(subjects.contains(&"index on main: this is a real user commit title"));
+    assert!(
+        !subjects
+            .iter()
+            .any(|subject| subject.starts_with("untracked files on "))
+    );
+    assert_eq!(state.stashes.len(), 1);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
 
 #[test]
 fn test_assemble_gitardo_app_repo() {
@@ -17,14 +94,17 @@ fn test_assemble_gitardo_app_repo() {
 fn test_search_filter_branch_and_message() {
     let cwd = std::env::current_dir().expect("valid current dir");
     let config = AppConfig::default();
-    
+
     // Search for branch "main"
     let filter = gitardo_core::types::Filter::Message {
         query: "main".to_string(),
     };
     let state = assemble_repo_state(cwd.to_str().unwrap(), 10, Some(&filter), None, &config)
         .expect("should assemble state with branch search");
-    assert!(!state.rows.is_empty(), "Should find commits matching 'main'");
+    assert!(
+        !state.rows.is_empty(),
+        "Should find commits matching 'main'"
+    );
 
     // Search by commit SHA prefix of first commit
     let first_sha = &state.rows[0].hash;
@@ -32,18 +112,34 @@ fn test_search_filter_branch_and_message() {
     let filter_sha = gitardo_core::types::Filter::Message {
         query: sha_prefix.to_string(),
     };
-    let state_sha = assemble_repo_state(cwd.to_str().unwrap(), 10, Some(&filter_sha), None, &config)
-        .expect("should assemble state with SHA search");
-    assert!(state_sha.rows.iter().any(|r| r.hash.starts_with(sha_prefix)), "Should find commit matching SHA prefix");
+    let state_sha =
+        assemble_repo_state(cwd.to_str().unwrap(), 10, Some(&filter_sha), None, &config)
+            .expect("should assemble state with SHA search");
+    assert!(
+        state_sha
+            .rows
+            .iter()
+            .any(|r| r.hash.starts_with(sha_prefix)),
+        "Should find commit matching SHA prefix"
+    );
 
     // Search by author
     let author = &state.rows[0].author;
     let filter_author = gitardo_core::types::Filter::Message {
         query: author.clone(),
     };
-    let state_author = assemble_repo_state(cwd.to_str().unwrap(), 10, Some(&filter_author), None, &config)
-        .expect("should assemble state with author search");
-    assert!(!state_author.rows.is_empty(), "Should find commits matching author");
+    let state_author = assemble_repo_state(
+        cwd.to_str().unwrap(),
+        10,
+        Some(&filter_author),
+        None,
+        &config,
+    )
+    .expect("should assemble state with author search");
+    assert!(
+        !state_author.rows.is_empty(),
+        "Should find commits matching author"
+    );
 }
 
 #[test]
@@ -56,9 +152,16 @@ fn test_assemble_gen2lvi_fw_has_more() {
     let state = assemble_repo_state(repo_path, 100, None, None, &config)
         .expect("should assemble state for gen2lvi_fw");
 
-    println!("gen2lvi_fw loaded: {} commits, has_more: {}", state.rows.len(), state.has_more);
+    println!(
+        "gen2lvi_fw loaded: {} commits, has_more: {}",
+        state.rows.len(),
+        state.has_more
+    );
     assert_eq!(state.rows.len(), 100, "Should load 100 commits");
-    assert!(state.has_more, "Should have more commits to load for gen2lvi_fw");
+    assert!(
+        state.has_more,
+        "Should have more commits to load for gen2lvi_fw"
+    );
 }
 
 #[test]
@@ -82,9 +185,17 @@ fn test_repo_groups_management() {
 
     // Move repo between groups
     config.move_repo_to_group("/path/to/project-a", "Personal");
-    let personal_grp = config.repo_groups.iter().find(|g| g.name == "Personal").unwrap();
+    let personal_grp = config
+        .repo_groups
+        .iter()
+        .find(|g| g.name == "Personal")
+        .unwrap();
     assert_eq!(personal_grp.repos, vec!["/path/to/project-a"]);
-    let work_grp = config.repo_groups.iter().find(|g| g.name == "Work").unwrap();
+    let work_grp = config
+        .repo_groups
+        .iter()
+        .find(|g| g.name == "Work")
+        .unwrap();
     assert_eq!(work_grp.repos, vec!["/path/to/project-b"]);
 
     // Rename group
@@ -94,7 +205,11 @@ fn test_repo_groups_management() {
 
     // Remove repo
     config.remove_repo("/path/to/project-b");
-    let work_grp2 = config.repo_groups.iter().find(|g| g.name == "Work").unwrap();
+    let work_grp2 = config
+        .repo_groups
+        .iter()
+        .find(|g| g.name == "Work")
+        .unwrap();
     assert!(work_grp2.repos.is_empty());
 
     // Remove group (orphans move to first group)
@@ -141,8 +256,10 @@ fn test_submodule_assembly_and_superproject() {
         .expect("should assemble state for submodule");
 
     assert!(!state.rows.is_empty(), "Submodule should have commits");
-    assert!(state.parent_repo.is_some(), "Submodule should detect superproject");
+    assert!(
+        state.parent_repo.is_some(),
+        "Submodule should detect superproject"
+    );
     let parent = state.parent_repo.unwrap();
     assert_eq!(parent.name, "gen2lvi_fw");
 }
-

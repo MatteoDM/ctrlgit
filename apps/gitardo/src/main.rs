@@ -1,6 +1,6 @@
-use std::path::PathBuf;
-use eframe::egui::{vec2, ViewportBuilder};
+use eframe::egui::{ViewportBuilder, vec2};
 use gitardo_ui::GitardoApp;
+use std::path::PathBuf;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;

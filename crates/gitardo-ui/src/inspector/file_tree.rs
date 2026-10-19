@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, HashSet};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui};
-use gitardo_core::types::FileChange;
 use crate::icons::*;
 use crate::inspector::InspectorAction;
 use crate::theme::*;
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
+use gitardo_core::types::FileChange;
+use std::collections::{BTreeMap, HashSet};
 
 pub enum TreeNode {
     Folder {
@@ -30,7 +30,12 @@ impl TreeNode {
         root
     }
 
-    fn insert_path(nodes: &mut BTreeMap<String, TreeNode>, parent_path: &str, parts: &[&str], file: FileChange) {
+    fn insert_path(
+        nodes: &mut BTreeMap<String, TreeNode>,
+        parent_path: &str,
+        parts: &[&str],
+        file: FileChange,
+    ) {
         if parts.is_empty() {
             return;
         }
@@ -50,14 +55,21 @@ impl TreeNode {
             } else {
                 format!("{}/{}", parent_path, folder_name)
             };
-            let entry = nodes.entry(folder_name.clone()).or_insert_with(|| TreeNode::Folder {
-                path: folder_path.clone(),
-                name: folder_name,
-                children: BTreeMap::new(),
-                file_count: 0,
-            });
+            let entry = nodes
+                .entry(folder_name.clone())
+                .or_insert_with(|| TreeNode::Folder {
+                    path: folder_path.clone(),
+                    name: folder_name,
+                    children: BTreeMap::new(),
+                    file_count: 0,
+                });
 
-            if let TreeNode::Folder { children, file_count, .. } = entry {
+            if let TreeNode::Folder {
+                children,
+                file_count,
+                ..
+            } = entry
+            {
                 *file_count += 1;
                 Self::insert_path(children, &folder_path, &parts[1..], file);
             }
@@ -98,14 +110,21 @@ pub fn render_repo_tree_node(
     let mut selected = None;
 
     match node {
-        TreeNode::Folder { path, name, children, file_count } => {
+        TreeNode::Folder {
+            path,
+            name,
+            children,
+            file_count,
+        } => {
             let is_open = expanded_folders.contains(path);
             let row_h = 22.0;
             let indent = depth as f32 * 14.0;
-            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+            let (row_rect, resp) =
+                ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
 
             if resp.hovered() {
-                ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                ui.painter()
+                    .rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
@@ -145,8 +164,16 @@ pub fn render_repo_tree_node(
             paint_codicon(
                 ui.painter(),
                 chevron_rect,
-                if is_open { Codicon::ChevronDown } else { Codicon::ChevronRight },
-                if resp.hovered() { COLOR_TEXT_PRIMARY } else { COLOR_TEXT_MUTED },
+                if is_open {
+                    Codicon::ChevronDown
+                } else {
+                    Codicon::ChevronRight
+                },
+                if resp.hovered() {
+                    COLOR_TEXT_PRIMARY
+                } else {
+                    COLOR_TEXT_MUTED
+                },
             );
 
             // Folder icon
@@ -158,12 +185,14 @@ pub fn render_repo_tree_node(
 
             // Folder name
             let name_left = row_rect.left() + indent + 36.0;
-            let text_color = if resp.hovered() { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_PRIMARY };
-            let name_galley = ui.painter().layout_no_wrap(
-                name.clone(),
-                font_body(),
-                text_color,
-            );
+            let text_color = if resp.hovered() {
+                COLOR_TEXT_BRIGHT
+            } else {
+                COLOR_TEXT_PRIMARY
+            };
+            let name_galley = ui
+                .painter()
+                .layout_no_wrap(name.clone(), font_body(), text_color);
             let text_w = name_galley.size().x;
             let clip_rect = Rect::from_min_max(
                 pos2(name_left, row_rect.top()),
@@ -190,7 +219,13 @@ pub fn render_repo_tree_node(
             // Render children if folder is open
             if is_open {
                 for child in children.values() {
-                    if let Some(p) = render_repo_tree_node(ui, child, selected_file_path, expanded_folders, depth + 1) {
+                    if let Some(p) = render_repo_tree_node(
+                        ui,
+                        child,
+                        selected_file_path,
+                        expanded_folders,
+                        depth + 1,
+                    ) {
                         selected = Some(p);
                     }
                 }
@@ -200,12 +235,14 @@ pub fn render_repo_tree_node(
             let is_selected = selected_file_path == Some(&file.path);
             let row_h = 22.0;
             let indent = depth as f32 * 14.0;
-            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+            let (row_rect, resp) =
+                ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
 
             if is_selected {
                 paint_azzurrino_selection(ui.painter(), row_rect);
             } else if resp.hovered() {
-                ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                ui.painter()
+                    .rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
@@ -217,12 +254,18 @@ pub fn render_repo_tree_node(
             paint_file_icon(ui.painter(), icon_rect, name);
 
             // File name
-            let text_color = if is_selected { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_PRIMARY };
+            let text_color = if is_selected {
+                COLOR_TEXT_BRIGHT
+            } else {
+                COLOR_TEXT_PRIMARY
+            };
             let text_left = row_rect.left() + indent + 36.0;
-            let text_clip = ui.painter().with_clip_rect(ui.clip_rect().intersect(Rect::from_min_max(
-                pos2(text_left, row_rect.top()),
-                pos2(row_rect.right() - 8.0, row_rect.bottom()),
-            )));
+            let text_clip =
+                ui.painter()
+                    .with_clip_rect(ui.clip_rect().intersect(Rect::from_min_max(
+                        pos2(text_left, row_rect.top()),
+                        pos2(row_rect.right() - 8.0, row_rect.bottom()),
+                    )));
             text_clip.text(
                 pos2(text_left, row_rect.center().y),
                 Align2::LEFT_CENTER,
@@ -253,13 +296,16 @@ pub fn render_repo_tree_node(
     selected
 }
 
-
 fn paint_folder_icon(painter: &egui::Painter, rect: egui::Rect, is_open: bool) {
     let folder_color = Color32::from_rgb(220, 180, 100);
     paint_codicon(
         painter,
         rect,
-        if is_open { Codicon::FolderOpen } else { Codicon::Folder },
+        if is_open {
+            Codicon::FolderOpen
+        } else {
+            Codicon::Folder
+        },
         folder_color,
     );
 }
@@ -287,24 +333,55 @@ pub fn render_tree_node(
     let mut selected = None;
 
     match node {
-        TreeNode::Folder { path: _, name, children, file_count } => {
+        TreeNode::Folder {
+            path: _,
+            name,
+            children,
+            file_count,
+        } => {
             ui.push_id(name, |ui| {
                 let id = ui.make_persistent_id("folder_state");
-                let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
+                let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+                    ui.ctx(),
+                    id,
+                    true,
+                );
                 let is_open = state.is_open();
 
                 let mut clicked = false;
                 let mut collapsing_resp = state.show_header(ui, |ui| {
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(40.0), 20.0), Sense::click());
+                    let (row_rect, resp) = ui.allocate_exact_size(
+                        vec2(ui.available_width().max(40.0), 20.0),
+                        Sense::click(),
+                    );
                     if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                        ui.painter()
+                            .rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    let icon_rect = Rect::from_min_size(pos2(row_rect.left(), row_rect.center().y - 7.0), vec2(16.0, 14.0));
+                    let icon_rect = Rect::from_min_size(
+                        pos2(row_rect.left(), row_rect.center().y - 7.0),
+                        vec2(16.0, 14.0),
+                    );
                     paint_folder_icon(ui.painter(), icon_rect, is_open);
-                    ui.painter().text(pos2(row_rect.left() + 20.0, row_rect.center().y), Align2::LEFT_CENTER, name, font_body(), COLOR_TEXT_PRIMARY);
+                    ui.painter().text(
+                        pos2(row_rect.left() + 20.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        name,
+                        font_body(),
+                        COLOR_TEXT_PRIMARY,
+                    );
                     let count_text = format!("({})", file_count);
-                    ui.painter().text(pos2(row_rect.left() + 20.0 + name.len() as f32 * 7.5 + 8.0, row_rect.center().y), Align2::LEFT_CENTER, count_text, font_small(), COLOR_TEXT_MUTED);
+                    ui.painter().text(
+                        pos2(
+                            row_rect.left() + 20.0 + name.len() as f32 * 7.5 + 8.0,
+                            row_rect.center().y,
+                        ),
+                        Align2::LEFT_CENTER,
+                        count_text,
+                        font_small(),
+                        COLOR_TEXT_MUTED,
+                    );
                     if resp.clicked() {
                         clicked = true;
                     }
@@ -326,12 +403,14 @@ pub fn render_tree_node(
         TreeNode::File { name, file } => {
             let is_selected = selected_file_path == Some(&file.path);
             let row_h = 20.0;
-            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+            let (row_rect, resp) =
+                ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
 
             if is_selected {
                 paint_azzurrino_selection(ui.painter(), row_rect);
             } else if resp.hovered() {
-                ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                ui.painter()
+                    .rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
@@ -348,9 +427,24 @@ pub fn render_tree_node(
                 pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0),
                 vec2(16.0, 16.0),
             );
-            ui.painter().rect_filled(s_rect, CornerRadius::same(2), status_color.linear_multiply(0.2));
-            ui.painter().rect_stroke(s_rect, CornerRadius::same(2), Stroke::new(1.0, status_color), egui::epaint::StrokeKind::Inside);
-            ui.painter().text(s_rect.center(), Align2::CENTER_CENTER, &file.status, font_small(), status_color);
+            ui.painter().rect_filled(
+                s_rect,
+                CornerRadius::same(2),
+                status_color.linear_multiply(0.2),
+            );
+            ui.painter().rect_stroke(
+                s_rect,
+                CornerRadius::same(2),
+                Stroke::new(1.0, status_color),
+                egui::epaint::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                s_rect.center(),
+                Align2::CENTER_CENTER,
+                &file.status,
+                font_small(),
+                status_color,
+            );
 
             // File icon
             let f_rect = Rect::from_min_size(
@@ -360,7 +454,11 @@ pub fn render_tree_node(
             paint_file_icon(ui.painter(), f_rect, name);
 
             // File name text
-            let text_color = if is_selected { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_PRIMARY };
+            let text_color = if is_selected {
+                COLOR_TEXT_BRIGHT
+            } else {
+                COLOR_TEXT_PRIMARY
+            };
             let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
                 pos2(row_rect.left() + 42.0, row_rect.top()),
                 row_rect.max,
@@ -397,24 +495,59 @@ pub fn render_working_tree_node(
     let mut action = None;
 
     match node {
-        TreeNode::Folder { path: _, name, children, file_count } => {
+        TreeNode::Folder {
+            path: _,
+            name,
+            children,
+            file_count,
+        } => {
             ui.push_id(name, |ui| {
-                let id = ui.make_persistent_id(if is_staged { "staged_tree_folder" } else { "unstaged_tree_folder" });
-                let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
+                let id = ui.make_persistent_id(if is_staged {
+                    "staged_tree_folder"
+                } else {
+                    "unstaged_tree_folder"
+                });
+                let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+                    ui.ctx(),
+                    id,
+                    true,
+                );
                 let is_open = state.is_open();
 
                 let mut clicked = false;
                 let mut collapsing_resp = state.show_header(ui, |ui| {
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(40.0), 20.0), Sense::click());
+                    let (row_rect, resp) = ui.allocate_exact_size(
+                        vec2(ui.available_width().max(40.0), 20.0),
+                        Sense::click(),
+                    );
                     if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                        ui.painter()
+                            .rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    let icon_rect = Rect::from_min_size(pos2(row_rect.left(), row_rect.center().y - 7.0), vec2(16.0, 14.0));
+                    let icon_rect = Rect::from_min_size(
+                        pos2(row_rect.left(), row_rect.center().y - 7.0),
+                        vec2(16.0, 14.0),
+                    );
                     paint_folder_icon(ui.painter(), icon_rect, is_open);
-                    ui.painter().text(pos2(row_rect.left() + 20.0, row_rect.center().y), Align2::LEFT_CENTER, name, font_body(), COLOR_TEXT_PRIMARY);
+                    ui.painter().text(
+                        pos2(row_rect.left() + 20.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        name,
+                        font_body(),
+                        COLOR_TEXT_PRIMARY,
+                    );
                     let count_text = format!("({})", file_count);
-                    ui.painter().text(pos2(row_rect.left() + 20.0 + name.len() as f32 * 7.5 + 8.0, row_rect.center().y), Align2::LEFT_CENTER, count_text, font_small(), COLOR_TEXT_MUTED);
+                    ui.painter().text(
+                        pos2(
+                            row_rect.left() + 20.0 + name.len() as f32 * 7.5 + 8.0,
+                            row_rect.center().y,
+                        ),
+                        Align2::LEFT_CENTER,
+                        count_text,
+                        font_small(),
+                        COLOR_TEXT_MUTED,
+                    );
                     if resp.clicked() {
                         clicked = true;
                     }
@@ -446,13 +579,16 @@ pub fn render_working_tree_node(
             });
         }
         TreeNode::File { name, file } => {
-            let is_selected = selected_files.contains(&file.path) || selected_path == Some(&file.path);
-            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+            let is_selected =
+                selected_files.contains(&file.path) || selected_path == Some(&file.path);
+            let (row_rect, resp) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
 
             if is_selected {
                 paint_azzurrino_selection(ui.painter(), row_rect);
             } else if resp.hovered() {
-                ui.painter().rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                ui.painter()
+                    .rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
@@ -487,7 +623,10 @@ pub fn render_working_tree_node(
                     *last_clicked = Some(file.path.clone());
                 }
                 selected_file = Some(file.clone());
-                action = Some(InspectorAction::SelectWorkingFile { file: file.clone(), is_staged });
+                action = Some(InspectorAction::SelectWorkingFile {
+                    file: file.clone(),
+                    is_staged,
+                });
             }
 
             // Secondary click (right click) selects if not already in multi-selection
@@ -496,7 +635,10 @@ pub fn render_working_tree_node(
                 selected_files.insert(file.path.clone());
                 *last_clicked = Some(file.path.clone());
                 selected_file = Some(file.clone());
-                action = Some(InspectorAction::SelectWorkingFile { file: file.clone(), is_staged });
+                action = Some(InspectorAction::SelectWorkingFile {
+                    file: file.clone(),
+                    is_staged,
+                });
             }
 
             // Context menu
@@ -510,7 +652,13 @@ pub fn render_working_tree_node(
             resp.context_menu(|ui| {
                 if is_staged {
                     if relevant_selected.len() > 1 && selected_files.contains(&f_path) {
-                        if ui.button(format!("Unstage {} Selected Files", relevant_selected.len())).clicked() {
+                        if ui
+                            .button(format!(
+                                "Unstage {} Selected Files",
+                                relevant_selected.len()
+                            ))
+                            .clicked()
+                        {
                             action = Some(InspectorAction::UnstageFiles(relevant_selected.clone()));
                             ui.close();
                         }
@@ -522,11 +670,20 @@ pub fn render_working_tree_node(
                     }
                 } else {
                     if relevant_selected.len() > 1 && selected_files.contains(&f_path) {
-                        if ui.button(format!("Stage {} Selected Files", relevant_selected.len())).clicked() {
+                        if ui
+                            .button(format!("Stage {} Selected Files", relevant_selected.len()))
+                            .clicked()
+                        {
                             action = Some(InspectorAction::StageFiles(relevant_selected.clone()));
                             ui.close();
                         }
-                        if ui.button(format!("Discard Changes in {} Selected Files...", relevant_selected.len())).clicked() {
+                        if ui
+                            .button(format!(
+                                "Discard Changes in {} Selected Files...",
+                                relevant_selected.len()
+                            ))
+                            .clicked()
+                        {
                             action = Some(InspectorAction::DiscardFiles(relevant_selected.clone()));
                             ui.close();
                         }
@@ -560,9 +717,24 @@ pub fn render_working_tree_node(
                 pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0),
                 vec2(16.0, 16.0),
             );
-            ui.painter().rect_filled(s_rect, CornerRadius::same(2), status_color.linear_multiply(0.2));
-            ui.painter().rect_stroke(s_rect, CornerRadius::same(2), Stroke::new(1.0, status_color), egui::epaint::StrokeKind::Inside);
-            ui.painter().text(s_rect.center(), Align2::CENTER_CENTER, &file.status, font_small(), status_color);
+            ui.painter().rect_filled(
+                s_rect,
+                CornerRadius::same(2),
+                status_color.linear_multiply(0.2),
+            );
+            ui.painter().rect_stroke(
+                s_rect,
+                CornerRadius::same(2),
+                Stroke::new(1.0, status_color),
+                egui::epaint::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                s_rect.center(),
+                Align2::CENTER_CENTER,
+                &file.status,
+                font_small(),
+                status_color,
+            );
 
             // File icon
             let f_rect = Rect::from_min_size(
@@ -582,7 +754,11 @@ pub fn render_working_tree_node(
                 Align2::LEFT_CENTER,
                 name,
                 font_small(),
-                if is_selected { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_PRIMARY },
+                if is_selected {
+                    COLOR_TEXT_BRIGHT
+                } else {
+                    COLOR_TEXT_PRIMARY
+                },
             );
 
             // Quick action buttons on right
@@ -593,7 +769,8 @@ pub fn render_working_tree_node(
                 );
                 let btn_resp = ui.allocate_rect(btn_rect, Sense::click());
                 if btn_resp.hovered() {
-                    ui.painter().rect_filled(btn_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
+                    ui.painter()
+                        .rect_filled(btn_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 paint_codicon(ui.painter(), btn_rect, Codicon::Minus, COLOR_TEXT_MUTED);
@@ -607,7 +784,8 @@ pub fn render_working_tree_node(
                 );
                 let disc_resp = ui.allocate_rect(disc_rect, Sense::click());
                 if disc_resp.hovered() {
-                    ui.painter().rect_filled(disc_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
+                    ui.painter()
+                        .rect_filled(disc_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 paint_codicon(ui.painter(), disc_rect, Codicon::Discard, COLOR_DANGER);
@@ -621,7 +799,8 @@ pub fn render_working_tree_node(
                 );
                 let plus_resp = ui.allocate_rect(plus_rect, Sense::click());
                 if plus_resp.hovered() {
-                    ui.painter().rect_filled(plus_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
+                    ui.painter()
+                        .rect_filled(plus_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 paint_codicon(ui.painter(), plus_rect, Codicon::Plus, COLOR_SUCCESS);
@@ -644,8 +823,16 @@ mod tests {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(Default::default(), |ui| {
             let files = vec![
-                FileChange { status: "M".into(), path: "src/main.rs".into(), old_path: None },
-                FileChange { status: "A".into(), path: "crates/ui/src/lib.rs".into(), old_path: None },
+                FileChange {
+                    status: "M".into(),
+                    path: "src/main.rs".into(),
+                    old_path: None,
+                },
+                FileChange {
+                    status: "A".into(),
+                    path: "crates/ui/src/lib.rs".into(),
+                    old_path: None,
+                },
             ];
             let tree = TreeNode::build_tree(&files);
             for node in tree.values() {

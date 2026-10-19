@@ -1,8 +1,8 @@
+use crate::git::exec::git_exec;
+use crate::types::RepoInfo;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use crate::git::exec::git_exec;
-use crate::types::RepoInfo;
 
 /// Discovers git repositories within the provided paths:
 /// Checks each directory itself and its immediate child directories (one level deep).

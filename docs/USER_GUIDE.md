@@ -27,13 +27,15 @@ Gitardo's layout is structured for maximum productivity without clutter:
   - **Tabs**: Switch between `Graph`, `Changes` (staged/unstaged staging area), `Compare` (diff two commits), and `Settings`.
   - **Search Input**: Live interactive commit search. Type message keywords, commit SHAs, or author names.
   - **Solo View Dropdown**: Filter graph visibility to show only commits reachable from a specific branch.
-  - **Quick Action Toolbar**:
+  - **Git Action Bar** (anchored directly below the main toolbar and kept visible at all window widths):
+    - **Undo**: Reverts the last supported Git operation.
     - **Fetch**: Fetches updates from remotes (`git fetch --all --prune`).
     - **Pull**: Pulls changes (`git pull`, with ff-only / autostash options).
     - **Push**: Pushes changes to the upstream remote.
-    - **Pop**: Pops latest stash (`stash@{0}`). Right-click opens pop menu for all stashes.
-    - **Stash**: Saves working tree to stash. Right-click offers custom message prompt.
     - **Branch**: Quick branch creation from HEAD.
+    - **Stash**: Saves working tree to stash. Right-click offers custom message prompt.
+    - **Pop**: Pops latest stash (`stash@{0}`). Right-click opens pop menu for all stashes.
+  - **Quick Actions**:
     - **Folder Icon**: Reveals repo directory in system file manager (Nautilus, Dolphin, Finder, Explorer).
     - **Terminal Icon**: Spawns your preferred external terminal inside the repo root safely.
     - **Console Toggle (`>_`)**: Opens the bottom diagnostic command log drawer.

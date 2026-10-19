@@ -1,11 +1,11 @@
-use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::Path;
 use crate::config::GitardoConfig;
 use crate::error::{AppError, AppResult};
 use crate::git::exec::git_exec;
 use crate::git::parse::*;
 use crate::types::*;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
 
 pub fn assemble_repo_state(
     root: &str,
@@ -53,15 +53,21 @@ pub fn assemble_repo_state(
                 .filter(|s| !s.is_empty())
         });
         let t_refs = s.spawn(|| {
-            let refs_out = git_exec(root, &["for-each-ref", &format!("--format={}", REF_FORMAT)]).unwrap_or_default();
+            let refs_out = git_exec(root, &["for-each-ref", &format!("--format={}", REF_FORMAT)])
+                .unwrap_or_default();
             parse_refs(&refs_out)
         });
         let t_stashes = s.spawn(|| {
-            let stash_out = git_exec(root, &["stash", "list", "-z", &format!("--format={}", STASH_FORMAT)]).unwrap_or_default();
+            let stash_out = git_exec(
+                root,
+                &["stash", "list", "-z", &format!("--format={}", STASH_FORMAT)],
+            )
+            .unwrap_or_default();
             parse_stashes(&stash_out)
         });
         let t_worktrees = s.spawn(|| {
-            let worktree_out = git_exec(root, &["worktree", "list", "--porcelain"]).unwrap_or_default();
+            let worktree_out =
+                git_exec(root, &["worktree", "list", "--porcelain"]).unwrap_or_default();
             parse_worktrees(&worktree_out, root)
         });
         let t_remotes = s.spawn(|| {
@@ -69,11 +75,22 @@ pub fn assemble_repo_state(
             parse_remotes(&remote_out)
         });
         let t_status = s.spawn(|| {
-            let status_out = git_exec(root, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"]).unwrap_or_default();
+            let status_out = git_exec(
+                root,
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "--untracked-files=all",
+                    "--ignore-submodules=dirty",
+                ],
+            )
+            .unwrap_or_default();
             parse_status(&status_out)
         });
         let t_identity = s.spawn(|| {
-            let identity_out = git_exec(root, &["config", "--get-regexp", "^user\\.(name|email)$"]).unwrap_or_default();
+            let identity_out = git_exec(root, &["config", "--get-regexp", "^user\\.(name|email)$"])
+                .unwrap_or_default();
             parse_identity(&identity_out)
         });
         let t_op = s.spawn(|| detect_operation(repo_path));
@@ -94,7 +111,8 @@ pub fn assemble_repo_state(
         });
         let t_submodules = s.spawn(|| detect_submodules(root));
         let t_reflog = s.spawn(|| {
-            git_exec(root, &["reflog", "--max-count=50", "--format=%gs", "HEAD"]).unwrap_or_default()
+            git_exec(root, &["reflog", "--max-count=50", "--format=%gs", "HEAD"])
+                .unwrap_or_default()
         });
 
         (
@@ -114,15 +132,19 @@ pub fn assemble_repo_state(
         )
     });
 
+    let internal_stash_hashes = internal_stash_commit_hashes(root, &stashes);
     let (commits, has_more) = if let Some(Filter::Message { query }) = filter {
         let search_cap = limit.max(2000);
-        let mut matched = search_commits_universal(root, query, search_cap, &parsed_refs, &stashes, scope);
+        let mut matched =
+            search_commits_universal(root, query, search_cap, &parsed_refs, &stashes, scope);
+        matched.retain(|commit| !internal_stash_hashes.contains(&commit.hash));
         let more = matched.len() > search_cap;
         matched.truncate(search_cap);
         (matched, more)
     } else {
-        let fetch_extra = 400;
-        let count_to_fetch = limit + fetch_extra;
+        // Fetch enough rows to survive filtering synthetic stash snapshots,
+        // plus one visible sentinel row to determine whether more exists.
+        let count_to_fetch = limit + internal_stash_hashes.len() + 1;
         let count_arg = format!("--max-count={}", count_to_fetch);
         let mut log_args: Vec<String> = vec![
             "log".to_string(),
@@ -192,9 +214,8 @@ pub fn assemble_repo_state(
         let str_log_args: Vec<&str> = log_args.iter().map(|s| s.as_str()).collect();
         let log_out = git_exec(root, &str_log_args).unwrap_or_default();
         let mut parsed = parse_log(&log_out);
-        let raw_count = parsed.len();
-        parsed.retain(|c| !c.subject.starts_with("index on "));
-        let more = raw_count >= count_to_fetch || parsed.len() > limit;
+        parsed.retain(|commit| !internal_stash_hashes.contains(&commit.hash));
+        let more = parsed.len() > limit;
         parsed.truncate(limit);
         (parsed, more)
     };
@@ -217,7 +238,8 @@ pub fn assemble_repo_state(
         })
         .collect();
 
-    let recent_branches = parse_recent_branches(&recent_moves, &parsed_refs.branches, branch.as_deref());
+    let recent_branches =
+        parse_recent_branches(&recent_moves, &parsed_refs.branches, branch.as_deref());
 
     let conflict_files: Vec<ConflictFile> = working
         .conflicts
@@ -257,7 +279,11 @@ pub fn assemble_repo_state(
         recent_branches,
         favorites: Vec::new(),
         default_pull: if config.pull_rebase {
-            if config.pull_autostash { "pullRebaseAutostash".to_string() } else { "pullRebase".to_string() }
+            if config.pull_autostash {
+                "pullRebaseAutostash".to_string()
+            } else {
+                "pullRebase".to_string()
+            }
         } else if config.pull_autostash {
             "pullAutostash".to_string()
         } else {
@@ -274,17 +300,41 @@ pub fn assemble_repo_state(
     })
 }
 
+fn internal_stash_commit_hashes(root: &str, stashes: &[Stash]) -> HashSet<String> {
+    let mut internal_hashes = HashSet::new();
+    for stash in stashes {
+        let Ok(output) = git_exec(root, &["rev-list", "--parents", "-n", "1", &stash.hash]) else {
+            continue;
+        };
+        // A stash commit's first parent is the base commit; later parents are
+        // Git's synthetic index and optional untracked-file snapshots.
+        internal_hashes.extend(output.split_whitespace().skip(2).map(str::to_string));
+    }
+    internal_hashes
+}
+
 pub fn get_commits(root: &str, offset: usize, limit: usize) -> AppResult<Vec<Row>> {
-    let skip_arg = format!("--skip={}", offset);
-    let count_arg = format!("--max-count={}", limit);
-    let format_arg = format!("--format={}", LOG_FORMAT);
-
-    let output = git_exec(
+    let stashes = git_exec(
         root,
-        &["log", "-z", &skip_arg, &count_arg, &format_arg, "--all"],
-    )?;
+        &["stash", "list", "-z", &format!("--format={}", STASH_FORMAT)],
+    )
+    .map(|output| parse_stashes(&output))
+    .unwrap_or_default();
+    let internal_stash_hashes = internal_stash_commit_hashes(root, &stashes);
 
-    let commits = parse_log(&output);
+    let count_to_fetch = offset
+        .saturating_add(limit)
+        .saturating_add(internal_stash_hashes.len());
+    let count_arg = format!("--max-count={}", count_to_fetch);
+    let format_arg = format!("--format={}", LOG_FORMAT);
+    let output = git_exec(root, &["log", "-z", &count_arg, &format_arg, "--all"])?;
+
+    let commits: Vec<_> = parse_log(&output)
+        .into_iter()
+        .filter(|commit| !internal_stash_hashes.contains(&commit.hash))
+        .skip(offset)
+        .take(limit)
+        .collect();
     let rows: Vec<Row> = commits
         .into_iter()
         .map(|commit| Row {
@@ -315,10 +365,34 @@ pub fn get_commit_detail(root: &str, hash: &str) -> AppResult<Option<CommitDetai
     if let Some(ref mut d) = detail {
         let parent1 = d.parents.first().cloned();
         let files_out = if let Some(ref p1) = parent1 {
-            git_exec(root, &["diff-tree", "-r", "--no-commit-id", "--name-status", "-z", p1, hash]).unwrap_or_default()
+            git_exec(
+                root,
+                &[
+                    "diff-tree",
+                    "-r",
+                    "--no-commit-id",
+                    "--name-status",
+                    "-z",
+                    p1,
+                    hash,
+                ],
+            )
+            .unwrap_or_default()
         } else {
             // Root commit (no parents)
-            git_exec(root, &["diff-tree", "-r", "--root", "--no-commit-id", "--name-status", "-z", hash]).unwrap_or_default()
+            git_exec(
+                root,
+                &[
+                    "diff-tree",
+                    "-r",
+                    "--root",
+                    "--no-commit-id",
+                    "--name-status",
+                    "-z",
+                    hash,
+                ],
+            )
+            .unwrap_or_default()
         };
 
         d.files = parse_diff_stat(&files_out);
@@ -327,7 +401,15 @@ pub fn get_commit_detail(root: &str, hash: &str) -> AppResult<Option<CommitDetai
         if d.parents.len() >= 3 {
             if let Ok(untracked_files_out) = git_exec(
                 root,
-                &["diff-tree", "-r", "--root", "--no-commit-id", "--name-status", "-z", &format!("{}^3", hash)],
+                &[
+                    "diff-tree",
+                    "-r",
+                    "--root",
+                    "--no-commit-id",
+                    "--name-status",
+                    "-z",
+                    &format!("{}^3", hash),
+                ],
             ) {
                 let untracked_files = parse_diff_stat(&untracked_files_out);
                 if !untracked_files.is_empty() {
@@ -369,7 +451,15 @@ fn detect_operation(repo_path: &Path) -> Option<String> {
 }
 
 fn detect_bisect(root: &str) -> Option<Bisect> {
-    let out = git_exec(root, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/bisect"]).ok()?;
+    let out = git_exec(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/bisect",
+        ],
+    )
+    .ok()?;
     if out.trim().is_empty() {
         return None;
     }
@@ -382,8 +472,13 @@ fn detect_bisect(root: &str) -> Option<Bisect> {
     })
 }
 
-fn parse_recent_branches(subjects: &str, branches: &[Branch], current: Option<&str>) -> Vec<String> {
-    let branch_names: std::collections::HashSet<&str> = branches.iter().map(|b| b.name.as_str()).collect();
+fn parse_recent_branches(
+    subjects: &str,
+    branches: &[Branch],
+    current: Option<&str>,
+) -> Vec<String> {
+    let branch_names: std::collections::HashSet<&str> =
+        branches.iter().map(|b| b.name.as_str()).collect();
     let mut recent = Vec::new();
 
     for line in subjects.lines() {
@@ -472,7 +567,8 @@ fn search_commits_universal(
         }
     }
     for s in stashes {
-        if s.r#ref.to_lowercase().contains(&q_lower) || s.message.to_lowercase().contains(&q_lower) {
+        if s.r#ref.to_lowercase().contains(&q_lower) || s.message.to_lowercase().contains(&q_lower)
+        {
             target_hashes.insert(s.hash.clone());
         }
     }
@@ -480,7 +576,10 @@ fn search_commits_universal(
     // 2. Check direct commit hash (prefix or full SHA across repo)
     let q_trimmed = query.trim();
     if q_trimmed.len() >= 3 && q_trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
-        if let Ok(disambiguated) = git_exec(root, &["rev-parse", &format!("--disambiguate={}", q_trimmed)]) {
+        if let Ok(disambiguated) = git_exec(
+            root,
+            &["rev-parse", &format!("--disambiguate={}", q_trimmed)],
+        ) {
             for line in disambiguated.lines() {
                 let h = line.trim();
                 if !h.is_empty() {
@@ -488,7 +587,15 @@ fn search_commits_universal(
                 }
             }
         }
-        if let Ok(resolved) = git_exec(root, &["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", q_trimmed)]) {
+        if let Ok(resolved) = git_exec(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{}^{{commit}}", q_trimmed),
+            ],
+        ) {
             let r_hash = resolved.trim().to_string();
             if !r_hash.is_empty() {
                 target_hashes.insert(r_hash);
@@ -578,4 +685,3 @@ fn search_commits_universal(
     all_commits.sort_by(|a, b| b.date.cmp(&a.date));
     all_commits
 }
-

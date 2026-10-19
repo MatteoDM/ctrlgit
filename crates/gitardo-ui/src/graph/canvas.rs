@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui};
-use gitardo_core::types::{Branch, NamedRef, RepoState, Stash, Worktree};
-use crate::graph::lanes::{compute_graph_lanes, max_lane_count, GraphRowLayout};
+use crate::graph::lanes::{GraphRowLayout, compute_graph_lanes, max_lane_count};
 use crate::icons::*;
 use crate::theme::*;
+use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
+use gitardo_core::types::{Branch, NamedRef, RepoState, Stash, Worktree};
+use std::collections::{HashMap, HashSet};
 
 pub const ROW_HEIGHT: f32 = 28.0;
 pub const LANE_WIDTH: f32 = 16.0;
@@ -46,7 +46,13 @@ pub fn paint_dashed_rect(painter: &egui::Painter, rect: Rect, stroke_color: Colo
     }
 }
 
-pub fn paint_dashed_vertical_line(painter: &egui::Painter, x: f32, y_start: f32, y_end: f32, stroke: Stroke) {
+pub fn paint_dashed_vertical_line(
+    painter: &egui::Painter,
+    x: f32,
+    y_start: f32,
+    y_end: f32,
+    stroke: Stroke,
+) {
     let dash = 3.5;
     let gap = 2.5;
     let step = dash + gap;
@@ -58,7 +64,14 @@ pub fn paint_dashed_vertical_line(painter: &egui::Painter, x: f32, y_start: f32,
     }
 }
 
-pub fn paint_dashed_bezier(painter: &egui::Painter, p1: egui::Pos2, p2: egui::Pos2, p3: egui::Pos2, p4: egui::Pos2, stroke: Stroke) {
+pub fn paint_dashed_bezier(
+    painter: &egui::Painter,
+    p1: egui::Pos2,
+    p2: egui::Pos2,
+    p3: egui::Pos2,
+    p4: egui::Pos2,
+    stroke: Stroke,
+) {
     let dash = 3.5;
     let gap = 2.5;
     let step = dash + gap;
@@ -71,8 +84,14 @@ pub fn paint_dashed_bezier(painter: &egui::Painter, p1: egui::Pos2, p2: egui::Po
         let t = i as f32 / steps as f32;
         let it = 1.0 - t;
         let pt = pos2(
-            it * it * it * p1.x + 3.0 * it * it * t * p2.x + 3.0 * it * t * t * p3.x + t * t * t * p4.x,
-            it * it * it * p1.y + 3.0 * it * it * t * p2.y + 3.0 * it * t * t * p3.y + t * t * t * p4.y,
+            it * it * it * p1.x
+                + 3.0 * it * it * t * p2.x
+                + 3.0 * it * t * t * p3.x
+                + t * t * t * p4.x,
+            it * it * it * p1.y
+                + 3.0 * it * it * t * p2.y
+                + 3.0 * it * t * t * p3.y
+                + t * t * t * p4.y,
         );
         let seg_len = (pt - prev_pt).length();
         let phase = dist_accum % step;
@@ -97,12 +116,18 @@ pub enum GraphAction {
     CreateTagPrompt(String),
     Merge(String),
     Rebase(String),
-    Reset { hash: String, mode: String },
+    Reset {
+        hash: String,
+        mode: String,
+    },
     BisectGood(String),
     BisectBad(String),
     CherryPick(Vec<String>),
     Revert(Vec<String>),
-    CompareCommits { from: String, to: String },
+    CompareCommits {
+        from: String,
+        to: String,
+    },
     CopySha(String),
     CopySubject(String),
     OpenWorkingChanges,
@@ -119,8 +144,14 @@ pub enum GraphAction {
     DeleteRemoteBranch(String),
     DeleteTag(String),
     DeleteRemoteTagPrompt(String),
-    DeleteAllBranchesPrompt { commit_hash: String, branches: Vec<String> },
-    DeleteAllTagsPrompt { commit_hash: String, tags: Vec<String> },
+    DeleteAllBranchesPrompt {
+        commit_hash: String,
+        branches: Vec<String>,
+    },
+    DeleteAllTagsPrompt {
+        commit_hash: String,
+        tags: Vec<String>,
+    },
     PushTag(String),
     CopyBranchName(String),
     CopyTagName(String),
@@ -205,8 +236,10 @@ impl GraphCanvasState {
             || self.last_first_hash != first_hash
             || self.last_has_wip != has_wip
         {
-            let stash_hashes: HashSet<String> = repo.stashes.iter().map(|s| s.hash.clone()).collect();
-            self.layouts = compute_graph_lanes(&repo.rows, repo.head.as_deref(), has_wip, &stash_hashes);
+            let stash_hashes: HashSet<String> =
+                repo.stashes.iter().map(|s| s.hash.clone()).collect();
+            self.layouts =
+                compute_graph_lanes(&repo.rows, repo.head.as_deref(), has_wip, &stash_hashes);
             self.max_lanes = max_lane_count(&self.layouts);
             self.last_repo_root = repo.root.clone();
             self.last_rows_len = repo.rows.len();
@@ -245,28 +278,43 @@ impl GraphCanvasState {
 
             self.branches_by_hash.clear();
             for b in &repo.branches {
-                self.branches_by_hash.entry(b.hash.clone()).or_default().push(b.clone());
+                self.branches_by_hash
+                    .entry(b.hash.clone())
+                    .or_default()
+                    .push(b.clone());
             }
 
             self.remote_branches_by_hash.clear();
             for rb in &repo.remote_branches {
-                self.remote_branches_by_hash.entry(rb.hash.clone()).or_default().push(rb.clone());
+                self.remote_branches_by_hash
+                    .entry(rb.hash.clone())
+                    .or_default()
+                    .push(rb.clone());
             }
 
             self.tags_by_hash.clear();
             for t in &repo.tags {
-                self.tags_by_hash.entry(t.hash.clone()).or_default().push(t.clone());
+                self.tags_by_hash
+                    .entry(t.hash.clone())
+                    .or_default()
+                    .push(t.clone());
             }
 
             self.stashes_by_hash.clear();
             for s in &repo.stashes {
-                self.stashes_by_hash.entry(s.hash.clone()).or_default().push(s.clone());
+                self.stashes_by_hash
+                    .entry(s.hash.clone())
+                    .or_default()
+                    .push(s.clone());
             }
 
             self.worktrees_by_hash.clear();
             for wt in &repo.worktrees {
                 if !wt.hash.is_empty() {
-                    self.worktrees_by_hash.entry(wt.hash.clone()).or_default().push(wt.clone());
+                    self.worktrees_by_hash
+                        .entry(wt.hash.clone())
+                        .or_default()
+                        .push(wt.clone());
                 }
             }
         }
@@ -286,8 +334,12 @@ pub fn render_graph_canvas(
     state.update_cache(repo);
 
     let available_w = ui.available_width();
-    let default_graph_w = ((state.max_lanes.max(1) + 1) as f32 * LANE_WIDTH + LANE_OFFSET_X).clamp(48.0, 320.0);
-    let graph_col_width = state.custom_graph_width.unwrap_or(default_graph_w).clamp(0.0, (available_w - 60.0).max(0.0));
+    let default_graph_w =
+        ((state.max_lanes.max(1) + 1) as f32 * LANE_WIDTH + LANE_OFFSET_X).clamp(48.0, 320.0);
+    let graph_col_width = state
+        .custom_graph_width
+        .unwrap_or(default_graph_w)
+        .clamp(0.0, (available_w - 60.0).max(0.0));
 
     // Table Header (Strict Pixel-Perfect Layout & Interactive Column Resizing)
     let (h_rect, h_resp) = ui.allocate_exact_size(vec2(available_w, 22.0), Sense::click());
@@ -328,12 +380,31 @@ pub fn render_graph_canvas(
     let mut right_cursor = h_rect.right();
 
     // 1. Commit (SHA) Column
-    let sha_col_w = if state.show_sha { state.sha_width.max(0.0) } else { 0.0 };
+    let sha_col_w = if state.show_sha {
+        state.sha_width.max(0.0)
+    } else {
+        0.0
+    };
     let sha_left_x = if sha_col_w > 0.0 {
         let left_x = (right_cursor - sha_col_w).max(h_rect.left());
-        let clip = Rect::from_min_max(pos2(left_x, h_rect.top()), pos2(right_cursor, h_rect.bottom()));
-        h_painter.with_clip_rect(clip).text(pos2(right_cursor - 8.0, h_rect.center().y), Align2::RIGHT_CENTER, "COMMIT", font_small(), COLOR_TEXT_MUTED);
-        h_painter.line_segment([pos2(left_x, h_rect.top() + 3.0), pos2(left_x, h_rect.bottom() - 3.0)], Stroke::new(1.0, COLOR_BORDER_SUBTLE));
+        let clip = Rect::from_min_max(
+            pos2(left_x, h_rect.top()),
+            pos2(right_cursor, h_rect.bottom()),
+        );
+        h_painter.with_clip_rect(clip).text(
+            pos2(right_cursor - 8.0, h_rect.center().y),
+            Align2::RIGHT_CENTER,
+            "COMMIT",
+            font_small(),
+            COLOR_TEXT_MUTED,
+        );
+        h_painter.line_segment(
+            [
+                pos2(left_x, h_rect.top() + 3.0),
+                pos2(left_x, h_rect.bottom() - 3.0),
+            ],
+            Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+        );
         right_cursor = left_x;
         Some(left_x)
     } else {
@@ -341,12 +412,31 @@ pub fn render_graph_canvas(
     };
 
     // 2. Date Column
-    let date_col_w = if state.show_date { state.date_width.max(0.0) } else { 0.0 };
+    let date_col_w = if state.show_date {
+        state.date_width.max(0.0)
+    } else {
+        0.0
+    };
     let date_left_x = if date_col_w > 0.0 {
         let left_x = (right_cursor - date_col_w).max(h_rect.left());
-        let clip = Rect::from_min_max(pos2(left_x, h_rect.top()), pos2(right_cursor, h_rect.bottom()));
-        h_painter.with_clip_rect(clip).text(pos2(right_cursor - 8.0, h_rect.center().y), Align2::RIGHT_CENTER, "DATE", font_small(), COLOR_TEXT_MUTED);
-        h_painter.line_segment([pos2(left_x, h_rect.top() + 3.0), pos2(left_x, h_rect.bottom() - 3.0)], Stroke::new(1.0, COLOR_BORDER_SUBTLE));
+        let clip = Rect::from_min_max(
+            pos2(left_x, h_rect.top()),
+            pos2(right_cursor, h_rect.bottom()),
+        );
+        h_painter.with_clip_rect(clip).text(
+            pos2(right_cursor - 8.0, h_rect.center().y),
+            Align2::RIGHT_CENTER,
+            "DATE",
+            font_small(),
+            COLOR_TEXT_MUTED,
+        );
+        h_painter.line_segment(
+            [
+                pos2(left_x, h_rect.top() + 3.0),
+                pos2(left_x, h_rect.bottom() - 3.0),
+            ],
+            Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+        );
         right_cursor = left_x;
         Some(left_x)
     } else {
@@ -354,12 +444,31 @@ pub fn render_graph_canvas(
     };
 
     // 3. Author Column
-    let author_col_w = if state.show_author { state.author_width.max(0.0) } else { 0.0 };
+    let author_col_w = if state.show_author {
+        state.author_width.max(0.0)
+    } else {
+        0.0
+    };
     let author_left_x = if author_col_w > 0.0 {
         let left_x = (right_cursor - author_col_w).max(h_rect.left());
-        let clip = Rect::from_min_max(pos2(left_x, h_rect.top()), pos2(right_cursor, h_rect.bottom()));
-        h_painter.with_clip_rect(clip).text(pos2(right_cursor - 8.0, h_rect.center().y), Align2::RIGHT_CENTER, "AUTHOR", font_small(), COLOR_TEXT_MUTED);
-        h_painter.line_segment([pos2(left_x, h_rect.top() + 3.0), pos2(left_x, h_rect.bottom() - 3.0)], Stroke::new(1.0, COLOR_BORDER_SUBTLE));
+        let clip = Rect::from_min_max(
+            pos2(left_x, h_rect.top()),
+            pos2(right_cursor, h_rect.bottom()),
+        );
+        h_painter.with_clip_rect(clip).text(
+            pos2(right_cursor - 8.0, h_rect.center().y),
+            Align2::RIGHT_CENTER,
+            "AUTHOR",
+            font_small(),
+            COLOR_TEXT_MUTED,
+        );
+        h_painter.line_segment(
+            [
+                pos2(left_x, h_rect.top() + 3.0),
+                pos2(left_x, h_rect.bottom() - 3.0),
+            ],
+            Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+        );
         right_cursor = left_x;
         Some(left_x)
     } else {
@@ -369,17 +478,41 @@ pub fn render_graph_canvas(
     // 4. Graph Column
     let graph_sep_x = h_rect.left() + graph_col_width;
     if graph_col_width >= 24.0 {
-        let clip = Rect::from_min_max(pos2(h_rect.left(), h_rect.top()), pos2(graph_sep_x, h_rect.bottom()));
-        h_painter.with_clip_rect(clip).text(pos2(h_rect.left() + LANE_OFFSET_X, h_rect.center().y), Align2::LEFT_CENTER, "GRAPH", font_small(), COLOR_TEXT_MUTED);
-        h_painter.line_segment([pos2(graph_sep_x, h_rect.top() + 3.0), pos2(graph_sep_x, h_rect.bottom() - 3.0)], Stroke::new(1.0, COLOR_BORDER_SUBTLE));
+        let clip = Rect::from_min_max(
+            pos2(h_rect.left(), h_rect.top()),
+            pos2(graph_sep_x, h_rect.bottom()),
+        );
+        h_painter.with_clip_rect(clip).text(
+            pos2(h_rect.left() + LANE_OFFSET_X, h_rect.center().y),
+            Align2::LEFT_CENTER,
+            "GRAPH",
+            font_small(),
+            COLOR_TEXT_MUTED,
+        );
+        h_painter.line_segment(
+            [
+                pos2(graph_sep_x, h_rect.top() + 3.0),
+                pos2(graph_sep_x, h_rect.bottom() - 3.0),
+            ],
+            Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+        );
     }
 
     // 5. Commit Message Column
     let desc_left = graph_sep_x + 6.0;
     let desc_right = (right_cursor - 8.0).max(desc_left);
     if desc_right > desc_left {
-        let desc_clip = Rect::from_min_max(pos2(desc_left, h_rect.top()), pos2(desc_right, h_rect.bottom()));
-        h_painter.with_clip_rect(desc_clip).text(pos2(desc_left, h_rect.center().y), Align2::LEFT_CENTER, "COMMIT MESSAGE", font_small(), COLOR_TEXT_MUTED);
+        let desc_clip = Rect::from_min_max(
+            pos2(desc_left, h_rect.top()),
+            pos2(desc_right, h_rect.bottom()),
+        );
+        h_painter.with_clip_rect(desc_clip).text(
+            pos2(desc_left, h_rect.center().y),
+            Align2::LEFT_CENTER,
+            "COMMIT MESSAGE",
+            font_small(),
+            COLOR_TEXT_MUTED,
+        );
     }
 
     ui.separator();
@@ -405,13 +538,18 @@ pub fn render_graph_canvas(
         let found_pos = if target == "WORKTREE" {
             Some(0)
         } else {
-            repo.rows.iter().position(|r| {
-                r.hash == *target || r.hash.starts_with(target) || target.starts_with(&r.hash)
-            }).map(|p| p + extra_wip_rows)
+            repo.rows
+                .iter()
+                .position(|r| {
+                    r.hash == *target || r.hash.starts_with(target) || target.starts_with(&r.hash)
+                })
+                .map(|p| p + extra_wip_rows)
         };
 
         if let Some(target_idx) = found_pos {
-            let target_y = ((target_idx as f32 * ROW_HEIGHT) - (viewport_h * 0.5) + (ROW_HEIGHT * 0.5)).max(0.0);
+            let target_y = ((target_idx as f32 * ROW_HEIGHT) - (viewport_h * 0.5)
+                + (ROW_HEIGHT * 0.5))
+                .max(0.0);
             if (target_y - state.current_scroll_y).abs() > 4.0 {
                 state.target_scroll_y = Some(target_y);
                 state.scroll_anim_start_y = state.current_scroll_y;
@@ -426,7 +564,9 @@ pub fn render_graph_canvas(
 
     // 3. Advance scroll animation if active
     let mut scroll_offset_y = None;
-    if let (Some(target_y), Some(start_time)) = (state.target_scroll_y, state.scroll_anim_start_time) {
+    if let (Some(target_y), Some(start_time)) =
+        (state.target_scroll_y, state.scroll_anim_start_time)
+    {
         let elapsed = start_time.elapsed().as_secs_f32();
         let progress = (elapsed / state.scroll_anim_duration).clamp(0.0, 1.0);
         // Cubic ease-out: 1.0 - (1.0 - t)^3 for fast initial movement and fluid landing
@@ -442,7 +582,8 @@ pub fn render_graph_canvas(
             scroll_offset_y = Some(target_y);
         } else {
             // Cap at 100 FPS (10ms interval)
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(10));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(10));
         }
     }
 
@@ -1711,14 +1852,27 @@ pub fn render_graph_canvas(
     // Full-height interactive column splitters
     // 1. Commit (SHA) splitter
     if let Some(left_x) = sha_left_x {
-        let sep_rect = Rect::from_min_max(pos2(left_x - 4.0, canvas_top), pos2(left_x + 4.0, canvas_bottom));
-        let sep_resp = ui.interact(sep_rect, ui.scope_id().with("splitter_sha"), Sense::click_and_drag());
+        let sep_rect = Rect::from_min_max(
+            pos2(left_x - 4.0, canvas_top),
+            pos2(left_x + 4.0, canvas_bottom),
+        );
+        let sep_resp = ui.interact(
+            sep_rect,
+            ui.scope_id().with("splitter_sha"),
+            Sense::click_and_drag(),
+        );
         let is_active = sep_resp.hovered() || sep_resp.dragged();
         if is_active {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-            ui.painter().line_segment([pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)], Stroke::new(2.0, COLOR_ACCENT));
+            ui.painter().line_segment(
+                [pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)],
+                Stroke::new(2.0, COLOR_ACCENT),
+            );
         } else {
-            ui.painter().line_segment([pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)], Stroke::new(1.0, COLOR_BORDER_SUBTLE));
+            ui.painter().line_segment(
+                [pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)],
+                Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+            );
         }
         if sep_resp.dragged() {
             let delta = sep_resp.drag_delta().x;
@@ -1738,14 +1892,27 @@ pub fn render_graph_canvas(
 
     // 2. Date splitter
     if let Some(left_x) = date_left_x {
-        let sep_rect = Rect::from_min_max(pos2(left_x - 4.0, canvas_top), pos2(left_x + 4.0, canvas_bottom));
-        let sep_resp = ui.interact(sep_rect, ui.scope_id().with("splitter_date"), Sense::click_and_drag());
+        let sep_rect = Rect::from_min_max(
+            pos2(left_x - 4.0, canvas_top),
+            pos2(left_x + 4.0, canvas_bottom),
+        );
+        let sep_resp = ui.interact(
+            sep_rect,
+            ui.scope_id().with("splitter_date"),
+            Sense::click_and_drag(),
+        );
         let is_active = sep_resp.hovered() || sep_resp.dragged();
         if is_active {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-            ui.painter().line_segment([pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)], Stroke::new(2.0, COLOR_ACCENT));
+            ui.painter().line_segment(
+                [pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)],
+                Stroke::new(2.0, COLOR_ACCENT),
+            );
         } else {
-            ui.painter().line_segment([pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)], Stroke::new(1.0, COLOR_BORDER_SUBTLE));
+            ui.painter().line_segment(
+                [pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)],
+                Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+            );
         }
         if sep_resp.dragged() {
             let delta = sep_resp.drag_delta().x;
@@ -1765,14 +1932,27 @@ pub fn render_graph_canvas(
 
     // 3. Author splitter
     if let Some(left_x) = author_left_x {
-        let sep_rect = Rect::from_min_max(pos2(left_x - 4.0, canvas_top), pos2(left_x + 4.0, canvas_bottom));
-        let sep_resp = ui.interact(sep_rect, ui.scope_id().with("splitter_author"), Sense::click_and_drag());
+        let sep_rect = Rect::from_min_max(
+            pos2(left_x - 4.0, canvas_top),
+            pos2(left_x + 4.0, canvas_bottom),
+        );
+        let sep_resp = ui.interact(
+            sep_rect,
+            ui.scope_id().with("splitter_author"),
+            Sense::click_and_drag(),
+        );
         let is_active = sep_resp.hovered() || sep_resp.dragged();
         if is_active {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-            ui.painter().line_segment([pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)], Stroke::new(2.0, COLOR_ACCENT));
+            ui.painter().line_segment(
+                [pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)],
+                Stroke::new(2.0, COLOR_ACCENT),
+            );
         } else {
-            ui.painter().line_segment([pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)], Stroke::new(1.0, COLOR_BORDER_SUBTLE));
+            ui.painter().line_segment(
+                [pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)],
+                Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+            );
         }
         if sep_resp.dragged() {
             let delta = sep_resp.drag_delta().x;
@@ -1791,14 +1971,33 @@ pub fn render_graph_canvas(
     }
 
     // 4. Graph splitter
-    let sep_rect = Rect::from_min_max(pos2(graph_sep_x - 4.0, canvas_top), pos2(graph_sep_x + 4.0, canvas_bottom));
-    let sep_resp = ui.interact(sep_rect, ui.scope_id().with("splitter_graph"), Sense::click_and_drag());
+    let sep_rect = Rect::from_min_max(
+        pos2(graph_sep_x - 4.0, canvas_top),
+        pos2(graph_sep_x + 4.0, canvas_bottom),
+    );
+    let sep_resp = ui.interact(
+        sep_rect,
+        ui.scope_id().with("splitter_graph"),
+        Sense::click_and_drag(),
+    );
     let is_active = sep_resp.hovered() || sep_resp.dragged();
     if is_active {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-        ui.painter().line_segment([pos2(graph_sep_x, canvas_top), pos2(graph_sep_x, canvas_bottom)], Stroke::new(2.0, COLOR_ACCENT));
+        ui.painter().line_segment(
+            [
+                pos2(graph_sep_x, canvas_top),
+                pos2(graph_sep_x, canvas_bottom),
+            ],
+            Stroke::new(2.0, COLOR_ACCENT),
+        );
     } else {
-        ui.painter().line_segment([pos2(graph_sep_x, canvas_top), pos2(graph_sep_x, canvas_bottom)], Stroke::new(1.0, COLOR_BORDER_SUBTLE));
+        ui.painter().line_segment(
+            [
+                pos2(graph_sep_x, canvas_top),
+                pos2(graph_sep_x, canvas_bottom),
+            ],
+            Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+        );
     }
     if sep_resp.dragged() {
         let delta = sep_resp.drag_delta().x;
@@ -1860,7 +2059,13 @@ mod tests {
         };
 
         state.update_cache(&repo);
-        assert_eq!(state.branches_by_hash.get("abcd1234ef567890").map(|v| v.len()), Some(1));
+        assert_eq!(
+            state
+                .branches_by_hash
+                .get("abcd1234ef567890")
+                .map(|v| v.len()),
+            Some(1)
+        );
 
         // Create a new branch pointing to the same commit without changing head, rows, or changes
         repo.branches.push(Branch {
@@ -1873,7 +2078,10 @@ mod tests {
         // update_cache must immediately update branches_by_hash!
         state.update_cache(&repo);
         assert_eq!(
-            state.branches_by_hash.get("abcd1234ef567890").map(|v| v.len()),
+            state
+                .branches_by_hash
+                .get("abcd1234ef567890")
+                .map(|v| v.len()),
             Some(2),
             "Newly created branch must be immediately visible in branches_by_hash!"
         );

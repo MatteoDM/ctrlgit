@@ -15,15 +15,24 @@ pub const COLOR_SELECTION_AZZURRINO_BORDER: Color32 = Color32::from_rgb(56, 160,
 pub const COLOR_SELECTION_AZZURRINO_STRIPE: Color32 = Color32::from_rgb(64, 180, 255); // #40b4ff
 
 pub fn paint_azzurrino_selection(painter: &egui::Painter, rect: egui::Rect) {
-    painter.rect_filled(rect, egui::CornerRadius::same(2), COLOR_SELECTION_AZZURRINO_BG);
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(2),
+        COLOR_SELECTION_AZZURRINO_BG,
+    );
     painter.rect_stroke(
         rect,
         egui::CornerRadius::same(2),
         Stroke::new(1.0, COLOR_SELECTION_AZZURRINO_BORDER),
         egui::epaint::StrokeKind::Inside,
     );
-    let stripe_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 3.0, rect.bottom()));
-    painter.rect_filled(stripe_rect, egui::CornerRadius::same(1), COLOR_SELECTION_AZZURRINO_STRIPE);
+    let stripe_rect =
+        egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 3.0, rect.bottom()));
+    painter.rect_filled(
+        stripe_rect,
+        egui::CornerRadius::same(1),
+        COLOR_SELECTION_AZZURRINO_STRIPE,
+    );
 }
 
 pub const COLOR_TEXT_PRIMARY: Color32 = Color32::from_rgb(0xcc, 0xcc, 0xcc); // #cccccc
