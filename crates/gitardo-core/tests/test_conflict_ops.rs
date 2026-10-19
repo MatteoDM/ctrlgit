@@ -1,6 +1,7 @@
 use gitardo_core::ops::{
-    get_conflict_versions, get_unresolved_conflict_paths, mark_conflict_resolved, merge_abort,
-    merge_continue, resolve_conflict_with_side, save_conflict_resolution, stash_push,
+    get_conflict_versions, get_merge_side_labels, get_unresolved_conflict_paths,
+    mark_conflict_resolved, merge_abort, merge_continue, resolve_conflict_with_side,
+    save_conflict_resolution, stash_push,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -111,6 +112,9 @@ fn conflict_versions_can_be_selected_and_stash_explains_blocker() {
         vec!["conflict.txt".to_string()]
     );
     let versions = get_conflict_versions(root, "conflict.txt").expect("read conflict versions");
+    let (current_label, incoming_label) = get_merge_side_labels(root);
+    assert!(current_label.contains("main"));
+    assert!(incoming_label.contains("incoming"));
     assert_eq!(versions.base.as_deref(), Some("base\n"));
     assert_eq!(versions.current.as_deref(), Some("current\n"));
     assert_eq!(versions.incoming.as_deref(), Some("incoming\n"));

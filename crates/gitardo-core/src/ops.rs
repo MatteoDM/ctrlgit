@@ -710,24 +710,50 @@ pub fn unstage_all(root: &str) -> AppResult<()> {
 }
 
 pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
-    if !paths.is_empty() {
-        let mut args = vec!["checkout", "--"];
-        for p in paths {
-            args.push(p.as_str());
+    let has_head = git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok();
+    for path in paths {
+        let literal_path = format!(":(literal){path}");
+        let tracked = git_exec(root, &["ls-files", "--", literal_path.as_str()])?;
+        if tracked.is_empty() {
+            git_exec(root, &["clean", "-fd", "--", literal_path.as_str()])?;
+        } else if !has_head {
+            git_exec(
+                root,
+                &[
+                    "rm",
+                    "--cached",
+                    "--force",
+                    "--ignore-unmatch",
+                    "-r",
+                    "--",
+                    literal_path.as_str(),
+                ],
+            )?;
+            git_exec(root, &["clean", "-fd", "--", literal_path.as_str()])?;
+        } else {
+            git_exec(
+                root,
+                &[
+                    "restore",
+                    "--source=HEAD",
+                    "--staged",
+                    "--worktree",
+                    "--",
+                    literal_path.as_str(),
+                ],
+            )?;
         }
-        let _ = git_exec(root, &args);
-
-        let mut clean_args = vec!["clean", "-fd", "--"];
-        for p in paths {
-            clean_args.push(p.as_str());
-        }
-        let _ = git_exec(root, &clean_args);
     }
     Ok(())
 }
 
 pub fn discard_all(root: &str) -> AppResult<()> {
-    git_exec(root, &["checkout", "--", "."])?;
+    if git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok() {
+        git_exec(root, &["reset", "HEAD"])?;
+        git_exec(root, &["checkout", "--", "."])?;
+    } else {
+        git_exec(root, &["read-tree", "--empty"])?;
+    }
     git_exec(root, &["clean", "-fd"])?;
     Ok(())
 }

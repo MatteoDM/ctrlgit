@@ -1,0 +1,820 @@
+use gitardo_core::ops::{
+    InteractiveCherryPickItem, bisect_bad, bisect_good, bisect_reset, bisect_start, checkout,
+    cherry_pick, cherry_pick_multiple, clone_repository, commit_changes, create_branch, create_tag,
+    delete_branch, delete_remote_branch, delete_remote_tag, delete_tag, discard_all, discard_files,
+    discard_hunk, discard_selected_patch, extract_repo_name_from_url, fast_forward, fetch,
+    get_blame, get_commit_diff, get_compare_diff, get_compare_file_diff, get_compare_files,
+    get_file_blame, get_file_content, get_file_diff, get_repo_files, interactive_cherry_pick,
+    merge, open_in_editor, open_terminal, push_tag, rebase, rebase_abort, rebase_continue,
+    rename_branch, reset, revert, revert_multiple, reword_commit, search_commits, stage_all,
+    stage_files, stage_hunk, stage_selected_patch, stash_apply, stash_branch, stash_clear,
+    stash_drop, stash_pop, stash_push, stash_push_with_options, undo, unstage_all, unstage_files,
+    unstage_hunk, unstage_selected_patch, update_submodules, worktree_add, worktree_lock,
+    worktree_prune, worktree_remove, worktree_unlock,
+};
+use gitardo_core::{DiffSource, git_exec};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+struct TestArea(PathBuf);
+
+impl TestArea {
+    fn new(name: &str) -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock is after Unix epoch")
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("gitardo_{name}_{}_{}", std::process::id(), nonce));
+        fs::create_dir_all(&root).expect("create test area");
+        Self(root)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn repo(&self, name: &str) -> PathBuf {
+        let path = self.0.join(name);
+        fs::create_dir_all(&path).expect("create repository directory");
+        git(&path, &["init", "-q", "-b", "main"]);
+        git(&path, &["config", "user.name", "Gitardo E2E"]);
+        git(
+            &path,
+            &["config", "user.email", "gitardo-e2e@example.invalid"],
+        );
+        git(&path, &["config", "commit.gpgsign", "false"]);
+        git(&path, &["config", "core.editor", "true"]);
+        path
+    }
+}
+
+impl Drop for TestArea {
+    fn drop(&mut self) {
+        if self.0.exists() {
+            fs::remove_dir_all(&self.0).expect("remove test area");
+        }
+    }
+}
+
+fn git_output(root: &Path, args: &[&str]) -> Output {
+    Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("run git")
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = git_output(root, args);
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn root(repo: &Path) -> &str {
+    repo.to_str().expect("UTF-8 temporary repository path")
+}
+
+fn commit_file(repo: &Path, path: &str, content: &str, message: &str) -> String {
+    let file = repo.join(path);
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).expect("create file parent");
+    }
+    fs::write(&file, content).expect("write commit file");
+    git(repo, &["add", "--", path]);
+    git(repo, &["commit", "-qm", message]);
+    git(repo, &["rev-parse", "HEAD"])
+}
+
+fn status(repo: &Path) -> String {
+    git(repo, &["status", "--porcelain"])
+}
+
+#[test]
+fn branch_tag_remote_and_pull_workflows_use_local_remotes() {
+    let area = TestArea::new("remote_workflows");
+    let local = area.repo("local");
+    let bare = area.path().join("origin.git");
+    git(
+        area.path(),
+        &[
+            "init",
+            "--bare",
+            "-q",
+            "--initial-branch=main",
+            bare.to_str().unwrap(),
+        ],
+    );
+    let base = commit_file(&local, "tracked.txt", "base\n", "base");
+    git(
+        &local,
+        &[
+            "remote",
+            "add",
+            "origin",
+            bare.to_str().expect("UTF-8 bare remote path"),
+        ],
+    );
+    git_exec(root(&local), &["push", "--set-upstream", "origin", "main"])
+        .expect("seed local bare remote");
+
+    create_branch(root(&local), "feature/not-checked-out", &base, false)
+        .expect("create branch without checkout");
+    assert!(
+        git(
+            &local,
+            &["show-ref", "--verify", "refs/heads/feature/not-checked-out"]
+        )
+        .contains("feature/not-checked-out")
+    );
+    create_branch(root(&local), "feature/push", "main", true).expect("create and checkout branch");
+    let feature = commit_file(&local, "feature.txt", "feature\n", "feature");
+    checkout(root(&local), "main", false, false).expect("return to main");
+    fast_forward(root(&local), &feature).expect("fast-forward to feature");
+    assert_eq!(git(&local, &["rev-parse", "HEAD"]), feature);
+    gitardo_core::ops::push(root(&local), None).expect("publish fast-forwarded main");
+
+    create_branch(root(&local), "rename-me", "HEAD", false).expect("create branch to rename");
+    rename_branch(root(&local), "rename-me", "renamed").expect("rename branch");
+    delete_branch(root(&local), "renamed", false).expect("delete merged branch");
+
+    create_tag(root(&local), "lightweight", "HEAD", None).expect("create lightweight tag");
+    create_tag(
+        root(&local),
+        "annotated",
+        "HEAD",
+        Some("annotated test tag"),
+    )
+    .expect("create annotated tag");
+    push_tag(root(&local), "lightweight").expect("push tag to local remote");
+    delete_remote_tag(root(&local), "origin", "lightweight").expect("delete remote tag");
+    delete_tag(root(&local), "lightweight").expect("delete local lightweight tag");
+    delete_tag(root(&local), "annotated").expect("delete local annotated tag");
+    assert!(!git(&local, &["tag", "--list"]).contains("annotated"));
+
+    create_branch(root(&local), "remote-delete", "HEAD", true).expect("create remote branch");
+    git_exec(
+        root(&local),
+        &["push", "--set-upstream", "origin", "remote-delete"],
+    )
+    .expect("publish remote branch");
+    checkout(root(&local), "main", false, false).expect("checkout main before deleting remote");
+    delete_remote_branch(root(&local), "refs/remotes/origin/remote-delete")
+        .expect("delete remote branch");
+    assert!(git(&local, &["ls-remote", "--heads", "origin", "remote-delete"]).is_empty());
+
+    let clone_dir = area.path().join("remote-writer");
+    git_exec(
+        area.path(),
+        &["clone", bare.to_str().unwrap(), clone_dir.to_str().unwrap()],
+    )
+    .expect("clone bare remote for incoming change");
+    git(&clone_dir, &["config", "user.name", "Remote Writer"]);
+    git(
+        &clone_dir,
+        &["config", "user.email", "remote@example.invalid"],
+    );
+    commit_file(&clone_dir, "remote.txt", "remote change\n", "remote update");
+    git_exec(root(&clone_dir), &["push"]).expect("push remote update");
+    fetch(root(&local)).expect("fetch local remote");
+    for action in [
+        None,
+        Some("pullRebase"),
+        Some("pullAutostash"),
+        Some("pullRebaseAutostash"),
+        Some("pullFfOnly"),
+    ] {
+        gitardo_core::ops::pull(root(&local), action).expect("pull without additional changes");
+    }
+    assert_eq!(
+        fs::read_to_string(local.join("remote.txt")).expect("read pulled file"),
+        "remote change\n"
+    );
+    commit_file(&local, "local.txt", "local update\n", "local update");
+    gitardo_core::ops::push(root(&local), Some("forceWithLease"))
+        .expect("push with force-with-lease");
+    gitardo_core::ops::push(root(&local), Some("force")).expect("force push current branch");
+}
+
+#[test]
+fn working_tree_diff_patch_and_commit_workflows() {
+    let area = TestArea::new("working_tree");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    commit_file(&repo, "tracked.txt", "one\nkeep\nthree\n", "base");
+
+    fs::write(repo.join("tracked.txt"), "ONE\nkeep\nTHREE\n").expect("modify tracked file");
+    fs::write(repo.join("untracked.txt"), "new file\n").expect("create untracked file");
+    stage_files(root, &["tracked.txt".to_string()]).expect("stage selected file");
+    let staged =
+        get_file_diff(root, &DiffSource::Staged, "tracked.txt", "M").expect("read staged diff");
+    assert!(staged.contains("+ONE"));
+    assert!(staged.contains("+THREE"));
+    unstage_files(root, &["tracked.txt".to_string()]).expect("unstage selected file");
+    assert!(
+        get_file_diff(root, &DiffSource::Unstaged, "tracked.txt", "M")
+            .expect("read unstaged diff")
+            .contains("+ONE")
+    );
+
+    let unstaged = get_file_diff(root, &DiffSource::Unstaged, "tracked.txt", "M")
+        .expect("prepare patch operations");
+    stage_hunk(root, &unstaged).expect("stage hunk");
+    let staged_after_hunk =
+        get_file_diff(root, &DiffSource::Staged, "tracked.txt", "M").expect("read staged hunk");
+    assert!(staged_after_hunk.contains("+ONE"));
+    unstage_hunk(root, &staged_after_hunk).expect("unstage hunk");
+    assert!(status(&repo).contains("tracked.txt"));
+
+    let unstaged = get_file_diff(root, &DiffSource::Unstaged, "tracked.txt", "M")
+        .expect("prepare selected patch");
+    stage_selected_patch(root, &unstaged).expect("stage selected patch");
+    let staged_patch = get_file_diff(root, &DiffSource::Staged, "tracked.txt", "M")
+        .expect("read selected staged patch");
+    unstage_selected_patch(root, &staged_patch).expect("unstage selected patch");
+    let unstaged = get_file_diff(root, &DiffSource::Unstaged, "tracked.txt", "M")
+        .expect("prepare discard patch");
+    discard_selected_patch(root, &unstaged).expect("discard selected patch");
+    assert_eq!(
+        fs::read_to_string(repo.join("tracked.txt")).expect("read discarded file"),
+        "one\nkeep\nthree\n"
+    );
+
+    fs::write(repo.join("tracked.txt"), "changed\nkeep\nthree\n").expect("modify for discard hunk");
+    let patch =
+        get_file_diff(root, &DiffSource::Unstaged, "tracked.txt", "M").expect("read discard hunk");
+    discard_hunk(root, &patch).expect("discard hunk");
+    assert_eq!(
+        fs::read_to_string(repo.join("tracked.txt")).expect("read discarded hunk"),
+        "one\nkeep\nthree\n"
+    );
+
+    fs::write(repo.join("tracked.txt"), "staged version\n").expect("modify tracked file");
+    fs::write(repo.join("untracked.txt"), "untracked content\n").expect("modify untracked file");
+    stage_all(root).expect("stage all files");
+    assert_eq!(get_repo_files(root).expect("list tracked files").len(), 2);
+    unstage_all(root).expect("unstage all files");
+    stage_files(root, &[]).expect("empty stage selection is a no-op");
+    unstage_files(root, &[]).expect("empty unstage selection is a no-op");
+    stage_files(root, &["tracked.txt".to_string()]).expect("stage tracked file");
+    commit_changes(root, "change tracked", false).expect("commit staged changes");
+    let commit = git(&repo, &["rev-parse", "HEAD"]);
+    assert!(
+        get_commit_diff(root, &commit)
+            .expect("get commit patches")
+            .iter()
+            .any(|patch| patch.file.path == "tracked.txt")
+    );
+
+    fs::write(repo.join("tracked.txt"), "amended content\n").expect("modify for amend");
+    stage_all(root).expect("stage amend");
+    commit_changes(root, "amended message", true).expect("amend latest commit");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "amended message");
+
+    fs::write(repo.join("tracked.txt"), "unstaged\n").expect("modify for worktree diff");
+    assert!(
+        !get_file_diff(root, &DiffSource::Worktree, "tracked.txt", "M")
+            .expect("worktree diff")
+            .is_empty()
+    );
+    assert!(
+        !get_file_diff(root, &DiffSource::Conflict, "tracked.txt", "M")
+            .expect("conflict-source diff outside conflict")
+            .is_empty()
+    );
+    assert!(
+        get_file_diff(root, &DiffSource::Unstaged, "untracked.txt", "?")
+            .expect("untracked diff")
+            .contains("untracked content")
+    );
+
+    stage_all(root).expect("stage before staged diff");
+    assert!(
+        get_file_diff(root, &DiffSource::Unstaged, "tracked.txt", "M")
+            .expect("empty unstaged diff")
+            .is_empty()
+    );
+    discard_all(root).expect("discard all working changes");
+    assert!(
+        status(&repo).is_empty(),
+        "discard all should clear the index and worktree"
+    );
+
+    fs::write(repo.join("tracked.txt"), "discard me\n").expect("modify before discard");
+    fs::write(repo.join("extra.txt"), "delete me\n").expect("create untracked before discard");
+    stage_files(root, &["tracked.txt".to_string()]).expect("stage selected discard target");
+    discard_files(root, &["tracked.txt".to_string(), "extra.txt".to_string()])
+        .expect("discard selected files");
+    assert!(!repo.join("extra.txt").exists());
+    assert_eq!(
+        fs::read_to_string(repo.join("tracked.txt")).expect("read discarded tracked file"),
+        "amended content\n"
+    );
+
+    let base = git(&repo, &["rev-parse", "HEAD~1"]);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    assert!(
+        !get_file_diff(
+            root,
+            &DiffSource::Commit {
+                hash: head.clone(),
+                parent: Some(base.clone()),
+            },
+            "tracked.txt",
+            "M",
+        )
+        .expect("commit diff")
+        .is_empty()
+    );
+    assert!(
+        !get_file_diff(
+            root,
+            &DiffSource::Compare {
+                from: base.clone(),
+                to: head.clone(),
+            },
+            "tracked.txt",
+            "M",
+        )
+        .expect("compare file diff")
+        .is_empty()
+    );
+    assert!(
+        !get_compare_diff(root, &base, &head)
+            .expect("compare diff")
+            .is_empty()
+    );
+    assert!(
+        get_compare_files(root, &base, &head)
+            .expect("compare files")
+            .iter()
+            .any(|file| file.path == "tracked.txt")
+    );
+    assert!(
+        !get_compare_file_diff(root, &base, &head, "tracked.txt")
+            .expect("compare file diff")
+            .is_empty()
+    );
+    assert!(
+        !get_blame(root, "tracked.txt")
+            .expect("get raw blame")
+            .is_empty()
+    );
+    let blame = get_file_blame(root, "tracked.txt").expect("get structured blame");
+    assert_eq!(blame.path, "tracked.txt");
+    assert_eq!(
+        blame.content.last().map(String::as_str),
+        Some("amended content")
+    );
+    assert_eq!(
+        get_file_content(root, "tracked.txt").expect("read working file"),
+        "amended content\n"
+    );
+    assert!(
+        get_repo_files(root)
+            .expect("list tracked files after discard")
+            .contains(&"tracked.txt".to_string())
+    );
+    assert!(
+        search_commits(root, "amended message", "message")
+            .expect("search by commit message")
+            .contains(&head)
+    );
+    assert!(
+        search_commits(root, "Gitardo E2E", "author")
+            .expect("search by author")
+            .contains(&head)
+    );
+    assert!(
+        search_commits(root, &head[..8], "hash")
+            .expect("search by hash")
+            .contains(&head)
+    );
+    update_submodules(root, None, false).expect("update no submodules");
+}
+
+#[test]
+fn clone_and_selected_submodule_updates_use_local_repositories() {
+    let area = TestArea::new("clone_submodule");
+    let source = area.repo("source");
+    commit_file(&source, "source.txt", "source\n", "source commit");
+    assert_eq!(
+        extract_repo_name_from_url("git@host:group/example.git"),
+        "example"
+    );
+    assert_eq!(
+        extract_repo_name_from_url("https://host/group/example/"),
+        "example"
+    );
+    let clone_path = area.path().join("clone");
+    clone_repository(
+        root(&source),
+        clone_path.to_str().expect("UTF-8 clone path"),
+        false,
+    )
+    .expect("clone local repository");
+    assert_eq!(
+        fs::read_to_string(clone_path.join("source.txt")).expect("read cloned file"),
+        "source\n"
+    );
+
+    let superproject = area.repo("superproject");
+    commit_file(&superproject, "root.txt", "root\n", "superproject base");
+    git(&superproject, &["config", "protocol.file.allow", "always"]);
+    git(
+        &superproject,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            root(&source),
+            "vendor/dependency",
+        ],
+    );
+    git(&superproject, &["commit", "-qm", "add local submodule"]);
+    git(
+        &superproject,
+        &["submodule", "deinit", "-f", "--", "vendor/dependency"],
+    );
+    assert!(!superproject.join("vendor/dependency/source.txt").exists());
+    let selected = ["vendor/dependency".to_string()];
+    update_submodules(root(&superproject), Some(&selected), true)
+        .expect("initialize selected submodule recursively");
+    assert_eq!(
+        fs::read_to_string(superproject.join("vendor/dependency/source.txt"))
+            .expect("read restored submodule file"),
+        "source\n"
+    );
+}
+
+#[test]
+fn discard_operations_work_before_the_first_commit() {
+    let area = TestArea::new("discard_unborn");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+
+    fs::write(repo.join("selected.txt"), "staged file\n").expect("write staged file");
+    stage_all(root).expect("stage in unborn repository");
+    discard_files(root, &["selected.txt".to_string()])
+        .expect("discard selected staged file without HEAD");
+    assert!(!repo.join("selected.txt").exists());
+    assert!(status(&repo).is_empty());
+
+    fs::write(repo.join("all.txt"), "staged file\n").expect("write staged file");
+    stage_all(root).expect("stage for discard all");
+    fs::write(repo.join("untracked.txt"), "untracked file\n").expect("write untracked file");
+    discard_all(root).expect("discard all before initial commit");
+    assert!(!repo.join("all.txt").exists());
+    assert!(!repo.join("untracked.txt").exists());
+    assert!(status(&repo).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn configured_editor_launches_with_repository_as_argument() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let area = TestArea::new("editor_launch");
+    let repo = area.repo("repo");
+    let editor = area.path().join("test-editor");
+    fs::write(
+        &editor,
+        "#!/bin/sh\nprintf launched > \"$1/editor-launched\"\n",
+    )
+    .expect("write editor launcher");
+    let mut permissions = fs::metadata(&editor)
+        .expect("read script metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&editor, permissions).expect("make editor executable");
+
+    open_in_editor(root(&repo), editor.to_str().expect("UTF-8 editor path"))
+        .expect("launch configured editor");
+    let marker = repo.join("editor-launched");
+    let deadline = SystemTime::now() + std::time::Duration::from_secs(2);
+    while !marker.exists() && SystemTime::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        fs::read_to_string(marker).expect("read editor marker"),
+        "launched"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn terminal_launcher_receives_the_requested_repository_directory() {
+    const CHILD_MARKER: &str = "GITARDO_TERMINAL_API_E2E_CHILD";
+    const TEST_ROOT: &str = "GITARDO_TERMINAL_API_E2E_ROOT";
+    const MARKER_PATH: &str = "GITARDO_TERMINAL_API_E2E_MARKER";
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let area = TestArea::new("terminal_launch");
+        let repo = area.repo("repo");
+        let marker = area.path().join("terminal-launched");
+        let launcher = area.path().join("test-terminal");
+        fs::write(
+            &launcher,
+            "#!/bin/sh\npwd > \"$GITARDO_TERMINAL_API_E2E_MARKER\"\n",
+        )
+        .expect("write terminal launcher");
+        let mut permissions = fs::metadata(&launcher)
+            .expect("read launcher metadata")
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&launcher, permissions).expect("make launcher executable");
+        let output = Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "terminal_launcher_receives_the_requested_repository_directory",
+                "--nocapture",
+            ])
+            .env(CHILD_MARKER, "1")
+            .env(TEST_ROOT, root(&repo))
+            .env(MARKER_PATH, &marker)
+            .env("TERMINAL", &launcher)
+            .output()
+            .expect("run isolated terminal test");
+        assert!(
+            output.status.success(),
+            "isolated terminal test failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(marker)
+                .expect("read terminal working-directory marker")
+                .trim(),
+            root(&repo)
+        );
+        return;
+    }
+
+    open_terminal(&std::env::var(TEST_ROOT).expect("isolated repository path"))
+        .expect("launch terminal test stub");
+    let marker = PathBuf::from(std::env::var_os(MARKER_PATH).expect("terminal marker path"));
+    let deadline = SystemTime::now() + std::time::Duration::from_secs(2);
+    while !marker.exists() && SystemTime::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(marker.exists(), "terminal launcher should run");
+}
+
+#[test]
+fn stash_operations_restore_drop_branch_and_clear() {
+    let area = TestArea::new("stash_workflows");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    commit_file(&repo, "tracked.txt", "base\n", "base");
+
+    fs::write(repo.join("tracked.txt"), "first change\n").expect("modify tracked file");
+    fs::write(repo.join("untracked.txt"), "untracked\n").expect("create untracked file");
+    stash_push_with_options(root, None, false, true, Some("include untracked"))
+        .expect("stash tracked and untracked changes");
+    assert!(status(&repo).is_empty());
+    stash_apply(root, "stash@{0}").expect("apply stash without dropping it");
+    assert_eq!(
+        fs::read_to_string(repo.join("untracked.txt")).expect("read applied untracked file"),
+        "untracked\n"
+    );
+    git(&repo, &["reset", "--hard", "HEAD"]);
+    git(&repo, &["clean", "-fd"]);
+    stash_pop(root, "stash@{0}").expect("pop stash");
+    assert_eq!(
+        fs::read_to_string(repo.join("tracked.txt")).expect("read popped tracked file"),
+        "first change\n"
+    );
+    git(&repo, &["reset", "--hard", "HEAD"]);
+    git(&repo, &["clean", "-fd"]);
+
+    fs::write(repo.join("tracked.txt"), "path-scoped change\n").expect("modify tracked file");
+    stash_push(
+        root,
+        Some(&["tracked.txt".to_string()]),
+        false,
+        Some("path stash"),
+    )
+    .expect("stash selected path");
+    stash_drop(root, "stash@{0}").expect("drop selected-path stash");
+    assert!(git(&repo, &["stash", "list"]).is_empty());
+
+    fs::write(repo.join("tracked.txt"), "branch change\n").expect("modify for stash branch");
+    stash_push(root, None, false, Some("branch stash")).expect("stash for branch");
+    stash_branch(root, "from-stash", "stash@{0}").expect("create branch from stash");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "from-stash");
+    assert_eq!(
+        fs::read_to_string(repo.join("tracked.txt")).expect("read branch-restored file"),
+        "branch change\n"
+    );
+
+    commit_file(&repo, "another.txt", "new\n", "leave stash branch clean");
+    fs::write(repo.join("tracked.txt"), "final stashed value\n").expect("create final stash");
+    stage_files(root, &["tracked.txt".to_string()]).expect("stage for staged stash");
+    stash_push_with_options(root, None, true, false, Some("staged-only"))
+        .expect("stash staged changes");
+    assert!(status(&repo).is_empty());
+    stash_clear(root).expect("clear remaining stashes");
+    assert!(git(&repo, &["stash", "list"]).is_empty());
+}
+
+#[test]
+fn history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo() {
+    let area = TestArea::new("history_workflows");
+
+    let repo = area.repo("pick");
+    commit_file(&repo, "base.txt", "base\n", "base");
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    create_branch(root(&repo), "topic", &base, true).expect("create topic branch");
+    let first = commit_file(&repo, "first.txt", "first\n", "first topic change");
+    let second = commit_file(&repo, "second.txt", "second\n", "second topic change");
+    let third = commit_file(&repo, "third.txt", "third\n", "third topic change");
+    let fourth = commit_file(&repo, "fourth.txt", "fourth\n", "fourth topic change");
+    let fifth = commit_file(&repo, "fifth.txt", "fifth\n", "fifth topic change");
+    checkout(root(&repo), "main", false, false).expect("checkout main");
+    cherry_pick(root(&repo), &first).expect("cherry-pick a single commit");
+    cherry_pick_multiple(
+        root(&repo),
+        &[fourth.clone(), third.clone(), second.clone()],
+    )
+    .expect("cherry-pick multiple commits in order");
+    assert!(repo.join("first.txt").exists());
+    assert!(repo.join("second.txt").exists());
+
+    interactive_cherry_pick(
+        root(&repo),
+        &[
+            InteractiveCherryPickItem {
+                hash: fifth.clone(),
+                action: "drop".into(),
+                message: None,
+            },
+            InteractiveCherryPickItem {
+                hash: fifth.clone(),
+                action: "reword".into(),
+                message: Some("reworded cherry-pick".into()),
+            },
+        ],
+    )
+    .expect("apply interactive pick actions");
+    assert!(repo.join("fifth.txt").exists());
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%s"]),
+        "reworded cherry-pick"
+    );
+
+    let picked = git(&repo, &["rev-parse", "HEAD"]);
+    revert(root(&repo), &picked).expect("revert latest picked commit");
+    assert!(!repo.join("fifth.txt").exists());
+    let base2 = git(&repo, &["rev-parse", "HEAD"]);
+    let fourth = commit_file(&repo, "revert-a.txt", "fourth\n", "fourth");
+    let fifth = commit_file(&repo, "revert-b.txt", "fifth\n", "fifth");
+    revert_multiple(root(&repo), &[fifth.clone(), fourth.clone()])
+        .expect("revert multiple independent commits");
+    assert!(!repo.join("revert-a.txt").exists());
+    assert!(!repo.join("revert-b.txt").exists());
+
+    commit_file(&repo, "undo.txt", "undo\n", "commit to undo");
+    let undo_result = undo(root(&repo)).expect("undo latest commit");
+    assert!(undo_result.contains("Undid"));
+    assert!(
+        repo.join("undo.txt").exists(),
+        "undo preserves worktree content"
+    );
+    assert!(status(&repo).contains("undo.txt"));
+    fs::remove_file(repo.join("undo.txt")).expect("remove preserved undo content");
+
+    commit_file(&repo, "reword.txt", "content\n", "old message");
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    reword_commit(root(&repo), &head[..8], "new message").expect("reword HEAD");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "new message");
+    let err = reword_commit(root(&repo), &base2, "not HEAD")
+        .expect_err("older commits cannot be reworded directly");
+    assert!(err.to_string().contains("Only HEAD"));
+
+    let old_head = git(&repo, &["rev-parse", "HEAD"]);
+    reset(root(&repo), &base2, "soft").expect("soft reset");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base2);
+    assert!(
+        !status(&repo).is_empty(),
+        "soft reset should preserve staged changes"
+    );
+    reset(root(&repo), &old_head, "mixed").expect("mixed reset");
+    assert!(
+        status(&repo).is_empty(),
+        "mixed reset should leave the worktree clean"
+    );
+    reset(root(&repo), &base2, "hard").expect("hard reset");
+    assert!(status(&repo).is_empty());
+
+    create_branch(root(&repo), "merge-source", "HEAD", true).expect("create merge source");
+    commit_file(&repo, "merge.txt", "merge\n", "merge source change");
+    checkout(root(&repo), "main", false, false).expect("return to main");
+    commit_file(&repo, "main.txt", "main\n", "main side change");
+    merge(root(&repo), "merge-source").expect("merge non-conflicting branch");
+    assert!(repo.join("merge.txt").exists());
+
+    let rebase_repo = area.repo("rebase");
+    commit_file(&rebase_repo, "base.txt", "base\n", "base");
+    create_branch(root(&rebase_repo), "topic", "HEAD", true).expect("create rebase topic");
+    commit_file(&rebase_repo, "topic.txt", "topic\n", "topic");
+    let topic = git(&rebase_repo, &["rev-parse", "HEAD"]);
+    checkout(root(&rebase_repo), "main", false, false).expect("checkout rebase main");
+    commit_file(&rebase_repo, "main.txt", "main\n", "main");
+    rebase(root(&rebase_repo), "main", Some("topic")).expect("rebase topic onto main");
+    assert_eq!(git(&rebase_repo, &["branch", "--show-current"]), "topic");
+    assert_ne!(git(&rebase_repo, &["rev-parse", "HEAD"]), topic);
+
+    let bisect_repo = area.repo("bisect");
+    let good = commit_file(&bisect_repo, "state.txt", "good\n", "good state");
+    commit_file(&bisect_repo, "step.txt", "one\n", "step one");
+    let bad = commit_file(&bisect_repo, "state.txt", "bad\n", "bad state");
+    bisect_start(root(&bisect_repo), Some(&bad), Some(&good)).expect("start bisect");
+    bisect_good(root(&bisect_repo), None).expect("mark current bisect revision good");
+    bisect_bad(root(&bisect_repo), Some(&bad)).expect("mark bad revision");
+    bisect_reset(root(&bisect_repo)).expect("reset bisect state");
+    assert!(git(&bisect_repo, &["rev-parse", "HEAD"]).starts_with(&bad[..8]));
+}
+
+#[test]
+fn rebase_abort_continue_and_worktree_lifecycle_are_end_to_end() {
+    let area = TestArea::new("rebase_worktree");
+    let repo = area.repo("repo");
+    commit_file(&repo, "shared.txt", "base\n", "base");
+    create_branch(root(&repo), "topic", "HEAD", true).expect("create topic");
+    commit_file(&repo, "shared.txt", "topic\n", "topic edit");
+    checkout(root(&repo), "main", false, false).expect("checkout main");
+    commit_file(&repo, "shared.txt", "main\n", "main edit");
+    checkout(root(&repo), "topic", false, false).expect("checkout topic");
+
+    assert!(rebase(root(&repo), "main", None).is_err());
+    rebase_abort(root(&repo)).expect("abort conflicted rebase");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "topic");
+
+    assert!(rebase(root(&repo), "main", None).is_err());
+    fs::write(repo.join("shared.txt"), "resolved\n").expect("resolve rebase conflict");
+    stage_all(root(&repo)).expect("stage rebase resolution");
+    rebase_continue(root(&repo)).expect("continue rebase");
+    assert_eq!(
+        fs::read_to_string(repo.join("shared.txt")).expect("read rebased result"),
+        "resolved\n"
+    );
+
+    let worktree = area.path().join("linked-worktree");
+    worktree_add(
+        root(&repo),
+        worktree.to_str().unwrap(),
+        Some("linked"),
+        true,
+    )
+    .expect("add worktree with new branch");
+    assert!(worktree.join(".git").exists());
+    worktree_lock(root(&repo), worktree.to_str().unwrap(), Some("e2e lock"))
+        .expect("lock worktree");
+    assert!(git(&repo, &["worktree", "list", "--porcelain"]).contains("locked e2e lock"));
+    worktree_unlock(root(&repo), worktree.to_str().unwrap()).expect("unlock worktree");
+    worktree_prune(root(&repo)).expect("prune worktree metadata");
+    worktree_remove(root(&repo), worktree.to_str().unwrap(), false).expect("remove worktree");
+    assert!(!worktree.exists());
+
+    update_submodules(root(&repo), Some(&[]), true).expect("recursive update with no submodules");
+}
+
+#[test]
+fn bisect_optional_arguments_and_checkout_undo_are_supported() {
+    let area = TestArea::new("history_edge_cases");
+    let repo = area.repo("repo");
+    commit_file(&repo, "file.txt", "first\n", "first");
+    let first = git(&repo, &["rev-parse", "HEAD"]);
+    commit_file(&repo, "file.txt", "second\n", "second");
+    let second = git(&repo, &["rev-parse", "HEAD"]);
+
+    bisect_start(root(&repo), None, None).expect("start bisect without initial refs");
+    bisect_bad(root(&repo), Some(&second)).expect("mark an explicit bad commit");
+    bisect_good(root(&repo), Some(&first)).expect("mark an explicit good commit");
+    bisect_reset(root(&repo)).expect("finish bisect");
+
+    create_branch(root(&repo), "other", "HEAD", true).expect("checkout another branch");
+    let undo_message = undo(root(&repo)).expect("undo branch checkout");
+    assert_eq!(undo_message, "Undid branch checkout");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
+
+    let mut selected = HashSet::new();
+    selected.insert((0, 0));
+    assert!(
+        gitardo_core::ops::build_selected_patch(
+            "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-old\n+new\n",
+            "file.txt",
+            &selected,
+            gitardo_core::ops::SelectedPatchMode::Stage,
+        )
+        .is_some()
+    );
+}

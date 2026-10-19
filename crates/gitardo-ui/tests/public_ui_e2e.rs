@@ -1,0 +1,316 @@
+use egui::{Context, RawInput, Rect, Stroke, pos2, vec2};
+use gitardo_core::config::GitardoConfig;
+use gitardo_core::types::{BlameLine, FileBlameResult, FileChange, RepoState};
+use gitardo_ui::console::{ConsoleDrawerState, render_console_drawer};
+use gitardo_ui::graph::canvas::{
+    GraphCanvasState, paint_dashed_bezier, paint_dashed_rect, paint_dashed_vertical_line,
+    render_graph_canvas,
+};
+use gitardo_ui::graph::lanes::{GraphLayout, compute_graph_lanes, max_lane_count};
+use gitardo_ui::icons::{
+    Codicon, codicon_button, codicon_icon_button, codicon_icon_toggle_button, paint_codicon,
+    ui_codicon,
+};
+use gitardo_ui::inspector::blame_view::{
+    render_clean_code, render_file_editor_view, render_interactive_blame,
+};
+use gitardo_ui::inspector::conflict_merge::{ConflictEditorState, render_conflict_merge};
+use gitardo_ui::inspector::diff_view::{
+    DiffMode, DiffSelectionState, build_split_rows, parse_diff, render_diff_content,
+    render_diff_viewer, render_unified,
+};
+use gitardo_ui::inspector::file_tree::{
+    TreeNode, render_repo_tree_node, render_tree_node, render_working_tree_node,
+};
+use gitardo_ui::inspector::{InspectorState, MultiCommitDetail, render_inspector};
+use gitardo_ui::modals::cherry_pick::{
+    CherryPickModalItem, CherryPickModalState, render_cherry_pick_modal,
+};
+use gitardo_ui::modals::clone_repo::CloneRepoModal;
+use gitardo_ui::modals::open_repo::OpenRepoModal;
+use gitardo_ui::modals::preferences::{PreferencesModalState, render_preferences_modal};
+use gitardo_ui::settings::{
+    SettingsCategory, SettingsState, render_settings_content, render_settings_sidebar,
+};
+use gitardo_ui::sidebar::{SidebarState, render_sidebar};
+use gitardo_ui::theme::{
+    COLOR_ACCENT, configure_theme, font_body, font_code, font_heading, font_small, lane_color,
+    paint_azzurrino_selection,
+};
+use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn frame(ctx: &Context, draw: impl FnMut(&mut egui::Ui)) {
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, draw);
+    output.textures_delta.clear();
+}
+
+fn test_directory() -> PathBuf {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock is after Unix epoch")
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "gitardo_ui_public_e2e_{}_{}",
+        std::process::id(),
+        nonce
+    ));
+    fs::create_dir_all(&path).expect("create UI test directory");
+    path
+}
+
+#[test]
+fn drawing_and_graph_public_apis_render_without_a_window() {
+    let ctx = Context::default();
+    configure_theme(&ctx);
+    assert_eq!(font_code().size, 12.5);
+    assert_eq!(font_heading().size, 14.5);
+    assert_eq!(font_body().size, 13.0);
+    assert_eq!(font_small().size, 11.5);
+    assert_eq!(lane_color(0), lane_color(16));
+
+    let repo = RepoState {
+        root: "/tmp/repo".into(),
+        ..Default::default()
+    };
+    let mut layout = GraphLayout::new();
+    let first = layout.next("commit-2", &["commit-1".into()], false);
+    let second = layout.next("commit-1", &[], false);
+    assert_eq!(first.col, second.col);
+    let rows = vec![];
+    let computed = compute_graph_lanes(&rows, None, true, &HashSet::new());
+    assert_eq!(computed.len(), 1);
+    assert_eq!(max_lane_count(&computed), 1);
+
+    let mut canvas_state = GraphCanvasState::default();
+    let selected = HashSet::new();
+    frame(&ctx, |ui| {
+        let rect = Rect::from_min_size(ui.min_rect().min, vec2(50.0, 20.0));
+        paint_azzurrino_selection(ui.painter(), rect);
+        paint_codicon(ui.painter(), rect, Codicon::GitCommit, COLOR_ACCENT);
+        ui_codicon(ui, Codicon::Search, 16.0, COLOR_ACCENT);
+        codicon_button(ui, Codicon::GitCommit, "Commit");
+        codicon_icon_button(ui, Codicon::Close, 12.0, "Close");
+        codicon_icon_toggle_button(ui, Codicon::Eye, 12.0, true, "Toggle");
+        paint_dashed_rect(ui.painter(), rect, COLOR_ACCENT);
+        paint_dashed_vertical_line(
+            ui.painter(),
+            rect.left(),
+            rect.top(),
+            rect.bottom(),
+            Stroke::new(1.0, COLOR_ACCENT),
+        );
+        paint_dashed_bezier(
+            ui.painter(),
+            rect.left_top(),
+            rect.center_top(),
+            rect.center_bottom(),
+            rect.right_bottom(),
+            Stroke::new(1.0, COLOR_ACCENT),
+        );
+        assert!(render_graph_canvas(ui, &mut canvas_state, &repo, &selected, true).is_none());
+    });
+}
+
+#[test]
+fn file_diff_blame_and_tree_public_apis_render_headlessly() {
+    let ctx = Context::default();
+    let diff = "diff --git a/file.rs b/file.rs\nindex abc..def 100644\n--- a/file.rs\n+++ b/file.rs\n@@ -1,2 +1,2 @@\n keep\n-old\n+new\n";
+    let parsed = parse_diff(diff);
+    assert_eq!(parsed.len(), 1);
+    let split = build_split_rows(0, &parsed[0].lines);
+    assert_eq!(split.len(), 2);
+    let mut selection = DiffSelectionState::default();
+    let mut unified = DiffMode::Unified;
+    let mut split_mode = DiffMode::SideBySide;
+
+    let file = FileChange {
+        status: "M".into(),
+        path: "src/file.rs".into(),
+        old_path: None,
+    };
+    let paths = vec!["src/file.rs".to_string(), "src/nested/other.rs".to_string()];
+    let tree = TreeNode::build_tree(std::slice::from_ref(&file));
+    let path_tree = TreeNode::build_tree_from_paths(&paths);
+    assert_eq!(
+        TreeNode::collect_all_folder_paths(&path_tree),
+        ["src", "src/nested"]
+    );
+    let mut expanded = HashSet::from(["src".to_string()]);
+    let mut selected_files = HashSet::new();
+    let mut last_clicked = None;
+    let blame = FileBlameResult {
+        path: "src/file.rs".into(),
+        revision: None,
+        lines: vec![BlameLine {
+            hash: "0123456789abcdef".into(),
+            author: "E2E User".into(),
+            date: 1_700_000_000,
+            summary: "initial".into(),
+            committed: true,
+            previous: None,
+        }],
+        content: vec!["fn main() {}".into()],
+    };
+    let mut toggle_blame = false;
+    let mut close = false;
+    let mut selected_commit = None;
+    let mut conflict = ConflictEditorState::new(
+        "conflict.rs".into(),
+        gitardo_core::ops::ConflictVersions {
+            base: Some("base\n".into()),
+            current: Some("ours\n".into()),
+            incoming: Some("theirs\n".into()),
+            working: Some("<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n".into()),
+            working_error: None,
+        },
+    );
+
+    frame(&ctx, |ui| {
+        assert!(
+            render_diff_viewer(
+                ui,
+                diff,
+                "src/file.rs",
+                &mut unified,
+                &mut selection,
+                true,
+                false,
+            )
+            .is_none()
+        );
+        render_diff_content(ui, diff, "src/file.rs", DiffMode::Unified);
+        assert!(render_unified(ui, &parsed, &mut selection, true, false).is_none());
+        assert!(
+            render_diff_viewer(
+                ui,
+                diff,
+                "src/file.rs",
+                &mut split_mode,
+                &mut selection,
+                false,
+                true,
+            )
+            .is_none()
+        );
+        render_diff_content(ui, diff, "src/file.rs", DiffMode::SideBySide);
+        render_clean_code(ui, "src/file.rs", "fn main() {}\n");
+        render_interactive_blame(ui, "src/file.rs", &blame, &mut selected_commit);
+        render_file_editor_view(
+            ui,
+            "/tmp",
+            "src/file.rs",
+            "fn main() {}\n",
+            Some(&blame),
+            false,
+            &mut toggle_blame,
+            &mut close,
+            &mut selected_commit,
+        );
+
+        for node in tree.values() {
+            let _ = render_repo_tree_node(ui, node, None, &mut expanded, 0);
+            let _ = render_tree_node(ui, node, None);
+            let _ = render_working_tree_node(
+                ui,
+                node,
+                None,
+                &mut selected_files,
+                &mut last_clicked,
+                std::slice::from_ref(&file),
+                false,
+            );
+        }
+        let _ = render_conflict_merge(ui, &mut conflict, true);
+    });
+}
+
+#[test]
+fn app_panels_settings_and_modals_render_headlessly() {
+    let ctx = Context::default();
+    let repo = RepoState {
+        root: "/tmp/repo".into(),
+        name: "repo".into(),
+        ..Default::default()
+    };
+    let mut config = GitardoConfig::default();
+    let mut sidebar = SidebarState::default();
+    let mut inspector = InspectorState::default();
+    let multi_detail = MultiCommitDetail {
+        count: 2,
+        base: "abcdef123456".into(),
+        target: "123456abcdef".into(),
+        files: vec![],
+    };
+    let mut settings = SettingsState::default();
+    let mut console = ConsoleDrawerState {
+        is_open: true,
+        ..Default::default()
+    };
+    let area = test_directory();
+    let mut open_repo = OpenRepoModal::new(Some(area.clone()));
+    open_repo.open(Some(area.clone()));
+    open_repo.set_directory(area.clone());
+    open_repo.refresh_entries();
+    let mut clone_repo = CloneRepoModal::new(Some(area.clone()), true);
+    clone_repo.open(Some(area.clone()));
+    clone_repo.set_destination_dir(area.clone());
+    clone_repo.folder_name_input = "clone-target".into();
+    assert_eq!(clone_repo.target_directory(), area.join("clone-target"));
+    let mut preferences = PreferencesModalState { is_open: true };
+    let mut cherry_pick = CherryPickModalState {
+        is_open: true,
+        items: vec![
+            CherryPickModalItem {
+                hash: "abcdef1234567890".into(),
+                subject: "first commit".into(),
+                action: "pick".into(),
+                message: String::new(),
+            },
+            CherryPickModalItem {
+                hash: "1234567890abcdef".into(),
+                subject: "second commit".into(),
+                action: "reword".into(),
+                message: "edited message".into(),
+            },
+        ],
+    };
+
+    assert_eq!(SettingsCategory::all().len(), 7);
+    for category in SettingsCategory::all() {
+        assert!(!category.title().is_empty());
+        assert!(!category.description().is_empty());
+        let _ = category.icon();
+    }
+    frame(&ctx, |ui| {
+        let _ = render_sidebar(ui, &mut sidebar, &repo, &mut config);
+        let _ = render_inspector(ui, &mut inspector, &repo, None, Some(&multi_detail));
+        render_console_drawer(ui, &mut console);
+        render_settings_sidebar(ui, &mut settings, &mut config);
+        for category in SettingsCategory::all() {
+            settings.active_category = *category;
+            let _ =
+                render_settings_content(ui, &mut config, &mut settings, Some(&repo), &repo.root);
+        }
+        assert!(open_repo.render(&ctx, &[]).is_none());
+        assert!(clone_repo.render(&ctx).is_none());
+        assert!(!render_preferences_modal(
+            &ctx,
+            &mut preferences,
+            &mut config
+        ));
+        assert!(render_cherry_pick_modal(&ctx, &mut cherry_pick).is_none());
+    });
+
+    open_repo.close();
+    clone_repo.close();
+    assert!(open_repo.render(&ctx, &[]).is_none());
+    assert!(clone_repo.render(&ctx).is_none());
+    fs::remove_dir_all(area).expect("remove UI test directory");
+}

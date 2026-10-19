@@ -191,9 +191,16 @@ pub struct GitardoApp {
 
 impl GitardoApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_repo: Option<PathBuf>) -> Self {
-        configure_theme(&cc.egui_ctx);
-
         let config = load_config();
+        Self::from_context(&cc.egui_ctx, initial_repo, config)
+    }
+
+    fn from_context(
+        ctx: &egui::Context,
+        initial_repo: Option<PathBuf>,
+        config: GitardoConfig,
+    ) -> Self {
+        configure_theme(ctx);
         let limit = config.initial_load_commits as usize;
 
         let root_str = initial_repo
@@ -5852,6 +5859,8 @@ fn render_ref_picker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::process::Command;
 
     #[test]
     fn test_toolbar_search_frame_render() {
@@ -5895,5 +5904,95 @@ mod tests {
             });
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn public_app_methods_use_a_real_repository_and_isolated_config() {
+        const CHILD_MARKER: &str = "GITARDO_APP_API_E2E_CHILD";
+        const TEST_ROOT: &str = "GITARDO_APP_API_E2E_ROOT";
+        if std::env::var_os(CHILD_MARKER).is_none() {
+            let area = std::env::temp_dir().join(format!(
+                "gitardo_app_api_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("system clock is after Unix epoch")
+                    .as_nanos()
+            ));
+            fs::create_dir_all(&area).expect("create isolated app-test directory");
+            let output = Command::new(std::env::current_exe().expect("test executable"))
+                .args([
+                    "--exact",
+                    "app::tests::public_app_methods_use_a_real_repository_and_isolated_config",
+                    "--nocapture",
+                ])
+                .env("XDG_CONFIG_HOME", &area)
+                .env(TEST_ROOT, &area)
+                .env(CHILD_MARKER, "1")
+                .output()
+                .expect("run isolated app test");
+            let cleanup = fs::remove_dir_all(&area);
+            assert!(
+                output.status.success(),
+                "isolated app test failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            cleanup.expect("remove isolated app-test directory");
+            return;
+        }
+
+        let area = PathBuf::from(std::env::var_os(TEST_ROOT).expect("isolated test root"));
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create app test repository");
+        git_exec(&repo, &["init", "-q", "-b", "main"]).expect("initialize app test repository");
+        git_exec(&repo, &["config", "user.name", "Gitardo UI E2E"])
+            .expect("configure repository user");
+        git_exec(&repo, &["config", "user.email", "ui-e2e@example.invalid"])
+            .expect("configure repository email");
+        fs::write(repo.join("file.txt"), "main contents\n").expect("write main file");
+        git_exec(&repo, &["add", "file.txt"]).expect("stage main file");
+        git_exec(&repo, &["commit", "-qm", "main commit"]).expect("commit main file");
+        git_exec(&repo, &["checkout", "-qb", "topic"]).expect("create topic branch");
+        fs::write(repo.join("file.txt"), "topic contents\n").expect("write topic file");
+        git_exec(&repo, &["commit", "-qam", "topic commit"]).expect("commit topic file");
+        git_exec(&repo, &["checkout", "-q", "main"]).expect("return to main");
+
+        let repo = repo
+            .canonicalize()
+            .expect("canonicalize app test repository");
+        let config = GitardoConfig {
+            clone_default_folder: area.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let mut app =
+            GitardoApp::from_context(&egui::Context::default(), Some(repo.clone()), config);
+
+        assert_eq!(app.default_clone_dir(), Some(area.clone()));
+        app.set_status("API status");
+        assert_eq!(
+            app.status_message
+                .as_ref()
+                .map(|(message, _)| message.as_str()),
+            Some("API status")
+        );
+        app.open_editor_file("file.txt".into());
+        assert_eq!(app.editor_file_content.as_deref(), Some("main contents\n"));
+
+        app.open_repository(repo.to_string_lossy().into_owned());
+        assert_eq!(app.repo_root, repo.to_string_lossy());
+        assert_eq!(app.config.recent_repos.first(), Some(&app.repo_root));
+        assert!(app.editor_file_path.is_none());
+        app.checkout_branch("topic");
+        assert_eq!(
+            git_exec(&repo, &["branch", "--show-current"])
+                .expect("read current branch")
+                .trim(),
+            "topic"
+        );
+        let previous_epoch = app.refresh_epoch;
+        app.is_refreshing = false;
+        app.refresh_state();
+        assert!(app.is_refreshing);
+        assert_eq!(app.refresh_epoch, previous_epoch + 1);
     }
 }
