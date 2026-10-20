@@ -681,6 +681,20 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
         }
     }
 
+    let conflicted_paths: HashSet<String> =
+        crate::git::exec::git_exec(root, &["ls-files", "--unmerged", "-z"])
+            .unwrap_or_default()
+            .split('\0')
+            .filter_map(|entry| {
+                let (metadata, path) = entry.split_once('\t')?;
+                metadata
+                    .split_whitespace()
+                    .next()
+                    .filter(|mode| *mode == "160000")
+                    .map(|_| path.to_string())
+            })
+            .collect();
+
     let items: Vec<(String, String, String, Option<String>)> = names_to_props
         .into_iter()
         .filter(|(_, (p, _, _))| !p.is_empty())
@@ -692,22 +706,25 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
 
         for (name, path, url, branch) in items {
             let status_info = status_map.get(&path).cloned();
+            let conflicted = conflicted_paths.contains(&path);
             handles.push(s.spawn(move || {
                 let (prefix, status_hash, describe) =
                     status_info.unwrap_or((' ', String::new(), None));
                 let sub_git = Path::new(root).join(&path).join(".git");
-                let recorded_opt = if status_hash.is_empty() {
-                    None
-                } else {
-                    Some(status_hash.clone())
-                };
+                let literal_path = format!(":(literal){path}");
+                let recorded_opt = crate::git::exec::git_exec(
+                    root,
+                    &["ls-tree", "-z", "HEAD", "--", &literal_path],
+                )
+                .ok()
+                .and_then(|output| parse_gitlink_hash(&output));
 
                 let (head, head_branch, ahead, behind, changes) = match prefix {
                     '-' => {
                         // Uninitialized submodule
                         (None, describe.or(branch.clone()), None, None, None)
                     }
-                    ' ' => {
+                    ' ' if recorded_opt.as_deref() == Some(status_hash.as_str()) => {
                         // Synced / clean submodule (instant fast path, zero extra git processes)
                         (
                             Some(status_hash),
@@ -718,11 +735,8 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
                         )
                     }
                     _ => {
-                        // Diverged (+) or Conflict (U) - inspect specifically
-                        // status_hash is already the checked out commit hash
-                        let h = if !status_hash.is_empty() {
-                            Some(status_hash)
-                        } else if sub_git.exists() {
+                        // Diverged (+) or conflicted (U) submodules need inspection.
+                        let h = if sub_git.exists() {
                             crate::git::exec::git_exec(
                                 root,
                                 &["-C", &path, "rev-parse", "--verify", "--quiet", "HEAD"],
@@ -814,6 +828,7 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
                     ahead,
                     behind,
                     changes,
+                    conflicted,
                 }
             }));
         }
@@ -823,4 +838,15 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
 
     result.sort_by(|a, b| a.path.cmp(&b.path));
     result
+}
+
+fn parse_gitlink_hash(output: &str) -> Option<String> {
+    let metadata = output
+        .split('\0')
+        .find_map(|entry| entry.split_once('\t').map(|(metadata, _)| metadata))?;
+    let mut fields = metadata.split_whitespace();
+    if fields.next()? != "160000" {
+        return None;
+    }
+    fields.nth(1).map(str::to_string)
 }

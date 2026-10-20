@@ -15,7 +15,7 @@ use crate::graph::{GraphAction, GraphCanvasState, render_graph_canvas};
 use crate::icons::*;
 use crate::inspector::blame_view::{render_file_editor_view, render_interactive_blame};
 use crate::inspector::conflict_merge::{
-    ConflictEditorState, ConflictMergeAction, render_conflict_merge,
+    ConflictEditorState, ConflictMergeAction, Side, render_conflict_merge,
 };
 use crate::inspector::diff_view::{DiffAction, DiffMode, render_diff_content, render_diff_viewer};
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
@@ -67,6 +67,9 @@ pub enum PromptModal {
     ForcePushConfirm {
         branch: String,
         reason: String,
+    },
+    AbortOperationConfirm {
+        operation: String,
     },
     StashSave {
         message: String,
@@ -454,6 +457,18 @@ impl GitardoApp {
             .ok();
     }
 
+    fn refresh_after_git_action(&mut self) {
+        if self.status_after_refresh.is_none() {
+            self.status_after_refresh = self
+                .status_message
+                .as_ref()
+                .map(|(message, _)| message.clone());
+        }
+        self.refresh_epoch = self.refresh_epoch.wrapping_add(1);
+        self.is_refreshing = false;
+        self.refresh_state();
+    }
+
     pub fn open_repository(&mut self, path: String) {
         let path = std::path::Path::new(&path)
             .canonicalize()
@@ -751,8 +766,6 @@ impl eframe::App for GitardoApp {
             self.git_action_running = false;
             // Discard any repository snapshot started while the Git action was
             // in progress, then start a fresh one from the completed state.
-            self.refresh_epoch = self.refresh_epoch.wrapping_add(1);
-            self.is_refreshing = false;
             let status = match result {
                 Ok(()) => Some(format!("{} completed", label)),
                 Err(error) if label == "Push" && is_push_rejection(&error) => {
@@ -767,10 +780,20 @@ impl eframe::App for GitardoApp {
                     });
                     None
                 }
+                Err(_error)
+                    if label == "Continue rebase"
+                        && get_unresolved_conflict_paths(&self.repo_root)
+                            .is_ok_and(|paths| !paths.is_empty()) =>
+                {
+                    Some(
+                        "Rebase paused at conflicts in the next commit; resolve them and continue"
+                            .to_string(),
+                    )
+                }
                 Err(error) => Some(format!("{} failed: {}", label, error)),
             };
             self.status_after_refresh = status;
-            self.refresh_state();
+            self.refresh_after_git_action();
             ctx.request_repaint();
         }
 
@@ -1625,6 +1648,12 @@ impl eframe::App for GitardoApp {
                 }
 
                 let has_editor = gitardo_core::is_editor_available(&self.config.editor_command);
+                let active_operation = self
+                    .repo_state
+                    .as_ref()
+                    .and_then(|repo| repo.operation.as_deref())
+                    .filter(|operation| matches!(*operation, "merge" | "rebase"))
+                    .map(str::to_string);
                 let editor_name = if self.config.editor_command.trim().is_empty() {
                     "code".to_string()
                 } else {
@@ -1638,6 +1667,9 @@ impl eframe::App for GitardoApp {
                 tools_w += if is_very_narrow { 32.0 } else { 74.0 + 16.0 } + 8.0;
                 if has_editor {
                     tools_w += if is_very_narrow { 32.0 } else { editor_name.len() as f32 * 7.0 + 26.0 + 16.0 } + 8.0;
+                }
+                if active_operation.is_some() {
+                    tools_w += 210.0;
                 }
                 let tools_w = tools_w.min((avail_w * 0.55).max(70.0));
 
@@ -1722,6 +1754,65 @@ impl eframe::App for GitardoApp {
                 let right_alloc_w = ui.available_width();
                 ui.allocate_ui_with_layout(vec2(right_alloc_w, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+
+                    if let Some(operation) = active_operation.as_deref() {
+                        let abort = ui.add_enabled(
+                            !self.git_action_running,
+                            egui::Button::new(
+                                egui::RichText::new(format!("Abort {operation}"))
+                                    .font(font_small())
+                                    .color(egui::Color32::WHITE)
+                                    .strong(),
+                            )
+                            .fill(COLOR_DANGER.linear_multiply(0.85))
+                            .corner_radius(CornerRadius::same(4)),
+                        );
+                        if abort
+                            .on_hover_text(format!("Abort the in-progress {operation}"))
+                            .clicked()
+                        {
+                            self.prompt_modal = Some(PromptModal::AbortOperationConfirm {
+                                operation: operation.to_string(),
+                            });
+                        }
+
+                        let can_continue = !self.git_action_running
+                            && self.repo_state.as_ref().is_some_and(|repo| {
+                                repo.working.conflicts.is_empty()
+                            });
+                        let continue_button = ui.add_enabled(
+                            can_continue,
+                            egui::Button::new(
+                                egui::RichText::new(format!("Continue {operation}"))
+                                    .font(font_small())
+                                    .color(egui::Color32::WHITE)
+                                    .strong(),
+                            )
+                            .fill(COLOR_SUCCESS.linear_multiply(0.85))
+                            .corner_radius(CornerRadius::same(4)),
+                        );
+                        if continue_button
+                            .on_hover_text(format!("Continue the in-progress {operation}"))
+                            .clicked()
+                        {
+                            let operation = operation.to_string();
+                            self.run_git_action_async(
+                                if operation == "rebase" {
+                                    "Continue rebase"
+                                } else {
+                                    "Continue merge"
+                                },
+                                move |root| {
+                                    if operation == "rebase" {
+                                        rebase_continue(&root).map_err(|error| error.to_string())
+                                    } else {
+                                        merge_continue(&root).map_err(|error| error.to_string())
+                                    }
+                                },
+                            );
+                        }
+                        ui.separator();
+                    }
 
                     // Console Drawer Toggle Button in Status Bar
                     let console_btn = ui.add(
@@ -1979,10 +2070,10 @@ impl eframe::App for GitardoApp {
                                 match rebase(&self.repo_root, &branch, None) {
                                     Ok(_) => {
                                         self.set_status(format!("Rebased onto '{}'. Remote branch may require force-push.", branch));
-                                        self.refresh_state();
                                     }
                                     Err(e) => self.set_status(format!("Rebase failed: {}", e)),
                                 }
+                                self.refresh_after_git_action();
                             }
                             SidebarAction::FastForward(target) => {
                                 match fast_forward(&self.repo_root, &target) {
@@ -2435,7 +2526,9 @@ impl eframe::App for GitardoApp {
                             }
                             Some(ConflictMergeAction::MarkResolved) => {
                                 match mark_conflict_resolved(&self.repo_root, &file.path) {
-                                    Ok(()) => match get_unresolved_conflict_paths(&self.repo_root) {
+                                    Ok(()) => {
+                                        self.refresh_state();
+                                        match get_unresolved_conflict_paths(&self.repo_root) {
                                         Ok(paths) => {
                                             if let Some(next_path) = paths.first() {
                                                 self.open_conflict_file(FileChange {
@@ -2451,16 +2544,56 @@ impl eframe::App for GitardoApp {
                                                 self.inspector_state.conflict_editor = None;
                                                 self.inspector_state.selected_file = None;
                                                 self.inspector_state.diff_content = None;
-                                                self.refresh_state();
                                             }
                                         }
                                         Err(error) => self.set_status(format!(
                                             "File staged as resolved, but could not load remaining conflicts: {}",
                                             error
                                         )),
-                                    },
+                                    }
+                                    }
                                     Err(error) => self.set_status(format!(
                                         "Could not stage external resolution: {}",
+                                        error
+                                    )),
+                                }
+                            }
+                            Some(ConflictMergeAction::UseSide(side)) => {
+                                let use_current = side == Side::Current;
+                                match resolve_conflict_with_side(
+                                    &self.repo_root,
+                                    &file.path,
+                                    use_current,
+                                ) {
+                                    Ok(()) => {
+                                        self.refresh_state();
+                                        self.set_status(format!(
+                                            "Used {} version for '{}'",
+                                            if use_current { "current" } else { "incoming" },
+                                            file.path
+                                        ));
+                                        match get_unresolved_conflict_paths(&self.repo_root) {
+                                            Ok(paths) => {
+                                                if let Some(next_path) = paths.first() {
+                                                    self.open_conflict_file(FileChange {
+                                                        status: "C".to_string(),
+                                                        path: next_path.clone(),
+                                                        old_path: None,
+                                                    });
+                                                } else {
+                                                    self.inspector_state.conflict_editor = None;
+                                                    self.inspector_state.selected_file = None;
+                                                    self.inspector_state.diff_content = None;
+                                                }
+                                            }
+                                            Err(error) => self.set_status(format!(
+                                                "Conflict resolved, but remaining conflicts could not be loaded: {}",
+                                                error
+                                            )),
+                                        }
+                                    }
+                                    Err(error) => self.set_status(format!(
+                                        "Could not use selected conflict version: {}",
                                         error
                                     )),
                                 }
@@ -2484,7 +2617,7 @@ impl eframe::App for GitardoApp {
                                 if let Some(editor) = self.inspector_state.conflict_editor.as_ref() {
                                     if editor.conflict_count() == 0 {
                                         self.set_status("No text conflict markers were detected; use the external editor and mark the file resolved");
-                                    } else if editor.completed.iter().any(|completed| !completed) {
+                                    } else if !editor.can_save() {
                                         self.set_status("Review each conflict section before saving this file");
                                     } else {
                                         let resolution_result = match editor.delete_on_resolution {
@@ -2501,6 +2634,7 @@ impl eframe::App for GitardoApp {
                                         };
                                         match resolution_result {
                                             Ok(()) => {
+                                                self.refresh_state();
                                                 self.set_status(format!("Resolved '{}'", file.path));
                                                 match get_unresolved_conflict_paths(&self.repo_root) {
                                                     Ok(paths) => {
@@ -2514,7 +2648,6 @@ impl eframe::App for GitardoApp {
                                                             self.inspector_state.conflict_editor = None;
                                                             self.inspector_state.selected_file = None;
                                                             self.inspector_state.diff_content = None;
-                                                            self.refresh_state();
                                                         }
                                                     }
                                                     Err(error) => self.set_status(format!(
@@ -3086,19 +3219,19 @@ impl eframe::App for GitardoApp {
                                     match merge(&self.repo_root, &hash) {
                                         Ok(_) => {
                                             self.set_status(format!("Merged commit {}", &hash[..7.min(hash.len())]));
-                                            self.refresh_state();
                                         }
                                         Err(e) => self.set_status(format!("Merge failed: {}", e)),
                                     }
+                                    self.refresh_after_git_action();
                                 }
                                 GraphAction::Rebase(hash) => {
                                     match rebase(&self.repo_root, &hash, None) {
                                         Ok(_) => {
                                             self.set_status(format!("Rebased onto {}", &hash[..7.min(hash.len())]));
-                                            self.refresh_state();
                                         }
                                         Err(e) => self.set_status(format!("Rebase failed: {}", e)),
                                     }
+                                    self.refresh_after_git_action();
                                 }
                                 GraphAction::Reset { hash, mode } => {
                                     match reset(&self.repo_root, &hash, &mode) {
@@ -3983,7 +4116,7 @@ impl eframe::App for GitardoApp {
             active_operation.as_deref(),
         ) {
             self.set_status(msg);
-            self.refresh_state();
+            self.refresh_after_git_action();
         }
 
         render_preferences_modal(&ctx, &mut self.preferences_modal, &mut self.config);
@@ -4118,6 +4251,13 @@ fn render_prompt_modal(
             PromptModal::AddWorktree { .. } => "Add Worktree",
             PromptModal::LockWorktree { .. } => "Lock Worktree",
             PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
+            PromptModal::AbortOperationConfirm { operation } => {
+                if operation == "rebase" {
+                    "Abort Rebase"
+                } else {
+                    "Abort Merge"
+                }
+            }
             PromptModal::StashSave { .. } => "Stash Changes",
             PromptModal::BranchFromStash { .. } => "Branch from Stash",
             PromptModal::BranchDropMenu { .. } => "Branch Actions",
@@ -4151,6 +4291,58 @@ fn render_prompt_modal(
                     320.0
                 });
                 match m {
+                    PromptModal::AbortOperationConfirm { operation } => {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Abort the in-progress {operation}? This will discard its conflict-resolution progress."
+                            ))
+                            .color(COLOR_TEXT_DIM),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Keep operation").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let abort = ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new(format!("Abort {operation}"))
+                                                .strong()
+                                                .color(egui::Color32::WHITE),
+                                        )
+                                        .fill(COLOR_DANGER.linear_multiply(0.85))
+                                        .corner_radius(CornerRadius::same(4)),
+                                    );
+                                    if abort.clicked() {
+                                        let result = match operation.as_str() {
+                                            "merge" => merge_abort(repo_root),
+                                            "rebase" => rebase_abort(repo_root),
+                                            other => {
+                                                status_update = Some(format!(
+                                                    "Cannot abort unsupported operation '{other}'"
+                                                ));
+                                                return;
+                                            }
+                                        };
+                                        match result {
+                                            Ok(()) => {
+                                                status_update =
+                                                    Some(format!("{operation} aborted"));
+                                                close = true;
+                                            }
+                                            Err(error) => {
+                                                status_update = Some(format!(
+                                                    "Could not abort {operation}: {error}"
+                                                ));
+                                            }
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                    }
                     PromptModal::CreateBranch { at, name } => {
                         let short_at = at.char_indices().nth(7).map(|(i, _)| &at[..i]).unwrap_or(at);
                         ui.label(egui::RichText::new(format!("Create new branch starting at {}", short_at)).color(COLOR_TEXT_DIM));

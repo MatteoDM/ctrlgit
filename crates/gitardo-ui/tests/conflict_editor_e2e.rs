@@ -1,9 +1,10 @@
 use egui::{Event, FullOutput, PointerButton, Pos2, RawInput, Rect, Shape, Vec2, vec2};
 use gitardo_core::ops::{
-    get_conflict_versions, get_unresolved_conflict_paths, save_conflict_resolution,
+    get_conflict_versions, get_unresolved_conflict_paths, resolve_conflict_with_side,
+    save_conflict_resolution,
 };
 use gitardo_ui::inspector::conflict_merge::{
-    ConflictEditorState, ConflictMergeAction, render_conflict_merge,
+    ConflictEditorState, ConflictMergeAction, Side, render_conflict_merge,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -48,6 +49,145 @@ impl TestRepo {
         assert!(
             !merge.status.success(),
             "the fixture merge must produce a conflict"
+        );
+        Self(root)
+    }
+
+    fn conflicting_binary_merge() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock is after Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "gitardo_binary_conflict_e2e_{}_{}",
+            std::process::id(),
+            nonce
+        ));
+        std::fs::create_dir_all(&root).expect("create temporary repository");
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.name", "Gitardo E2E"]);
+        git(
+            &root,
+            &["config", "user.email", "gitardo-e2e@example.invalid"],
+        );
+        std::fs::write(root.join("keep-current.bin"), b"\0base-current")
+            .expect("write current-side base");
+        std::fs::write(root.join("keep-incoming.bin"), b"\0base-incoming")
+            .expect("write incoming-side base");
+        git(&root, &["add", "keep-current.bin", "keep-incoming.bin"]);
+        git(&root, &["commit", "-qm", "base"]);
+        git(&root, &["checkout", "-qb", "incoming"]);
+        std::fs::write(root.join("keep-current.bin"), b"\0incoming-current")
+            .expect("write incoming current-side variant");
+        std::fs::write(root.join("keep-incoming.bin"), b"\0incoming-version")
+            .expect("write incoming-side variant");
+        git(&root, &["add", "keep-current.bin", "keep-incoming.bin"]);
+        git(&root, &["commit", "-qm", "incoming changes"]);
+        git(&root, &["checkout", "-q", "main"]);
+        std::fs::write(root.join("keep-current.bin"), b"\0current-version")
+            .expect("write current-side variant");
+        std::fs::write(root.join("keep-incoming.bin"), b"\0current-incoming")
+            .expect("write current incoming-side variant");
+        git(&root, &["add", "keep-current.bin", "keep-incoming.bin"]);
+        git(&root, &["commit", "-qm", "current changes"]);
+        let merge = git_output(&root, &["merge", "incoming"]);
+        assert!(
+            !merge.status.success(),
+            "the binary fixture merge must produce conflicts"
+        );
+        Self(root)
+    }
+
+    fn conflicting_mixed_merge() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock is after Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "gitardo_mixed_conflict_e2e_{}_{}",
+            std::process::id(),
+            nonce
+        ));
+        std::fs::create_dir_all(&root).expect("create temporary repository");
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.name", "Gitardo E2E"]);
+        git(
+            &root,
+            &["config", "user.email", "gitardo-e2e@example.invalid"],
+        );
+        std::fs::write(
+            root.join("conflict.txt"),
+            "before\nbase-one\nbase-two\nafter\n",
+        )
+        .expect("write base version");
+        git(&root, &["add", "conflict.txt"]);
+        git(&root, &["commit", "-qm", "base"]);
+        git(&root, &["checkout", "-qb", "incoming"]);
+        std::fs::write(
+            root.join("conflict.txt"),
+            "before\nincoming-one\nincoming-two\nafter\n",
+        )
+        .expect("write incoming version");
+        git(&root, &["commit", "-qam", "incoming change"]);
+        git(&root, &["checkout", "-q", "main"]);
+        std::fs::write(
+            root.join("conflict.txt"),
+            "before\ncurrent-one\ncurrent-two\nafter\n",
+        )
+        .expect("write current version");
+        git(&root, &["commit", "-qam", "current change"]);
+        let merge = git_output(&root, &["merge", "incoming"]);
+        assert!(
+            !merge.status.success(),
+            "the mixed-selection fixture merge must produce a conflict"
+        );
+        Self(root)
+    }
+
+    fn conflicting_four_sections_merge() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock is after Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "gitardo_four_conflicts_e2e_{}_{}",
+            std::process::id(),
+            nonce
+        ));
+        std::fs::create_dir_all(&root).expect("create temporary repository");
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.name", "Gitardo E2E"]);
+        git(
+            &root,
+            &["config", "user.email", "gitardo-e2e@example.invalid"],
+        );
+
+        let content = |side: &str| {
+            let mut lines = vec!["before".to_string()];
+            for index in 1..=4 {
+                lines.push(format!("{side}-{index}-one"));
+                lines.push(format!("{side}-{index}-two"));
+                if index < 4 {
+                    lines.extend((1..=5).map(|context| format!("context-{index}-{context}")));
+                }
+            }
+            lines.push("after".to_string());
+            format!("{}\n", lines.join("\n"))
+        };
+
+        std::fs::write(root.join("conflict.txt"), content("base")).expect("write base");
+        git(&root, &["add", "conflict.txt"]);
+        git(&root, &["commit", "-qm", "base"]);
+        git(&root, &["checkout", "-qb", "incoming"]);
+        std::fs::write(root.join("conflict.txt"), content("incoming")).expect("write incoming");
+        git(&root, &["commit", "-qam", "incoming changes"]);
+        git(&root, &["checkout", "-q", "main"]);
+        std::fs::write(root.join("conflict.txt"), content("current")).expect("write current");
+        git(&root, &["commit", "-qam", "current changes"]);
+        let merge = git_output(&root, &["merge", "incoming"]);
+        assert!(
+            !merge.status.success(),
+            "the four-section fixture merge must produce conflicts"
         );
         Self(root)
     }
@@ -170,6 +310,158 @@ fn click_at(
         modifiers: Default::default(),
     };
     render(ctx, state, vec![Event::PointerMoved(position), released]).0
+}
+
+#[test]
+fn binary_conflict_ui_can_choose_current_and_incoming_versions() {
+    let repo = TestRepo::conflicting_binary_merge();
+    let root = repo.root().to_str().expect("UTF-8 temp path");
+    let ctx = egui::Context::default();
+
+    for (path, side, expected) in [
+        (
+            "keep-current.bin",
+            Side::Current,
+            b"\0current-version".as_slice(),
+        ),
+        (
+            "keep-incoming.bin",
+            Side::Incoming,
+            b"\0incoming-version".as_slice(),
+        ),
+    ] {
+        let versions = get_conflict_versions(root, path).expect("read binary conflict stages");
+        assert!(versions.working.is_none());
+        assert!(versions.working_error.is_some());
+        let mut editor = ConflictEditorState::new(path.to_string(), versions);
+        assert_eq!(editor.conflict_count(), 0);
+
+        let (_, frame) = render(&ctx, &mut editor, Vec::new());
+        assert!(
+            text_centers(&frame, "Use current version").len() == 1,
+            "current-side choice should be visible for binary conflicts"
+        );
+        assert!(
+            text_centers(&frame, "Use incoming version").len() == 1,
+            "incoming-side choice should be visible for binary conflicts"
+        );
+        let choice_label = match side {
+            Side::Current => "Use current version",
+            Side::Incoming => "Use incoming version",
+        };
+        assert_eq!(
+            click(&ctx, &mut editor, choice_label),
+            Some(ConflictMergeAction::UseSide(side))
+        );
+        resolve_conflict_with_side(root, path, side == Side::Current)
+            .expect("stage selected binary version");
+        assert_eq!(
+            std::fs::read(repo.root().join(path)).expect("read resolved binary file"),
+            expected
+        );
+    }
+
+    assert!(
+        get_unresolved_conflict_paths(root)
+            .expect("list remaining binary conflicts")
+            .is_empty()
+    );
+}
+
+fn plus_center_for_line(output: &FullOutput, side: Side, line: &str) -> Pos2 {
+    let source = text_center(output, line);
+    let midpoint = VIEWPORT.x / 2.0;
+    text_centers(output, "＋")
+        .into_iter()
+        .filter(|center| match side {
+            Side::Current => center.x < midpoint,
+            Side::Incoming => center.x > midpoint,
+        })
+        .min_by(|left, right| {
+            (left.y - source.y)
+                .abs()
+                .total_cmp(&(right.y - source.y).abs())
+        })
+        .unwrap_or_else(|| panic!("line selection control not found for {line}"))
+}
+
+#[test]
+fn mixed_side_line_selection_can_be_saved_and_clears_the_conflict() {
+    let repo = TestRepo::conflicting_mixed_merge();
+    let root = repo.root().to_str().expect("UTF-8 temp path");
+    let versions = get_conflict_versions(root, "conflict.txt").expect("read conflict stages");
+    let mut editor = ConflictEditorState::new("conflict.txt".into(), versions);
+    let ctx = egui::Context::default();
+
+    let (_, frame) = render(&ctx, &mut editor, Vec::new());
+    let current_one = plus_center_for_line(&frame, Side::Current, "current-one");
+    assert_eq!(click_at(&ctx, &mut editor, current_one), None);
+    let (_, frame) = render(&ctx, &mut editor, Vec::new());
+    let incoming_two = plus_center_for_line(&frame, Side::Incoming, "incoming-two");
+    assert_eq!(click_at(&ctx, &mut editor, incoming_two), None);
+
+    assert_eq!(
+        editor.proposal,
+        "before\ncurrent-one\nincoming-two\nafter\n"
+    );
+    assert!(
+        !editor.can_save(),
+        "the conflict must be explicitly marked resolved before Save is enabled"
+    );
+    assert_eq!(click(&ctx, &mut editor, "Save"), None);
+    assert_eq!(click(&ctx, &mut editor, "Mark conflict resolved"), None);
+    assert!(editor.can_save());
+    assert_eq!(
+        click(&ctx, &mut editor, "Save"),
+        Some(ConflictMergeAction::Save)
+    );
+    save_conflict_resolution(root, "conflict.txt", &editor.proposal)
+        .expect("write and stage mixed-side resolution");
+
+    assert_eq!(
+        std::fs::read_to_string(repo.root().join("conflict.txt")).expect("read resolved file"),
+        "before\ncurrent-one\nincoming-two\nafter\n"
+    );
+    assert!(
+        get_unresolved_conflict_paths(root)
+            .expect("list remaining conflicts")
+            .is_empty()
+    );
+    assert_eq!(
+        git(repo.root(), &["show", ":0:conflict.txt"]).trim_end(),
+        "before\ncurrent-one\nincoming-two\nafter",
+        "the resolved content must be present in the staged index"
+    );
+}
+
+#[test]
+fn save_stays_disabled_until_every_conflict_section_is_reviewed() {
+    let repo = TestRepo::conflicting_four_sections_merge();
+    let root = repo.root().to_str().expect("UTF-8 temp path");
+    let versions = get_conflict_versions(root, "conflict.txt").expect("read conflict stages");
+    let mut editor = ConflictEditorState::new("conflict.txt".into(), versions);
+    let ctx = egui::Context::default();
+    assert_eq!(editor.conflict_count(), 4);
+
+    let (_, frame) = render(&ctx, &mut editor, Vec::new());
+    let current_line = plus_center_for_line(&frame, Side::Current, "current-1-one");
+    assert_eq!(click_at(&ctx, &mut editor, current_line), None);
+    let (_, frame) = render(&ctx, &mut editor, Vec::new());
+    let incoming_line = plus_center_for_line(&frame, Side::Incoming, "incoming-1-two");
+    assert_eq!(click_at(&ctx, &mut editor, incoming_line), None);
+    assert_eq!(click(&ctx, &mut editor, "Mark conflict resolved"), None);
+    assert!(!editor.can_save());
+    assert_eq!(click(&ctx, &mut editor, "Save"), None);
+    assert_eq!(
+        get_unresolved_conflict_paths(root).expect("list unresolved conflicts"),
+        ["conflict.txt"]
+    );
+    assert!(
+        !git_output(repo.root(), &["show", ":0:conflict.txt"])
+            .status
+            .success(),
+        "incomplete resolutions must not create a stage-0 index entry"
+    );
 }
 
 #[test]

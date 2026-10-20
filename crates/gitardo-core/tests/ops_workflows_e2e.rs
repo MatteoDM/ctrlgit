@@ -1,17 +1,19 @@
+use gitardo_core::config::GitardoConfig;
 use gitardo_core::ops::{
     InteractiveCherryPickItem, bisect_bad, bisect_good, bisect_reset, bisect_start, checkout,
     cherry_pick, cherry_pick_multiple, clone_repository, commit_changes, create_branch, create_tag,
     delete_branch, delete_remote_branch, delete_remote_tag, delete_tag, discard_all, discard_files,
     discard_hunk, discard_selected_patch, extract_repo_name_from_url, fast_forward, fetch,
     get_blame, get_commit_diff, get_compare_diff, get_compare_file_diff, get_compare_files,
-    get_file_blame, get_file_content, get_file_diff, get_repo_files, interactive_cherry_pick,
-    merge, open_in_editor, open_terminal, push_tag, rebase, rebase_abort, rebase_continue,
-    rename_branch, reset, revert, revert_multiple, reword_commit, search_commits, stage_all,
-    stage_files, stage_hunk, stage_selected_patch, stash_apply, stash_branch, stash_clear,
-    stash_drop, stash_pop, stash_push, stash_push_with_options, undo, unstage_all, unstage_files,
-    unstage_hunk, unstage_selected_patch, update_submodules, worktree_add, worktree_lock,
-    worktree_prune, worktree_remove, worktree_unlock,
+    get_file_blame, get_file_content, get_file_diff, get_repo_files, get_unresolved_conflict_paths,
+    interactive_cherry_pick, merge, open_in_editor, open_terminal, push_tag, rebase, rebase_abort,
+    rebase_continue, rename_branch, reset, revert, revert_multiple, reword_commit, search_commits,
+    stage_all, stage_files, stage_hunk, stage_selected_patch, stash_apply, stash_branch,
+    stash_clear, stash_drop, stash_pop, stash_push, stash_push_with_options, undo, unstage_all,
+    unstage_files, unstage_hunk, unstage_selected_patch, update_submodules, worktree_add,
+    worktree_lock, worktree_prune, worktree_remove, worktree_unlock,
 };
+use gitardo_core::repo::assemble_repo_state;
 use gitardo_core::{DiffSource, git_exec};
 use std::collections::HashSet;
 use std::fs;
@@ -755,13 +757,40 @@ fn rebase_abort_continue_and_worktree_lifecycle_are_end_to_end() {
     checkout(root(&repo), "topic", false, false).expect("checkout topic");
 
     assert!(rebase(root(&repo), "main", None).is_err());
+    assert_eq!(
+        assemble_repo_state(root(&repo), 1, None, None, &GitardoConfig::default())
+            .expect("read paused rebase state")
+            .operation
+            .as_deref(),
+        Some("rebase"),
+        "the active rebase must be available to the toolbar"
+    );
     rebase_abort(root(&repo)).expect("abort conflicted rebase");
     assert_eq!(git(&repo, &["branch", "--show-current"]), "topic");
+    assert_eq!(
+        assemble_repo_state(root(&repo), 1, None, None, &GitardoConfig::default())
+            .expect("read post-abort repository state")
+            .operation,
+        None
+    );
 
     assert!(rebase(root(&repo), "main", None).is_err());
+    assert_eq!(
+        assemble_repo_state(root(&repo), 1, None, None, &GitardoConfig::default())
+            .expect("read second paused rebase state")
+            .operation
+            .as_deref(),
+        Some("rebase")
+    );
     fs::write(repo.join("shared.txt"), "resolved\n").expect("resolve rebase conflict");
     stage_all(root(&repo)).expect("stage rebase resolution");
     rebase_continue(root(&repo)).expect("continue rebase");
+    assert_eq!(
+        assemble_repo_state(root(&repo), 1, None, None, &GitardoConfig::default())
+            .expect("read post-continue repository state")
+            .operation,
+        None
+    );
     assert_eq!(
         fs::read_to_string(repo.join("shared.txt")).expect("read rebased result"),
         "resolved\n"
@@ -785,6 +814,108 @@ fn rebase_abort_continue_and_worktree_lifecycle_are_end_to_end() {
     assert!(!worktree.exists());
 
     update_submodules(root(&repo), Some(&[]), true).expect("recursive update with no submodules");
+}
+
+#[test]
+fn rebase_toolbar_operation_remains_active_across_conflicted_commits() {
+    let area = TestArea::new("rebase_multiple_conflicts");
+    let repo = area.repo("repo");
+    commit_file(&repo, "one.txt", "base one\n", "base one");
+    commit_file(&repo, "two.txt", "base two\n", "base two");
+    create_branch(root(&repo), "topic", "HEAD", true).expect("create topic");
+    commit_file(&repo, "one.txt", "topic one\n", "topic first change");
+    commit_file(&repo, "two.txt", "topic two\n", "topic second change");
+    checkout(root(&repo), "main", false, false).expect("checkout main");
+    fs::write(repo.join("one.txt"), "main one\n").expect("write main one");
+    fs::write(repo.join("two.txt"), "main two\n").expect("write main two");
+    git(&repo, &["add", "one.txt", "two.txt"]);
+    git(&repo, &["commit", "-qm", "main changes"]);
+    checkout(root(&repo), "topic", false, false).expect("checkout topic");
+
+    assert!(rebase(root(&repo), "main", None).is_err());
+    let config = GitardoConfig::default();
+    let state = assemble_repo_state(root(&repo), 1, None, None, &config)
+        .expect("inspect first paused rebase");
+    assert_eq!(state.operation.as_deref(), Some("rebase"));
+    assert_eq!(
+        get_unresolved_conflict_paths(root(&repo)).expect("list first conflict"),
+        ["one.txt"]
+    );
+
+    fs::write(repo.join("one.txt"), "resolved one\n").expect("resolve first commit conflict");
+    stage_all(root(&repo)).expect("stage first commit resolution");
+    assert!(
+        rebase_continue(root(&repo)).is_err(),
+        "the next topic commit should pause again with its own conflict"
+    );
+
+    let state = assemble_repo_state(root(&repo), 1, None, None, &config)
+        .expect("inspect second paused rebase");
+    assert_eq!(
+        state.operation.as_deref(),
+        Some("rebase"),
+        "the toolbar operation must stay active when a later commit conflicts"
+    );
+    assert_eq!(
+        get_unresolved_conflict_paths(root(&repo)).expect("list second conflict"),
+        ["two.txt"]
+    );
+
+    fs::write(repo.join("two.txt"), "resolved two\n").expect("resolve second commit conflict");
+    stage_all(root(&repo)).expect("stage second commit resolution");
+    rebase_continue(root(&repo)).expect("finish rebase");
+    assert_eq!(
+        assemble_repo_state(root(&repo), 1, None, None, &config)
+            .expect("inspect completed rebase")
+            .operation,
+        None
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("one.txt")).expect("read first resolved file"),
+        "resolved one\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("two.txt")).expect("read second resolved file"),
+        "resolved two\n"
+    );
+}
+
+#[test]
+fn paused_rebase_is_detected_in_a_linked_worktree() {
+    let area = TestArea::new("rebase_linked_worktree");
+    let repo = area.repo("repo");
+    commit_file(&repo, "shared.txt", "base\n", "base");
+    create_branch(root(&repo), "topic", "HEAD", true).expect("create topic");
+    commit_file(&repo, "shared.txt", "topic\n", "topic change");
+    checkout(root(&repo), "main", false, false).expect("checkout main");
+    commit_file(&repo, "shared.txt", "main\n", "main change");
+
+    let worktree = area.path().join("topic-worktree");
+    git_exec(
+        root(&repo),
+        &[
+            "worktree",
+            "add",
+            worktree.to_str().expect("UTF-8 worktree path"),
+            "topic",
+        ],
+    )
+    .expect("create linked worktree for topic branch");
+    assert!(
+        worktree.join(".git").is_file(),
+        "linked worktrees use a .git file rather than a directory"
+    );
+
+    assert!(rebase(root(&worktree), "main", None).is_err());
+    assert_eq!(
+        assemble_repo_state(root(&worktree), 1, None, None, &GitardoConfig::default())
+            .expect("inspect linked worktree rebase state")
+            .operation
+            .as_deref(),
+        Some("rebase"),
+        "the toolbar must detect a rebase using the worktree-specific Git directory"
+    );
+    rebase_abort(root(&worktree)).expect("abort linked worktree rebase");
 }
 
 #[test]

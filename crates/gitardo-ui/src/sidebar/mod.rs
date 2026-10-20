@@ -1356,22 +1356,44 @@ pub fn render_sidebar(
 
                     let is_uninitialized = sub.head.is_none();
                     let is_diverged = sub.ahead.unwrap_or(0) != 0 || sub.behind.unwrap_or(0) != 0 || sub.changes.unwrap_or(0) > 0;
-                    let badge_color = if is_uninitialized {
+                    let badge_color = if sub.conflicted {
+                        COLOR_WARNING
+                    } else if is_uninitialized {
                         COLOR_TEXT_MUTED
                     } else if is_diverged {
                         COLOR_ACCENT_YELLOW
                     } else {
                         COLOR_ACCENT_GREEN
                     };
-                    let badge_text = if is_uninitialized {
+                    let badge_text = if sub.conflicted {
+                        "⚠ conflict".to_string()
+                    } else if is_uninitialized {
                         "uninitialized".to_string()
                     } else if is_diverged {
-                        format!("diverged (+{}/-{})", sub.ahead.unwrap_or(0), sub.behind.unwrap_or(0))
+                        match (sub.ahead.unwrap_or(0), sub.behind.unwrap_or(0)) {
+                            (ahead, behind) if ahead > 0 && behind > 0 => {
+                                format!("↑{ahead} ↓{behind}")
+                            }
+                            (ahead, _) if ahead > 0 => format!("↑{ahead}"),
+                            (_, behind) if behind > 0 => format!("↓{behind}"),
+                            _ => "modified".to_string(),
+                        }
                     } else {
                         "synced".to_string()
                     };
 
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    let tooltip = if sub.conflicted {
+                        format!("{} has an unresolved gitlink conflict in the parent repository", sub.path)
+                    } else if let (Some(ahead), Some(behind)) = (sub.ahead, sub.behind) {
+                        format!(
+                            "{}\n{} commit(s) ahead of the recorded commit\n{} commit(s) behind the recorded commit",
+                            sub.path, ahead, behind
+                        )
+                    } else {
+                        format!("Submodule: {}", sub.path)
+                    };
+                    let resp = resp.on_hover_text(tooltip);
                     if resp.hovered() {
                         ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

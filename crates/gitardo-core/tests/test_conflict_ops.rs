@@ -1,3 +1,4 @@
+use gitardo_core::git::parse::detect_submodules;
 use gitardo_core::ops::{
     get_conflict_versions, get_merge_side_labels, get_unresolved_conflict_paths,
     mark_conflict_resolved, merge_abort, merge_continue, resolve_conflict_with_side,
@@ -43,8 +44,9 @@ fn git(root: &Path, args: &[&str]) -> String {
         .expect("start git");
     assert!(
         output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        "git {args:?} failed: {}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
     );
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -101,6 +103,73 @@ fn repo_with_delete_modify_conflict() -> TestRepo {
         .expect("start delete/modify merge");
     assert!(!output.status.success(), "merge should have a conflict");
     repo
+}
+
+fn repo_with_submodule_conflict() -> (TestRepo, PathBuf, String, String) {
+    let area = TestRepo::new();
+    let repo = area.path().join("superproject");
+    std::fs::create_dir_all(&repo).expect("create superproject");
+    let submodule = area.path().join("submodule-source");
+    std::fs::create_dir_all(&submodule).expect("create submodule source");
+    git(&submodule, &["init", "-q", "-b", "main"]);
+    git(&submodule, &["config", "user.name", "Gitardo Test"]);
+    git(
+        &submodule,
+        &["config", "user.email", "gitardo@example.invalid"],
+    );
+    std::fs::write(submodule.join("file.txt"), "base\n").expect("write submodule base");
+    git(&submodule, &["add", "file.txt"]);
+    git(&submodule, &["commit", "-qm", "submodule base"]);
+    let base = git(&submodule, &["rev-parse", "HEAD"]).trim().to_string();
+
+    git(&submodule, &["checkout", "-qb", "incoming"]);
+    std::fs::write(submodule.join("file.txt"), "incoming\n").expect("write incoming version");
+    git(&submodule, &["commit", "-qam", "incoming submodule change"]);
+    let incoming = git(&submodule, &["rev-parse", "HEAD"]).trim().to_string();
+
+    git(&submodule, &["checkout", "-q", "main"]);
+    std::fs::write(submodule.join("file.txt"), "current\n").expect("write current version");
+    git(&submodule, &["commit", "-qam", "current submodule change"]);
+    let current = git(&submodule, &["rev-parse", "HEAD"]).trim().to_string();
+
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Gitardo Test"]);
+    git(&repo, &["config", "user.email", "gitardo@example.invalid"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            submodule.to_str().expect("UTF-8 submodule path"),
+            "deps/example",
+        ],
+    );
+    git(&repo, &["-C", "deps/example", "checkout", "-q", &base]);
+    git(&repo, &["add", "deps/example"]);
+    git(&repo, &["commit", "-qm", "add submodule"]);
+
+    git(&repo, &["checkout", "-qb", "incoming"]);
+    git(&repo.join("deps/example"), &["checkout", "-q", &incoming]);
+    git(&repo, &["add", "deps/example"]);
+    git(&repo, &["commit", "-qm", "incoming gitlink"]);
+
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo.join("deps/example"), &["checkout", "-q", &current]);
+    git(&repo, &["add", "deps/example"]);
+    git(&repo, &["commit", "-qm", "current gitlink"]);
+
+    let merge = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(&repo)
+        .output()
+        .expect("start submodule conflict merge");
+    assert!(
+        !merge.status.success(),
+        "submodule merge should have a gitlink conflict"
+    );
+    (area, repo, current, incoming)
 }
 
 #[test]
@@ -216,4 +285,93 @@ fn choosing_deleted_side_stages_file_deletion() {
         git(repo.path(), &["ls-files", "--stage", "--", "conflict.txt"]),
         ""
     );
+}
+
+#[test]
+fn submodule_gitlink_conflict_can_choose_either_commit() {
+    for use_current in [true, false] {
+        let (_area, repo, current, incoming) = repo_with_submodule_conflict();
+        let root = repo.to_str().expect("UTF-8 temp path");
+        let submodule = detect_submodules(root)
+            .into_iter()
+            .find(|submodule| submodule.path == "deps/example")
+            .expect("detect conflicted submodule");
+        assert!(
+            submodule.conflicted,
+            "the submodule badge data should retain the gitlink conflict state"
+        );
+        if !use_current {
+            std::fs::remove_dir_all(repo.join("deps/example"))
+                .expect("remove uninitialized submodule worktree");
+        }
+        let versions =
+            get_conflict_versions(root, "deps/example").expect("read submodule conflict stages");
+        assert_eq!(versions.current.as_deref(), Some(current.as_str()));
+        assert_eq!(versions.incoming.as_deref(), Some(incoming.as_str()));
+        assert!(versions.working.is_none());
+        assert!(versions.working_error.is_some());
+
+        resolve_conflict_with_side(root, "deps/example", use_current)
+            .expect("select a submodule commit");
+
+        let expected = if use_current { &current } else { &incoming };
+        let index_entry = git(&repo, &["ls-files", "--stage", "--", "deps/example"]);
+        assert_eq!(
+            index_entry
+                .split_whitespace()
+                .nth(1)
+                .expect("gitlink object id"),
+            expected
+        );
+        assert!(
+            get_unresolved_conflict_paths(root)
+                .expect("list remaining conflicts")
+                .is_empty()
+        );
+        assert_eq!(
+            git(&repo.join("deps/example"), &["rev-parse", "HEAD"]).trim(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn submodule_status_counts_commits_ahead_and_behind_the_parent_gitlink() {
+    let (_area, repo, current, _incoming) = repo_with_submodule_conflict();
+    let root = repo.to_str().expect("UTF-8 temp path");
+    resolve_conflict_with_side(root, "deps/example", true).expect("resolve gitlink conflict");
+    merge_continue(root).expect("finish parent merge");
+
+    let submodule_path = repo.join("deps/example");
+    for (name, content) in [("ahead-one", "one\n"), ("ahead-two", "two\n")] {
+        std::fs::write(submodule_path.join("progress.txt"), content)
+            .expect("write submodule progress");
+        git(&submodule_path, &["add", "progress.txt"]);
+        git(&submodule_path, &["commit", "-qm", name]);
+    }
+    let ahead = detect_submodules(root)
+        .into_iter()
+        .find(|submodule| submodule.path == "deps/example")
+        .expect("detect ahead submodule");
+    assert_eq!(ahead.ahead, Some(2));
+    assert_eq!(ahead.behind, Some(0));
+    assert!(!ahead.conflicted);
+
+    git(&repo, &["add", "deps/example"]);
+    let staged_ahead = detect_submodules(root)
+        .into_iter()
+        .find(|submodule| submodule.path == "deps/example")
+        .expect("detect staged gitlink update");
+    assert_eq!(staged_ahead.ahead, Some(2));
+    assert_eq!(staged_ahead.behind, Some(0));
+    git(&repo, &["commit", "-qm", "record advanced submodule"]);
+    git(&submodule_path, &["checkout", "-q", &current]);
+
+    let behind = detect_submodules(root)
+        .into_iter()
+        .find(|submodule| submodule.path == "deps/example")
+        .expect("detect behind submodule");
+    assert_eq!(behind.ahead, Some(0));
+    assert_eq!(behind.behind, Some(2));
+    assert!(!behind.conflicted);
 }

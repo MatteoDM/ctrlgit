@@ -104,6 +104,8 @@ pub struct Submodule {
     pub ahead: Option<i32>,
     pub behind: Option<i32>,
     pub changes: Option<i32>,
+    #[serde(default)]
+    pub conflicted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -426,7 +426,9 @@ pub fn get_commit_detail(root: &str, hash: &str) -> AppResult<Option<CommitDetai
 }
 
 fn detect_operation(repo_path: &Path) -> Option<String> {
-    let git_dir = repo_path.join(".git");
+    let repo_root = repo_path.to_str()?;
+    let git_dir = git_exec(repo_root, &["rev-parse", "--absolute-git-dir"]).ok()?;
+    let git_dir = Path::new(git_dir.trim());
     if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
         return Some("rebase".to_string());
     }

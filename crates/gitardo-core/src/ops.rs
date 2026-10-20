@@ -474,9 +474,13 @@ pub fn get_unresolved_conflict_paths(root: &str) -> AppResult<Vec<String>> {
 }
 
 pub fn get_conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
-    let stages = conflict_stage_numbers(root, path)?;
+    let stage_entries = conflict_stage_entries(root, path)?;
+    let is_gitlink = stage_entries.values().any(|(mode, _)| mode == "160000");
     let stage_content = |stage: u8| -> AppResult<Option<String>> {
-        if stages.contains(&stage) {
+        if let Some((mode, object_id)) = stage_entries.get(&stage) {
+            if mode == "160000" {
+                return Ok(Some(object_id.clone()));
+            }
             git_exec(root, &["show", &format!(":{stage}:{path}")]).map(Some)
         } else {
             Ok(None)
@@ -514,31 +518,51 @@ pub fn get_conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersio
             current: stage_content(2)?,
             incoming: stage_content(3)?,
             working: None,
-            working_error: None,
+            working_error: is_gitlink.then(|| {
+                "The working-tree entry is a submodule; choose one of its commits.".into()
+            }),
         });
     }
-    let working_result = match std::fs::symlink_metadata(&full_path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => (
+    let working_result = if is_gitlink {
+        (
             None,
-            Some("The working-tree entry is a symbolic link; text preview is disabled.".into()),
-        ),
-        Ok(metadata) if !metadata.is_file() => (
-            None,
-            Some("The working-tree entry is not a regular file.".into()),
-        ),
-        Ok(_) => match std::fs::read_to_string(full_path) {
-            Ok(content) => (Some(content), None),
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => (
+            Some("The working-tree entry is a submodule; choose one of its commits.".into()),
+        )
+    } else {
+        match std::fs::symlink_metadata(&full_path) {
+            Ok(metadata) if metadata.is_dir() => (
                 None,
-                Some(
-                    "The working file is binary or not UTF-8; use a side or external editor."
-                        .into(),
-                ),
+                Some("The working-tree entry is not a regular file.".into()),
             ),
+            Ok(metadata) if metadata.file_type().is_symlink() => (
+                None,
+                Some("The working-tree entry is a symbolic link; text preview is disabled.".into()),
+            ),
+            Ok(metadata) if !metadata.is_file() => (
+                None,
+                Some("The working-tree entry is not a regular file.".into()),
+            ),
+            Ok(_) => match std::fs::read_to_string(full_path) {
+                Ok(content) if content.contains('\0') => (
+                    None,
+                    Some(
+                        "The working file is binary or not UTF-8; use a side or external editor."
+                            .into(),
+                    ),
+                ),
+                Ok(content) => (Some(content), None),
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => (
+                    None,
+                    Some(
+                        "The working file is binary or not UTF-8; use a side or external editor."
+                            .into(),
+                    ),
+                ),
+                Err(error) => return Err(AppError::IoError(error)),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None),
             Err(error) => return Err(AppError::IoError(error)),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None),
-        Err(error) => return Err(AppError::IoError(error)),
+        }
     };
 
     Ok(ConflictVersions {
@@ -551,10 +575,25 @@ pub fn get_conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersio
 }
 
 pub fn resolve_conflict_with_side(root: &str, path: &str, use_current: bool) -> AppResult<()> {
-    let stages = conflict_stage_numbers(root, path)?;
+    let stage_entries = conflict_stage_entries(root, path)?;
     let stage = if use_current { 2 } else { 3 };
     let literal_path = format!(":(literal){path}");
-    if stages.contains(&stage) {
+    if let Some((mode, object_id)) = stage_entries.get(&stage) {
+        if mode == "160000" {
+            git_exec(
+                root,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    "160000",
+                    object_id,
+                    path,
+                ],
+            )?;
+            git_exec(root, &["submodule", "update", "--", &literal_path])?;
+            return Ok(());
+        }
         let side = if use_current { "--ours" } else { "--theirs" };
         git_exec(root, &["checkout", side, "--", &literal_path])?;
         git_exec(root, &["add", "--", &literal_path])?;
@@ -629,17 +668,21 @@ pub fn save_conflict_resolution(root: &str, path: &str, content: &str) -> AppRes
     mark_conflict_resolved(root, path)
 }
 
-fn conflict_stage_numbers(root: &str, path: &str) -> AppResult<std::collections::HashSet<u8>> {
+fn conflict_stage_entries(
+    root: &str,
+    path: &str,
+) -> AppResult<std::collections::HashMap<u8, (String, String)>> {
     let literal_path = format!(":(literal){path}");
     let output = git_exec(root, &["ls-files", "--unmerged", "-z", "--", &literal_path])?;
-    let stages: std::collections::HashSet<u8> = output
+    let stages: std::collections::HashMap<u8, (String, String)> = output
         .split('\0')
         .filter_map(|entry| {
             entry.split_once('\t').and_then(|(metadata, _)| {
-                metadata
-                    .split_whitespace()
-                    .nth(2)
-                    .and_then(|stage| stage.parse().ok())
+                let mut fields = metadata.split_whitespace();
+                let mode = fields.next()?.to_string();
+                let object_id = fields.next()?.to_string();
+                let stage = fields.next()?.parse().ok()?;
+                Some((stage, (mode, object_id)))
             })
         })
         .collect();
@@ -650,6 +693,10 @@ fn conflict_stage_numbers(root: &str, path: &str) -> AppResult<std::collections:
         )));
     }
     Ok(stages)
+}
+
+fn conflict_stage_numbers(root: &str, path: &str) -> AppResult<std::collections::HashSet<u8>> {
+    Ok(conflict_stage_entries(root, path)?.into_keys().collect())
 }
 
 pub fn stash_apply(root: &str, ref_name: &str) -> AppResult<()> {

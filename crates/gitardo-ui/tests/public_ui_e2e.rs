@@ -1,6 +1,6 @@
 use egui::{Context, RawInput, Rect, Stroke, pos2, vec2};
 use gitardo_core::config::GitardoConfig;
-use gitardo_core::types::{BlameLine, FileBlameResult, FileChange, RepoState};
+use gitardo_core::types::{BlameLine, FileBlameResult, FileChange, RepoState, Submodule};
 use gitardo_ui::console::{ConsoleDrawerState, render_console_drawer};
 use gitardo_ui::graph::canvas::{
     GraphCanvasState, paint_dashed_bezier, paint_dashed_rect, paint_dashed_vertical_line,
@@ -288,6 +288,7 @@ fn app_panels_settings_and_modals_render_headlessly() {
         assert!(!category.description().is_empty());
         let _ = category.icon();
     }
+
     frame(&ctx, |ui| {
         let _ = render_sidebar(ui, &mut sidebar, &repo, &mut config);
         let _ = render_inspector(ui, &mut inspector, &repo, None, Some(&multi_detail));
@@ -313,4 +314,60 @@ fn app_panels_settings_and_modals_render_headlessly() {
     assert!(open_repo.render(&ctx, &[]).is_none());
     assert!(clone_repo.render(&ctx).is_none());
     fs::remove_dir_all(area).expect("remove UI test directory");
+}
+
+#[test]
+fn submodule_sidebar_badges_show_conflicts_and_commit_direction() {
+    for (conflicted, ahead, behind, expected) in [
+        (true, Some(0), Some(0), "⚠ conflict"),
+        (false, Some(2), Some(0), "↑2"),
+        (false, Some(0), Some(2), "↓2"),
+    ] {
+        let ctx = Context::default();
+        let repo = RepoState {
+            root: "/tmp/repo".into(),
+            name: "repo".into(),
+            submodules: vec![Submodule {
+                path: "vendor/dependency".into(),
+                parent: "/tmp/repo".into(),
+                name: "dependency".into(),
+                url: "file:///tmp/dependency".into(),
+                branch: Some("main".into()),
+                recorded: Some("parent-recorded".into()),
+                staged: None,
+                head: Some("submodule-head".into()),
+                head_branch: Some("main".into()),
+                ahead,
+                behind,
+                changes: Some(0),
+                conflicted,
+            }],
+            ..Default::default()
+        };
+        let mut config = GitardoConfig::default();
+        let mut sidebar = SidebarState::default();
+        sidebar.submodules_open = true;
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 800.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = render_sidebar(ui, &mut sidebar, &repo, &mut config);
+            },
+        );
+        let rendered_text: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        output.textures_delta.clear();
+        assert!(
+            rendered_text.iter().any(|text| text.contains(expected)),
+            "expected submodule badge {expected:?}, rendered {rendered_text:?}"
+        );
+    }
 }

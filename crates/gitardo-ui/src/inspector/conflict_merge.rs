@@ -69,6 +69,7 @@ pub enum ConflictMergeAction {
     OpenExternal,
     MarkResolved,
     AbortMerge,
+    UseSide(Side),
 }
 
 impl ConflictEditorState {
@@ -133,6 +134,10 @@ impl ConflictEditorState {
 
     pub fn conflict_count(&self) -> usize {
         self.choices.len()
+    }
+
+    pub fn can_save(&self) -> bool {
+        self.conflict_count() > 0 && self.completed.iter().all(|completed| *completed)
     }
 
     fn conflict_sides(&self, conflict: usize) -> Option<(&[String], &[String])> {
@@ -547,7 +552,11 @@ pub fn render_conflict_merge(
             );
             let count = state.conflict_count();
             if count == 0 {
-                ui.label("No conflict markers detected in this file.");
+                ui.label(if state.versions.working_error.is_some() {
+                    "Non-text conflict"
+                } else {
+                    "No conflict markers detected in this file."
+                });
             } else {
                 ui.label(format!(
                     "{} conflict{}",
@@ -563,10 +572,8 @@ pub fn render_conflict_merge(
             if ui.button("Stage external resolution").clicked() {
                 action = Some(ConflictMergeAction::MarkResolved);
             }
-            let can_save =
-                state.conflict_count() > 0 && state.completed.iter().all(|completed| *completed);
             if ui
-                .add_enabled(can_save, egui::Button::new("Save"))
+                .add_enabled(state.can_save(), egui::Button::new("Save"))
                 .clicked()
             {
                 action = Some(ConflictMergeAction::Save);
@@ -592,6 +599,24 @@ pub fn render_conflict_merge(
         }
         ui.separator();
         if state.conflict_count() == 0 {
+            if let Some(error) = state.versions.working_error.as_deref() {
+                ui.colored_label(Color32::YELLOW, error);
+                ui.label("Choose which version to keep; this stages and resolves the conflict immediately:");
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(format!("Use current version ({})", state.current_label))
+                        .clicked()
+                    {
+                        action = Some(ConflictMergeAction::UseSide(Side::Current));
+                    }
+                    if ui
+                        .button(format!("Use incoming version ({})", state.incoming_label))
+                        .clicked()
+                    {
+                        action = Some(ConflictMergeAction::UseSide(Side::Incoming));
+                    }
+                });
+            }
             return;
         }
 
@@ -1189,9 +1214,13 @@ mod tests {
             "file.txt".into(),
             versions("keep\n<<<<<<< ours\nleft\n=======\nright\n>>>>>>> theirs\ntail\n"),
         );
+        assert!(!state.can_save());
         state.toggle_line(0, line(Side::Incoming, 0));
         state.toggle_line(0, line(Side::Current, 0));
         assert_eq!(state.proposal, "keep\nright\nleft\ntail\n");
+        assert!(!state.can_save());
+        state.completed[0] = true;
+        assert!(state.can_save());
     }
 
     #[test]
