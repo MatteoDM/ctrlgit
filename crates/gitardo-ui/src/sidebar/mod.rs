@@ -1893,6 +1893,7 @@ pub fn render_sidebar(
             } else {
                 for s in &repo.stashes {
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Stash {}", s.r#ref));
                     if resp.hovered() {
                         ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

@@ -3,6 +3,7 @@
 //! user finds them, so a broken flow fails here even when every unit still passes.
 
 use super::*;
+use crate::app::DestructiveAction;
 use egui::accesskit::Toggled;
 use egui::{
     Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Role, Shape, Vec2, pos2, vec2,
@@ -139,10 +140,17 @@ struct Driver {
 
 impl Driver {
     fn open(repo: &Path) -> Self {
+        Self::open_with(repo, |_| {})
+    }
+
+    /// Opens the repository after `setup` has changed the app's initial state, for panels that
+    /// start collapsed.
+    fn open_with(repo: &Path, setup: impl FnOnce(&mut GitardoApp)) -> Self {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let app =
+        let mut app =
             GitardoApp::from_context(&ctx, Some(repo.to_path_buf()), GitardoConfig::default());
+        setup(&mut app);
         let mut driver = Self {
             ctx,
             frame: eframe::Frame::_new_kittest(),
@@ -773,6 +781,11 @@ fn e2e_changes_discard_restores_the_working_tree() {
         d.click_label("Changes");
 
         d.click_label("Discard");
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::DestructiveConfirm { .. })
+        ));
+        d.click_label("Discard all changes");
         d.run_until("the working tree to be clean", |app| {
             app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
         });
@@ -838,4 +851,129 @@ fn e2e_clone_modal_opens_from_shortcut_and_cancels() {
         d.click_label("Cancel");
         assert!(!d.app.clone_repo_modal.is_open);
     });
+}
+
+#[test]
+fn e2e_discard_all_is_cancelled_by_default_and_keeps_changes() {
+    run_isolated(
+        "e2e_discard_all_is_cancelled_by_default_and_keeps_changes",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+
+            d.click_label("Discard");
+            d.click_label("Cancel");
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read unchanged file"),
+                "bee changed\n"
+            );
+            assert!(d.app.repo_state.as_ref().is_some_and(|r| r.changes > 0));
+        },
+    );
+}
+
+#[test]
+fn e2e_discard_all_deletes_untracked_files_after_confirmation() {
+    run_isolated(
+        "e2e_discard_all_deletes_untracked_files_after_confirmation",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("scratch.txt"), "temporary\n").expect("write untracked file");
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+
+            d.click_label("Discard");
+            d.click_label("Discard all changes");
+            d.run_until("the untracked file to be removed", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+            });
+            assert!(!repo.join("scratch.txt").exists());
+        },
+    );
+}
+
+#[test]
+fn e2e_discard_one_file_from_its_context_menu_after_confirmation() {
+    run_isolated(
+        "e2e_discard_one_file_from_its_context_menu_after_confirmation",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+
+            d.context_click_label("b.txt");
+            d.click_label("Discard Changes...");
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::DestructiveConfirm {
+                    action: DestructiveAction::DiscardFiles(_)
+                })
+            ));
+            d.click_label("Discard changes");
+            d.run_until("the file to be restored", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read restored file"),
+                "bee\n"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_hard_reset_is_cancelled_and_then_confirmed() {
+    run_isolated("e2e_hard_reset_is_cancelled_and_then_confirmed", |area| {
+        let repo = fixture_repo(area);
+        let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+            .trim()
+            .to_string();
+        let second = head_hash(&repo);
+        let mut d = Driver::open(&repo);
+
+        d.context_click_label("base");
+        d.click_label("Reset current branch to this...");
+        d.click_label("Hard (discard all changes)");
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::DestructiveConfirm {
+                action: DestructiveAction::HardReset { .. }
+            })
+        ));
+        d.click_label("Cancel");
+        assert_eq!(head_hash(&repo), second);
+
+        d.context_click_label("base");
+        d.click_label("Reset current branch to this...");
+        d.click_label("Hard (discard all changes)");
+        d.click_label("Hard reset");
+        d.run_until("the reset to finish", |app| {
+            app.prompt_modal.is_none() && app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+        });
+        assert_eq!(head_hash(&repo), base);
+        assert_eq!(git_stdout(&repo, &["status", "--porcelain"]).trim(), "");
+    });
+}
+
+#[test]
+fn e2e_sidebar_drop_stash_is_confirmed_before_it_runs() {
+    run_isolated(
+        "e2e_sidebar_drop_stash_is_confirmed_before_it_runs",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["stash", "push", "-q", "-m", "to drop"]);
+            fs::write(repo.join("dir/b.txt"), "bee changed\n")
+                .expect("recreate working-tree change");
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.stashes_open = true);
+            assert!(git_stdout(&repo, &["stash", "list"]).contains("to drop"));
+
+            d.context_click_label("Stash stash@{0}");
+            d.click_label("🗑 Drop Stash");
+            d.click_label("Drop stash");
+            d.run_until("the stash to be dropped", |app| app.prompt_modal.is_none());
+            assert_eq!(git_stdout(&repo, &["stash", "list"]).trim(), "");
+        },
+    );
 }

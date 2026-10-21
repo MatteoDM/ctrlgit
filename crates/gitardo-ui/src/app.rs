@@ -38,8 +38,20 @@ pub enum AppTab {
     Settings,
 }
 
+/// Irreversible actions that must be confirmed before they run.
+#[derive(Debug, Clone)]
+pub enum DestructiveAction {
+    DiscardFiles(Vec<String>),
+    DiscardAll,
+    HardReset { hash: String },
+    DropStash { stash_ref: String },
+}
+
 #[derive(Debug, Clone)]
 pub enum PromptModal {
+    DestructiveConfirm {
+        action: DestructiveAction,
+    },
     CreateBranch {
         at: String,
         name: String,
@@ -2455,7 +2467,9 @@ impl eframe::App for GitardoApp {
                                 self.run_git_action_async("Pop stash", move |root| stash_pop(&root, &r).map_err(|e| e.to_string()));
                             }
                             SidebarAction::DropStash(r) => {
-                                self.run_git_action_async("Drop stash", move |root| stash_drop(&root, &r).map_err(|e| e.to_string()));
+                                self.prompt_modal = Some(PromptModal::DestructiveConfirm {
+                                    action: DestructiveAction::DropStash { stash_ref: r },
+                                });
                             }
                             SidebarAction::BranchFromStashPrompt(r) => {
                                 self.prompt_modal = Some(PromptModal::BranchFromStash {
@@ -2702,31 +2716,14 @@ impl eframe::App for GitardoApp {
                                             self.refresh_state();
                                         }
                                         InspectorAction::DiscardFiles(paths) => {
-                                            let _ = discard_files(&self.repo_root, &paths);
-                                            if let Some(ref sel) =
-                                                self.inspector_state.selected_file
-                                            {
-                                                if paths.contains(&sel.path) {
-                                                    self.inspector_state.selected_file = None;
-                                                    self.inspector_state.diff_content = None;
-                                                }
-                                            }
-                                            for p in &paths {
-                                                self.inspector_state.selected_files.remove(p);
-                                            }
-                                            self.set_status(format!(
-                                                "Discarded {} file(s)",
-                                                paths.len()
-                                            ));
-                                            self.refresh_state();
+                                            self.prompt_modal = Some(PromptModal::DestructiveConfirm {
+                                                action: DestructiveAction::DiscardFiles(paths),
+                                            });
                                         }
                                         InspectorAction::DiscardAll => {
-                                            let _ = discard_all(&self.repo_root);
-                                            self.inspector_state.selected_file = None;
-                                            self.inspector_state.diff_content = None;
-                                            self.inspector_state.selected_files.clear();
-                                            self.set_status("Discarded all working tree changes");
-                                            self.refresh_state();
+                                            self.prompt_modal = Some(PromptModal::DestructiveConfirm {
+                                                action: DestructiveAction::DiscardAll,
+                                            });
                                         }
                                         InspectorAction::Commit { message, amend } => {
                                             match commit_changes(&self.repo_root, &message, amend) {
@@ -3436,7 +3433,9 @@ impl eframe::App for GitardoApp {
                                     self.run_git_action_async("Pop stash", move |root| stash_pop(&root, &ref_name).map_err(|e| e.to_string()));
                                 }
                                 GraphAction::DropStash(ref_name) => {
-                                    self.run_git_action_async("Drop stash", move |root| stash_drop(&root, &ref_name).map_err(|e| e.to_string()));
+                                    self.prompt_modal = Some(PromptModal::DestructiveConfirm {
+                                        action: DestructiveAction::DropStash { stash_ref: ref_name },
+                                    });
                                 }
                                 GraphAction::BranchFromStashPrompt(ref_name) => {
                                     self.prompt_modal = Some(PromptModal::BranchFromStash {
@@ -3536,9 +3535,9 @@ impl eframe::App for GitardoApp {
                                     self.refresh_state();
                                 }
                                 GraphAction::DiscardAll => {
-                                    let _ = discard_all(&self.repo_root);
-                                    self.set_status("Discarded all working tree changes");
-                                    self.refresh_state();
+                                    self.prompt_modal = Some(PromptModal::DestructiveConfirm {
+                                        action: DestructiveAction::DiscardAll,
+                                    });
                                 }
                                 GraphAction::CherryPick(hashes) => {
                                     let mut items = Vec::new();
@@ -3580,6 +3579,11 @@ impl eframe::App for GitardoApp {
                                         Err(e) => self.set_status(format!("Rebase failed: {}", e)),
                                     }
                                     self.refresh_after_git_action();
+                                }
+                                GraphAction::Reset { hash, mode } if mode == "hard" => {
+                                    self.prompt_modal = Some(PromptModal::DestructiveConfirm {
+                                        action: DestructiveAction::HardReset { hash },
+                                    });
                                 }
                                 GraphAction::Reset { hash, mode } => {
                                     match reset(&self.repo_root, &hash, &mode) {
@@ -4489,6 +4493,10 @@ impl eframe::App for GitardoApp {
             .as_ref()
             .and_then(|repo| repo.operation.clone());
         let editor_command = self.config.editor_command.clone();
+        let destructive_open = matches!(
+            self.prompt_modal,
+            Some(PromptModal::DestructiveConfirm { .. })
+        );
         if let Some(msg) = render_prompt_modal(
             &ctx,
             &mut self.prompt_modal,
@@ -4496,6 +4504,11 @@ impl eframe::App for GitardoApp {
             &editor_command,
             active_operation.as_deref(),
         ) {
+            if destructive_open {
+                self.inspector_state.selected_file = None;
+                self.inspector_state.diff_content = None;
+                self.inspector_state.selected_files.clear();
+            }
             self.set_status(msg);
             self.refresh_after_git_action();
         }
@@ -4613,6 +4626,66 @@ fn reload_conflict_resolver(
     Ok(())
 }
 
+/// Explains what a destructive action will do, and names its confirm button.
+fn destructive_question(action: &DestructiveAction) -> (String, &'static str) {
+    match action {
+        DestructiveAction::DiscardFiles(paths) => {
+            let listed: Vec<&str> = paths.iter().map(String::as_str).take(5).collect();
+            let more = if paths.len() > listed.len() {
+                format!("\n… and {} more", paths.len() - listed.len())
+            } else {
+                String::new()
+            };
+            (
+                format!(
+                    "Discard the uncommitted changes in {} file(s)? Untracked files among them will be deleted. This cannot be undone.\n\n{}{}",
+                    paths.len(),
+                    listed.join("\n"),
+                    more
+                ),
+                "Discard changes",
+            )
+        }
+        DestructiveAction::DiscardAll => (
+            "Discard all uncommitted changes? Staged and unstaged edits will be reverted, and untracked files will be deleted. This cannot be undone.".to_string(),
+            "Discard all changes",
+        ),
+        DestructiveAction::HardReset { hash } => (
+            format!(
+                "Hard reset the current branch to {}? Uncommitted changes will be discarded, and commits after it will be removed from the branch. This cannot be undone easily.",
+                &hash[..7.min(hash.len())]
+            ),
+            "Hard reset",
+        ),
+        DestructiveAction::DropStash { stash_ref } => (
+            format!("Drop {}? Its changes will be permanently removed from the stash list.", stash_ref),
+            "Drop stash",
+        ),
+    }
+}
+
+/// Runs a confirmed destructive action and returns the status message to show.
+fn run_destructive(action: &DestructiveAction, repo_root: &str) -> String {
+    match action {
+        DestructiveAction::DiscardFiles(paths) => match discard_files(repo_root, paths) {
+            Ok(()) => format!("Discarded {} file(s)", paths.len()),
+            Err(e) => format!("Discard failed: {}", e),
+        },
+        DestructiveAction::DiscardAll => match discard_all(repo_root) {
+            Ok(()) => "Discarded all working tree changes".to_string(),
+            Err(e) => format!("Discard all failed: {}", e),
+        },
+        DestructiveAction::HardReset { hash } => match reset(repo_root, hash, "hard") {
+            Ok(()) => format!("Reset (hard) to {}", &hash[..7.min(hash.len())]),
+            Err(e) => format!("Reset failed: {}", e),
+        },
+        DestructiveAction::DropStash { stash_ref } => match stash_drop(repo_root, stash_ref) {
+            Ok(()) => format!("Dropped {}", stash_ref),
+            Err(e) => format!("Drop stash failed: {}", e),
+        },
+    }
+}
+
 fn render_prompt_modal(
     ctx: &egui::Context,
     modal: &mut Option<PromptModal>,
@@ -4625,6 +4698,12 @@ fn render_prompt_modal(
 
     if let Some(m) = modal.as_mut() {
         let title = match m {
+            PromptModal::DestructiveConfirm { action } => match action {
+                DestructiveAction::DiscardFiles(_) => "Discard Changes",
+                DestructiveAction::DiscardAll => "Discard All Changes",
+                DestructiveAction::HardReset { .. } => "Hard Reset",
+                DestructiveAction::DropStash { .. } => "Drop Stash",
+            },
             PromptModal::CreateBranch { .. } => "Create Branch",
             PromptModal::CreateTag { .. } => "Create Tag",
             PromptModal::RenameBranch { .. } => "Rename Branch",
@@ -4672,6 +4751,34 @@ fn render_prompt_modal(
                     320.0
                 });
                 match m {
+                    PromptModal::DestructiveConfirm { action } => {
+                        let (question, confirm_label) = destructive_question(action);
+                        ui.label(egui::RichText::new(question).color(COLOR_TEXT_DIM));
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let confirm = ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new(confirm_label)
+                                                .strong()
+                                                .color(egui::Color32::WHITE),
+                                        )
+                                        .fill(COLOR_DANGER.linear_multiply(0.85))
+                                        .corner_radius(CornerRadius::same(4)),
+                                    );
+                                    if confirm.clicked() {
+                                        status_update = Some(run_destructive(action, repo_root));
+                                        close = true;
+                                    }
+                                },
+                            );
+                        });
+                    }
                     PromptModal::AbortOperationConfirm { operation } => {
                         ui.label(
                             egui::RichText::new(format!(
