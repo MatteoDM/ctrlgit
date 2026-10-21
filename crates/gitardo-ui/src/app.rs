@@ -1710,19 +1710,6 @@ impl eframe::App for GitardoApp {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
 
                     if self.active_tab == AppTab::Settings {
-                        let exit_btn = egui::Button::new(
-                            egui::RichText::new("✕ Exit Settings (Esc)")
-                                .font(font_body())
-                                .strong()
-                                .color(egui::Color32::WHITE),
-                        )
-                        .fill(COLOR_ACCENT)
-                        .corner_radius(CornerRadius::same(4));
-                        if ui.add(exit_btn).on_hover_text("Exit settings and return to repository graph (Esc)").clicked() {
-                            self.active_tab = AppTab::Graph;
-                        }
-                        ui.add_space(4.0);
-
                         if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Refresh (F5)").clicked() {
                             self.refresh_state();
                         }

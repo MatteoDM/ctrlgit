@@ -250,7 +250,7 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
                     {
                         let config_file = get_config_path();
                         if let Some(parent) = config_file.parent() {
-                            let _ = open::that(parent);
+                            let _ = open::that_detached(parent);
                         }
                     }
                 });
