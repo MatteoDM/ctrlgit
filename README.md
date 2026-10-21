@@ -209,6 +209,23 @@ Execute the full test suite across all workspace crates:
 cargo test --workspace
 ```
 
+### Releases
+The `CI and Release` workflow (`.github/workflows/release.yml`) runs on every push and pull request.
+Binaries are built only when the tests pass on Linux, Windows and macOS.
+
+To publish a release, bump `version` in the workspace `Cargo.toml`, commit it, then tag it:
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+The tag must match the Cargo version, otherwise the release stops before building. The workflow publishes
+a GitHub release with these archives and a `SHA256SUMS.txt`:
+- `gitardo-vX.Y.Z-linux-x86_64.tar.gz` and `gitardo-vX.Y.Z-linux-aarch64.tar.gz`
+- `gitardo-vX.Y.Z-windows-x86_64.zip`
+- `gitardo-vX.Y.Z-macos-arm64.tar.gz` and `gitardo-vX.Y.Z-macos-x86_64.tar.gz` (each contains `Gitardo.app`)
+
+The macOS app is ad-hoc signed, not notarized. On first launch macOS may block it: right-click the app and choose *Open*.
+
 The UI suite includes a headless end-to-end conflict-resolution test. It creates an isolated temporary Git repository, drives real pointer events through the egui editor, checks that both merge sides and the output are visible in the viewport, saves the selected result, and verifies the Git index and working tree. Run only this scenario with:
 ```bash
 cargo test -p gitardo-ui --test conflict_editor_e2e
