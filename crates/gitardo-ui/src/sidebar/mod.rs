@@ -77,6 +77,8 @@ pub struct SidebarState {
     pub submodules_open: bool,
     pub stashes_open: bool,
     pub show_repo_manager: bool,
+    pub collapsed_repo_groups: HashSet<String>,
+    pub last_sections_repo_root: String,
     pub editing_group: Option<String>,
     pub edit_group_buffer: String,
     pub new_group_buffer: String,
@@ -106,6 +108,8 @@ impl Default for SidebarState {
             submodules_open: true,
             stashes_open: false,
             show_repo_manager: false,
+            collapsed_repo_groups: HashSet::new(),
+            last_sections_repo_root: String::new(),
             editing_group: None,
             edit_group_buffer: String::new(),
             new_group_buffer: String::new(),
@@ -121,6 +125,23 @@ impl Default for SidebarState {
             cached_filter: String::new(),
             cached_files_len: 0,
         }
+    }
+}
+
+fn prepare_sidebar_for_repo(state: &mut SidebarState, repo_root: &str) -> bool {
+    if state.last_sections_repo_root == repo_root {
+        return false;
+    }
+
+    state.last_sections_repo_root = repo_root.to_string();
+    state.branches_open = true;
+    state.submodules_open = true;
+    true
+}
+
+fn toggle_repo_group(state: &mut SidebarState, group_name: &str) {
+    if !state.collapsed_repo_groups.remove(group_name) {
+        state.collapsed_repo_groups.insert(group_name.to_string());
     }
 }
 
@@ -195,6 +216,7 @@ pub fn render_sidebar(
     config: &mut GitardoConfig,
 ) -> Option<SidebarAction> {
     let mut requested_action = None;
+    let repo_changed = prepare_sidebar_for_repo(state, &repo.root);
 
     ui.add_space(4.0);
 
@@ -407,7 +429,9 @@ pub fn render_sidebar(
 
             for group in &config.repo_groups {
                 let is_editing = state.editing_group.as_deref() == Some(&group.name);
+                let mut is_collapsed = state.collapsed_repo_groups.contains(&group.name);
                 let mut dropped_repo = None;
+                let mut toggle_group = false;
 
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -449,7 +473,7 @@ pub fn render_sidebar(
                                 let drop_response = ui.interact(
                                     ui.max_rect(),
                                     ui.scope_id().with(("repo_group_drop", group.name.clone())),
-                                    Sense::hover(),
+                                    Sense::click_and_drag(),
                                 );
                                 let is_drop_target = drop_response
                                     .dnd_hover_payload::<RepoDragPayload>()
@@ -468,6 +492,21 @@ pub fn render_sidebar(
                                         dropped_repo = Some(payload.path.clone());
                                     }
                                 }
+                                if drop_response.clicked() {
+                                    toggle_group = true;
+                                }
+                                let (chevron_rect, _) =
+                                    ui.allocate_exact_size(vec2(12.0, 14.0), Sense::hover());
+                                paint_codicon(
+                                    ui.painter(),
+                                    chevron_rect,
+                                    if is_collapsed {
+                                        Codicon::ChevronRight
+                                    } else {
+                                        Codicon::ChevronDown
+                                    },
+                                    COLOR_TEXT_MUTED,
+                                );
                                 let (icon_rect, _) =
                                     ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                                 paint_codicon(
@@ -495,6 +534,10 @@ pub fn render_sidebar(
 
                         if let Some(path) = dropped_repo.take() {
                             repo_to_move = Some((path, group.name.clone()));
+                        }
+                        if toggle_group {
+                            toggle_repo_group(state, &group.name);
+                            is_collapsed = !is_collapsed;
                         }
 
                         ui.allocate_ui_with_layout(
@@ -525,6 +568,10 @@ pub fn render_sidebar(
                         );
                     }
                 });
+
+                if is_collapsed {
+                    continue;
+                }
 
                 for repo_path in &group.repos {
                     let base_name = std::path::Path::new(repo_path)
@@ -1110,7 +1157,9 @@ pub fn render_sidebar(
         let mut add_branch_clicked = false;
         let branches_id = ui.make_persistent_id("sidebar_branches_section");
         let mut branches_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), branches_id, state.branches_open);
-        if let Some(open) = toggle_all {
+        if repo_changed {
+            branches_collapsing.set_open(true);
+        } else if let Some(open) = toggle_all {
             branches_collapsing.set_open(open);
         }
         let (_, _, body_opt) = branches_collapsing.show_header(ui, |ui| {
@@ -1452,7 +1501,9 @@ pub fn render_sidebar(
         if !repo.submodules.is_empty() {
             let submodules_id = ui.make_persistent_id("sidebar_submodules_section");
             let mut submodules_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), submodules_id, state.submodules_open);
-            if let Some(open) = toggle_all {
+            if repo_changed {
+                submodules_collapsing.set_open(true);
+            } else if let Some(open) = toggle_all {
                 submodules_collapsing.set_open(open);
             }
             let (_, _, body_opt) = submodules_collapsing.show_header(ui, |ui| {
@@ -1907,4 +1958,40 @@ pub fn render_sidebar(
     });
 
     requested_action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_a_different_repository_expands_local_branches_and_submodules() {
+        let mut state = SidebarState::default();
+        state.branches_open = false;
+        state.submodules_open = false;
+
+        assert!(prepare_sidebar_for_repo(&mut state, "/repo/one"));
+        assert!(state.branches_open);
+        assert!(state.submodules_open);
+
+        state.branches_open = false;
+        state.submodules_open = false;
+        assert!(!prepare_sidebar_for_repo(&mut state, "/repo/one"));
+        assert!(!state.branches_open);
+        assert!(!state.submodules_open);
+
+        assert!(prepare_sidebar_for_repo(&mut state, "/repo/two"));
+        assert!(state.branches_open);
+        assert!(state.submodules_open);
+    }
+
+    #[test]
+    fn repository_category_can_be_collapsed_and_expanded_again() {
+        let mut state = SidebarState::default();
+        toggle_repo_group(&mut state, "Work");
+        assert!(state.collapsed_repo_groups.contains("Work"));
+
+        toggle_repo_group(&mut state, "Work");
+        assert!(!state.collapsed_repo_groups.contains("Work"));
+    }
 }
