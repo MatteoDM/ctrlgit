@@ -62,6 +62,11 @@ pub enum SidebarTab {
     Explorer,
 }
 
+#[derive(Clone)]
+struct RepoDragPayload {
+    path: String,
+}
+
 pub struct SidebarState {
     pub tab: SidebarTab,
     pub filter: String,
@@ -127,6 +132,7 @@ fn render_collapsing_section_header(
     add_tooltip: Option<&str>,
 ) -> bool {
     let avail_w = ui.available_width();
+    let compact = avail_w < 190.0;
     let has_add = add_tooltip.is_some();
     let add_w = if has_add { 18.0 } else { 0.0 };
     let count_text = format!("({})", count);
@@ -142,12 +148,21 @@ fn render_collapsing_section_header(
         |ui| {
             let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
             paint_codicon(ui.painter(), icon_rect, icon, COLOR_TEXT_MUTED);
-            ui.label(
-                egui::RichText::new(title)
-                    .font(font_small())
-                    .strong()
-                    .color(COLOR_TEXT_SECONDARY),
-            );
+            if compact {
+                ui.label(
+                    egui::RichText::new(count_text.clone())
+                        .font(font_small())
+                        .color(COLOR_TEXT_MUTED),
+                )
+                .on_hover_text(title);
+            } else {
+                ui.label(
+                    egui::RichText::new(title)
+                        .font(font_small())
+                        .strong()
+                        .color(COLOR_TEXT_SECONDARY),
+                );
+            }
         },
     );
 
@@ -160,11 +175,13 @@ fn render_collapsing_section_header(
                     add_clicked = true;
                 }
             }
-            ui.label(
-                egui::RichText::new(count_text)
-                    .font(font_small())
-                    .color(COLOR_TEXT_MUTED),
-            );
+            if !compact {
+                ui.label(
+                    egui::RichText::new(count_text)
+                        .font(font_small())
+                        .color(COLOR_TEXT_MUTED),
+                );
+            }
         },
     );
 
@@ -184,10 +201,17 @@ pub fn render_sidebar(
     // Repository header
     ui.horizontal(|ui| {
         let avail_w = ui.available_width();
-        let has_right_btn = state.show_repo_manager || repo.parent_repo.is_some();
-        let right_w = if has_right_btn { 70.0 } else { 0.0 };
-        let add_btn_w = 26.0;
-        let title_w = (avail_w - right_w - add_btn_w - 6.0).max(10.0);
+        let compact = avail_w < 220.0;
+        let show_parent = !state.show_repo_manager && repo.parent_repo.is_some();
+        let right_w = if state.show_repo_manager {
+            26.0
+        } else if show_parent {
+            if compact { 30.0 } else { 70.0 }
+        } else {
+            0.0
+        };
+        let add_btn_w = 24.0;
+        let title_w = (avail_w - right_w - add_btn_w - 8.0).max(10.0);
 
         ui.allocate_ui_with_layout(
             vec2(title_w, 24.0),
@@ -195,7 +219,7 @@ pub fn render_sidebar(
             |ui| {
                 ui.set_clip_rect(ui.max_rect());
                 let title_label = if state.show_repo_manager {
-                    egui::RichText::new("📁 Repositories")
+                    egui::RichText::new(if compact { "Repos" } else { "Repositories" })
                         .font(font_heading())
                         .strong()
                         .color(COLOR_ACCENT)
@@ -227,37 +251,40 @@ pub fn render_sidebar(
             requested_action = Some(SidebarAction::AddRepoPrompt);
         }
 
-        if has_right_btn {
+        if right_w > 0.0 {
             ui.allocate_ui_with_layout(
                 vec2(right_w, 24.0),
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
                     if state.show_repo_manager {
-                        if ui
-                            .small_button("← Back")
-                            .on_hover_text("Return to repository view")
+                        if codicon_icon_button(ui, Codicon::ArrowLeft, 14.0, "Back to repository")
                             .clicked()
                         {
                             state.show_repo_manager = false;
                         }
                     } else if let Some(ref parent) = repo.parent_repo {
-                        let main_btn = ui.add(
-                            egui::Button::new(
-                                egui::RichText::new("↖ Main")
-                                    .font(font_small())
-                                    .color(COLOR_WARNING)
-                                    .strong(),
-                            )
-                            .fill(COLOR_WARNING.linear_multiply(0.15))
-                            .stroke(egui::Stroke::new(1.0, COLOR_WARNING.linear_multiply(0.4))),
+                        let parent_tooltip = format!(
+                            "Return to main repository: {} (Alt+Up or Alt+Left)",
+                            parent.name
                         );
-                        if main_btn
-                            .on_hover_text(format!(
-                                "Return to main repository: {} (Alt+Up or Alt+Left)",
-                                parent.name
-                            ))
+                        let clicked = if compact {
+                            codicon_icon_button(ui, Codicon::ArrowLeft, 14.0, &parent_tooltip)
+                                .clicked()
+                        } else {
+                            ui.add(
+                                egui::Button::new(
+                                    egui::RichText::new("↖ Main")
+                                        .font(font_small())
+                                        .color(COLOR_WARNING)
+                                        .strong(),
+                                )
+                                .fill(COLOR_WARNING.linear_multiply(0.15))
+                                .stroke(egui::Stroke::new(1.0, COLOR_WARNING.linear_multiply(0.4))),
+                            )
+                            .on_hover_text(parent_tooltip)
                             .clicked()
-                        {
+                        };
+                        if clicked {
                             requested_action =
                                 Some(SidebarAction::OpenParentRepo(parent.root.clone()));
                         }
@@ -270,26 +297,38 @@ pub fn render_sidebar(
     // If Repo Manager mode is active, render Projects & Repositories Manager
     if state.show_repo_manager {
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if ui
-                .button("+ Add Repo")
-                .on_hover_text("Link an existing git repository")
-                .clicked()
-            {
+        let compact_manager_actions = ui.available_width() < 290.0;
+        ui.horizontal_wrapped(|ui| {
+            let add_repo_clicked = if compact_manager_actions {
+                codicon_icon_button(ui, Codicon::Add, 14.0, "Add repository").clicked()
+            } else {
+                ui.button("+ Add Repo")
+                    .on_hover_text("Link an existing git repository")
+                    .clicked()
+            };
+            if add_repo_clicked {
                 requested_action = Some(SidebarAction::AddRepoPrompt);
             }
-            if ui
-                .button("⬇ Clone Repo")
-                .on_hover_text("Clone a remote repository from URL")
-                .clicked()
-            {
+
+            let clone_clicked = if compact_manager_actions {
+                codicon_icon_button(ui, Codicon::RepoFetch, 14.0, "Clone repository").clicked()
+            } else {
+                ui.button("⬇ Clone Repo")
+                    .on_hover_text("Clone a remote repository from URL")
+                    .clicked()
+            };
+            if clone_clicked {
                 requested_action = Some(SidebarAction::CloneRepoPrompt);
             }
-            if ui
-                .button("+ New Category")
-                .on_hover_text("Create a new project category")
-                .clicked()
-            {
+
+            let new_category_clicked = if compact_manager_actions {
+                codicon_icon_button(ui, Codicon::Folder, 14.0, "Create category").clicked()
+            } else {
+                ui.button("+ New Category")
+                    .on_hover_text("Create a new project category")
+                    .clicked()
+            };
+            if new_category_clicked {
                 state.show_new_group_row = true;
                 state.new_group_buffer.clear();
                 state.new_group_focus = true;
@@ -305,9 +344,10 @@ pub fn render_sidebar(
                         .color(COLOR_TEXT_DIM),
                 );
                 ui.horizontal(|ui| {
+                    let action_width = 44.0;
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut state.new_group_buffer)
-                            .desired_width(120.0)
+                            .desired_width((ui.available_width() - action_width).max(40.0))
                             .hint_text("Category name"),
                     );
                     if state.new_group_focus {
@@ -367,6 +407,7 @@ pub fn render_sidebar(
 
             for group in &config.repo_groups {
                 let is_editing = state.editing_group.as_deref() == Some(&group.name);
+                let mut dropped_repo = None;
 
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -405,6 +446,28 @@ pub fn render_sidebar(
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 ui.set_clip_rect(ui.max_rect());
+                                let drop_response = ui.interact(
+                                    ui.max_rect(),
+                                    ui.scope_id().with(("repo_group_drop", group.name.clone())),
+                                    Sense::hover(),
+                                );
+                                let is_drop_target = drop_response
+                                    .dnd_hover_payload::<RepoDragPayload>()
+                                    .is_some();
+                                if is_drop_target {
+                                    ui.painter().rect_filled(
+                                        ui.max_rect(),
+                                        CornerRadius::same(3),
+                                        COLOR_ACCENT.linear_multiply(0.18),
+                                    );
+                                }
+                                if let Some(payload) =
+                                    drop_response.dnd_release_payload::<RepoDragPayload>()
+                                {
+                                    if !group.repos.contains(&payload.path) {
+                                        dropped_repo = Some(payload.path.clone());
+                                    }
+                                }
                                 let (icon_rect, _) =
                                     ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                                 paint_codicon(
@@ -429,6 +492,10 @@ pub fn render_sidebar(
                                 );
                             },
                         );
+
+                        if let Some(path) = dropped_repo.take() {
+                            repo_to_move = Some((path, group.name.clone()));
+                        }
 
                         ui.allocate_ui_with_layout(
                             vec2(right_w, 20.0),
@@ -473,8 +540,13 @@ pub fn render_sidebar(
                     }
 
                     let is_current = repo.root == *repo_path;
-                    let (row_rect, resp) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+                    let (row_rect, resp) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), 26.0),
+                        Sense::click_and_drag(),
+                    );
+                    resp.dnd_set_drag_payload(RepoDragPayload {
+                        path: repo_path.clone(),
+                    });
 
                     if is_current {
                         ui.painter().rect_filled(
@@ -678,13 +750,34 @@ pub fn render_sidebar(
 
     // Mode switcher: Git Refs vs Files (VS Code style)
     ui.add_space(2.0);
+    if state.last_repo_root != repo.root {
+        state.repo_files = gitardo_core::get_repo_files(&repo.root).unwrap_or_default();
+        state.last_repo_root = repo.root.clone();
+        state.expanded_folders.clear();
+        state.explorer_initialized = false;
+        state.cached_tree = None;
+    }
     ui.horizontal(|ui| {
         let avail_w = ui.available_width();
         let btn_w = ((avail_w - 6.0) * 0.5).max(30.0);
+        let compact_tabs = avail_w < 220.0;
+        let refs_count = repo.branches.len()
+            + repo.remote_branches.len()
+            + repo.submodules.len()
+            + repo.tags.len()
+            + repo.worktrees.len()
+            + repo.stashes.len();
+        let files_count = state.repo_files.len();
         let is_refs = state.tab == SidebarTab::Refs;
         let is_explorer = state.tab == SidebarTab::Explorer;
 
-        let refs_label = if btn_w < 65.0 { "Refs" } else { "Git Refs" };
+        let refs_label = if compact_tabs {
+            format!("({refs_count})")
+        } else if btn_w < 65.0 {
+            "Refs".to_string()
+        } else {
+            "Git Refs".to_string()
+        };
         let (refs_rect, refs_resp) = ui.allocate_exact_size(vec2(btn_w, 22.0), Sense::click());
         let refs_bg = if is_refs {
             COLOR_BG_SELECTED
@@ -709,11 +802,23 @@ pub fn render_sidebar(
                 COLOR_TEXT_MUTED
             },
         );
-        if btn_w >= 45.0 {
+        if compact_tabs {
+            ui.painter().text(
+                pos2(refs_rect.right() - 5.0, refs_rect.center().y),
+                Align2::RIGHT_CENTER,
+                &refs_label,
+                font_small(),
+                if is_refs {
+                    COLOR_TEXT_BRIGHT
+                } else {
+                    COLOR_TEXT_MUTED
+                },
+            );
+        } else if btn_w >= 45.0 {
             ui.painter().text(
                 pos2(refs_rect.left() + 24.0, refs_rect.center().y),
                 Align2::LEFT_CENTER,
-                refs_label,
+                &refs_label,
                 font_small(),
                 if is_refs {
                     COLOR_TEXT_BRIGHT
@@ -750,7 +855,19 @@ pub fn render_sidebar(
                 COLOR_TEXT_MUTED
             },
         );
-        if btn_w >= 45.0 {
+        if compact_tabs {
+            ui.painter().text(
+                pos2(exp_rect.right() - 5.0, exp_rect.center().y),
+                Align2::RIGHT_CENTER,
+                format!("({files_count})"),
+                font_small(),
+                if is_explorer {
+                    COLOR_TEXT_BRIGHT
+                } else {
+                    COLOR_TEXT_MUTED
+                },
+            );
+        } else if btn_w >= 45.0 {
             ui.painter().text(
                 pos2(exp_rect.left() + 24.0, exp_rect.center().y),
                 Align2::LEFT_CENTER,
@@ -770,14 +887,6 @@ pub fn render_sidebar(
 
     if state.tab == SidebarTab::Explorer {
         ui.add_space(4.0);
-
-        if state.repo_files.is_empty() || state.last_repo_root != repo.root {
-            state.repo_files = gitardo_core::get_repo_files(&repo.root).unwrap_or_default();
-            state.last_repo_root = repo.root.clone();
-            state.expanded_folders.clear();
-            state.explorer_initialized = false;
-            state.cached_tree = None;
-        }
 
         let filter_lower = state.filter.to_lowercase();
         let needs_rebuild = state.cached_tree.is_none()
