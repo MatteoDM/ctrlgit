@@ -6895,3 +6895,6 @@ mod tests {
         assert_eq!(app.refresh_epoch, previous_epoch + 1);
     }
 }
+
+#[cfg(test)]
+mod e2e_tests;
