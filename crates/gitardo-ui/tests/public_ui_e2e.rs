@@ -202,16 +202,19 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
         render_diff_content(ui, diff, "src/file.rs", DiffMode::SideBySide);
         render_clean_code(ui, "src/file.rs", "fn main() {}\n");
         render_interactive_blame(ui, "src/file.rs", &blame, &mut selected_commit);
-        render_file_editor_view(
-            ui,
-            "/tmp",
-            "src/file.rs",
-            "fn main() {}\n",
-            Some(&blame),
-            false,
-            &mut toggle_blame,
-            &mut close,
-            &mut selected_commit,
+        assert!(
+            render_file_editor_view(
+                ui,
+                "/tmp",
+                "src/file.rs",
+                "fn main() {}\n",
+                Some(&blame),
+                false,
+                &mut toggle_blame,
+                &mut close,
+                &mut selected_commit,
+            )
+            .is_none()
         );
 
         for node in tree.values() {

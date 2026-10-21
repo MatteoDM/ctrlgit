@@ -25,9 +25,10 @@ pub fn render_file_editor_view(
     on_toggle_blame: &mut bool,
     on_close: &mut bool,
     on_select_commit: &mut Option<String>,
-) {
+) -> Option<String> {
     let full_path = std::path::Path::new(repo_root).join(file_path);
     let total_lines = content.lines().count();
+    let mut external_open_error = None;
 
     ui.vertical(|ui| {
         // Top Toolbar
@@ -91,7 +92,10 @@ pub fn render_file_editor_view(
                     )
                     .clicked()
                     {
-                        let _ = open::that(&full_path);
+                        if let Err(error) = open::that_detached(&full_path) {
+                            external_open_error =
+                                Some(format!("Could not open file externally: {}", error));
+                        }
                     }
 
                     ui.separator();
@@ -155,6 +159,8 @@ pub fn render_file_editor_view(
             render_clean_code(ui, file_path, content);
         }
     });
+
+    external_open_error
 }
 
 /// Clean code viewer with sticky line numbers and horizontal scrolling

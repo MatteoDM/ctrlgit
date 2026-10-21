@@ -3189,7 +3189,7 @@ impl eframe::App for GitardoApp {
                             close_editor = true;
                         }
 
-                        render_file_editor_view(
+                        let external_open_error = render_file_editor_view(
                             ui,
                             &self.repo_root,
                             file_path,
@@ -3200,6 +3200,9 @@ impl eframe::App for GitardoApp {
                             &mut close_editor,
                             &mut self.blame_jump_commit,
                         );
+                        if let Some(error) = external_open_error {
+                            self.set_status(error);
+                        }
 
                         if toggle_blame {
                             self.editor_blame_active = !self.editor_blame_active;
