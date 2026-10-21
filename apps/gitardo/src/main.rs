@@ -42,3 +42,16 @@ fn main() -> eframe::Result {
         Box::new(move |cc| Ok(Box::new(GitardoApp::new(cc, repo_arg)))),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_application_icon_decodes() {
+        let icon = load_app_icon().expect("embedded application icon is valid");
+        assert!(icon.width > 0);
+        assert!(icon.height > 0);
+        assert!(!icon.rgba.is_empty());
+    }
+}

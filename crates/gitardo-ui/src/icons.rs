@@ -734,3 +734,91 @@ pub fn codicon_icon_toggle_button(
         resp
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_CODICONS: &[Codicon] = &[
+        Codicon::GitBranch,
+        Codicon::GitCommit,
+        Codicon::GitMerge,
+        Codicon::GitCompare,
+        Codicon::Folder,
+        Codicon::FolderOpen,
+        Codicon::File,
+        Codicon::Cloud,
+        Codicon::Tag,
+        Codicon::Stash,
+        Codicon::Search,
+        Codicon::Refresh,
+        Codicon::Edit,
+        Codicon::Undo,
+        Codicon::ArrowDown,
+        Codicon::ArrowUp,
+        Codicon::RepoFetch,
+        Codicon::RepoPull,
+        Codicon::RepoPush,
+        Codicon::Check,
+        Codicon::CheckAll,
+        Codicon::Close,
+        Codicon::Discard,
+        Codicon::ListFlat,
+        Codicon::ListTree,
+        Codicon::DiffUnified,
+        Codicon::DiffSplit,
+        Codicon::Settings,
+        Codicon::ChevronRight,
+        Codicon::ChevronDown,
+        Codicon::ChevronUp,
+        Codicon::Plus,
+        Codicon::Add,
+        Codicon::Minus,
+        Codicon::CollapseAll,
+        Codicon::ExpandAll,
+        Codicon::Terminal,
+        Codicon::Error,
+        Codicon::Warning,
+        Codicon::GitFork,
+        Codicon::Lock,
+        Codicon::Repo,
+        Codicon::Ellipsis,
+        Codicon::ArrowLeft,
+        Codicon::Account,
+        Codicon::Eye,
+        Codicon::Keyboard,
+        Codicon::Code,
+        Codicon::LayoutSidebarLeft,
+        Codicon::LayoutSidebarRight,
+        Codicon::Info,
+    ];
+
+    #[test]
+    fn every_codicon_paints_shapes() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            for icon in ALL_CODICONS {
+                ui_codicon(ui, *icon, 16.0, Color32::WHITE);
+            }
+        });
+        output.textures_delta.clear();
+
+        assert_eq!(ALL_CODICONS.len(), 51);
+        assert!(output.shapes.len() >= ALL_CODICONS.len());
+    }
+
+    #[test]
+    fn icon_button_helpers_render_active_and_inactive_states() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            codicon_button(ui, Codicon::GitBranch, "Branches");
+            codicon_icon_button(ui, Codicon::Refresh, 16.0, "Refresh");
+            codicon_icon_button(ui, Codicon::Search, 16.0, "");
+            codicon_icon_toggle_button(ui, Codicon::Check, 16.0, true, "Enabled");
+            codicon_icon_toggle_button(ui, Codicon::Close, 16.0, false, "");
+        });
+        output.textures_delta.clear();
+
+        assert!(!output.shapes.is_empty());
+    }
+}

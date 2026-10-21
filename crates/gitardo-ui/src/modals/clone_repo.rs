@@ -51,7 +51,143 @@ impl CloneRepoModal {
             last_derived_url: String::new(),
         }
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Key, Pos2, RawInput, Rect, vec2};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_TEMP_DIR: AtomicUsize = AtomicUsize::new(0);
+
+    struct TestDirectory(PathBuf);
+
+    impl TestDirectory {
+        fn new() -> Self {
+            let id = NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("gitardo-clone-repo-{}-{id}", std::process::id()));
+            std::fs::create_dir_all(&path).expect("create test directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).expect("remove test directory");
+        }
+    }
+
+    fn render(
+        modal: &mut CloneRepoModal,
+        events: Vec<Event>,
+    ) -> (Option<(String, PathBuf, bool)>, egui::FullOutput) {
+        let ctx = egui::Context::default();
+        let mut action = None;
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| action = modal.render(ui.ctx()),
+        );
+        output.textures_delta.clear();
+        (action, output)
+    }
+
+    fn enter_event() -> Event {
+        Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }
+    }
+
+    #[test]
+    fn destination_and_modal_state_use_existing_directories_only() {
+        let root = TestDirectory::new();
+        let child = root.0.join("child");
+        std::fs::create_dir(&child).expect("create child directory");
+        let mut modal = CloneRepoModal::new(Some(root.0.clone()), false);
+
+        modal.folder_name_input = "  project  ".into();
+        assert_eq!(modal.target_directory(), root.0.join("project"));
+        modal.set_destination_dir(root.0.join("missing"));
+        assert_eq!(modal.parent_dir_input, root.0.to_string_lossy());
+
+        modal.error_msg = Some("old error".into());
+        modal.is_cloning = true;
+        modal.request_system_picker = true;
+        modal.open(Some(child.clone()));
+        assert!(modal.is_open);
+        assert_eq!(modal.parent_dir_input, child.to_string_lossy());
+        assert!(modal.error_msg.is_none());
+        assert!(!modal.is_cloning);
+        assert!(!modal.request_system_picker);
+
+        modal.close();
+        assert!(!modal.is_open);
+        assert!(modal.error_msg.is_none());
+    }
+
+    #[test]
+    fn rendering_confirms_valid_clone_and_closes_on_escape() {
+        let root = TestDirectory::new();
+        let mut modal = CloneRepoModal::new(Some(root.0.clone()), true);
+        modal.is_open = true;
+        modal.url_input = " https://example.test/owner/project.git ".into();
+        modal.folder_name_input = "project".into();
+
+        let (action, output) = render(&mut modal, vec![enter_event()]);
+        assert!(!output.shapes.is_empty());
+        assert_eq!(
+            action,
+            Some((
+                "https://example.test/owner/project.git".into(),
+                root.0.join("project"),
+                true
+            ))
+        );
+
+        modal.is_open = true;
+        render(
+            &mut modal,
+            vec![Event::Key {
+                key: Key::Escape,
+                physical_key: Some(Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        assert!(!modal.is_open);
+    }
+
+    #[test]
+    fn rendering_exercises_destination_validation_error_and_clone_in_progress() {
+        let root = TestDirectory::new();
+        let mut modal = CloneRepoModal::new(Some(root.0.clone()), true);
+        modal.is_open = true;
+        modal.folder_name_input = "existing".into();
+        std::fs::create_dir(root.0.join("existing")).expect("create existing destination");
+        modal.error_msg = Some("remote rejected the request".into());
+        let (action, output) = render(&mut modal, Vec::new());
+        assert!(action.is_none());
+        assert!(!output.shapes.is_empty());
+
+        modal.is_cloning = true;
+        modal.error_msg = None;
+        let (_, output) = render(&mut modal, Vec::new());
+        assert!(!output.shapes.is_empty());
+        assert!(modal.is_open);
+    }
+}
+
+impl CloneRepoModal {
     pub fn open(&mut self, default_dir: Option<PathBuf>) {
         if let Some(d) = default_dir.filter(|p| p.is_dir()) {
             self.parent_dir_input = d.to_string_lossy().to_string();

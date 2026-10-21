@@ -88,7 +88,152 @@ impl OpenRepoModal {
             self.refresh_entries();
         }
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Key, Pos2, RawInput, Rect, vec2};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_TEMP_DIR: AtomicUsize = AtomicUsize::new(0);
+
+    struct TestDirectory(PathBuf);
+
+    impl TestDirectory {
+        fn new() -> Self {
+            let id = NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("gitardo-open-repo-{}-{id}", std::process::id()));
+            fs::create_dir_all(&path).expect("create test directory");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).expect("remove test directory");
+        }
+    }
+
+    fn render(
+        modal: &mut OpenRepoModal,
+        events: Vec<Event>,
+        recent: &[String],
+    ) -> egui::FullOutput {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                modal.render(ui.ctx(), recent);
+            },
+        );
+        output.textures_delta.clear();
+        output
+    }
+
+    #[test]
+    fn refresh_lists_visible_folders_with_git_repositories_first() {
+        let root = TestDirectory::new();
+        fs::create_dir(root.path().join("z-plain")).expect("create plain directory");
+        fs::create_dir(root.path().join(".hidden")).expect("create hidden directory");
+        fs::create_dir_all(root.path().join("b-repo/.git")).expect("create repository");
+        fs::create_dir_all(root.path().join("a-repo/.git")).expect("create repository");
+
+        let modal = OpenRepoModal::new(Some(root.path().to_path_buf()));
+        let entries: Vec<_> = modal
+            .cached_entries
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.is_git_repo))
+            .collect();
+
+        assert_eq!(
+            entries,
+            [("a-repo", true), ("b-repo", true), ("z-plain", false),]
+        );
+    }
+
+    #[test]
+    fn open_and_set_directory_reset_selection_filter_and_picker_requests() {
+        let root = TestDirectory::new();
+        let child = root.path().join("child");
+        fs::create_dir(&child).expect("create child directory");
+        let mut modal = OpenRepoModal::new(Some(root.path().to_path_buf()));
+
+        modal.selected_dir = Some(root.path().to_path_buf());
+        modal.filter = "previous".into();
+        modal.request_system_picker = true;
+        modal.request_clone_modal = true;
+        modal.open(Some(child.clone()));
+
+        assert!(modal.is_open);
+        assert_eq!(modal.current_dir, child);
+        assert!(modal.selected_dir.is_none());
+        assert!(modal.filter.is_empty());
+        assert!(!modal.request_system_picker);
+        assert!(!modal.request_clone_modal);
+
+        modal.selected_dir = Some(child.clone());
+        modal.filter = "filter".into();
+        modal.set_directory(root.path().to_path_buf());
+        assert_eq!(modal.current_dir, root.path());
+        assert!(modal.selected_dir.is_none());
+        assert!(modal.filter.is_empty());
+
+        modal.close();
+        assert!(!modal.is_open);
+        assert!(modal.error_msg.is_none());
+    }
+
+    #[test]
+    fn refresh_reports_unreadable_directory_and_render_handles_filter_and_escape() {
+        let root = TestDirectory::new();
+        fs::create_dir(root.path().join("visible")).expect("create visible directory");
+        let mut modal = OpenRepoModal::new(Some(root.path().to_path_buf()));
+        modal.current_dir = root.path().join("missing");
+        modal.refresh_entries();
+        assert!(
+            modal
+                .error_msg
+                .as_deref()
+                .is_some_and(|error| error.starts_with("Cannot read directory:"))
+        );
+        assert!(modal.cached_entries.is_empty());
+
+        modal.current_dir = root.path().to_path_buf();
+        modal.refresh_entries();
+        modal.filter = "not-found".into();
+        modal.error_msg = Some("visible test error".into());
+        modal.is_open = true;
+        let recent = vec!["/tmp/first".into(), "/tmp/second".into()];
+        let output = render(&mut modal, Vec::new(), &recent);
+        assert!(!output.shapes.is_empty());
+        assert!(modal.is_open);
+
+        render(
+            &mut modal,
+            vec![Event::Key {
+                key: Key::Escape,
+                physical_key: Some(Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            &[],
+        );
+        assert!(!modal.is_open);
+    }
+}
+
+impl OpenRepoModal {
     pub fn refresh_entries(&mut self) {
         let mut items = Vec::new();
         self.error_msg = None;

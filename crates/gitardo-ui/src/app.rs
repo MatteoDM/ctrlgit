@@ -6330,6 +6330,169 @@ mod tests {
     }
 
     #[test]
+    fn app_renders_all_tabs_responsive_layouts_and_open_modals_headlessly() {
+        let repo_path = std::env::temp_dir().join(format!(
+            "gitardo_app_ui_render_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock is after Unix epoch")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&repo_path).expect("create UI render repository");
+        git_exec(&repo_path, &["init", "-q", "-b", "main"]).expect("initialize test repository");
+        git_exec(&repo_path, &["config", "user.name", "Gitardo UI Test"])
+            .expect("configure test repository author");
+        git_exec(&repo_path, &["config", "user.email", "ui-test@example.invalid"])
+            .expect("configure test repository email");
+        fs::write(repo_path.join("file.txt"), "base contents\n").expect("write base file");
+        git_exec(&repo_path, &["add", "file.txt"]).expect("stage base file");
+        git_exec(&repo_path, &["commit", "-qm", "base commit"]).expect("commit base file");
+        fs::write(repo_path.join("file.txt"), "changed contents\n")
+            .expect("write modified file");
+        fs::write(repo_path.join("staged.txt"), "staged contents\n")
+            .expect("write staged file");
+        fs::write(repo_path.join("untracked.txt"), "untracked contents\n")
+            .expect("write untracked file");
+        git_exec(&repo_path, &["add", "staged.txt"]).expect("stage additional file");
+        git_exec(&repo_path, &["commit", "-qm", "second commit"]).expect("commit staged file");
+
+        let ctx = egui::Context::default();
+        let mut app = GitardoApp::from_context(
+            &ctx,
+            Some(repo_path.clone()),
+            GitardoConfig {
+                show_sidebar: true,
+                show_inspector: true,
+                ..Default::default()
+            },
+        );
+        app.repo_state = Some(
+            assemble_repo_state(&app.repo_root, 20, None, None, &app.config)
+                .expect("assemble test repository state"),
+        );
+        let latest_hash = app
+            .repo_state
+            .as_ref()
+            .and_then(|repo| repo.rows.first())
+            .expect("test repository has a commit")
+            .hash
+            .clone();
+        app.select_commit_internal(latest_hash, false);
+        app.graph_search_open = true;
+        app.console_state.is_open = true;
+        app.editor_file_path = Some("file.txt".into());
+        app.editor_file_content = Some("changed contents\n".into());
+        app.open_repo_modal.is_open = true;
+        app.clone_repo_modal.is_open = true;
+        app.preferences_modal.is_open = true;
+        app.cherry_pick_modal.is_open = true;
+        app.cherry_pick_modal.items = vec![
+            CherryPickModalItem {
+                hash: "0123456789abcdef".into(),
+                subject: "pick message".into(),
+                action: "pick".into(),
+                message: String::new(),
+            },
+            CherryPickModalItem {
+                hash: "abcdef0123456789".into(),
+                subject: "drop message".into(),
+                action: "drop".into(),
+                message: String::new(),
+            },
+            CherryPickModalItem {
+                hash: "fedcba9876543210".into(),
+                subject: "reword message".into(),
+                action: "reword".into(),
+                message: "edited message".into(),
+            },
+        ];
+        app.prompt_modal = Some(PromptModal::ForcePushConfirm {
+            branch: "feature".into(),
+            reason: "Remote contains additional commits".into(),
+        });
+
+        for (tab, width) in [
+            (AppTab::Graph, 520.0),
+            (AppTab::Graph, 1440.0),
+            (AppTab::Changes, 800.0),
+            (AppTab::Compare, 1440.0),
+            (AppTab::Settings, 800.0),
+        ] {
+            app.active_tab = tab;
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(width, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| eframe::App::ui(&mut app, ui, &mut frame),
+            );
+            output.textures_delta.clear();
+            assert!(
+                !output.shapes.is_empty(),
+                "expected visible UI output for {tab:?} at width {width}"
+            );
+        }
+        drop(app);
+        fs::remove_dir_all(&repo_path).expect("remove UI render repository");
+    }
+
+    #[test]
+    fn app_logic_ignores_stale_refreshes_and_handles_async_action_results() {
+        let ctx = egui::Context::default();
+        let mut app = GitardoApp::from_context(&ctx, None, GitardoConfig::default());
+        app.repo_root.clear();
+        app.refresh_epoch = 7;
+        app.is_refreshing = true;
+        app.refresh_tx
+            .send((6, String::new(), Some(RepoState::default()), true))
+            .expect("send stale refresh result");
+        app.refresh_tx
+            .send((7, String::new(), Some(RepoState::default()), true))
+            .expect("send current refresh result");
+        app.git_action_tx
+            .send((
+                "Push".into(),
+                Err("non-fast-forward update rejected".into()),
+            ))
+            .expect("send rejected push result");
+        app.clone_dest_pick_tx
+            .send(std::env::temp_dir())
+            .expect("send clone destination");
+        app.clone_res_tx
+            .send((Err("remote unavailable".into()), String::new()))
+            .expect("send failed clone result");
+
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            eframe::App::logic(&mut app, ui.ctx(), &mut frame);
+        });
+        output.textures_delta.clear();
+
+        assert!(!app.is_refreshing);
+        assert_eq!(
+            app.clone_repo_modal.parent_dir_input,
+            std::env::temp_dir().to_string_lossy()
+        );
+        assert_eq!(
+            app.clone_repo_modal.error_msg.as_deref(),
+            Some("remote unavailable")
+        );
+        assert!(app
+            .status_message
+            .as_ref()
+            .is_some_and(|(status, _)| status == "Clone failed: remote unavailable"));
+        assert!(matches!(
+            app.prompt_modal,
+            Some(PromptModal::ForcePushConfirm { ref branch, .. }) if branch == "HEAD"
+        ));
+    }
+
+    #[test]
     fn public_app_methods_use_a_real_repository_and_isolated_config() {
         const CHILD_MARKER: &str = "GITARDO_APP_API_E2E_CHILD";
         const TEST_ROOT: &str = "GITARDO_APP_API_E2E_ROOT";
