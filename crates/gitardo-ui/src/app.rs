@@ -204,6 +204,7 @@ impl GitardoApp {
         config: GitardoConfig,
     ) -> Self {
         configure_theme(ctx);
+        ctx.set_zoom_factor(config.ui_zoom_factor.clamp(0.8, 2.0));
         let limit = config.initial_load_commits as usize;
 
         let root_str = initial_repo

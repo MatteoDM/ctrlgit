@@ -969,13 +969,59 @@ fn render_appearance_section(
 
     if matches_filter(
         filter,
-        &["sidebar", "inspector", "width", "layout", "panel", "size"],
+        &[
+            "sidebar",
+            "inspector",
+            "width",
+            "layout",
+            "panel",
+            "size",
+            "zoom",
+            "scale",
+        ],
     ) {
         card_frame(
             ui,
             "Panel Sizing & Dimensions",
-            "Adjust default workbench layout widths, visibility, and splitter positions",
+            "Adjust default workbench layout widths, visibility, splitter positions, and UI scale",
             |ui| {
+                let mut zoom_factor = config.ui_zoom_factor.clamp(0.8, 2.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2((ui.available_width() - 220.0).max(120.0), 24.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Interface Zoom")
+                                        .font(font_body())
+                                        .strong()
+                                        .color(COLOR_TEXT_PRIMARY),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Default scale at startup; 1.2x matches two Ctrl+ presses",
+                                    )
+                                    .font(font_small())
+                                    .color(COLOR_TEXT_MUTED),
+                                );
+                            });
+                        },
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let response = ui.add(
+                            egui::Slider::new(&mut zoom_factor, 0.8..=2.0)
+                                .step_by(0.1)
+                                .suffix("x"),
+                        );
+                        if response.changed() {
+                            config.ui_zoom_factor = zoom_factor;
+                            ui.ctx().set_zoom_factor(zoom_factor);
+                            changed = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
                 changed |= setting_toggle_row(
                     ui,
                     "Show Left Sidebar",

@@ -171,6 +171,9 @@ pub struct AppConfig {
     #[serde(rename = "gitardo.sidebarWidth", default = "default_sidebar_width")]
     pub sidebar_width: f32,
 
+    #[serde(rename = "gitardo.ui.zoomFactor", default = "default_ui_zoom_factor")]
+    pub ui_zoom_factor: f32,
+
     #[serde(rename = "gitardo.showSidebar", default = "default_true")]
     pub show_sidebar: bool,
 
@@ -298,6 +301,9 @@ fn default_load_commits() -> u32 {
 fn default_sidebar_width() -> f32 {
     240.0
 }
+fn default_ui_zoom_factor() -> f32 {
+    1.2
+}
 fn default_inspector_width() -> f32 {
     340.0
 }
@@ -388,6 +394,7 @@ impl Default for AppConfig {
             cherry_pick_prompt_confirmation: default_true(),
             initial_load_commits: default_load_commits(),
             sidebar_width: default_sidebar_width(),
+            ui_zoom_factor: default_ui_zoom_factor(),
             show_sidebar: default_true(),
             inspector_width: default_inspector_width(),
             show_inspector: default_true(),
@@ -446,3 +453,15 @@ pub fn save_config(config: &AppConfig) -> AppResult<()> {
     Ok(())
 }
 pub type GitardoConfig = AppConfig;
+
+#[cfg(test)]
+mod tests {
+    use super::AppConfig;
+
+    #[test]
+    fn older_config_files_get_the_readable_default_zoom() {
+        let config: AppConfig = serde_json::from_str(r#"{"gitardo.sidebarWidth":240.0}"#).unwrap();
+
+        assert_eq!(config.ui_zoom_factor, 1.2);
+    }
+}
