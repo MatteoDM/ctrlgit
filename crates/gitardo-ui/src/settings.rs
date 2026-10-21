@@ -14,6 +14,7 @@ pub enum SettingsCategory {
     GraphView,
     SubmodulesWorktrees,
     DiffBlame,
+    Confirmations,
     Shortcuts,
 }
 
@@ -26,6 +27,7 @@ impl SettingsCategory {
             SettingsCategory::GraphView,
             SettingsCategory::SubmodulesWorktrees,
             SettingsCategory::DiffBlame,
+            SettingsCategory::Confirmations,
             SettingsCategory::Shortcuts,
         ]
     }
@@ -38,6 +40,7 @@ impl SettingsCategory {
             SettingsCategory::GraphView => "Graph View",
             SettingsCategory::SubmodulesWorktrees => "Submodules & Worktrees",
             SettingsCategory::DiffBlame => "Diff & Blame",
+            SettingsCategory::Confirmations => "Confirmations",
             SettingsCategory::Shortcuts => "Shortcuts (Cheat Sheet)",
         }
     }
@@ -62,6 +65,9 @@ impl SettingsCategory {
             SettingsCategory::DiffBlame => {
                 "Comparison diff presentation style and inline git blame behavior"
             }
+            SettingsCategory::Confirmations => {
+                "Ask before discarding changes, resetting, or deleting stashes"
+            }
             SettingsCategory::Shortcuts => {
                 "Comprehensive cheatsheet of keyboard shortcuts and navigation gestures"
             }
@@ -76,6 +82,7 @@ impl SettingsCategory {
             SettingsCategory::GraphView => Codicon::GitCommit,
             SettingsCategory::SubmodulesWorktrees => Codicon::GitBranch,
             SettingsCategory::DiffBlame => Codicon::DiffUnified,
+            SettingsCategory::Confirmations => Codicon::Warning,
             SettingsCategory::Shortcuts => Codicon::Keyboard,
         }
     }
@@ -413,6 +420,7 @@ pub fn render_settings_content(
                     changed |= render_graph_view_section(ui, config, Some(&filter_str));
                     changed |= render_submodules_worktrees_section(ui, config, Some(&filter_str));
                     changed |= render_diff_blame_section(ui, config, Some(&filter_str));
+                    changed |= render_confirmations_section(ui, config, Some(&filter_str));
                     render_shortcuts_section(ui, Some(&filter_str));
                 } else {
                     // Category-specific view
@@ -435,6 +443,9 @@ pub fn render_settings_content(
                         }
                         SettingsCategory::DiffBlame => {
                             changed |= render_diff_blame_section(ui, config, None);
+                        }
+                        SettingsCategory::Confirmations => {
+                            changed |= render_confirmations_section(ui, config, None);
                         }
                         SettingsCategory::Shortcuts => {
                             render_shortcuts_section(ui, None);
@@ -524,7 +535,9 @@ fn setting_toggle_row(ui: &mut Ui, title: &str, desc: &str, value: &mut bool) ->
             },
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.checkbox(value, "").changed() {
+            let resp = ui.checkbox(value, "");
+            let resp = crate::icons::accessible(resp, egui::Role::CheckBox, Some(*value), title);
+            if resp.changed() {
                 changed = true;
             }
         });
@@ -681,6 +694,65 @@ fn matches_filter(filter: Option<&str>, texts: &[&str]) -> bool {
             texts.iter().any(|t| t.to_lowercase().contains(&q))
         }
     }
+}
+
+fn render_confirmations_section(
+    ui: &mut Ui,
+    config: &mut GitardoConfig,
+    filter: Option<&str>,
+) -> bool {
+    let mut changed = false;
+    if matches_filter(
+        filter,
+        &[
+            "confirm", "confirmation", "discard", "reset", "stash", "destructive", "ask",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Destructive Actions",
+            "These actions remove uncommitted work. Each one asks for confirmation unless disabled here",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Discard all changes",
+                    "Confirm before reverting every tracked change and deleting untracked files",
+                    &mut config.confirm_discard_all,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Discard changes in files",
+                    "Confirm before discarding the working-tree changes of selected files",
+                    &mut config.confirm_discard_files,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Discard selected lines",
+                    "Confirm before discarding the selected lines of a diff",
+                    &mut config.confirm_discard_selected_lines,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Hard reset",
+                    "Confirm before resetting the current branch with --hard",
+                    &mut config.confirm_hard_reset,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Drop stash",
+                    "Confirm before permanently removing a stash entry",
+                    &mut config.confirm_drop_stash,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Clear all stashes",
+                    "Confirm before removing every stash entry",
+                    &mut config.confirm_clear_stashes,
+                );
+            },
+        );
+    }
+    changed
 }
 
 fn render_general_section(
@@ -1754,7 +1826,7 @@ mod tests {
     #[test]
     fn test_settings_categories_coverage() {
         let all = SettingsCategory::all();
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 8);
         for cat in all {
             assert!(!cat.title().is_empty());
             assert!(!cat.description().is_empty());

@@ -43,8 +43,10 @@ pub enum AppTab {
 pub enum DestructiveAction {
     DiscardFiles(Vec<String>),
     DiscardAll,
+    DiscardSelectedPatch { file: FileChange, patch: String },
     HardReset { hash: String },
     DropStash { stash_ref: String },
+    ClearStashes,
 }
 
 #[derive(Debug, Clone)]
@@ -457,6 +459,50 @@ impl GitardoApp {
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
                 self.graph_state.scroll_to_hash = Some("WORKTREE".to_string());
+            }
+        }
+    }
+
+    /// Runs an irreversible action, asking first unless its confirmation is turned off in Settings.
+    fn request_destructive(&mut self, action: DestructiveAction) {
+        let confirm = match &action {
+            DestructiveAction::DiscardAll => self.config.confirm_discard_all,
+            DestructiveAction::DiscardFiles(_) => self.config.confirm_discard_files,
+            DestructiveAction::DiscardSelectedPatch { .. } => self.config.confirm_discard_selected_lines,
+            DestructiveAction::HardReset { .. } => self.config.confirm_hard_reset,
+            DestructiveAction::DropStash { .. } => self.config.confirm_drop_stash,
+            DestructiveAction::ClearStashes => self.config.confirm_clear_stashes,
+        };
+        if confirm {
+            self.prompt_modal = Some(PromptModal::DestructiveConfirm { action });
+            return;
+        }
+        let msg = run_destructive(&action, &self.repo_root);
+        self.set_status(msg);
+        self.after_destructive(&action);
+        self.refresh_after_git_action();
+    }
+
+    /// Clears the selection that pointed at changes a destructive action may have removed.
+    fn after_destructive(&mut self, action: &DestructiveAction) {
+        match action {
+            DestructiveAction::DiscardSelectedPatch { file, .. } => {
+                self.inspector_state.diff_selection.clear();
+                match get_file_diff(&self.repo_root, &DiffSource::Unstaged, &file.path, &file.status) {
+                    Ok(new_diff) if !new_diff.trim().is_empty() => {
+                        self.inspector_state.diff_content = Some(new_diff);
+                    }
+                    _ => {
+                        self.inspector_state.selected_file = None;
+                        self.inspector_state.diff_content = None;
+                    }
+                }
+            }
+            _ => {
+                self.inspector_state.selected_file = None;
+                self.inspector_state.diff_content = None;
+                self.inspector_state.selected_files.clear();
+                self.inspector_state.diff_selection.clear();
             }
         }
     }
@@ -2467,9 +2513,10 @@ impl eframe::App for GitardoApp {
                                 self.run_git_action_async("Pop stash", move |root| stash_pop(&root, &r).map_err(|e| e.to_string()));
                             }
                             SidebarAction::DropStash(r) => {
-                                self.prompt_modal = Some(PromptModal::DestructiveConfirm {
-                                    action: DestructiveAction::DropStash { stash_ref: r },
-                                });
+                                self.request_destructive(DestructiveAction::DropStash { stash_ref: r });
+                            }
+                            SidebarAction::ClearStashes => {
+                                self.request_destructive(DestructiveAction::ClearStashes);
                             }
                             SidebarAction::BranchFromStashPrompt(r) => {
                                 self.prompt_modal = Some(PromptModal::BranchFromStash {
@@ -2483,9 +2530,6 @@ impl eframe::App for GitardoApp {
                                     staged_only: false,
                                     include_untracked: true,
                                 });
-                            }
-                            SidebarAction::ClearStashes => {
-                                self.run_git_action_async("Clear stashes", |root| stash_clear(&root).map_err(|e| e.to_string()));
                             }
                             SidebarAction::OpenRepo(path) => {
                                 next_open_repo = Some(path);
@@ -2716,14 +2760,10 @@ impl eframe::App for GitardoApp {
                                             self.refresh_state();
                                         }
                                         InspectorAction::DiscardFiles(paths) => {
-                                            self.prompt_modal = Some(PromptModal::DestructiveConfirm {
-                                                action: DestructiveAction::DiscardFiles(paths),
-                                            });
+                                            self.request_destructive(DestructiveAction::DiscardFiles(paths));
                                         }
                                         InspectorAction::DiscardAll => {
-                                            self.prompt_modal = Some(PromptModal::DestructiveConfirm {
-                                                action: DestructiveAction::DiscardAll,
-                                            });
+                                            self.request_destructive(DestructiveAction::DiscardAll);
                                         }
                                         InspectorAction::Commit { message, amend } => {
                                             match commit_changes(&self.repo_root, &message, amend) {
@@ -3186,25 +3226,10 @@ impl eframe::App for GitardoApp {
                                         SelectedPatchMode::Discard,
                                     );
                                     if let Some(patch) = patch_opt {
-                                        match discard_selected_patch(&self.repo_root, &patch) {
-                                            Ok(_) => {
-                                                self.set_status(format!("Discarded selected changes in {}", file.path));
-                                                self.inspector_state.diff_selection.clear();
-                                                self.refresh_state();
-                                                let diff_source = DiffSource::Unstaged;
-                                                if let Ok(new_diff) = get_file_diff(&self.repo_root, &diff_source, &file.path, &file.status) {
-                                                    if new_diff.trim().is_empty() {
-                                                        self.inspector_state.selected_file = None;
-                                                        self.inspector_state.diff_content = None;
-                                                    } else {
-                                                        self.inspector_state.diff_content = Some(new_diff);
-                                                    }
-                                                }
-                                            }
-                                            Err(e) => {
-                                                self.set_status(format!("Discard selected failed: {}", e));
-                                            }
-                                        }
+                                        self.request_destructive(DestructiveAction::DiscardSelectedPatch {
+                                            file: file.clone(),
+                                            patch,
+                                        });
                                     } else {
                                         self.set_status("No valid changes selected to discard");
                                     }
@@ -3433,9 +3458,7 @@ impl eframe::App for GitardoApp {
                                     self.run_git_action_async("Pop stash", move |root| stash_pop(&root, &ref_name).map_err(|e| e.to_string()));
                                 }
                                 GraphAction::DropStash(ref_name) => {
-                                    self.prompt_modal = Some(PromptModal::DestructiveConfirm {
-                                        action: DestructiveAction::DropStash { stash_ref: ref_name },
-                                    });
+                                    self.request_destructive(DestructiveAction::DropStash { stash_ref: ref_name });
                                 }
                                 GraphAction::BranchFromStashPrompt(ref_name) => {
                                     self.prompt_modal = Some(PromptModal::BranchFromStash {
@@ -3535,9 +3558,7 @@ impl eframe::App for GitardoApp {
                                     self.refresh_state();
                                 }
                                 GraphAction::DiscardAll => {
-                                    self.prompt_modal = Some(PromptModal::DestructiveConfirm {
-                                        action: DestructiveAction::DiscardAll,
-                                    });
+                                    self.request_destructive(DestructiveAction::DiscardAll);
                                 }
                                 GraphAction::CherryPick(hashes) => {
                                     let mut items = Vec::new();
@@ -3581,9 +3602,7 @@ impl eframe::App for GitardoApp {
                                     self.refresh_after_git_action();
                                 }
                                 GraphAction::Reset { hash, mode } if mode == "hard" => {
-                                    self.prompt_modal = Some(PromptModal::DestructiveConfirm {
-                                        action: DestructiveAction::HardReset { hash },
-                                    });
+                                    self.request_destructive(DestructiveAction::HardReset { hash });
                                 }
                                 GraphAction::Reset { hash, mode } => {
                                     match reset(&self.repo_root, &hash, &mode) {
@@ -4493,21 +4512,17 @@ impl eframe::App for GitardoApp {
             .as_ref()
             .and_then(|repo| repo.operation.clone());
         let editor_command = self.config.editor_command.clone();
-        let destructive_open = matches!(
-            self.prompt_modal,
-            Some(PromptModal::DestructiveConfirm { .. })
-        );
+        let mut executed = None;
         if let Some(msg) = render_prompt_modal(
             &ctx,
             &mut self.prompt_modal,
             &self.repo_root,
             &editor_command,
             active_operation.as_deref(),
+            &mut executed,
         ) {
-            if destructive_open {
-                self.inspector_state.selected_file = None;
-                self.inspector_state.diff_content = None;
-                self.inspector_state.selected_files.clear();
+            if let Some(action) = executed {
+                self.after_destructive(&action);
             }
             self.set_status(msg);
             self.refresh_after_git_action();
@@ -4657,9 +4672,20 @@ fn destructive_question(action: &DestructiveAction) -> (String, &'static str) {
             ),
             "Hard reset",
         ),
+        DestructiveAction::DiscardSelectedPatch { file, .. } => (
+            format!(
+                "Discard the selected lines in {}? These changes will be lost. This cannot be undone.",
+                file.path
+            ),
+            "Discard selected lines",
+        ),
         DestructiveAction::DropStash { stash_ref } => (
             format!("Drop {}? Its changes will be permanently removed from the stash list.", stash_ref),
             "Drop stash",
+        ),
+        DestructiveAction::ClearStashes => (
+            "Remove every stash entry? All stashed changes will be permanently lost.".to_string(),
+            "Clear stashes",
         ),
     }
 }
@@ -4679,9 +4705,19 @@ fn run_destructive(action: &DestructiveAction, repo_root: &str) -> String {
             Ok(()) => format!("Reset (hard) to {}", &hash[..7.min(hash.len())]),
             Err(e) => format!("Reset failed: {}", e),
         },
+        DestructiveAction::DiscardSelectedPatch { file, patch } => {
+            match discard_selected_patch(repo_root, patch) {
+                Ok(()) => format!("Discarded selected changes in {}", file.path),
+                Err(e) => format!("Discard selected failed: {}", e),
+            }
+        }
         DestructiveAction::DropStash { stash_ref } => match stash_drop(repo_root, stash_ref) {
             Ok(()) => format!("Dropped {}", stash_ref),
             Err(e) => format!("Drop stash failed: {}", e),
+        },
+        DestructiveAction::ClearStashes => match stash_clear(repo_root) {
+            Ok(()) => "Cleared all stashes".to_string(),
+            Err(e) => format!("Clear stashes failed: {}", e),
         },
     }
 }
@@ -4692,17 +4728,26 @@ fn render_prompt_modal(
     repo_root: &str,
     editor_command: &str,
     active_operation: Option<&str>,
+    executed: &mut Option<DestructiveAction>,
 ) -> Option<String> {
     let mut status_update = None;
     let mut close = false;
+
+    // Text fields take focus once, when a modal opens, not on every frame.
+    let focus_key = egui::Id::unique("prompt_modal_focused_title");
+    if modal.is_none() {
+        ctx.data_mut(|d| d.remove_temp::<&'static str>(focus_key));
+    }
 
     if let Some(m) = modal.as_mut() {
         let title = match m {
             PromptModal::DestructiveConfirm { action } => match action {
                 DestructiveAction::DiscardFiles(_) => "Discard Changes",
                 DestructiveAction::DiscardAll => "Discard All Changes",
+                DestructiveAction::DiscardSelectedPatch { .. } => "Discard Selected Lines",
                 DestructiveAction::HardReset { .. } => "Hard Reset",
                 DestructiveAction::DropStash { .. } => "Drop Stash",
+                DestructiveAction::ClearStashes => "Clear All Stashes",
             },
             PromptModal::CreateBranch { .. } => "Create Branch",
             PromptModal::CreateTag { .. } => "Create Tag",
@@ -4734,6 +4779,10 @@ fn render_prompt_modal(
             PromptModal::DeleteAllTagsConfirm { .. } => "Delete All Tags on Commit",
             PromptModal::ConflictResolver { .. } => "Resolve Conflicts",
         };
+        let focus_now = ctx.data(|d| d.get_temp::<&'static str>(focus_key)) != Some(title);
+        if focus_now {
+            ctx.data_mut(|d| d.insert_temp(focus_key, title));
+        }
 
         egui::Window::new(title)
             .collapsible(false)
@@ -4773,6 +4822,7 @@ fn render_prompt_modal(
                                     );
                                     if confirm.clicked() {
                                         status_update = Some(run_destructive(action, repo_root));
+                                        *executed = Some(action.clone());
                                         close = true;
                                     }
                                 },
@@ -4837,7 +4887,9 @@ fn render_prompt_modal(
                         ui.add_space(6.0);
                         ui.label("Branch name:");
                         let text_resp = ui.text_edit_singleline(name);
-                        text_resp.request_focus();
+                        if focus_now {
+                            text_resp.request_focus();
+                        }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty() {
                             match create_branch(repo_root, name.trim(), at, true) {
                                 Ok(_) => {
@@ -4890,7 +4942,9 @@ fn render_prompt_modal(
                         ui.add_space(6.0);
                         ui.label("Tag name:");
                         let text_resp = ui.text_edit_singleline(name);
-                        text_resp.request_focus();
+                        if focus_now {
+                            text_resp.request_focus();
+                        }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty() {
                             match create_tag(repo_root, name.trim(), at, None) {
                                 Ok(_) => status_update = Some(format!("Created tag '{}'", name.trim())),
@@ -4920,7 +4974,9 @@ fn render_prompt_modal(
                         ui.add_space(6.0);
                         ui.label("New name:");
                         let text_resp = ui.text_edit_singleline(new);
-                        text_resp.request_focus();
+                        if focus_now {
+                            text_resp.request_focus();
+                        }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !new.trim().is_empty() {
                             match rename_branch(repo_root, old, new.trim()) {
                                 Ok(_) => status_update = Some(format!("Renamed '{}' to '{}'", old, new.trim())),
@@ -5001,7 +5057,9 @@ fn render_prompt_modal(
                         ui.add_space(6.0);
                         ui.label("Reason (optional):");
                         let text_resp = ui.text_edit_singleline(reason);
-                        text_resp.request_focus();
+                        if focus_now {
+                            text_resp.request_focus();
+                        }
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             if ui.button("Cancel").clicked() {
@@ -5105,7 +5163,9 @@ fn render_prompt_modal(
                         ui.add_space(6.0);
                         ui.label("Stash Message (optional):");
                         let text_resp = ui.text_edit_singleline(message);
-                        text_resp.request_focus();
+                        if focus_now {
+                            text_resp.request_focus();
+                        }
                         ui.add_space(6.0);
                         ui.checkbox(staged_only, "Staged changes only (--staged)");
                         if !*staged_only {
@@ -5141,7 +5201,9 @@ fn render_prompt_modal(
                         ui.add_space(6.0);
                         ui.label("New Branch Name:");
                         let text_resp = ui.text_edit_singleline(branch_name);
-                        text_resp.request_focus();
+                        if focus_now {
+                            text_resp.request_focus();
+                        }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !branch_name.trim().is_empty() {
                             match stash_branch(repo_root, branch_name.trim(), stash_ref) {
                                 Ok(_) => status_update = Some(format!("Created and checked out '{}' from {}", branch_name.trim(), stash_ref)),

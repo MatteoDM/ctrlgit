@@ -977,3 +977,92 @@ fn e2e_sidebar_drop_stash_is_confirmed_before_it_runs() {
         },
     );
 }
+
+#[test]
+fn e2e_settings_can_disable_a_confirmation_and_the_action_runs_directly() {
+    run_isolated(
+        "e2e_settings_can_disable_a_confirmation_and_the_action_runs_directly",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Confirmations");
+            d.click_label("Discard all changes");
+            assert!(!d.app.config.confirm_discard_all);
+            assert!(
+                d.app.config.confirm_discard_files,
+                "other confirmations stay on"
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            assert_eq!(d.app.active_tab, AppTab::Graph);
+
+            d.click_label("Changes");
+            d.click_label("Discard");
+            assert!(
+                d.app.prompt_modal.is_none(),
+                "no confirmation when disabled"
+            );
+            d.run_until("the working tree to be clean", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read restored file"),
+                "bee\n"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_clear_all_stashes_asks_before_removing_everything() {
+    run_isolated(
+        "e2e_clear_all_stashes_asks_before_removing_everything",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["stash", "push", "-q", "-m", "first"]);
+            fs::write(repo.join("dir/b.txt"), "bee changed again\n").expect("recreate change");
+            git(&repo, &["stash", "push", "-q", "-m", "second"]);
+            fs::write(repo.join("dir/b.txt"), "bee changed\n").expect("recreate change");
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.stashes_open = true);
+
+            d.click_label("Clear all stashes");
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::DestructiveConfirm {
+                    action: DestructiveAction::ClearStashes
+                })
+            ));
+            assert_eq!(
+                git_stdout(&repo, &["stash", "list"]).lines().count(),
+                2,
+                "nothing removed yet"
+            );
+
+            d.click_label("Clear stashes");
+            d.run_until("the stashes to be cleared", |app| {
+                app.prompt_modal.is_none()
+            });
+            assert_eq!(git_stdout(&repo, &["stash", "list"]).trim(), "");
+        },
+    );
+}
+
+#[test]
+fn e2e_stash_message_is_typed_and_saved_in_the_prompt() {
+    run_isolated(
+        "e2e_stash_message_is_typed_and_saved_in_the_prompt",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.stashes_open = true);
+
+            d.click_label("Stash changes...");
+            d.type_text("typed stash message");
+            d.click_label("Save Stash");
+            d.run_until("the stash to be saved", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+            });
+            assert!(git_stdout(&repo, &["stash", "list"]).contains("typed stash message"));
+        },
+    );
+}

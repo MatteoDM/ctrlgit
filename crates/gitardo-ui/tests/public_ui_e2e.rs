@@ -285,7 +285,7 @@ fn app_panels_settings_and_modals_render_headlessly() {
         ],
     };
 
-    assert_eq!(SettingsCategory::all().len(), 7);
+    assert_eq!(SettingsCategory::all().len(), 8);
     for category in SettingsCategory::all() {
         assert!(!category.title().is_empty());
         assert!(!category.description().is_empty());

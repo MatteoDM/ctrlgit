@@ -69,6 +69,24 @@ pub struct AppConfig {
     #[serde(rename = "gitardo.scm.stashButtons", default = "default_true")]
     pub scm_stash_buttons: bool,
 
+    #[serde(rename = "gitardo.confirm.discardAll", default = "default_true")]
+    pub confirm_discard_all: bool,
+
+    #[serde(rename = "gitardo.confirm.discardFiles", default = "default_true")]
+    pub confirm_discard_files: bool,
+
+    #[serde(rename = "gitardo.confirm.discardSelectedLines", default = "default_true")]
+    pub confirm_discard_selected_lines: bool,
+
+    #[serde(rename = "gitardo.confirm.hardReset", default = "default_true")]
+    pub confirm_hard_reset: bool,
+
+    #[serde(rename = "gitardo.confirm.dropStash", default = "default_true")]
+    pub confirm_drop_stash: bool,
+
+    #[serde(rename = "gitardo.confirm.clearStashes", default = "default_true")]
+    pub confirm_clear_stashes: bool,
+
     #[serde(rename = "gitardo.pull.autostash", default = "default_true")]
     pub pull_autostash: bool,
 
@@ -378,6 +396,12 @@ impl Default for AppConfig {
             file_blame_age_old_color: default_age_old_color(),
             file_blame_age_old_after_days: default_age_old_after_days(),
             scm_stash_buttons: default_true(),
+            confirm_discard_all: default_true(),
+            confirm_discard_files: default_true(),
+            confirm_discard_selected_lines: default_true(),
+            confirm_hard_reset: default_true(),
+            confirm_drop_stash: default_true(),
+            confirm_clear_stashes: default_true(),
             pull_autostash: default_true(),
             pull_rebase: default_true(),
             submodules_update_on_checkout: default_true(),
