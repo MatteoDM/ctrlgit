@@ -10,6 +10,98 @@ pub const LANE_WIDTH: f32 = 16.0;
 pub const LANE_OFFSET_X: f32 = 14.0;
 pub const DOT_RADIUS: f32 = 4.5;
 
+const MIN_GRAPH_COLUMN_WIDTH: f32 = 48.0;
+const MIN_MESSAGE_COLUMN_WIDTH: f32 = 96.0;
+const MIN_AUTHOR_COLUMN_WIDTH: f32 = 72.0;
+const MIN_DATE_COLUMN_WIDTH: f32 = 64.0;
+const MIN_SHA_COLUMN_WIDTH: f32 = 52.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GraphColumns {
+    graph_width: f32,
+    author_width: f32,
+    date_width: f32,
+    sha_width: f32,
+    show_author: bool,
+    show_date: bool,
+    show_sha: bool,
+}
+
+fn calculate_graph_columns(
+    available_width: f32,
+    graph_width: f32,
+    author_width: f32,
+    date_width: f32,
+    sha_width: f32,
+    show_author: bool,
+    show_date: bool,
+    show_sha: bool,
+) -> GraphColumns {
+    let available_width = available_width.max(0.0);
+    let graph_min = if graph_width > 0.0 {
+        MIN_GRAPH_COLUMN_WIDTH
+    } else {
+        0.0
+    };
+    let metadata_budget = (available_width - graph_min - MIN_MESSAGE_COLUMN_WIDTH).max(0.0);
+
+    let mut columns = GraphColumns {
+        graph_width: 0.0,
+        author_width: if show_author {
+            author_width.max(MIN_AUTHOR_COLUMN_WIDTH)
+        } else {
+            0.0
+        },
+        date_width: if show_date {
+            date_width.max(MIN_DATE_COLUMN_WIDTH)
+        } else {
+            0.0
+        },
+        sha_width: if show_sha {
+            sha_width.max(MIN_SHA_COLUMN_WIDTH)
+        } else {
+            0.0
+        },
+        show_author,
+        show_date,
+        show_sha,
+    };
+
+    let mut overflow =
+        (columns.author_width + columns.date_width + columns.sha_width - metadata_budget).max(0.0);
+    for (width, min_width) in [
+        (&mut columns.author_width, MIN_AUTHOR_COLUMN_WIDTH),
+        (&mut columns.date_width, MIN_DATE_COLUMN_WIDTH),
+        (&mut columns.sha_width, MIN_SHA_COLUMN_WIDTH),
+    ] {
+        let reduction = overflow.min((*width - min_width).max(0.0));
+        *width -= reduction;
+        overflow -= reduction;
+    }
+
+    for (visible, width) in [
+        (&mut columns.show_author, &mut columns.author_width),
+        (&mut columns.show_date, &mut columns.date_width),
+        (&mut columns.show_sha, &mut columns.sha_width),
+    ] {
+        if overflow > 0.0 && *visible {
+            overflow = (overflow - *width).max(0.0);
+            *visible = false;
+            *width = 0.0;
+        }
+    }
+
+    let metadata_width = columns.author_width + columns.date_width + columns.sha_width;
+    columns.graph_width = graph_width
+        .min((available_width - metadata_width - MIN_MESSAGE_COLUMN_WIDTH).max(0.0))
+        .max(if graph_width > 0.0 {
+            MIN_GRAPH_COLUMN_WIDTH.min((available_width - metadata_width).max(0.0))
+        } else {
+            0.0
+        });
+    columns
+}
+
 pub fn paint_dashed_rect(painter: &egui::Painter, rect: Rect, stroke_color: Color32) {
     let stroke = Stroke::new(1.0, stroke_color);
     let dash = 3.0;
@@ -336,10 +428,17 @@ pub fn render_graph_canvas(
     let available_w = ui.available_width();
     let default_graph_w =
         ((state.max_lanes.max(1) + 1) as f32 * LANE_WIDTH + LANE_OFFSET_X).clamp(48.0, 320.0);
-    let graph_col_width = state
-        .custom_graph_width
-        .unwrap_or(default_graph_w)
-        .clamp(0.0, (available_w - 60.0).max(0.0));
+    let columns = calculate_graph_columns(
+        available_w,
+        state.custom_graph_width.unwrap_or(default_graph_w),
+        state.author_width,
+        state.date_width,
+        state.sha_width,
+        state.show_author,
+        state.show_date,
+        state.show_sha,
+    );
+    let graph_col_width = columns.graph_width;
 
     // Table Header (Strict Pixel-Perfect Layout & Interactive Column Resizing)
     let (h_rect, h_resp) = ui.allocate_exact_size(vec2(available_w, 22.0), Sense::click());
@@ -380,11 +479,7 @@ pub fn render_graph_canvas(
     let mut right_cursor = h_rect.right();
 
     // 1. Commit (SHA) Column
-    let sha_col_w = if state.show_sha {
-        state.sha_width.max(0.0)
-    } else {
-        0.0
-    };
+    let sha_col_w = columns.sha_width;
     let sha_left_x = if sha_col_w > 0.0 {
         let left_x = (right_cursor - sha_col_w).max(h_rect.left());
         let clip = Rect::from_min_max(
@@ -412,11 +507,7 @@ pub fn render_graph_canvas(
     };
 
     // 2. Date Column
-    let date_col_w = if state.show_date {
-        state.date_width.max(0.0)
-    } else {
-        0.0
-    };
+    let date_col_w = columns.date_width;
     let date_left_x = if date_col_w > 0.0 {
         let left_x = (right_cursor - date_col_w).max(h_rect.left());
         let clip = Rect::from_min_max(
@@ -444,11 +535,7 @@ pub fn render_graph_canvas(
     };
 
     // 3. Author Column
-    let author_col_w = if state.show_author {
-        state.author_width.max(0.0)
-    } else {
-        0.0
-    };
+    let author_col_w = columns.author_width;
     let author_left_x = if author_col_w > 0.0 {
         let left_x = (right_cursor - author_col_w).max(h_rect.left());
         let clip = Rect::from_min_max(
@@ -1309,8 +1396,8 @@ pub fn render_graph_canvas(
                 let row_painter = painter.with_clip_rect(rect);
 
                 // Short SHA
-                if state.show_sha && state.sha_width > 0.0 {
-                    let col_w = state.sha_width;
+                if columns.show_sha && columns.sha_width > 0.0 {
+                    let col_w = columns.sha_width;
                     let left_x = (right_cursor - col_w).max(rect.left());
                     let short_sha = &row.hash[..7.min(row.hash.len())];
                     let clip = Rect::from_min_max(pos2(left_x, rect.top()), pos2(right_cursor, rect.bottom()));
@@ -1319,8 +1406,8 @@ pub fn render_graph_canvas(
                 }
 
                 // Date
-                if state.show_date && state.date_width > 0.0 {
-                    let col_w = state.date_width;
+                if columns.show_date && columns.date_width > 0.0 {
+                    let col_w = columns.date_width;
                     let left_x = (right_cursor - col_w).max(rect.left());
                     let date_str = chrono::DateTime::from_timestamp(row.date, 0)
                         .map(|dt| dt.format("%Y-%m-%d").to_string())
@@ -1331,8 +1418,8 @@ pub fn render_graph_canvas(
                 }
 
                 // Author
-                if state.show_author && state.author_width > 0.0 {
-                    let col_w = state.author_width;
+                if columns.show_author && columns.author_width > 0.0 {
+                    let col_w = columns.author_width;
                     let left_x = (right_cursor - col_w).max(rect.left());
                     let clip = Rect::from_min_max(pos2(left_x, rect.top()), pos2(right_cursor, rect.bottom()));
                     row_painter.with_clip_rect(clip).text(pos2(right_cursor - 8.0, y_mid), Align2::RIGHT_CENTER, &row.author, font_small(), COLOR_TEXT_MUTED);
@@ -2024,6 +2111,45 @@ pub fn render_graph_canvas(
 mod tests {
     use super::*;
     use gitardo_core::types::{Branch, GraphRow, RepoState, Row};
+
+    #[test]
+    fn responsive_graph_columns_fit_the_available_width() {
+        let columns = calculate_graph_columns(420.0, 200.0, 130.0, 85.0, 68.0, true, true, true);
+        let used_width = columns.graph_width
+            + columns.author_width
+            + columns.date_width
+            + columns.sha_width
+            + MIN_MESSAGE_COLUMN_WIDTH;
+
+        assert!(used_width <= 420.0);
+        assert!(columns.show_author);
+        assert!(columns.show_date);
+        assert!(columns.show_sha);
+    }
+
+    #[test]
+    fn responsive_graph_columns_hide_author_before_date_and_sha() {
+        let columns = calculate_graph_columns(200.0, 160.0, 130.0, 85.0, 68.0, true, true, true);
+
+        assert!(!columns.show_author);
+        assert!(!columns.show_date);
+        assert!(columns.show_sha);
+        assert!(columns.graph_width + columns.sha_width + MIN_MESSAGE_COLUMN_WIDTH <= 200.0);
+    }
+
+    #[test]
+    fn responsive_graph_columns_restore_user_columns_when_width_grows() {
+        let compact = calculate_graph_columns(200.0, 160.0, 130.0, 85.0, 68.0, true, true, true);
+        let expanded = calculate_graph_columns(800.0, 160.0, 130.0, 85.0, 68.0, true, true, true);
+
+        assert!(!compact.show_author);
+        assert!(expanded.show_author);
+        assert!(expanded.show_date);
+        assert!(expanded.show_sha);
+        assert_eq!(expanded.author_width, 130.0);
+        assert_eq!(expanded.date_width, 85.0);
+        assert_eq!(expanded.sha_width, 68.0);
+    }
 
     #[test]
     fn test_update_cache_immediately_detects_new_branches() {
