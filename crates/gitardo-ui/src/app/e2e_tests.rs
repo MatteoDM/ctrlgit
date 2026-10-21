@@ -218,11 +218,15 @@ impl Driver {
     }
 
     fn click(&mut self, pos: Pos2) {
+        self.click_with(pos, PointerButton::Primary);
+    }
+
+    fn click_with(&mut self, pos: Pos2, button: PointerButton) {
         self.step(vec![Event::PointerMoved(pos)]);
         for pressed in [true, false] {
             self.step(vec![Event::PointerButton {
                 pos,
-                button: PointerButton::Primary,
+                button,
                 pressed,
                 modifiers: Modifiers::NONE,
             }]);
@@ -331,6 +335,14 @@ impl Driver {
             .find(|center| center.y > TOOLBAR_HEIGHT)
             .unwrap_or_else(|| panic!("no `{label}` below the toolbar"));
         self.click(pos);
+    }
+
+    /// Opens the context menu of the labelled widget with a secondary click.
+    fn context_click_label(&mut self, label: &str) {
+        let pos = self.target(label).unwrap_or_else(|| {
+            panic!("no visible `{label}`; visible: {:?}", self.visible_labels())
+        });
+        self.click_with(pos, PointerButton::Secondary);
     }
 
     fn click_label(&mut self, label: &str) {
@@ -632,4 +644,198 @@ fn e2e_open_repository_modal_opens_and_closes_with_escape() {
             assert!(!d.app.open_repo_modal.is_open);
         },
     );
+}
+
+#[test]
+fn e2e_sidebar_checks_out_a_branch_from_its_context_menu() {
+    run_isolated(
+        "e2e_sidebar_checks_out_a_branch_from_its_context_menu",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["branch", "topic"]);
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label("Local branch topic");
+            d.click_label("✓ Checkout Branch");
+            d.run_until("the branch checkout to finish", |app| {
+                app.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some("topic")
+            });
+            assert_eq!(
+                git_stdout(&repo, &["branch", "--show-current"]).trim(),
+                "topic"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_sidebar_deletes_a_merged_branch_from_its_context_menu() {
+    run_isolated(
+        "e2e_sidebar_deletes_a_merged_branch_from_its_context_menu",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["branch", "old"]);
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label("Local branch old");
+            d.click_label("🗑 Delete Branch");
+            d.run_until("the branch to disappear from the sidebar state", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.branches.iter().all(|b| b.name != "old"))
+            });
+            assert!(!git_stdout(&repo, &["branch", "--list", "old"]).contains("old"));
+        },
+    );
+}
+
+fn head_hash(repo: &Path) -> String {
+    git_stdout(repo, &["rev-parse", "HEAD"]).trim().to_string()
+}
+
+#[test]
+fn e2e_graph_context_menu_creates_a_branch_at_a_commit() {
+    run_isolated(
+        "e2e_graph_context_menu_creates_a_branch_at_a_commit",
+        |area| {
+            let repo = fixture_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label("base");
+            d.click_label("+ Create Branch Here...");
+            d.type_text("from-base");
+            d.click_label("Create & Checkout");
+            d.run_until("the branch to be created at the commit", |app| {
+                app.prompt_modal.is_none()
+                    && app.repo_state.as_ref().and_then(|r| r.branch.as_deref())
+                        == Some("from-base")
+            });
+            assert_eq!(git_stdout(&repo, &["rev-parse", "from-base"]).trim(), base);
+        },
+    );
+}
+
+#[test]
+fn e2e_graph_soft_reset_moves_the_branch_and_keeps_changes_staged() {
+    run_isolated(
+        "e2e_graph_soft_reset_moves_the_branch_and_keeps_changes_staged",
+        |area| {
+            let repo = fixture_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label("base");
+            d.click_label("Reset current branch to this...");
+            d.click_label("Soft (keep staged changes)");
+            d.run_until("the reset changes to show as staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.staged.len() == 2)
+            });
+            assert_eq!(head_hash(&repo), base);
+            let staged = git_stdout(&repo, &["diff", "--cached", "--name-only"]);
+            assert!(
+                staged.lines().any(|l| l == "a.txt") && staged.lines().any(|l| l == "dir/c.txt")
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_sidebar_stash_with_message_saves_a_named_stash() {
+    run_isolated(
+        "e2e_sidebar_stash_with_message_saves_a_named_stash",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+
+            d.click_label("Stash changes...");
+            d.type_text("e2e named stash");
+            d.click_label("Save Stash");
+            d.run_until("the stash to be saved", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+            });
+            assert!(git_stdout(&repo, &["stash", "list"]).contains("e2e named stash"));
+        },
+    );
+}
+
+#[test]
+fn e2e_changes_discard_restores_the_working_tree() {
+    run_isolated("e2e_changes_discard_restores_the_working_tree", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+
+        d.click_label("Discard");
+        d.run_until("the working tree to be clean", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+        });
+        assert_eq!(
+            fs::read_to_string(repo.join("dir/b.txt")).expect("read restored file"),
+            "bee\n"
+        );
+    });
+}
+
+#[test]
+fn e2e_sidebar_merges_a_branch_into_the_current_one() {
+    run_isolated("e2e_sidebar_merges_a_branch_into_the_current_one", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["checkout", "-q", "-b", "feat"]);
+        fs::write(repo.join("e.txt"), "feature\n").expect("write feature file");
+        git(&repo, &["add", "e.txt"]);
+        git(&repo, &["commit", "-qm", "feature commit"]);
+        git(&repo, &["checkout", "-q", "main"]);
+
+        let mut d = Driver::open(&repo);
+        d.context_click_label("Local branch feat");
+        d.click_label("Merge 'feat' into 'main'");
+        d.run_until("the merge to land on main", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.rows.iter().any(|row| row.subject == "feature commit"))
+        });
+        assert!(repo.join("e.txt").exists());
+        assert!(git_stdout(&repo, &["log", "--format=%s", "main"]).contains("feature commit"));
+    });
+}
+
+#[test]
+fn e2e_graph_creates_a_tag_at_a_commit() {
+    run_isolated("e2e_graph_creates_a_tag_at_a_commit", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+
+        d.context_click_label("base");
+        d.click_label("🏷 Create Tag Here...");
+        d.type_text("v0.1-e2e");
+        d.click_label("Create Tag");
+        d.run_until("the tag to be created", |app| app.prompt_modal.is_none());
+        let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+            .trim()
+            .to_string();
+        assert_eq!(
+            git_stdout(&repo, &["rev-parse", "v0.1-e2e^{commit}"]).trim(),
+            base
+        );
+    });
+}
+
+#[test]
+fn e2e_clone_modal_opens_from_shortcut_and_cancels() {
+    run_isolated("e2e_clone_modal_opens_from_shortcut_and_cancels", |area| {
+        let mut d = Driver::open(&fixture_repo(area));
+
+        d.key(Key::O, Modifiers::CTRL | Modifiers::SHIFT);
+        assert!(d.app.clone_repo_modal.is_open);
+
+        d.click_label("Cancel");
+        assert!(!d.app.clone_repo_modal.is_open);
+    });
 }

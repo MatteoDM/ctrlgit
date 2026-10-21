@@ -1278,7 +1278,7 @@ pub fn render_sidebar(
                     tracking_color,
                 );
                 let text_max_x = badge_rect.left() - 5.0;
-                let branch_row = resp.clone().on_hover_text(format!(
+                let branch_row = crate::icons::accessible(resp.clone(), egui::Role::Button, Some(is_current), &format!("Local branch {}", b.name)).on_hover_text(format!(
                     "{}\nDrag this branch onto another local branch for merge, fast-forward, rebase, or checkout actions.",
                     tracking_tooltip
                 ));

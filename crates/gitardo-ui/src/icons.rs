@@ -660,7 +660,7 @@ pub fn codicon_button(ui: &mut Ui, icon: Codicon, label: &str) -> Response {
 }
 
 /// Gives a widget an accessible name, so tests and assistive tech can find icon-only buttons.
-fn accessible(resp: Response, role: Role, selected: Option<bool>, label: &str) -> Response {
+pub(crate) fn accessible(resp: Response, role: Role, selected: Option<bool>, label: &str) -> Response {
     if !label.is_empty() {
         resp.widget_info(|| WidgetInfo {
             selected,
