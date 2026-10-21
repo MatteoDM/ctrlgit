@@ -1,6 +1,31 @@
 use crossbeam_channel::Sender;
 use std::path::PathBuf;
 
+enum FolderPickerResult {
+    Selected(PathBuf),
+    Cancelled,
+    Unavailable,
+}
+
+fn parse_folder_picker_result(
+    success: bool,
+    exit_code: Option<i32>,
+    stdout: &[u8],
+) -> FolderPickerResult {
+    if success {
+        let path = String::from_utf8_lossy(stdout).trim().to_string();
+        if path.is_empty() {
+            FolderPickerResult::Cancelled
+        } else {
+            FolderPickerResult::Selected(PathBuf::from(path))
+        }
+    } else if exit_code == Some(1) {
+        FolderPickerResult::Cancelled
+    } else {
+        FolderPickerResult::Unavailable
+    }
+}
+
 /// Safely spawns a folder picker.
 /// On Linux, prioritizes out-of-process `zenity` or `kdialog` to eliminate
 /// any risk of in-process D-Bus / portal / GTK segfaults or connection drops
@@ -19,7 +44,7 @@ pub fn spawn_safe_folder_dialog_with_title(
     std::thread::Builder::new()
         .name("safe-folder-picker".into())
         .spawn(move || {
-            let mut picked = None;
+            let mut result = FolderPickerResult::Unavailable;
 
             #[cfg(target_os = "linux")]
             {
@@ -31,18 +56,22 @@ pub fn spawn_safe_folder_dialog_with_title(
                         cmd.arg(format!("--filename={}/", d.to_string_lossy()));
                     }
                     if let Ok(output) = cmd.output() {
-                        if output.status.success() {
-                            let path_str =
-                                String::from_utf8_lossy(&output.stdout).trim().to_string();
-                            if !path_str.is_empty() {
-                                picked = Some(PathBuf::from(path_str));
+                        result = parse_folder_picker_result(
+                            output.status.success(),
+                            output.status.code(),
+                            &output.stdout,
+                        );
+                        if !matches!(&result, FolderPickerResult::Unavailable) {
+                            if let FolderPickerResult::Selected(path) = &result {
+                                let _ = tx.send(path.clone());
                             }
+                            return;
                         }
                     }
                 }
 
                 // 2. Kdialog subprocess: KDE alternative
-                if picked.is_none() && which::which("kdialog").is_ok() {
+                if which::which("kdialog").is_ok() {
                     let mut cmd = std::process::Command::new("kdialog");
                     cmd.arg("--getexistingdirectory");
                     if let Some(ref d) = starting_dir {
@@ -50,19 +79,23 @@ pub fn spawn_safe_folder_dialog_with_title(
                     }
                     cmd.args(["--title", &title_string]);
                     if let Ok(output) = cmd.output() {
-                        if output.status.success() {
-                            let path_str =
-                                String::from_utf8_lossy(&output.stdout).trim().to_string();
-                            if !path_str.is_empty() {
-                                picked = Some(PathBuf::from(path_str));
+                        result = parse_folder_picker_result(
+                            output.status.success(),
+                            output.status.code(),
+                            &output.stdout,
+                        );
+                        if !matches!(&result, FolderPickerResult::Unavailable) {
+                            if let FolderPickerResult::Selected(path) = &result {
+                                let _ = tx.send(path.clone());
                             }
+                            return;
                         }
                     }
                 }
             }
 
             // 3. Fallback to rfd with panic protection
-            if picked.is_none() {
+            if matches!(&result, FolderPickerResult::Unavailable) {
                 let res = std::panic::catch_unwind(|| {
                     let mut dialog = rfd::FileDialog::new().set_title(&title_string);
                     if let Some(ref d) = starting_dir {
@@ -71,11 +104,13 @@ pub fn spawn_safe_folder_dialog_with_title(
                     dialog.pick_folder()
                 });
                 if let Ok(opt) = res {
-                    picked = opt;
+                    result = opt
+                        .map(FolderPickerResult::Selected)
+                        .unwrap_or(FolderPickerResult::Cancelled);
                 }
             }
 
-            if let Some(path) = picked {
+            if let FolderPickerResult::Selected(path) = result {
                 let _ = tx.send(path);
             }
         })
@@ -146,4 +181,33 @@ pub fn spawn_safe_file_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>
             }
         })
         .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_picker_cancellation_does_not_fall_back_to_another_dialog() {
+        assert!(matches!(
+            parse_folder_picker_result(false, Some(1), b""),
+            FolderPickerResult::Cancelled
+        ));
+        assert!(matches!(
+            parse_folder_picker_result(true, Some(0), b""),
+            FolderPickerResult::Cancelled
+        ));
+    }
+
+    #[test]
+    fn folder_picker_uses_fallback_only_when_external_picker_is_unavailable() {
+        assert!(matches!(
+            parse_folder_picker_result(false, Some(127), b""),
+            FolderPickerResult::Unavailable
+        ));
+        assert!(matches!(
+            parse_folder_picker_result(true, Some(0), b"/tmp/repository\n"),
+            FolderPickerResult::Selected(path) if path == PathBuf::from("/tmp/repository")
+        ));
+    }
 }
