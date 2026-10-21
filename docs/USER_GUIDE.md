@@ -24,7 +24,8 @@ This guide provides an exhaustive walkthrough of all features, interactions, and
 Gitardo's layout is structured for maximum productivity without clutter:
 
 - **Top Bar**:
-  - **Tabs**: Switch between `Graph`, `Changes` (staged/unstaged staging area), `Compare` (diff two commits), and `Settings`.
+  - **Menus**: `File` and `Repository` sit on the left, like in most desktop applications.
+  - **Tabs**: Switch between `Graph`, `Compare` (diff two commits), and `Changes` (staged/unstaged staging area). The tabs are centred on the graph area, between the sidebar and the inspector. `Settings` is reached from the gear button.
   - **Search Input**: Live interactive commit search. Type message keywords, commit SHAs, or author names.
   - **Solo View Dropdown**: Filter graph visibility to show only commits reachable from a specific branch.
   - **Git Action Bar** (anchored directly below the main toolbar and kept visible at all window widths):

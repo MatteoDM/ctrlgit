@@ -5,7 +5,7 @@ use gitardo_core::ops::*;
 use gitardo_core::repo::{assemble_repo_state, get_commit_detail};
 use gitardo_core::types::{CommitDetail, DiffSource, FileChange, Filter, RepoState, Row, Scope};
 use gitardo_core::watcher::{WatcherHandle, start_watcher};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,7 @@ use crate::inspector::conflict_merge::{
     ConflictEditorState, ConflictMergeAction, Side, render_conflict_merge,
 };
 use crate::inspector::diff_view::{DiffAction, DiffMode, render_diff_content, render_diff_viewer};
+use crate::inspector::file_tree::{TreeNode, render_tree_node};
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
 use crate::modals::{
     CherryPickModalItem, CherryPickModalState, CloneRepoModal, OpenRepoModal,
@@ -114,6 +115,9 @@ pub enum PromptModal {
     },
 }
 
+/// (last compare key, filter text) identifying a cached Compare file tree.
+type CompareTreeKey = (Option<(String, String)>, String);
+
 pub struct GitardoApp {
     pub repo_root: String,
     pub repo_state: Option<RepoState>,
@@ -147,6 +151,8 @@ pub struct GitardoApp {
     pub compare_collapsed_files: HashSet<String>,
     pub compare_stream_files: Vec<String>,
     pub compare_scroll_to_file: Option<String>,
+    /// Cached file tree for the Compare file list, keyed by (last compare key, filter).
+    pub compare_tree_cache: Option<(CompareTreeKey, BTreeMap<String, TreeNode>)>,
 
     // Editor & Blame State
     pub editor_file_path: Option<String>,
@@ -282,6 +288,7 @@ impl GitardoApp {
             compare_collapsed_files: HashSet::new(),
             compare_stream_files: Vec::new(),
             compare_scroll_to_file: None,
+            compare_tree_cache: None,
 
             editor_file_path: None,
             editor_file_content: None,
@@ -360,6 +367,26 @@ impl GitardoApp {
             .unwrap_or_else(|| "pull".to_string())
     }
 
+    /// Width of the primary tab strip, mirroring the tabs `render_primary_tabs` lays out.
+    fn primary_tabs_width(&self, ui: &egui::Ui) -> f32 {
+        let mut widths = vec![
+            tab_item_width(ui, "Graph", false),
+            tab_item_width(ui, "Compare", false),
+        ];
+        if self.active_tab != AppTab::Settings {
+            if let Some(ref path) = self.editor_file_path {
+                let base_name = path.rsplit('/').next().unwrap_or(path.as_str());
+                widths.push(tab_item_width(ui, &format!("{} ✕", base_name), false));
+            }
+            let changes_count = self.repo_state.as_ref().map(|repo| repo.changes).unwrap_or(0);
+            if changes_count > 0 {
+                widths.push(tab_item_width(ui, "Changes", true));
+            }
+        }
+        let gap = ui.spacing().item_spacing.x * (widths.len().saturating_sub(1)) as f32;
+        widths.iter().sum::<f32>() + gap
+    }
+
     fn render_primary_tabs(&mut self, ui: &mut egui::Ui) {
         if self.active_tab == AppTab::Settings {
             if render_tab_item(ui, false, Codicon::GitCommit, "Graph", None) {
@@ -368,7 +395,7 @@ impl GitardoApp {
                 self.inspector_state.diff_content = None;
                 self.editor_file_path = None;
             }
-            if render_tab_item(ui, false, Codicon::GitCompare, "Compare", None) {
+            if render_compare_tab(ui, false) {
                 self.active_tab = AppTab::Compare;
             }
             return;
@@ -381,13 +408,7 @@ impl GitardoApp {
             self.inspector_state.diff_content = None;
             self.editor_file_path = None;
         }
-        if render_tab_item(
-            ui,
-            self.active_tab == AppTab::Compare,
-            Codicon::GitCompare,
-            "Compare",
-            None,
-        ) {
+        if render_compare_tab(ui, self.active_tab == AppTab::Compare) {
             self.active_tab = AppTab::Compare;
         }
 
@@ -1462,16 +1483,43 @@ impl eframe::App for GitardoApp {
             if self.graph_search_open {
                 needed_right_w += 210.0;
             }
+            let right_need_w = needed_right_w.min((avail_w * 0.88).max(180.0));
 
-            let right_w = needed_right_w.min((avail_w * 0.88).max(180.0));
-            let left_w = (avail_w - right_w - 6.0).max(10.0);
+            // Primary tabs are centred on the graph area, i.e. between the sidebar and the inspector.
+            let sidebar_w = if self.active_tab == AppTab::Settings || self.config.show_sidebar {
+                self.config.sidebar_width.clamp(140.0, 600.0)
+            } else {
+                0.0
+            };
+            let inspector_w = if self.active_tab == AppTab::Graph && self.config.show_inspector {
+                self.config.inspector_width.clamp(200.0, 750.0)
+            } else {
+                0.0
+            };
+            let graph_center_x = (sidebar_w + (avail_w - inspector_w)) * 0.5;
+            let tabs_w = self.primary_tabs_width(ui);
+            let gap = ui.spacing().item_spacing.x;
+            let max_left_w = (avail_w - tabs_w - gap * 2.0 - right_need_w).max(0.0);
+            let min_left_w = 160.0_f32.min(max_left_w); // keep File / Repository reachable
+            let left_w = (graph_center_x - gap - tabs_w * 0.5)
+                .max(min_left_w)
+                .min(max_left_w);
 
+            let zone_ltr = egui::Layout::left_to_right(egui::Align::Center);
+            let zone_rtl = egui::Layout::right_to_left(egui::Align::Center);
             ui.horizontal(|ui| {
-                ui.allocate_ui_with_layout(vec2(left_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let (bar_rect, _) = ui.allocate_exact_size(vec2(avail_w, 24.0), Sense::hover());
+                let left_rect = Rect::from_min_size(bar_rect.min, vec2(left_w, 24.0));
+                let tabs_rect = Rect::from_min_size(
+                    pos2(left_rect.right() + gap, bar_rect.top()),
+                    vec2(tabs_w, 24.0),
+                );
+                let right_rect = Rect::from_min_max(
+                    pos2(tabs_rect.right() + gap, bar_rect.top()),
+                    bar_rect.right_bottom(),
+                );
+                top_bar_zone(ui, left_rect, zone_ltr, |ui| {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-
-                    self.render_primary_tabs(ui);
-                    ui.separator();
 
                     egui::MenuBar::new().ui(ui, |ui| {
                         ui.menu_button("File", |ui| {
@@ -1543,8 +1591,8 @@ impl eframe::App for GitardoApp {
 
                     ui.separator();
 
-                    if left_w >= 600.0 {
-                        // Hide breadcrumbs first on narrow toolbars so Graph and Compare stay reachable.
+                    if left_w >= 300.0 {
+                        // Hide breadcrumbs first on narrow toolbars so the primary tabs stay reachable.
                         let repo_name = self
                             .repo_state
                             .as_ref()
@@ -1652,8 +1700,13 @@ impl eframe::App for GitardoApp {
 
                 });
 
+                // Centre Zone: Primary tabs (Graph, Compare, Changes), centred on the graph area
+                top_bar_zone(ui, tabs_rect, zone_ltr, |ui| {
+                    self.render_primary_tabs(ui)
+                });
+
                 // Right Zone: Panel Toggles, Tools, Git Actions
-                ui.allocate_ui_with_layout(vec2(right_w, 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                top_bar_zone(ui, right_rect, zone_rtl, |ui| {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
 
                     if self.active_tab == AppTab::Settings {
@@ -1812,6 +1865,7 @@ impl eframe::App for GitardoApp {
                             }
                         }
                     }
+
                 });
 
             });
@@ -3649,13 +3703,9 @@ impl eframe::App for GitardoApp {
 
                     ui.vertical(|ui| {
                         // Compare Control Bar
-                        let total_w = ui.available_width();
-                        let right_w = 110.0;
-                        let left_w = (total_w - right_w - 10.0).max(100.0);
-
                         ui.horizontal(|ui| {
                             ui.allocate_ui_with_layout(
-                                vec2(left_w, 28.0),
+                                vec2(ui.available_width(), 28.0),
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
                                     ui.label(
@@ -3714,7 +3764,7 @@ impl eframe::App for GitardoApp {
                                                 .strong()
                                                 .color(egui::Color32::WHITE),
                                         )
-                                        .fill(COLOR_ACCENT)
+                                        .fill(COLOR_BUTTON_VIOLET)
                                         .corner_radius(CornerRadius::same(3)),
                                     );
                                     if cmp_btn.clicked() {
@@ -3723,37 +3773,6 @@ impl eframe::App for GitardoApp {
                                 },
                             );
 
-                            ui.allocate_ui_with_layout(
-                                vec2(right_w, 28.0),
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if codicon_icon_button(
-                                        ui,
-                                        Codicon::DiffSplit,
-                                        14.0,
-                                        "Side-by-Side Diff",
-                                    )
-                                    .clicked()
-                                    {
-                                        self.inspector_state.diff_mode = DiffMode::SideBySide;
-                                    }
-                                    if codicon_icon_button(
-                                        ui,
-                                        Codicon::DiffUnified,
-                                        14.0,
-                                        "Unified Diff",
-                                    )
-                                    .clicked()
-                                    {
-                                        self.inspector_state.diff_mode = DiffMode::Unified;
-                                    }
-                                    ui.label(
-                                        egui::RichText::new("Mode:")
-                                            .font(font_small())
-                                            .color(COLOR_TEXT_DIM),
-                                    );
-                                },
-                            );
                         });
 
                         ui.separator();
@@ -3768,6 +3787,7 @@ impl eframe::App for GitardoApp {
                             ) {
                                 Ok(files) => {
                                     self.compare_files = files;
+                                    self.compare_tree_cache = None;
                                     self.compare_selected_file =
                                         self.compare_files.first().cloned();
                                     self.compare_diff_cache.clear();
@@ -4250,6 +4270,34 @@ impl eframe::App for GitardoApp {
                                                     .color(COLOR_TEXT_MUTED),
                                                 );
                                             }
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    let is_tree = self.inspector_state.tree_mode;
+                                                    if codicon_icon_toggle_button(
+                                                        ui,
+                                                        Codicon::ListTree,
+                                                        14.0,
+                                                        is_tree,
+                                                        "Tree View",
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        self.inspector_state.tree_mode = true;
+                                                    }
+                                                    if codicon_icon_toggle_button(
+                                                        ui,
+                                                        Codicon::ListFlat,
+                                                        14.0,
+                                                        !is_tree,
+                                                        "Flat View",
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        self.inspector_state.tree_mode = false;
+                                                    }
+                                                },
+                                            );
                                         });
 
                                         ui.add_space(4.0);
@@ -4270,105 +4318,144 @@ impl eframe::App for GitardoApp {
                                             .map(|f| f.path.clone());
                                         let mut file_to_select = None;
 
-                                        egui::ScrollArea::vertical()
-                                            .id_salt("compare_files_right_scroll")
-                                            .show_rows(
-                                                ui,
-                                                row_height,
-                                                filtered_indices.len(),
-                                                |ui, row_range| {
-                                                    for &idx in &filtered_indices[row_range] {
-                                                        let f = &self.compare_files[idx];
-                                                        let is_selected =
-                                                            active_path.as_deref() == Some(&f.path);
-                                                        let (row_rect, resp) = ui
-                                                            .allocate_exact_size(
-                                                                vec2(
-                                                                    ui.available_width(),
-                                                                    row_height,
-                                                                ),
-                                                                Sense::click(),
-                                                            );
-                                                        if is_selected {
-                                                            ui.painter().rect_filled(
-                                                                row_rect,
-                                                                CornerRadius::same(2),
-                                                                COLOR_BG_SELECTED,
-                                                            );
-                                                        } else if resp.hovered() {
-                                                            ui.painter().rect_filled(
-                                                                row_rect,
-                                                                CornerRadius::same(2),
-                                                                COLOR_BG_HOVER,
-                                                            );
-                                                            ui.ctx().set_cursor_icon(
-                                                                egui::CursorIcon::PointingHand,
-                                                            );
-                                                        }
-
-                                                        let status_color = match f.status.as_str() {
-                                                            "A" => COLOR_SUCCESS,
-                                                            "D" => COLOR_DANGER,
-                                                            "M" => COLOR_WARNING,
-                                                            "R" => COLOR_ACCENT_CYAN,
-                                                            _ => COLOR_TEXT_MUTED,
-                                                        };
-                                                        let b_rect = Rect::from_min_size(
-                                                            pos2(
-                                                                row_rect.left() + 4.0,
-                                                                row_rect.center().y - 8.0,
-                                                            ),
-                                                            vec2(16.0, 16.0),
-                                                        );
-                                                        ui.painter().rect_filled(
-                                                            b_rect,
-                                                            CornerRadius::same(2),
-                                                            status_color.linear_multiply(0.2),
-                                                        );
-                                                        ui.painter().rect_stroke(
-                                                            b_rect,
-                                                            CornerRadius::same(2),
-                                                            Stroke::new(1.0, status_color),
-                                                            egui::epaint::StrokeKind::Inside,
-                                                        );
-                                                        ui.painter().text(
-                                                            b_rect.center(),
-                                                            Align2::CENTER_CENTER,
-                                                            &f.status,
-                                                            font_small(),
-                                                            status_color,
-                                                        );
-
-                                                        let text_clip = ui
-                                                            .painter()
-                                                            .with_clip_rect(Rect::from_min_max(
-                                                                pos2(
-                                                                    row_rect.left() + 26.0,
-                                                                    row_rect.top(),
-                                                                ),
-                                                                row_rect.max,
-                                                            ));
-                                                        text_clip.text(
-                                                            pos2(
-                                                                row_rect.left() + 26.0,
-                                                                row_rect.center().y,
-                                                            ),
-                                                            Align2::LEFT_CENTER,
-                                                            &f.path,
-                                                            font_small(),
-                                                            if is_selected {
-                                                                egui::Color32::WHITE
-                                                            } else {
-                                                                COLOR_TEXT_PRIMARY
-                                                            },
-                                                        );
-
-                                                        if resp.clicked() {
-                                                            file_to_select = Some(f.clone());
+                                        if self.inspector_state.tree_mode {
+                                            let tree_key =
+                                                (self.compare_last_key.clone(), filter_str.clone());
+                                            if self.compare_tree_cache.as_ref().map(|(k, _)| k)
+                                                != Some(&tree_key)
+                                            {
+                                                let filtered_files: Vec<FileChange> =
+                                                    filtered_indices
+                                                        .iter()
+                                                        .map(|&i| self.compare_files[i].clone())
+                                                        .collect();
+                                                self.compare_tree_cache = Some((
+                                                    tree_key,
+                                                    TreeNode::build_tree(&filtered_files),
+                                                ));
+                                            }
+                                            egui::ScrollArea::vertical()
+                                                .id_salt("compare_files_tree_scroll")
+                                                .auto_shrink([false, false])
+                                                .show(ui, |ui| {
+                                                    if let Some((_, tree)) =
+                                                        &self.compare_tree_cache
+                                                    {
+                                                        for node in tree.values() {
+                                                            if let Some(f) = render_tree_node(
+                                                                ui,
+                                                                node,
+                                                                active_path.as_deref(),
+                                                            ) {
+                                                                file_to_select = Some(f);
+                                                            }
                                                         }
                                                     }
-                                                },
-                                            );
+                                                });
+                                        } else {
+                                            egui::ScrollArea::vertical()
+                                                .id_salt("compare_files_right_scroll")
+                                                .show_rows(
+                                                    ui,
+                                                    row_height,
+                                                    filtered_indices.len(),
+                                                    |ui, row_range| {
+                                                        for &idx in &filtered_indices[row_range] {
+                                                            let f = &self.compare_files[idx];
+                                                            let is_selected = active_path
+                                                                .as_deref()
+                                                                == Some(&f.path);
+                                                            let (row_rect, resp) = ui
+                                                                .allocate_exact_size(
+                                                                    vec2(
+                                                                        ui.available_width(),
+                                                                        row_height,
+                                                                    ),
+                                                                    Sense::click(),
+                                                                );
+                                                            if is_selected {
+                                                                ui.painter().rect_filled(
+                                                                    row_rect,
+                                                                    CornerRadius::same(2),
+                                                                    COLOR_BG_SELECTED,
+                                                                );
+                                                            } else if resp.hovered() {
+                                                                ui.painter().rect_filled(
+                                                                    row_rect,
+                                                                    CornerRadius::same(2),
+                                                                    COLOR_BG_HOVER,
+                                                                );
+                                                                ui.ctx().set_cursor_icon(
+                                                                    egui::CursorIcon::PointingHand,
+                                                                );
+                                                            }
+
+                                                            let status_color =
+                                                                match f.status.as_str() {
+                                                                    "A" => COLOR_SUCCESS,
+                                                                    "D" => COLOR_DANGER,
+                                                                    "M" => COLOR_WARNING,
+                                                                    "R" => COLOR_ACCENT_CYAN,
+                                                                    _ => COLOR_TEXT_MUTED,
+                                                                };
+                                                            let b_rect = Rect::from_min_size(
+                                                                pos2(
+                                                                    row_rect.left() + 4.0,
+                                                                    row_rect.center().y - 8.0,
+                                                                ),
+                                                                vec2(16.0, 16.0),
+                                                            );
+                                                            ui.painter().rect_filled(
+                                                                b_rect,
+                                                                CornerRadius::same(2),
+                                                                status_color.linear_multiply(0.2),
+                                                            );
+                                                            ui.painter().rect_stroke(
+                                                                b_rect,
+                                                                CornerRadius::same(2),
+                                                                Stroke::new(1.0, status_color),
+                                                                egui::epaint::StrokeKind::Inside,
+                                                            );
+                                                            ui.painter().text(
+                                                                b_rect.center(),
+                                                                Align2::CENTER_CENTER,
+                                                                &f.status,
+                                                                font_small(),
+                                                                status_color,
+                                                            );
+
+                                                            let text_clip =
+                                                                ui.painter().with_clip_rect(
+                                                                    Rect::from_min_max(
+                                                                        pos2(
+                                                                            row_rect.left() + 26.0,
+                                                                            row_rect.top(),
+                                                                        ),
+                                                                        row_rect.max,
+                                                                    ),
+                                                                );
+                                                            text_clip.text(
+                                                                pos2(
+                                                                    row_rect.left() + 26.0,
+                                                                    row_rect.center().y,
+                                                                ),
+                                                                Align2::LEFT_CENTER,
+                                                                &f.path,
+                                                                font_small(),
+                                                                if is_selected {
+                                                                    egui::Color32::WHITE
+                                                                } else {
+                                                                    COLOR_TEXT_PRIMARY
+                                                                },
+                                                            );
+
+                                                            if resp.clicked() {
+                                                                file_to_select = Some(f.clone());
+                                                            }
+                                                        }
+                                                    },
+                                                );
+                                        }
 
                                         if let Some(file) = file_to_select {
                                             self.compare_selected_file = Some(file.clone());
@@ -5734,6 +5821,43 @@ mod action_tests {
     }
 }
 
+fn render_compare_tab(ui: &mut egui::Ui, active: bool) -> bool {
+    render_tab_item_styled(
+        ui,
+        active,
+        Codicon::GitCompare,
+        "Compare",
+        None,
+        COLOR_ACCENT_PURPLE,
+        COLOR_BG_VIOLET_SELECTED,
+    )
+}
+
+/// Lays out one top-bar zone inside a fixed rect. Overflowing content is clipped instead of
+/// pushing the following zones sideways, which `allocate_ui_with_layout` would do.
+fn top_bar_zone<R>(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    layout: egui::Layout,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    add_contents(&mut child)
+}
+
+/// Width of one primary tab: icon, label and optional badge.
+fn tab_item_width(ui: &egui::Ui, label: &str, has_badge: bool) -> f32 {
+    let padding_x = 8.0;
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font_body(), egui::Color32::WHITE)
+        .size()
+        .x;
+    let badge_w = if has_badge { 24.0 } else { 0.0 };
+    14.0 + 6.0 + text_w + badge_w + padding_x * 2.0
+}
+
 pub(crate) fn render_tab_item(
     ui: &mut egui::Ui,
     active: bool,
@@ -5741,23 +5865,37 @@ pub(crate) fn render_tab_item(
     label: &str,
     badge: Option<usize>,
 ) -> bool {
+    render_tab_item_styled(
+        ui,
+        active,
+        icon,
+        label,
+        badge,
+        COLOR_ACCENT,
+        COLOR_BG_SELECTED,
+    )
+}
+
+pub(crate) fn render_tab_item_styled(
+    ui: &mut egui::Ui,
+    active: bool,
+    icon: Codicon,
+    label: &str,
+    badge: Option<usize>,
+    accent: egui::Color32,
+    active_bg: egui::Color32,
+) -> bool {
     let padding = vec2(8.0, 4.0);
     let icon_size = 14.0;
     let font = font_body();
-    let text_size = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE)
-        .size();
     let has_badge = badge.map(|c| c > 0).unwrap_or(false);
-    let badge_w = if has_badge { 24.0 } else { 0.0 };
-
-    let total_w = icon_size + 6.0 + text_size.x + badge_w + padding.x * 2.0;
+    let total_w = tab_item_width(ui, label, has_badge);
     let total_h = 24.0;
 
     let (rect, resp) = ui.allocate_exact_size(vec2(total_w, total_h), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let (bg, fg) = if active {
-            (COLOR_BG_SELECTED, COLOR_TEXT_BRIGHT)
+            (active_bg, COLOR_TEXT_BRIGHT)
         } else if resp.hovered() {
             (COLOR_BG_HOVER, COLOR_TEXT_PRIMARY)
         } else {
@@ -5776,7 +5914,7 @@ pub(crate) fn render_tab_item(
             ui.painter(),
             icon_rect,
             icon,
-            if active { COLOR_ACCENT } else { fg },
+            if active { accent } else { fg },
         );
 
         let text_pos = pos2(icon_rect.right() + 6.0, rect.center().y);
@@ -6530,6 +6668,57 @@ mod tests {
                         egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
                         _ => None,
                     }).collect::<Vec<_>>()
+                );
+            }
+            if tab == AppTab::Graph && width == 1440.0 {
+                let top_bar_x = |label: &str| -> Vec<f32> {
+                    output
+                        .shapes
+                        .iter()
+                        .filter_map(|clipped| match &clipped.shape {
+                            egui::Shape::Text(text)
+                                if text.galley.job.text == label && text.pos.y < 40.0 =>
+                            {
+                                Some(text.pos.x)
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                };
+                let graph_x = top_bar_x("Graph");
+                let file_x = top_bar_x("File");
+                assert!(
+                    !graph_x.is_empty() && !file_x.is_empty(),
+                    "File menu and Graph tab must render in the top bar"
+                );
+                assert!(
+                    file_x.iter().any(|&f| graph_x.iter().all(|&g| f < g)),
+                    "File menu must sit left of the primary tabs; File x: {file_x:?}, Graph x: {graph_x:?}"
+                );
+                assert!(
+                    !top_bar_x("Compare").is_empty() && !top_bar_x("Changes").is_empty(),
+                    "Compare and Changes tabs must stay visible next to Graph in a wide window"
+                );
+                let graph_left = graph_x.iter().cloned().fold(f32::MAX, f32::min);
+                let changes_right = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text)
+                            if text.galley.job.text == "Changes" && text.pos.y < 40.0 =>
+                        {
+                            Some(text.pos.x + text.galley.rect.width())
+                        }
+                        _ => None,
+                    })
+                    .fold(f32::MIN, f32::max);
+                let sidebar_w = app.config.sidebar_width.clamp(140.0, 600.0);
+                let inspector_w = app.config.inspector_width.clamp(200.0, 750.0);
+                let graph_center = (sidebar_w + (width - inspector_w)) / 2.0;
+                let tabs_center = (graph_left + changes_right) / 2.0;
+                assert!(
+                    (tabs_center - graph_center).abs() < 40.0,
+                    "Primary tabs must be centred on the graph area: tabs {tabs_center}, graph {graph_center}"
                 );
             }
             if tab == AppTab::Compare {

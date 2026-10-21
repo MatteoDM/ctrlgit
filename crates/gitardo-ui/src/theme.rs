@@ -63,6 +63,8 @@ pub const COLOR_ACCENT_YELLOW: Color32 = COLOR_WARNING;
 pub const COLOR_ACCENT_RED: Color32 = COLOR_DANGER;
 pub const COLOR_ACCENT_CYAN: Color32 = COLOR_INFO;
 pub const COLOR_ACCENT_PURPLE: Color32 = Color32::from_rgb(0xb5, 0x7e, 0xdc);
+pub const COLOR_BG_VIOLET_SELECTED: Color32 = Color32::from_rgb(0x3b, 0x2a, 0x52); // #3b2a52
+pub const COLOR_BUTTON_VIOLET: Color32 = Color32::from_rgb(0x6b, 0x4f, 0xa0); // #6b4fa0
 pub const COLOR_ACCENT_ORANGE: Color32 = Color32::from_rgb(0xe5, 0xa1, 0x3a);
 
 // 16 Signature Graph Lane Colors (from Git Graph / GitKraken / VS Code)
