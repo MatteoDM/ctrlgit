@@ -3,7 +3,10 @@
 //! user finds them, so a broken flow fails here even when every unit still passes.
 
 use super::*;
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, Vec2, vec2};
+use egui::accesskit::Toggled;
+use egui::{
+    Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Role, Shape, Vec2, pos2, vec2,
+};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -12,6 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const VIEWPORT: Vec2 = vec2(1440.0, 900.0);
 const CHILD_TEST_ENV: &str = "GITARDO_E2E_CHILD_TEST";
 const CHILD_AREA_ENV: &str = "GITARDO_E2E_AREA";
+const TOOLBAR_HEIGHT: f32 = 40.0;
 
 /// Runs `body` in a child process whose config directory is a throwaway folder. The app writes
 /// its configuration on several actions, and those writes must never reach the real one.
@@ -114,23 +118,36 @@ fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>) {
     }
 }
 
-/// Feeds real input events through the same `logic` + `ui` path eframe uses.
+/// A widget exposed through AccessKit: its accessible name, role, centre and toggle state.
+#[derive(Clone)]
+struct Widget {
+    label: String,
+    role: Role,
+    center: Pos2,
+    toggled: Option<Toggled>,
+}
+
+/// Feeds real input events through the same `logic` + `ui` path eframe uses, and finds
+/// widgets through the AccessKit tree, so icon-only buttons are reachable by name.
 struct Driver {
     ctx: egui::Context,
     frame: eframe::Frame,
     app: GitardoApp,
+    widgets: Vec<Widget>,
     texts: Vec<TextHit>,
 }
 
 impl Driver {
     fn open(repo: &Path) -> Self {
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         let app =
             GitardoApp::from_context(&ctx, Some(repo.to_path_buf()), GitardoConfig::default());
         let mut driver = Self {
             ctx,
             frame: eframe::Frame::_new_kittest(),
             app,
+            widgets: Vec::new(),
             texts: Vec::new(),
         };
         driver.run_until("repository state with a working-tree change", |app| {
@@ -153,6 +170,29 @@ impl Driver {
             eframe::App::ui(app, ui, frame);
         });
         output.textures_delta.clear();
+
+        if let Some(update) = output.platform_output.accesskit_update.take() {
+            self.widgets = update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    if node.is_hidden() {
+                        return None;
+                    }
+                    let label = node.label()?;
+                    let bounds = node.bounds()?;
+                    Some(Widget {
+                        label: label.to_string(),
+                        role: node.role(),
+                        center: pos2(
+                            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+                        ),
+                        toggled: node.toggled(),
+                    })
+                })
+                .collect();
+        }
 
         let mut texts = Vec::new();
         for clipped in &output.shapes {
@@ -212,15 +252,49 @@ impl Driver {
     }
 
     fn visible_labels(&self) -> Vec<String> {
-        self.texts
+        let mut labels: Vec<String> = self.widgets.iter().map(|w| w.label.clone()).collect();
+        labels.extend(
+            self.texts
+                .iter()
+                .filter(|hit| hit.clip.contains(hit.center))
+                .map(|hit| hit.text.clone()),
+        );
+        labels.truncate(120);
+        labels
+    }
+
+    fn widget_matches(&self, label: &str) -> Vec<&Widget> {
+        let viewport = Rect::from_min_size(Pos2::ZERO, VIEWPORT);
+        self.widgets
             .iter()
-            .filter(|hit| hit.clip.contains(hit.center))
-            .map(|hit| hit.text.clone())
-            .take(80)
+            .filter(|w| w.label == label && viewport.contains(w.center))
             .collect()
     }
 
-    /// Visible text is listed in paint order, so the last match is the topmost widget.
+    /// Resolves a label to one widget. Ambiguity is an error, so tests never click the wrong
+    /// control silently. Plain text (tabs, folder names, hints) is used when no widget has it.
+    fn target(&self, label: &str) -> Option<Pos2> {
+        let matches = self.widget_matches(label);
+        match matches.as_slice() {
+            [] => self.text_center(label),
+            [only] => Some(only.center),
+            many => {
+                let buttons: Vec<&&Widget> =
+                    many.iter().filter(|w| w.role == Role::Button).collect();
+                if let [only] = buttons.as_slice() {
+                    Some(only.center)
+                } else {
+                    panic!(
+                        "label `{label}` matches {} widgets: {:?}",
+                        many.len(),
+                        many.iter().map(|w| w.center).collect::<Vec<_>>()
+                    )
+                }
+            }
+        }
+    }
+
+    /// Text shapes are listed in paint order, so the last match is the topmost text.
     fn text_center(&self, label: &str) -> Option<Pos2> {
         self.texts
             .iter()
@@ -229,8 +303,8 @@ impl Driver {
             .map(|hit| hit.center)
     }
 
-    fn has_text(&self, label: &str) -> bool {
-        self.text_center(label).is_some()
+    fn has(&self, label: &str) -> bool {
+        self.target(label).is_some()
     }
 
     fn count_text(&self, label: &str) -> usize {
@@ -240,19 +314,35 @@ impl Driver {
             .count()
     }
 
-    fn click_text(&mut self, label: &str) {
-        let pos = self.text_center(label).unwrap_or_else(|| {
-            panic!(
-                "no visible `{label}`; visible text: {:?}",
-                self.visible_labels()
-            )
+    /// Whether a toggle widget with this label is currently selected.
+    fn toggled(&self, label: &str) -> Option<bool> {
+        let matches = self.widget_matches(label);
+        let widget = matches.first()?;
+        widget.toggled.map(|state| state == Toggled::True)
+    }
+
+    /// Clicks a widget below the top toolbar, for menu items that share a label with a toolbar
+    /// control (for example the File menu entry and the gear button).
+    fn click_label_below_toolbar(&mut self, label: &str) {
+        let pos = self
+            .widget_matches(label)
+            .into_iter()
+            .map(|w| w.center)
+            .find(|center| center.y > TOOLBAR_HEIGHT)
+            .unwrap_or_else(|| panic!("no `{label}` below the toolbar"));
+        self.click(pos);
+    }
+
+    fn click_label(&mut self, label: &str) {
+        let pos = self.target(label).unwrap_or_else(|| {
+            panic!("no visible `{label}`; visible: {:?}", self.visible_labels())
         });
         self.click(pos);
     }
 }
 
 fn open_compare(d: &mut Driver) {
-    d.click_text("Compare");
+    d.click_label("Compare");
     assert_eq!(d.app.active_tab, AppTab::Compare);
     d.settle();
 }
@@ -263,18 +353,18 @@ fn e2e_tabs_menu_and_settings_round_trip() {
         let mut d = Driver::open(&fixture_repo(area));
         assert_eq!(d.app.active_tab, AppTab::Graph);
 
-        d.click_text("Compare");
+        d.click_label("Compare");
         assert_eq!(d.app.active_tab, AppTab::Compare);
 
-        d.click_text("Changes");
+        d.click_label("Changes");
         assert_eq!(d.app.active_tab, AppTab::Graph);
         assert!(d.app.selected_hashes.contains("WORKTREE"));
 
-        d.click_text("Graph");
+        d.click_label("Graph");
         assert_eq!(d.app.active_tab, AppTab::Graph);
 
-        d.click_text("File");
-        d.click_text("Settings (Ctrl+,)");
+        d.click_label("File");
+        d.click_label_below_toolbar("Settings (Ctrl+,)");
         assert_eq!(d.app.active_tab, AppTab::Settings);
         assert_eq!(
             d.count_text("✕ Exit Settings (Esc)"),
@@ -282,7 +372,7 @@ fn e2e_tabs_menu_and_settings_round_trip() {
             "settings must expose a single exit button"
         );
 
-        d.click_text("✕ Exit Settings (Esc)");
+        d.click_label("✕ Exit Settings (Esc)");
         assert_eq!(d.app.active_tab, AppTab::Graph);
 
         d.key(Key::Comma, Modifiers::CTRL);
@@ -306,17 +396,14 @@ fn e2e_compare_lists_changed_files_and_filters_them() {
             .collect();
         paths.sort_unstable();
         assert_eq!(paths, ["a.txt", "dir/c.txt"]);
-        assert!(d.has_text("Changed Files (2)"));
-        assert!(
-            d.has_text("dir"),
-            "tree mode groups dir/c.txt under its folder"
-        );
+        assert!(d.has("Changed Files (2)"));
+        assert!(d.has("dir"), "tree mode groups dir/c.txt under its folder");
 
-        d.click_text("Filter files...");
+        d.click_label("Filter files...");
         d.type_text("c.txt");
         assert_eq!(d.app.compare_files_filter, "c.txt");
-        assert!(d.has_text("(1 matched)"));
-        assert!(d.has_text("dir"));
+        assert!(d.has("(1 matched)"));
+        assert!(d.has("dir"));
     });
 }
 
@@ -328,7 +415,7 @@ fn e2e_compare_swap_selects_files_and_collapses_diffs() {
             let mut d = Driver::open(&fixture_repo(area));
             open_compare(&mut d);
 
-            d.click_text("⇄ Swap");
+            d.click_label("⇄ Swap");
             assert_eq!(d.app.compare_base, "HEAD");
             assert_eq!(d.app.compare_target, "HEAD~1");
             let added_then_removed = d
@@ -339,7 +426,7 @@ fn e2e_compare_swap_selects_files_and_collapses_diffs() {
                 .map(|f| f.status.as_str());
             assert_eq!(added_then_removed, Some("D"));
 
-            d.click_text("a.txt");
+            d.click_label("a.txt");
             assert_eq!(
                 d.app
                     .compare_selected_file
@@ -348,11 +435,11 @@ fn e2e_compare_swap_selects_files_and_collapses_diffs() {
                 Some("a.txt")
             );
 
-            d.click_text("Collapse All");
+            d.click_label("Collapse All");
             assert!(d.app.compare_collapsed_files.contains("a.txt"));
             assert!(d.app.compare_collapsed_files.contains("dir/c.txt"));
 
-            d.click_text("Expand All");
+            d.click_label("Expand All");
             assert!(d.app.compare_collapsed_files.is_empty());
         },
     );
@@ -363,12 +450,13 @@ fn e2e_compare_flat_rows_select_files() {
     run_isolated("e2e_compare_flat_rows_select_files", |area| {
         let mut d = Driver::open(&fixture_repo(area));
         open_compare(&mut d);
+        assert_eq!(d.toggled("Tree View"), Some(true));
 
-        // The list/tree toggle is icon-only, so its state is set directly. The rows are clicked.
-        d.app.inspector_state.tree_mode = false;
-        d.settle();
+        d.click_label("Flat View");
+        assert!(!d.app.inspector_state.tree_mode);
+        assert_eq!(d.toggled("Flat View"), Some(true));
 
-        d.click_text("dir/c.txt");
+        d.click_label("dir/c.txt");
         assert_eq!(
             d.app
                 .compare_selected_file
@@ -377,5 +465,171 @@ fn e2e_compare_flat_rows_select_files() {
             Some("dir/c.txt")
         );
         assert!(d.app.compare_stream_files.iter().any(|p| p == "dir/c.txt"));
+
+        d.click_label("Tree View");
+        assert!(d.app.inspector_state.tree_mode);
     });
+}
+
+fn git_stdout(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn e2e_changes_stage_all_then_unstage_all() {
+    run_isolated("e2e_changes_stage_all_then_unstage_all", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        assert_eq!(d.app.active_tab, AppTab::Graph);
+
+        d.click_label("Stage all");
+        d.run_until("the working-tree change to be staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| !r.working.staged.is_empty() && r.working.unstaged.is_empty())
+        });
+        assert_eq!(
+            git_stdout(&repo, &["diff", "--cached", "--name-only"]).trim(),
+            "dir/b.txt"
+        );
+
+        d.click_label("Unstage all");
+        d.run_until("the staged change to be unstaged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.is_empty() && !r.working.unstaged.is_empty())
+        });
+        assert_eq!(
+            git_stdout(&repo, &["diff", "--cached", "--name-only"]).trim(),
+            ""
+        );
+    });
+}
+
+#[test]
+fn e2e_changes_commit_staged_file() {
+    run_isolated("e2e_changes_commit_staged_file", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.click_label("Stage all");
+        d.run_until("the working-tree change to be staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| !r.working.staged.is_empty())
+        });
+
+        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.type_text("Update dir/b.txt from E2E");
+        d.click_label("Commit changes to 1 file");
+        d.run_until("the commit to be created", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.is_empty() && r.working.unstaged.is_empty())
+        });
+
+        assert_eq!(
+            git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+            "Update dir/b.txt from E2E"
+        );
+        assert_eq!(git_stdout(&repo, &["status", "--porcelain"]).trim(), "");
+    });
+}
+
+#[test]
+fn e2e_toolbar_stash_then_pop_restores_the_change() {
+    run_isolated("e2e_toolbar_stash_then_pop_restores_the_change", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+
+        d.click_label("Stash");
+        d.run_until("the working tree to be stashed", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+        });
+        assert_eq!(git_stdout(&repo, &["stash", "list"]).lines().count(), 1);
+
+        d.click_label("Pop");
+        d.run_until("the stash to be popped", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.changes > 0)
+        });
+        assert_eq!(git_stdout(&repo, &["stash", "list"]).trim(), "");
+        assert_eq!(
+            fs::read_to_string(repo.join("dir/b.txt")).expect("read restored file"),
+            "bee changed\n"
+        );
+    });
+}
+
+#[test]
+fn e2e_toolbar_branch_prompt_creates_and_checks_out_a_branch() {
+    run_isolated(
+        "e2e_toolbar_branch_prompt_creates_and_checks_out_a_branch",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+
+            d.click_label("Branch");
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::CreateBranch { .. })
+            ));
+
+            d.type_text("feature-e2e");
+            d.click_label("Create & Checkout");
+            d.run_until("the branch to be created", |app| {
+                app.prompt_modal.is_none()
+                    && app.repo_state.as_ref().and_then(|r| r.branch.as_deref())
+                        == Some("feature-e2e")
+            });
+            assert_eq!(
+                git_stdout(&repo, &["branch", "--show-current"]).trim(),
+                "feature-e2e"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_graph_selects_a_commit_row() {
+    run_isolated("e2e_graph_selects_a_commit_row", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+        d.click_label("second");
+        d.run_until("the commit detail to load", |app| {
+            app.commit_detail
+                .as_ref()
+                .is_some_and(|detail| detail.hash == head)
+        });
+        assert!(d.app.selected_hashes.contains(&head));
+    });
+}
+
+#[test]
+fn e2e_open_repository_modal_opens_and_closes_with_escape() {
+    run_isolated(
+        "e2e_open_repository_modal_opens_and_closes_with_escape",
+        |area| {
+            let mut d = Driver::open(&fixture_repo(area));
+
+            d.key(Key::O, Modifiers::CTRL);
+            assert!(d.app.open_repo_modal.is_open);
+
+            d.key(Key::Escape, Modifiers::NONE);
+            assert!(!d.app.open_repo_modal.is_open);
+        },
+    );
 }

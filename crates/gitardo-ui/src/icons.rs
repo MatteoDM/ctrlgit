@@ -1,4 +1,7 @@
-use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
+use egui::{
+    Align2, Color32, CornerRadius, Pos2, Rect, Response, Role, Sense, Stroke, Ui, WidgetInfo,
+    pos2, vec2,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codicon {
@@ -653,6 +656,17 @@ pub fn codicon_button(ui: &mut Ui, icon: Codicon, label: &str) -> Response {
         );
     }
 
+    accessible(resp, Role::Button, None, label)
+}
+
+/// Gives a widget an accessible name, so tests and assistive tech can find icon-only buttons.
+fn accessible(resp: Response, role: Role, selected: Option<bool>, label: &str) -> Response {
+    if !label.is_empty() {
+        resp.widget_info(|| WidgetInfo {
+            selected,
+            ..WidgetInfo::labeled(role, true, label)
+        });
+    }
     resp
 }
 
@@ -676,11 +690,12 @@ pub fn codicon_icon_button(ui: &mut Ui, icon: Codicon, size: f32, tooltip: &str)
         let icon_rect = Rect::from_center_size(rect.center(), vec2(size, size));
         paint_codicon(ui.painter(), icon_rect, icon, fg);
     }
-    if !tooltip.is_empty() {
+    let resp = if !tooltip.is_empty() {
         resp.on_hover_text(tooltip)
     } else {
         resp
-    }
+    };
+    accessible(resp, Role::Button, None, tooltip)
 }
 
 /// Icon-only clickable square button with active/selected highlight state
@@ -728,11 +743,12 @@ pub fn codicon_icon_toggle_button(
         let icon_rect = Rect::from_center_size(rect.center(), vec2(size, size));
         paint_codicon(ui.painter(), icon_rect, icon, fg);
     }
-    if !tooltip.is_empty() {
+    let resp = if !tooltip.is_empty() {
         resp.on_hover_text(tooltip)
     } else {
         resp
-    }
+    };
+    accessible(resp, Role::Button, Some(active), tooltip)
 }
 
 #[cfg(test)]
