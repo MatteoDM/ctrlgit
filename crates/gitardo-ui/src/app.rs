@@ -360,6 +360,74 @@ impl GitardoApp {
             .unwrap_or_else(|| "pull".to_string())
     }
 
+    fn render_primary_tabs(&mut self, ui: &mut egui::Ui) {
+        if self.active_tab == AppTab::Settings {
+            if render_tab_item(ui, false, Codicon::GitCommit, "Graph", None) {
+                self.active_tab = AppTab::Graph;
+                self.inspector_state.selected_file = None;
+                self.inspector_state.diff_content = None;
+                self.editor_file_path = None;
+            }
+            if render_tab_item(ui, false, Codicon::GitCompare, "Compare", None) {
+                self.active_tab = AppTab::Compare;
+            }
+            return;
+        }
+
+        let is_graph = self.active_tab == AppTab::Graph && self.editor_file_path.is_none();
+        if render_tab_item(ui, is_graph, Codicon::GitCommit, "Graph", None) {
+            self.active_tab = AppTab::Graph;
+            self.inspector_state.selected_file = None;
+            self.inspector_state.diff_content = None;
+            self.editor_file_path = None;
+        }
+        if render_tab_item(
+            ui,
+            self.active_tab == AppTab::Compare,
+            Codicon::GitCompare,
+            "Compare",
+            None,
+        ) {
+            self.active_tab = AppTab::Compare;
+        }
+
+        if let Some(ref path) = self.editor_file_path {
+            let base_name = path.rsplit('/').next().unwrap_or(path.as_str());
+            let tab_label = format!("{} ✕", base_name);
+            if render_tab_item(
+                ui,
+                self.active_tab == AppTab::Graph,
+                Codicon::File,
+                &tab_label,
+                None,
+            ) {
+                self.editor_file_path = None;
+            }
+        }
+
+        let changes_count = self.repo_state.as_ref().map(|repo| repo.changes).unwrap_or(0);
+        if changes_count > 0 {
+            let is_wip_active = self.selected_hashes.contains("WORKTREE")
+                && self.active_tab == AppTab::Graph
+                && self.commit_detail.is_none();
+            if render_tab_item(
+                ui,
+                is_wip_active,
+                Codicon::DiffUnified,
+                "Changes",
+                Some(changes_count),
+            ) {
+                self.active_tab = AppTab::Graph;
+                self.selected_hashes.clear();
+                self.selected_hashes.insert("WORKTREE".to_string());
+                self.commit_detail = None;
+                self.inspector_state.selected_file = None;
+                self.inspector_state.diff_content = None;
+                self.graph_state.scroll_to_hash = Some("WORKTREE".to_string());
+            }
+        }
+    }
+
     fn render_git_action_toolbar(&mut self, ui: &mut egui::Ui) {
         if self.active_tab == AppTab::Settings {
             return;
@@ -1402,6 +1470,9 @@ impl eframe::App for GitardoApp {
                 ui.allocate_ui_with_layout(vec2(left_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
 
+                    self.render_primary_tabs(ui);
+                    ui.separator();
+
                     egui::MenuBar::new().ui(ui, |ui| {
                         ui.menu_button("File", |ui| {
                             if ui.button("Open Repository... (Ctrl+O)").clicked() {
@@ -1472,111 +1543,113 @@ impl eframe::App for GitardoApp {
 
                     ui.separator();
 
-                    // Repository & Branch Breadcrumbs (GitKraken sub-header style)
-                    let repo_name = self.repo_state.as_ref().map(|r| r.name.as_str()).unwrap_or("Gitardo");
-                    let current_branch = self.repo_state.as_ref().and_then(|r| r.branch.as_deref()).unwrap_or("HEAD");
+                    if left_w >= 600.0 {
+                        // Hide breadcrumbs first on narrow toolbars so Graph and Compare stay reachable.
+                        let repo_name = self
+                            .repo_state
+                            .as_ref()
+                            .map(|r| r.name.as_str())
+                            .unwrap_or("Gitardo");
+                        let current_branch = self
+                            .repo_state
+                            .as_ref()
+                            .and_then(|r| r.branch.as_deref())
+                            .unwrap_or("HEAD");
 
-                    if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref()) {
-                        let parent_root = parent.root.clone();
-                        let parent_btn = ui.add(
-                            egui::Button::new(
-                                egui::RichText::new(format!("↖ {}", parent.name))
-                                    .font(font_small())
-                                    .color(COLOR_WARNING)
-                                    .strong(),
-                            )
-                            .fill(COLOR_WARNING.linear_multiply(0.15))
-                            .stroke(egui::Stroke::new(1.0, COLOR_WARNING.linear_multiply(0.4))),
-                        );
-                        if parent_btn.on_hover_text(format!("Return to main repository: {}\nPath: {} (Alt+Up or Alt+Left)", parent.name, parent.root)).clicked() {
-                            next_open_repo = Some(parent_root);
-                        }
-                        ui.label(egui::RichText::new("›").font(font_small()).color(COLOR_TEXT_MUTED));
-                    }
-
-                    if left_w >= 260.0 {
-                        let (r_ic, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                        paint_codicon(ui.painter(), r_ic, Codicon::Folder, COLOR_ACCENT_CYAN);
-                        if left_w >= 390.0 {
-                            ui.label(egui::RichText::new("repository:").font(font_small()).color(COLOR_TEXT_DIM));
-                        }
-                        let repo_btn = ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(repo_name)
-                                    .font(font_small())
-                                    .strong()
-                                    .color(COLOR_TEXT_BRIGHT),
-                            )
-                            .sense(Sense::click()),
-                        );
-                        if repo_btn.on_hover_text("Open repository manager / switcher").clicked() {
-                            self.sidebar_state.show_repo_manager = !self.sidebar_state.show_repo_manager;
-                        }
-
-                        if left_w >= 340.0 {
-                            ui.label(egui::RichText::new("›").font(font_small()).color(COLOR_TEXT_MUTED));
-                            let (b_ic, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                            paint_codicon(ui.painter(), b_ic, Codicon::Check, COLOR_ACCENT_GREEN);
-                            if left_w >= 440.0 {
-                                ui.label(egui::RichText::new("branch:").font(font_small()).color(COLOR_TEXT_DIM));
+                        if let Some(parent) =
+                            self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref())
+                        {
+                            let parent_root = parent.root.clone();
+                            let parent_btn = ui.add(
+                                egui::Button::new(
+                                    egui::RichText::new(format!("↖ {}", parent.name))
+                                        .font(font_small())
+                                        .color(COLOR_WARNING)
+                                        .strong(),
+                                )
+                                .fill(COLOR_WARNING.linear_multiply(0.15))
+                                .stroke(egui::Stroke::new(
+                                    1.0,
+                                    COLOR_WARNING.linear_multiply(0.4),
+                                )),
+                            );
+                            if parent_btn
+                                .on_hover_text(format!(
+                                    "Return to main repository: {}\nPath: {} (Alt+Up or Alt+Left)",
+                                    parent.name, parent.root
+                                ))
+                                .clicked()
+                            {
+                                next_open_repo = Some(parent_root);
                             }
                             ui.label(
-                                egui::RichText::new(current_branch)
+                                egui::RichText::new("›")
                                     .font(font_small())
-                                    .strong()
-                                    .color(COLOR_ACCENT_GREEN),
+                                    .color(COLOR_TEXT_MUTED),
                             );
                         }
 
-                        ui.separator();
+                        if left_w >= 260.0 {
+                            let (r_ic, _) =
+                                ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                            paint_codicon(ui.painter(), r_ic, Codicon::Folder, COLOR_ACCENT_CYAN);
+                            if left_w >= 390.0 {
+                                ui.label(
+                                    egui::RichText::new("repository:")
+                                        .font(font_small())
+                                        .color(COLOR_TEXT_DIM),
+                                );
+                            }
+                            let repo_btn = ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(repo_name)
+                                        .font(font_small())
+                                        .strong()
+                                        .color(COLOR_TEXT_BRIGHT),
+                                )
+                                .sense(Sense::click()),
+                            );
+                            if repo_btn
+                                .on_hover_text("Open repository manager / switcher")
+                                .clicked()
+                            {
+                                self.sidebar_state.show_repo_manager =
+                                    !self.sidebar_state.show_repo_manager;
+                            }
+
+                            if left_w >= 340.0 {
+                                ui.label(
+                                    egui::RichText::new("›")
+                                        .font(font_small())
+                                        .color(COLOR_TEXT_MUTED),
+                                );
+                                let (b_ic, _) =
+                                    ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                                paint_codicon(
+                                    ui.painter(),
+                                    b_ic,
+                                    Codicon::Check,
+                                    COLOR_ACCENT_GREEN,
+                                );
+                                if left_w >= 440.0 {
+                                    ui.label(
+                                        egui::RichText::new("branch:")
+                                            .font(font_small())
+                                            .color(COLOR_TEXT_DIM),
+                                    );
+                                }
+                                ui.label(
+                                    egui::RichText::new(current_branch)
+                                        .font(font_small())
+                                        .strong()
+                                        .color(COLOR_ACCENT_GREEN),
+                                );
+                            }
+
+                            ui.separator();
+                        }
                     }
 
-                    if self.active_tab == AppTab::Settings {
-                        let is_graph = false;
-                        if render_tab_item(ui, is_graph, Codicon::GitCommit, "Graph", None) {
-                            self.active_tab = AppTab::Graph;
-                            self.inspector_state.selected_file = None;
-                            self.inspector_state.diff_content = None;
-                            self.editor_file_path = None;
-                        }
-                        if render_tab_item(ui, false, Codicon::GitCompare, "Compare", None) {
-                            self.active_tab = AppTab::Compare;
-                        }
-                    } else {
-                        let is_graph = self.active_tab == AppTab::Graph && self.editor_file_path.is_none();
-                        if render_tab_item(ui, is_graph, Codicon::GitCommit, "Graph", None) {
-                            self.active_tab = AppTab::Graph;
-                            self.inspector_state.selected_file = None;
-                            self.inspector_state.diff_content = None;
-                            self.editor_file_path = None;
-                        }
-                        if render_tab_item(ui, self.active_tab == AppTab::Compare, Codicon::GitCompare, "Compare", None) {
-                            self.active_tab = AppTab::Compare;
-                        }
-
-                        if let Some(ref path) = self.editor_file_path {
-                            let base_name = path.rsplit('/').next().unwrap_or(path.as_str());
-                            let tab_label = format!("{} ✕", base_name);
-                            let is_ed_active = self.active_tab == AppTab::Graph;
-                            if render_tab_item(ui, is_ed_active, Codicon::File, &tab_label, None) {
-                                self.editor_file_path = None;
-                            }
-                        }
-
-                        let changes_count = self.repo_state.as_ref().map(|r| r.changes).unwrap_or(0);
-                        if changes_count > 0 {
-                            let is_wip_active = self.selected_hashes.contains("WORKTREE") && self.active_tab == AppTab::Graph && self.commit_detail.is_none();
-                            if render_tab_item(ui, is_wip_active, Codicon::DiffUnified, "Changes", Some(changes_count)) {
-                                self.active_tab = AppTab::Graph;
-                                self.selected_hashes.clear();
-                                self.selected_hashes.insert("WORKTREE".to_string());
-                                self.commit_detail = None;
-                                self.inspector_state.selected_file = None;
-                                self.inspector_state.diff_content = None;
-                                self.graph_state.scroll_to_hash = Some("WORKTREE".to_string());
-                            }
-                        }
-                    }
                 });
 
                 // Right Zone: Panel Toggles, Tools, Git Actions
@@ -6439,6 +6512,39 @@ mod tests {
                 !output.shapes.is_empty(),
                 "expected visible UI output for {tab:?} at width {width}"
             );
+            if tab == AppTab::Graph && width == 520.0 {
+                assert!(
+                    output.shapes.iter().any(|clipped| {
+                        matches!(
+                            &clipped.shape,
+                            egui::Shape::Text(text)
+                                if text.galley.job.text == "Compare"
+                                    && clipped.clip_rect.intersects(Rect::from_min_size(
+                                        text.pos,
+                                        text.galley.rect.size()
+                                    ))
+                        )
+                    }),
+                    "Compare navigation must remain visible in a narrow window; rendered text: {:?}",
+                    output.shapes.iter().filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                        _ => None,
+                    }).collect::<Vec<_>>()
+                );
+            }
+            if tab == AppTab::Compare {
+                assert_eq!(app.active_tab, AppTab::Compare);
+                assert!(
+                    output.shapes.iter().any(|clipped| {
+                        matches!(
+                            &clipped.shape,
+                            egui::Shape::Text(text)
+                                if text.galley.job.text.contains("Compare")
+                        )
+                    }),
+                    "Compare controls must render when the Compare tab is selected"
+                );
+            }
         }
         drop(app);
         fs::remove_dir_all(&repo_path).expect("remove UI render repository");
