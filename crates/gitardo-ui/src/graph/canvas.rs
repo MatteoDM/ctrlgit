@@ -30,7 +30,9 @@ fn local_branch_chip_colors(
         Color32::TRANSPARENT
     };
     let stroke = Stroke::new(if is_current || hovered { 1.5 } else { 1.0 }, color);
-    let text = if is_current || hovered {
+    let text = if is_current {
+        COLOR_BG_PRIMARY
+    } else if hovered {
         Color32::WHITE
     } else {
         color.linear_multiply(1.35)
@@ -2141,9 +2143,11 @@ mod tests {
     fn current_local_branch_chip_is_filled_and_other_local_chips_are_outlined() {
         let color = Color32::from_rgb(80, 160, 220);
 
-        let (current_fill, current_stroke, _) = local_branch_chip_colors(color, true, false);
+        let (current_fill, current_stroke, current_text) =
+            local_branch_chip_colors(color, true, false);
         assert_eq!(current_fill, color);
         assert_eq!(current_stroke.color, color);
+        assert_eq!(current_text, COLOR_BG_PRIMARY);
 
         let (other_fill, other_stroke, _) = local_branch_chip_colors(color, false, false);
         assert_eq!(other_fill, Color32::TRANSPARENT);
