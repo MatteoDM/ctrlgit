@@ -717,6 +717,27 @@ fn render_general_section(
         );
     }
 
+    if matches_filter(
+        filter,
+        &["refresh", "repository", "working tree", "diff", "interval"],
+    ) {
+        card_frame(
+            ui,
+            "Repository Refresh",
+            "Automatically refresh repository status and the selected working-tree diff",
+            |ui| {
+                changed |= setting_u32_slider_row(
+                    ui,
+                    "Refresh interval",
+                    "Seconds between refreshes; lower values update changes faster but use more resources",
+                    &mut config.repository_refresh_interval_seconds,
+                    1..=60,
+                    " seconds",
+                );
+            },
+        );
+    }
+
     // Clone & Workspace card
     if matches_filter(
         filter,

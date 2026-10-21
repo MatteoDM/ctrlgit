@@ -168,6 +168,12 @@ pub struct AppConfig {
     )]
     pub initial_load_commits: u32,
 
+    #[serde(
+        rename = "gitardo.repository.refreshIntervalSeconds",
+        default = "default_repository_refresh_interval_seconds"
+    )]
+    pub repository_refresh_interval_seconds: u32,
+
     #[serde(rename = "gitardo.sidebarWidth", default = "default_sidebar_width")]
     pub sidebar_width: f32,
 
@@ -298,6 +304,9 @@ impl AppConfig {
 fn default_load_commits() -> u32 {
     1000
 }
+fn default_repository_refresh_interval_seconds() -> u32 {
+    5
+}
 fn default_sidebar_width() -> f32 {
     240.0
 }
@@ -393,6 +402,7 @@ impl Default for AppConfig {
             diff_style: default_diff_style(),
             cherry_pick_prompt_confirmation: default_true(),
             initial_load_commits: default_load_commits(),
+            repository_refresh_interval_seconds: default_repository_refresh_interval_seconds(),
             sidebar_width: default_sidebar_width(),
             ui_zoom_factor: default_ui_zoom_factor(),
             show_sidebar: default_true(),
@@ -463,5 +473,6 @@ mod tests {
         let config: AppConfig = serde_json::from_str(r#"{"gitardo.sidebarWidth":240.0}"#).unwrap();
 
         assert_eq!(config.ui_zoom_factor, 1.2);
+        assert_eq!(config.repository_refresh_interval_seconds, 5);
     }
 }

@@ -175,8 +175,10 @@ pub struct GitardoApp {
 
     pub is_refreshing: bool,
     pub refresh_epoch: u64,
-    pub refresh_tx: crossbeam_channel::Sender<(u64, String, Option<RepoState>)>,
-    pub refresh_rx: crossbeam_channel::Receiver<(u64, String, Option<RepoState>)>,
+    pub last_periodic_refresh: Instant,
+    pub last_refresh_interval_seconds: u32,
+    pub refresh_tx: crossbeam_channel::Sender<(u64, String, Option<RepoState>, bool)>,
+    pub refresh_rx: crossbeam_channel::Receiver<(u64, String, Option<RepoState>, bool)>,
 
     pub git_action_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
     pub git_action_rx: crossbeam_channel::Receiver<(String, Result<(), String>)>,
@@ -248,6 +250,7 @@ impl GitardoApp {
             ..Default::default()
         };
 
+        let initial_refresh_interval = config.repository_refresh_interval_seconds;
         let mut app = Self {
             repo_root: root_str.clone(),
             repo_state: None,
@@ -305,6 +308,8 @@ impl GitardoApp {
 
             is_refreshing: false,
             refresh_epoch: 0,
+            last_periodic_refresh: Instant::now(),
+            last_refresh_interval_seconds: initial_refresh_interval,
             refresh_tx,
             refresh_rx,
             git_action_tx,
@@ -747,6 +752,10 @@ impl GitardoApp {
     }
 
     pub fn refresh_state(&mut self) {
+        self.refresh_state_with_status(true);
+    }
+
+    fn refresh_state_with_status(&mut self, announce: bool) {
         if self.repo_root.is_empty() || self.is_refreshing {
             return;
         }
@@ -774,9 +783,60 @@ impl GitardoApp {
             .spawn(move || {
                 let res =
                     assemble_repo_state(&root, limit, filter.as_ref(), scope.as_ref(), &config);
-                let _ = tx.send((epoch, root, res.ok()));
+                let _ = tx.send((epoch, root, res.ok(), announce));
             })
             .ok();
+    }
+
+    fn refresh_selected_working_diff(&mut self, repo: &RepoState) -> Option<String> {
+        if !self.inspector_state.is_working_tree || self.inspector_state.conflict_editor.is_some() {
+            return None;
+        }
+
+        let selected = self.inspector_state.selected_file.as_ref()?;
+        let staged = repo
+            .working
+            .staged
+            .iter()
+            .find(|file| file.path == selected.path);
+        let unstaged = repo
+            .working
+            .unstaged
+            .iter()
+            .find(|file| file.path == selected.path);
+        let selected = if self.inspector_state.is_staged {
+            staged
+                .map(|file| (file, true))
+                .or_else(|| unstaged.map(|file| (file, false)))
+        } else {
+            unstaged
+                .map(|file| (file, false))
+                .or_else(|| staged.map(|file| (file, true)))
+        };
+        let Some((file, is_staged)) = selected else {
+            self.inspector_state.selected_file = None;
+            self.inspector_state.selected_files.clear();
+            self.inspector_state.diff_content = None;
+            return None;
+        };
+
+        let source = if is_staged {
+            DiffSource::Staged
+        } else {
+            DiffSource::Unstaged
+        };
+        match get_file_diff(&self.repo_root, &source, &file.path, &file.status) {
+            Ok(diff) => {
+                self.inspector_state.selected_file = Some(file.clone());
+                self.inspector_state.is_staged = is_staged;
+                self.inspector_state.diff_content = Some(diff);
+                None
+            }
+            Err(error) => {
+                self.inspector_state.diff_content = None;
+                Some(format!("Failed to refresh selected diff: {}", error))
+            }
+        }
     }
 
     fn refresh_after_git_action(&mut self) {
@@ -798,6 +858,7 @@ impl GitardoApp {
             .unwrap_or(path);
 
         self.repo_root = path.clone();
+        self.last_periodic_refresh = Instant::now();
         self.repo_state = None; // Immediately drop previous repo data from RAM
         self.selected_hashes.clear();
         self.commit_detail = None;
@@ -843,7 +904,7 @@ impl GitardoApp {
             .name("gitardo-bg-refresh".into())
             .spawn(move || {
                 let res = assemble_repo_state(&root, limit, None, None, &config);
-                let _ = refresh_tx.send((epoch, root, res.ok()));
+                let _ = refresh_tx.send((epoch, root, res.ok(), true));
             })
             .ok();
 
@@ -1045,6 +1106,25 @@ impl GitardoApp {
 
 impl eframe::App for GitardoApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let refresh_interval_seconds = self.config.repository_refresh_interval_seconds.clamp(1, 60);
+        if refresh_interval_seconds != self.last_refresh_interval_seconds {
+            self.last_refresh_interval_seconds = refresh_interval_seconds;
+            self.last_periodic_refresh = Instant::now();
+        }
+
+        let now = Instant::now();
+        let refresh_interval = Duration::from_secs(u64::from(refresh_interval_seconds));
+        let elapsed = now.duration_since(self.last_periodic_refresh);
+        if elapsed >= refresh_interval {
+            self.last_periodic_refresh = now;
+            if !self.is_refreshing {
+                self.refresh_state_with_status(false);
+            }
+        }
+        let until_next_refresh = refresh_interval
+            .saturating_sub(Instant::now().duration_since(self.last_periodic_refresh));
+        ctx.request_repaint_after(until_next_refresh);
+
         let mut should_refresh = false;
         while let Ok(_changed_path) = self.watcher_rx.try_recv() {
             should_refresh = true;
@@ -1053,7 +1133,7 @@ impl eframe::App for GitardoApp {
             self.refresh_state();
         }
 
-        while let Ok((epoch, root, maybe_state)) = self.refresh_rx.try_recv() {
+        while let Ok((epoch, root, maybe_state, announce)) = self.refresh_rx.try_recv() {
             if epoch != self.refresh_epoch || root != self.repo_root {
                 continue;
             }
@@ -1065,10 +1145,13 @@ impl eframe::App for GitardoApp {
                 } else {
                     None
                 };
+                let selected_diff_error = self.refresh_selected_working_diff(&new_state);
                 self.repo_state = Some(new_state);
                 if let Some(status) = self.status_after_refresh.take() {
                     self.set_status(status);
-                } else {
+                } else if let Some(error) = selected_diff_error {
+                    self.set_status(error);
+                } else if announce {
                     self.set_status("Repository refreshed");
                 }
                 if let Some(h) = first_match {
@@ -6329,6 +6412,34 @@ mod tests {
                 .trim(),
             "topic"
         );
+
+        fs::write(repo.join("file.txt"), "updated outside Gitardo\n")
+            .expect("modify working-tree file");
+        let fresh_state = assemble_repo_state(
+            repo.to_str().expect("UTF-8 repository path"),
+            20,
+            None,
+            None,
+            &app.config,
+        )
+        .expect("refresh working-tree state");
+        app.inspector_state.selected_file = Some(FileChange {
+            status: "M".into(),
+            path: "file.txt".into(),
+            old_path: None,
+        });
+        app.inspector_state.is_working_tree = true;
+        app.inspector_state.is_staged = false;
+        app.inspector_state.diff_content = Some("stale diff".into());
+        assert!(app.refresh_selected_working_diff(&fresh_state).is_none());
+        let refreshed_diff = app
+            .inspector_state
+            .diff_content
+            .as_deref()
+            .expect("selected working-tree diff");
+        assert!(refreshed_diff.contains("updated outside Gitardo"));
+        assert!(!refreshed_diff.contains("stale diff"));
+
         let previous_epoch = app.refresh_epoch;
         app.is_refreshing = false;
         app.refresh_state();

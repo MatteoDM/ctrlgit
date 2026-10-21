@@ -208,9 +208,10 @@ Press **`Ctrl + \``** or click the **`>_`** button in the top toolbar to toggle 
 ## 11. Preferences & Settings
 
 Press **`Ctrl + ,`** or navigate to the **Settings** tab:
-- **General**: Default repository folder, auto-fetch interval, auto-update submodules.
+- **General**: Default repository folder, automatic repository refresh interval, auto-update submodules.
 - **Git Options**: Default diff mode (Split vs Unified), diff context line count (`-U5`), branch label styling.
 - **Terminal Emulator**: Configure preferred terminal (`auto`, `kitty`, `alacritty`, `wezterm`, `gnome-terminal`, `xterm`).
 - **Graph & Columns**: Toggle Author, Date, and SHA column visibility.
 - **Interface Zoom**: Set the default UI scale at startup (default `1.2x`, equivalent to two `Ctrl +` presses).
+- **Repository Refresh**: Refresh repository status and the selected working-tree diff automatically (default every 5 seconds; configurable from 1 to 60 seconds).
 - Settings are saved to `~/.config/gitardo/config.json`.
