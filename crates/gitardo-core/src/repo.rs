@@ -198,10 +198,7 @@ pub fn assemble_repo_state(
                     }
                 }
                 None => {
-                    log_args.push("--all".to_string());
-                    for s in stashes.iter().take(25) {
-                        log_args.push(s.hash.clone());
-                    }
+                    add_user_history_refs(&mut log_args, &stashes[..stashes.len().min(25)]);
                 }
             }
         }
@@ -313,6 +310,15 @@ fn internal_stash_commit_hashes(root: &str, stashes: &[Stash]) -> HashSet<String
     internal_hashes
 }
 
+fn add_user_history_refs(args: &mut Vec<String>, stashes: &[Stash]) {
+    args.extend([
+        "--branches".to_string(),
+        "--remotes".to_string(),
+        "--tags".to_string(),
+    ]);
+    args.extend(stashes.iter().map(|stash| stash.hash.clone()));
+}
+
 pub fn get_commits(root: &str, offset: usize, limit: usize) -> AppResult<Vec<Row>> {
     let stashes = git_exec(
         root,
@@ -327,7 +333,10 @@ pub fn get_commits(root: &str, offset: usize, limit: usize) -> AppResult<Vec<Row
         .saturating_add(internal_stash_hashes.len());
     let count_arg = format!("--max-count={}", count_to_fetch);
     let format_arg = format!("--format={}", LOG_FORMAT);
-    let output = git_exec(root, &["log", "-z", &count_arg, &format_arg, "--all"])?;
+    let mut log_args = vec!["log".to_string(), "-z".to_string(), count_arg, format_arg];
+    add_user_history_refs(&mut log_args, &stashes);
+    let str_log_args: Vec<&str> = log_args.iter().map(String::as_str).collect();
+    let output = git_exec(root, &str_log_args)?;
 
     let commits: Vec<_> = parse_log(&output)
         .into_iter()
@@ -629,7 +638,7 @@ fn search_commits_universal(
         }
     }
 
-    // Build common scope args (default to --all across entire repository)
+    // Default history includes user-facing refs, not private refs such as agent checkpoints.
     let mut scope_args: Vec<String> = Vec::new();
     match scope {
         Some(Scope::Current) => scope_args.push("HEAD".to_string()),
@@ -639,7 +648,7 @@ fn search_commits_universal(
                 scope_args.push(r.clone());
             }
         }
-        None => scope_args.push("--all".to_string()),
+        None => add_user_history_refs(&mut scope_args, stashes),
     }
 
     let max_fetch = limit.max(2000);

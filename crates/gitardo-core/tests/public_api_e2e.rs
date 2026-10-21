@@ -279,6 +279,63 @@ fn repository_discovery_and_state_queries_use_real_git_data() {
 }
 
 #[test]
+fn default_history_ignores_private_refs_but_keeps_user_history() {
+    let area = TestArea::new("private_refs");
+    let repo = area.repo("repo");
+    let public_commit = commit_file(&repo, "tracked.txt", "public\n", "public commit");
+    let tree = git(&repo, &["write-tree"]);
+    let private_commit = git(
+        &repo,
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            &public_commit,
+            "-m",
+            "Agent host session checkpoint",
+        ],
+    );
+    git(
+        &repo,
+        &[
+            "update-ref",
+            "refs/agents/test-session/checkpoints/turn/1",
+            &private_commit,
+        ],
+    );
+
+    let state = assemble_repo_state(root(&repo), 20, None, None, &AppConfig::default())
+        .expect("assemble default repository history");
+    assert!(state.rows.iter().any(|row| row.hash == public_commit));
+    assert!(
+        !state.rows.iter().any(|row| row.hash == private_commit),
+        "private refs must not add checkpoint commits to the graph"
+    );
+
+    let commits = get_commits(root(&repo), 0, 20).expect("load paginated repository history");
+    assert!(commits.iter().any(|row| row.hash == public_commit));
+    assert!(
+        !commits.iter().any(|row| row.hash == private_commit),
+        "private refs must not add checkpoint commits to paginated history"
+    );
+
+    let searched = assemble_repo_state(
+        root(&repo),
+        20,
+        Some(&Filter::Message {
+            query: "Agent host session checkpoint".into(),
+        }),
+        None,
+        &AppConfig::default(),
+    )
+    .expect("search default repository history");
+    assert!(
+        !searched.rows.iter().any(|row| row.hash == private_commit),
+        "default searches must not include commits reachable only from private refs"
+    );
+}
+
+#[test]
 fn repository_groups_keep_recent_and_group_membership_consistent() {
     let mut config = AppConfig::default();
     config.ensure_repo_in_group("/repo/a", None);
