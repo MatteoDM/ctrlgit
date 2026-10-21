@@ -15,6 +15,28 @@ const MIN_MESSAGE_COLUMN_WIDTH: f32 = 96.0;
 const MIN_AUTHOR_COLUMN_WIDTH: f32 = 72.0;
 const MIN_DATE_COLUMN_WIDTH: f32 = 64.0;
 const MIN_SHA_COLUMN_WIDTH: f32 = 52.0;
+const REMOTE_BRANCH_ICON_WIDTH: f32 = 13.0;
+
+fn local_branch_chip_colors(
+    color: Color32,
+    is_current: bool,
+    hovered: bool,
+) -> (Color32, Stroke, Color32) {
+    let fill = if is_current {
+        color
+    } else if hovered {
+        color.linear_multiply(0.24)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = Stroke::new(if is_current || hovered { 1.5 } else { 1.0 }, color);
+    let text = if is_current || hovered {
+        Color32::WHITE
+    } else {
+        color.linear_multiply(1.35)
+    };
+    (fill, stroke, text)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GraphColumns {
@@ -1448,16 +1470,8 @@ pub fn render_graph_canvas(
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
 
-                            let bg_fill = if is_chip_hovered {
-                                chip_color.linear_multiply(0.40)
-                            } else {
-                                chip_color.linear_multiply(0.20)
-                            };
-                            let border_stroke = if is_chip_hovered {
-                                Stroke::new(1.5, chip_color)
-                            } else {
-                                Stroke::new(if is_current { 1.5 } else { 1.0 }, chip_color)
-                            };
+                            let (bg_fill, border_stroke, text_color) =
+                                local_branch_chip_colors(chip_color, is_current, is_chip_hovered);
 
                             row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
                             row_painter.rect_stroke(c_rect, CornerRadius::same(3), border_stroke, egui::epaint::StrokeKind::Inside);
@@ -1466,7 +1480,7 @@ pub fn render_graph_canvas(
                                 Align2::CENTER_CENTER,
                                 &label_text,
                                 font_small(),
-                                if is_current || is_chip_hovered { Color32::WHITE } else { chip_color.linear_multiply(1.35) },
+                                text_color,
                             );
 
                             chip_resp.context_menu(|ui| {
@@ -1606,7 +1620,7 @@ pub fn render_graph_canvas(
                 // Remote Branch Chips
                 if let Some(r_branches) = state.remote_branches_by_hash.get(row.hash.as_str()) {
                     for rb in r_branches {
-                        let chip_width = rb.name.len() as f32 * 6.5 + 12.0;
+                        let chip_width = rb.name.len() as f32 * 6.5 + REMOTE_BRANCH_ICON_WIDTH + 14.0;
                         if content_x + chip_width + 30.0 < max_content_x {
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
                             let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "rb", rb.name.as_str())), egui::Sense::click())
@@ -1629,7 +1643,18 @@ pub fn render_graph_canvas(
 
                             row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
                             row_painter.rect_stroke(c_rect, CornerRadius::same(3), border_stroke, egui::epaint::StrokeKind::Inside);
-                            row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &rb.name, font_small(), if is_chip_hovered { Color32::WHITE } else { COLOR_TEXT_PRIMARY });
+                            let icon_rect = Rect::from_min_size(
+                                pos2(c_rect.left() + 4.0, c_rect.center().y - 6.0),
+                                vec2(12.0, 12.0),
+                            );
+                            paint_codicon(&row_painter, icon_rect, Codicon::Cloud, COLOR_TEXT_MUTED);
+                            row_painter.text(
+                                pos2(icon_rect.right() + 3.0, c_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                &rb.name,
+                                font_small(),
+                                if is_chip_hovered { Color32::WHITE } else { COLOR_TEXT_PRIMARY },
+                            );
 
                             chip_resp.context_menu(|ui| {
                                 ui.set_min_width(240.0);
@@ -2111,6 +2136,23 @@ pub fn render_graph_canvas(
 mod tests {
     use super::*;
     use gitardo_core::types::{Branch, GraphRow, RepoState, Row};
+
+    #[test]
+    fn current_local_branch_chip_is_filled_and_other_local_chips_are_outlined() {
+        let color = Color32::from_rgb(80, 160, 220);
+
+        let (current_fill, current_stroke, _) = local_branch_chip_colors(color, true, false);
+        assert_eq!(current_fill, color);
+        assert_eq!(current_stroke.color, color);
+
+        let (other_fill, other_stroke, _) = local_branch_chip_colors(color, false, false);
+        assert_eq!(other_fill, Color32::TRANSPARENT);
+        assert_eq!(other_stroke.color, color);
+
+        let (hover_fill, hover_stroke, _) = local_branch_chip_colors(color, false, true);
+        assert_ne!(hover_fill, Color32::TRANSPARENT);
+        assert_eq!(hover_stroke.color, color);
+    }
 
     #[test]
     fn responsive_graph_columns_fit_the_available_width() {
