@@ -820,8 +820,8 @@ pub fn render_inspector(
 
             let selected_path = state.selected_file.as_ref().map(|f| f.path.as_str());
 
-            // Pinned Bottom Commit Box height calculation (Summary + Description + Button)
-            let commit_box_h = 138.0;
+            // Reserve enough height for a readable summary and multi-line description.
+            let commit_box_h = 184.0;
             let files_area_h = (ui.available_height() - commit_box_h - 10.0).max(60.0);
 
             // Files Scroll Area: UNSTAGED FIRST, STAGED SECOND (GitKraken Layout)
@@ -1680,9 +1680,9 @@ pub fn render_inspector(
                 commit_ui.add_space(2.0);
 
                 // Summary input
-                commit_ui.add(
+                commit_ui.add_sized(
+                    vec2(commit_ui.available_width(), 30.0),
                     egui::TextEdit::singleline(&mut state.commit_message)
-                        .desired_width(commit_ui.available_width())
                         .hint_text("Summary (Ctrl+Enter to commit)"),
                 );
 
@@ -1691,7 +1691,7 @@ pub fn render_inspector(
                 // Description input
                 commit_ui.add(
                     egui::TextEdit::multiline(&mut state.commit_description)
-                        .desired_rows(2)
+                        .desired_rows(4)
                         .desired_width(commit_ui.available_width())
                         .hint_text("Description"),
                 );
@@ -1732,7 +1732,7 @@ pub fn render_inspector(
                     Stroke::new(1.0, COLOR_BORDER)
                 })
                 .corner_radius(CornerRadius::same(4))
-                .min_size(vec2(commit_ui.available_width(), 28.0));
+                .min_size(vec2(commit_ui.available_width(), 32.0));
 
                 if commit_ui.add_enabled(can_commit, commit_btn).clicked() {
                     requested_action = Some(InspectorAction::Commit {
