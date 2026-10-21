@@ -14,6 +14,7 @@ pub enum Codicon {
     Stash,
     Search,
     Refresh,
+    Edit,
     Undo,
     ArrowDown,
     ArrowUp,
@@ -263,6 +264,19 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
             // Arrowhead at top left
             painter.line_segment([pt(1.5, 7.5), pt(3.5, 8.0)], bold_stroke);
             painter.line_segment([pt(4.5, 5.5), pt(3.5, 8.0)], bold_stroke);
+        }
+
+        Codicon::Edit => {
+            let pencil = vec![
+                pt(3.0, 11.5),
+                pt(10.5, 4.0),
+                pt(13.0, 6.5),
+                pt(5.5, 14.0),
+                pt(2.5, 14.5),
+            ];
+            painter.add(egui::epaint::PathShape::closed_line(pencil, stroke));
+            painter.line_segment([pt(9.5, 5.0), pt(12.0, 7.5)], thin_stroke);
+            painter.line_segment([pt(2.5, 14.5), pt(5.5, 14.0)], stroke);
         }
 
         Codicon::Undo => {

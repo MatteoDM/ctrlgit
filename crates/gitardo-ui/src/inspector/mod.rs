@@ -365,8 +365,11 @@ pub fn render_inspector(
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
                 let is_head = repo.head.as_deref() == Some(&d.hash);
-                let right_w = if is_head {
-                    if avail_w < 260.0 { 60.0 } else { 145.0 }
+                let compact = avail_w < 300.0;
+                let right_w = if compact {
+                    if is_head { 48.0 } else { 24.0 }
+                } else if is_head {
+                    160.0
                 } else {
                     75.0
                 };
@@ -395,20 +398,34 @@ pub fn render_inspector(
                     vec2(right_w, 24.0),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
-                        let short_sha = &d.hash[..7.min(d.hash.len())];
-                        if codicon_button(ui, Codicon::GitCommit, short_sha)
-                            .on_hover_text("Copy full SHA")
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if compact {
+                            if codicon_icon_button(
+                                ui,
+                                Codicon::GitCommit,
+                                14.0,
+                                "Copy full commit SHA",
+                            )
                             .clicked()
-                        {
-                            requested_action = Some(InspectorAction::CopyHash(d.hash.clone()));
+                            {
+                                requested_action = Some(InspectorAction::CopyHash(d.hash.clone()));
+                            }
+                        } else {
+                            let short_sha = &d.hash[..7.min(d.hash.len())];
+                            if codicon_button(ui, Codicon::GitCommit, short_sha)
+                                .on_hover_text("Copy full SHA")
+                                .clicked()
+                            {
+                                requested_action = Some(InspectorAction::CopyHash(d.hash.clone()));
+                            }
                         }
 
                         // Reword button if this is HEAD
                         if is_head {
-                            if avail_w < 260.0 {
+                            if compact {
                                 if codicon_icon_button(
                                     ui,
-                                    Codicon::Refresh,
+                                    Codicon::Edit,
                                     14.0,
                                     "Reword commit message",
                                 )
@@ -420,7 +437,7 @@ pub fn render_inspector(
                                     });
                                 }
                             } else {
-                                if codicon_button(ui, Codicon::Refresh, "Reword")
+                                if codicon_button(ui, Codicon::Edit, "Reword")
                                     .on_hover_text("Edit commit message")
                                     .clicked()
                                 {

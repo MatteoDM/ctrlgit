@@ -354,6 +354,327 @@ impl GitardoApp {
             .unwrap_or_else(|| "pull".to_string())
     }
 
+    fn render_git_action_toolbar(&mut self, ui: &mut egui::Ui) {
+        if self.active_tab == AppTab::Settings {
+            return;
+        }
+
+        let compact = ui.available_width() < 620.0;
+        let branch_name = self
+            .repo_state
+            .as_ref()
+            .and_then(|repo| repo.branch.as_deref())
+            .unwrap_or("HEAD")
+            .to_string();
+        let conflict_count = self
+            .repo_state
+            .as_ref()
+            .map(|repo| repo.conflict_files.len())
+            .unwrap_or(0);
+        let merge_in_progress = self
+            .repo_state
+            .as_ref()
+            .is_some_and(|repo| repo.operation.as_deref() == Some("merge"));
+
+        egui::Frame::new()
+            .fill(COLOR_BG_SECONDARY)
+            .stroke(Stroke::new(1.0, COLOR_BORDER_SUBTLE))
+            .corner_radius(CornerRadius::same(5))
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+
+                    let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, COLOR_ACCENT_CYAN);
+                    if !compact {
+                        ui.label(
+                            egui::RichText::new("GIT")
+                                .font(font_small())
+                                .strong()
+                                .color(COLOR_TEXT_MUTED),
+                        );
+                        let branch_badge = egui::Frame::new()
+                            .fill(COLOR_SUCCESS.linear_multiply(0.12))
+                            .corner_radius(CornerRadius::same(3))
+                            .inner_margin(egui::Margin::symmetric(6, 2));
+                        branch_badge.show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(&branch_name)
+                                    .font(font_small())
+                                    .color(COLOR_SUCCESS),
+                            );
+                        });
+                    }
+                    ui.separator();
+
+                    if conflict_count > 0 || merge_in_progress {
+                        let label = if conflict_count > 0 {
+                            format!("Resolve ({conflict_count})")
+                        } else {
+                            "Finish merge".to_string()
+                        };
+                        let response = if compact {
+                            codicon_icon_button(
+                                ui,
+                                Codicon::Warning,
+                                14.0,
+                                &label,
+                            )
+                        } else {
+                            ui.button(
+                                egui::RichText::new(label)
+                                    .strong()
+                                    .color(COLOR_WARNING),
+                            )
+                        };
+                        if response.clicked() {
+                            if let Some(file) = self
+                                .repo_state
+                                .as_ref()
+                                .and_then(|repo| repo.working.conflicts.first().cloned())
+                            {
+                                self.open_conflict_file(file);
+                            } else if merge_in_progress {
+                                self.run_git_action_async("Continue merge", |root| {
+                                    merge_continue(&root).map_err(|error| error.to_string())
+                                });
+                            }
+                        }
+                        ui.separator();
+                    }
+
+                    let undo_button = if compact {
+                        codicon_icon_button(ui, Codicon::Undo, 14.0, "Undo last action (Ctrl+Z)")
+                    } else {
+                        codicon_button(ui, Codicon::Undo, "Undo")
+                            .on_hover_text("Undo last action (Ctrl+Z)")
+                    };
+                    if undo_button.clicked() {
+                        match undo(&self.repo_root) {
+                            Ok(msg) => self.set_status(msg),
+                            Err(error) => self.set_status(format!("Undo failed: {}", error)),
+                        }
+                        self.refresh_state();
+                    }
+
+                    let fetch_button = if compact {
+                        codicon_icon_button(
+                            ui,
+                            Codicon::RepoFetch,
+                            14.0,
+                            "Fetch all remotes and prune deleted remote branches",
+                        )
+                    } else {
+                        codicon_button(ui, Codicon::RepoFetch, "Fetch All")
+                            .on_hover_text("Fetch all remotes and prune deleted remote branches")
+                    };
+                    if fetch_button.clicked() {
+                        self.run_git_action_async("Fetch all remotes", |root| {
+                            fetch(&root).map_err(|error| error.to_string())
+                        });
+                    }
+
+                    let pull_tooltip =
+                        "Pull using the configured rebase/autostash options; right-click for variants";
+                    let pull_button = if compact {
+                        codicon_icon_button(ui, Codicon::RepoPull, 14.0, pull_tooltip)
+                    } else {
+                        codicon_button(ui, Codicon::RepoPull, "Pull")
+                            .on_hover_text(pull_tooltip)
+                    };
+                    if pull_button.clone().clicked() {
+                        let action = self.configured_pull_action();
+                        self.run_git_action_async("Pull", move |root| {
+                            pull(&root, Some(&action)).map_err(|error| error.to_string())
+                        });
+                    }
+                    pull_button.context_menu(|ui| {
+                        if ui.button("Pull (fast-forward only)").clicked() {
+                            self.run_git_action_async("Pull (fast-forward only)", |root| {
+                                pull(&root, Some("pullFfOnly"))
+                                    .map_err(|error| error.to_string())
+                            });
+                            ui.close();
+                        }
+                        if ui.button("Pull (rebase)").clicked() {
+                            self.run_git_action_async("Pull (rebase)", |root| {
+                                pull(&root, Some("pullRebase")).map_err(|error| error.to_string())
+                            });
+                            ui.close();
+                        }
+                    });
+
+                    let current_branch = self
+                        .repo_state
+                        .as_ref()
+                        .and_then(|repo| repo.branches.iter().find(|branch| branch.current));
+                    let (push_label, push_tooltip) = match current_branch {
+                        Some(branch) => match branch.upstream.as_ref() {
+                            Some(upstream) if upstream.ahead > 0 => (
+                                format!("Push ↑{}", upstream.ahead),
+                                format!(
+                                    "Push {} commit(s) to {} ({} commit(s) to pull)",
+                                    upstream.ahead, upstream.name, upstream.behind
+                                ),
+                            ),
+                            Some(upstream) => (
+                                "Push".to_string(),
+                                format!("Push current branch to {}", upstream.name),
+                            ),
+                            None => (
+                                "Publish".to_string(),
+                                format!(
+                                    "Publish local branch '{}' and set its upstream",
+                                    branch.name
+                                ),
+                            ),
+                        },
+                        None => (
+                            "Push".to_string(),
+                            "Push current branch; first push sets an upstream if needed".to_string(),
+                        ),
+                    };
+                    let push_button = if compact {
+                        codicon_icon_button(ui, Codicon::RepoPush, 14.0, &push_tooltip)
+                    } else {
+                        codicon_button(ui, Codicon::RepoPush, &push_label)
+                            .on_hover_text(&push_tooltip)
+                    };
+                    if push_button.clone().clicked() {
+                        self.run_git_action_async("Push", |root| {
+                            push(&root, None).map_err(|error| error.to_string())
+                        });
+                    }
+                    push_button.context_menu(|ui| {
+                        if ui.button("Force Push…").clicked() {
+                            let branch = self
+                                .repo_state
+                                .as_ref()
+                                .and_then(|repo| repo.branch.clone())
+                                .unwrap_or_else(|| "HEAD".to_string());
+                            self.prompt_modal = Some(PromptModal::ForcePushConfirm {
+                                branch,
+                                reason: "Force push requested from toolbar options.".to_string(),
+                            });
+                            ui.close();
+                        }
+                    });
+
+                    ui.separator();
+
+                    let branch_button = if compact {
+                        codicon_icon_button(ui, Codicon::GitBranch, 14.0, "Create branch")
+                    } else {
+                        codicon_button(ui, Codicon::GitBranch, "Branch")
+                            .on_hover_text("Create Branch...")
+                    };
+                    if branch_button.clicked() {
+                        self.prompt_modal = Some(PromptModal::CreateBranch {
+                            at: "HEAD".to_string(),
+                            name: String::new(),
+                        });
+                    }
+
+                    let changes_exist = self
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.changes > 0);
+                    if self.config.scm_stash_buttons {
+                        let stash_tooltip = if changes_exist {
+                            "Stash working tree changes (right-click for options)"
+                        } else {
+                            "Working tree is clean; click to check for changes"
+                        };
+                        let stash_button = if compact {
+                            codicon_icon_button(ui, Codicon::Stash, 14.0, stash_tooltip)
+                        } else {
+                            codicon_button(ui, Codicon::Stash, "Stash")
+                                .on_hover_text(stash_tooltip)
+                        };
+                        if stash_button.clone().clicked() {
+                            self.run_git_action_async("Stash", |root| {
+                                stash_push(&root, None, false, Some("Gitardo quick stash"))
+                                    .map_err(|error| error.to_string())
+                            });
+                        }
+                        stash_button.context_menu(|ui| {
+                            if ui.button("Quick stash all changes").clicked() {
+                                self.run_git_action_async("Stash", |root| {
+                                    stash_push(&root, None, false, Some("Gitardo quick stash"))
+                                        .map_err(|error| error.to_string())
+                                });
+                                ui.close();
+                            }
+                            if ui.button("Stash with message / options…").clicked() {
+                                self.prompt_modal = Some(PromptModal::StashSave {
+                                    message: String::new(),
+                                    staged_only: false,
+                                    include_untracked: true,
+                                });
+                                ui.close();
+                            }
+                        });
+                    }
+
+                    let has_stashes = self
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| !repo.stashes.is_empty());
+                    let stashes: Vec<(String, String)> = self
+                        .repo_state
+                        .as_ref()
+                        .map(|repo| {
+                            repo.stashes
+                                .iter()
+                                .map(|stash| (stash.r#ref.clone(), stash.message.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let pop_tooltip = if has_stashes {
+                        "Apply and remove the latest stash"
+                    } else {
+                        "No stashes saved; click to check"
+                    };
+                    let pop_button = if compact {
+                        codicon_icon_button(ui, Codicon::Stash, 14.0, pop_tooltip)
+                    } else {
+                        codicon_button(ui, Codicon::Stash, "Pop").on_hover_text(pop_tooltip)
+                    };
+                    pop_button.context_menu(|ui| {
+                        if stashes.is_empty() {
+                            ui.label(
+                                egui::RichText::new("No stashes saved").color(COLOR_TEXT_DIM),
+                            );
+                        } else {
+                            ui.label(
+                                egui::RichText::new("Pop specific stash:")
+                                    .font(font_small())
+                                    .color(COLOR_TEXT_DIM),
+                            );
+                            for (stash_ref, message) in &stashes {
+                                if ui.button(format!("🍿 Pop '{}' ({})", stash_ref, message)).clicked()
+                                {
+                                    let stash_ref = stash_ref.clone();
+                                    self.run_git_action_async("Pop stash", move |root| {
+                                        stash_pop(&root, &stash_ref)
+                                            .map_err(|error| error.to_string())
+                                    });
+                                    ui.close();
+                                }
+                            }
+                        }
+                    });
+                    if pop_button.clicked() {
+                        self.run_git_action_async("Pop stash", |root| {
+                            stash_pop(&root, "stash@{0}").map_err(|error| error.to_string())
+                        });
+                    }
+                });
+            });
+    }
+
     fn open_conflict_file(&mut self, mut file: FileChange) {
         match new_conflict_editor(&self.repo_root, &file.path) {
             Ok(editor) => {
@@ -1338,182 +1659,6 @@ impl eframe::App for GitardoApp {
 
             });
 
-                if self.active_tab != AppTab::Settings {
-                    egui::Frame::new()
-                        .fill(COLOR_BG_SECONDARY)
-                        .stroke(Stroke::new(1.0, COLOR_BORDER_SUBTLE))
-                        .inner_margin(egui::Margin::symmetric(10, 4))
-                        .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(egui::RichText::new("Git").font(font_small()).strong().color(COLOR_TEXT_MUTED));
-                        ui.separator();
-
-                        let conflict_count = self
-                            .repo_state
-                            .as_ref()
-                            .map(|repo| repo.conflict_files.len())
-                            .unwrap_or(0);
-                        let merge_in_progress = self
-                            .repo_state
-                            .as_ref()
-                            .is_some_and(|repo| repo.operation.as_deref() == Some("merge"));
-                        if conflict_count > 0 || merge_in_progress {
-                            let label = if conflict_count > 0 {
-                                format!("Resolve conflicts ({conflict_count})")
-                            } else {
-                                "Finish merge".to_string()
-                            };
-                            if ui
-                                .button(
-                                    egui::RichText::new(label)
-                                        .strong()
-                                        .color(COLOR_WARNING),
-                                )
-                                .clicked()
-                            {
-                                if let Some(file) = self
-                                    .repo_state
-                                    .as_ref()
-                                    .and_then(|repo| repo.working.conflicts.first().cloned())
-                                {
-                                    self.open_conflict_file(file);
-                                } else if merge_in_progress {
-                                    self.run_git_action_async("Continue merge", |root| {
-                                        merge_continue(&root).map_err(|error| error.to_string())
-                                    });
-                                }
-                            }
-                        }
-
-                        let undo_button = codicon_button(ui, Codicon::Undo, "Undo");
-                        if undo_button.on_hover_text("Undo last action (Ctrl+Z)").clicked() {
-                            match undo(&self.repo_root) {
-                                Ok(msg) => self.set_status(msg),
-                                Err(e) => self.set_status(format!("Undo failed: {}", e)),
-                            }
-                            self.refresh_state();
-                        }
-
-                        let fetch_button = codicon_button(ui, Codicon::RepoFetch, "Fetch All");
-                        if fetch_button.on_hover_text("Fetch all remotes and prune deleted remote branches").clicked() {
-                            self.run_git_action_async("Fetch all remotes", |root| fetch(&root).map_err(|e| e.to_string()));
-                        }
-
-                        let pull_button = codicon_button(ui, Codicon::RepoPull, "Pull");
-                        if pull_button.clone().on_hover_text("Pull using the configured rebase/autostash options; right-click for variants").clicked() {
-                            let action = self.configured_pull_action();
-                            self.run_git_action_async("Pull", move |root| pull(&root, Some(&action)).map_err(|e| e.to_string()));
-                        }
-                        pull_button.context_menu(|ui| {
-                            if ui.button("Pull (fast-forward only)").clicked() {
-                                self.run_git_action_async("Pull (fast-forward only)", |root| pull(&root, Some("pullFfOnly")).map_err(|e| e.to_string()));
-                                ui.close();
-                            }
-                            if ui.button("Pull (rebase)").clicked() {
-                                self.run_git_action_async("Pull (rebase)", |root| pull(&root, Some("pullRebase")).map_err(|e| e.to_string()));
-                                ui.close();
-                            }
-                        });
-
-                        let current_branch = self
-                            .repo_state
-                            .as_ref()
-                            .and_then(|repo| repo.branches.iter().find(|branch| branch.current));
-                        let (push_label, push_tooltip) = match current_branch {
-                            Some(branch) => match branch.upstream.as_ref() {
-                                Some(upstream) if upstream.ahead > 0 => (
-                                    format!("Push ↑{}", upstream.ahead),
-                                    format!(
-                                        "Push {} commit(s) to {} ({} commit(s) to pull)",
-                                        upstream.ahead, upstream.name, upstream.behind
-                                    ),
-                                ),
-                                Some(upstream) => (
-                                    "Push".to_string(),
-                                    format!("Push current branch to {}", upstream.name),
-                                ),
-                                None => (
-                                    "Publish".to_string(),
-                                    format!(
-                                        "Publish local branch '{}' and set its upstream",
-                                        branch.name
-                                    ),
-                                ),
-                            },
-                            None => (
-                                "Push".to_string(),
-                                "Push current branch; first push sets an upstream if needed"
-                                    .to_string(),
-                            ),
-                        };
-                        let push_button = codicon_button(ui, Codicon::RepoPush, &push_label);
-                        if push_button.clone().on_hover_text(push_tooltip).clicked() {
-                            self.run_git_action_async("Push", |root| push(&root, None).map_err(|e| e.to_string()));
-                        }
-                        push_button.context_menu(|ui| {
-                            if ui.button("Force Push…").clicked() {
-                                let branch = self.repo_state.as_ref().and_then(|repo| repo.branch.clone()).unwrap_or_else(|| "HEAD".to_string());
-                                self.prompt_modal = Some(PromptModal::ForcePushConfirm {
-                                    branch,
-                                    reason: "Force push requested from toolbar options.".to_string(),
-                                });
-                                ui.close();
-                            }
-                        });
-
-                        let branch_button = codicon_button(ui, Codicon::GitBranch, "Branch");
-                        if branch_button.on_hover_text("Create Branch...").clicked() {
-                            self.prompt_modal = Some(PromptModal::CreateBranch {
-                                at: "HEAD".to_string(),
-                                name: String::new(),
-                            });
-                        }
-
-                        let changes_exist = self.repo_state.as_ref().is_some_and(|repo| repo.changes > 0);
-                        if self.config.scm_stash_buttons {
-                            let stash_button = codicon_button(ui, Codicon::Stash, "Stash");
-                            if stash_button.clone().on_hover_text(if changes_exist { "Stash working tree changes (right-click for options)" } else { "Working tree is clean; click to check for changes" }).clicked() {
-                                self.run_git_action_async("Stash", |root| stash_push(&root, None, false, Some("Gitardo quick stash")).map_err(|e| e.to_string()));
-                            }
-                            stash_button.context_menu(|ui| {
-                                if ui.button("Quick stash all changes").clicked() {
-                                    self.run_git_action_async("Stash", |root| stash_push(&root, None, false, Some("Gitardo quick stash")).map_err(|e| e.to_string()));
-                                    ui.close();
-                                }
-                                if ui.button("Stash with message / options…").clicked() {
-                                    self.prompt_modal = Some(PromptModal::StashSave { message: String::new(), staged_only: false, include_untracked: true });
-                                    ui.close();
-                                }
-                            });
-                        }
-
-                        let has_stashes = self.repo_state.as_ref().is_some_and(|repo| !repo.stashes.is_empty());
-                        let stashes: Vec<(String, String)> = self.repo_state.as_ref()
-                            .map(|repo| repo.stashes.iter().map(|stash| (stash.r#ref.clone(), stash.message.clone())).collect())
-                            .unwrap_or_default();
-                        let pop_button = codicon_button(ui, Codicon::Stash, "Pop");
-                        pop_button.context_menu(|ui| {
-                            if stashes.is_empty() {
-                                ui.label(egui::RichText::new("No stashes saved").color(COLOR_TEXT_DIM));
-                            } else {
-                                ui.label(egui::RichText::new("Pop specific stash:").font(font_small()).color(COLOR_TEXT_DIM));
-                                for (stash_ref, message) in &stashes {
-                                    if ui.button(format!("🍿 Pop '{}' ({})", stash_ref, message)).clicked() {
-                                        let stash_ref = stash_ref.clone();
-                                        self.run_git_action_async("Pop stash", move |root| stash_pop(&root, &stash_ref).map_err(|e| e.to_string()));
-                                        ui.close();
-                                    }
-                                }
-                            }
-                        });
-                        if pop_button.on_hover_text(if has_stashes { "Apply and remove the latest stash" } else { "No stashes shown; click to check" }).clicked() {
-                            self.run_git_action_async("Pop stash", |root| stash_pop(&root, "stash@{0}").map_err(|e| e.to_string()));
-                        }
-                    });
-                        });
-                }
         });
 
         // Solo Mode Banner
@@ -2450,6 +2595,8 @@ impl eframe::App for GitardoApp {
 
                 // Central View: Center-Stage Diff Viewer OR Graph Canvas
                 egui::CentralPanel::default().show(ui, |ui| {
+                    self.render_git_action_toolbar(ui);
+                    ui.add_space(6.0);
                     if let (Some(file), Some(editor)) = (
                         self.inspector_state.selected_file.clone(),
                         self.inspector_state.conflict_editor.as_mut(),
