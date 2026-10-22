@@ -43,7 +43,7 @@ CtrlGit's layout is structured for maximum productivity without clutter:
   - Dual tabs: **Refs** (Git branches, remotes, tags, worktrees, stashes, submodules) and **File Explorer** (repo file tree).
   - Click a section title to expand or collapse it; the state is remembered across repositories, submodules and restarts.
 - **Center Canvas**: Hardware-accelerated commit graph with interactive column dividers.
-- **Right Inspector**: Commit metadata, changed files tree/list, and integrated diff viewer.
+- **Right Inspector**: Commit metadata, changed files tree/list, and integrated diff viewer. A long commit message scrolls inside its own area: drag the grip under it to show more or less (the height is remembered, `ctrlgit.inspector.commitMessageHeight`), double-click the grip to reset it. Short messages take only the room they need.
 
 ---
 

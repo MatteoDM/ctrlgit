@@ -3348,13 +3348,19 @@ impl eframe::App for CtrlGitApp {
                                     ui.spinner();
                                 });
                             } else if let Some(ref repo) = self.repo_state {
-                                if let Some(action) = render_inspector(
+                                self.inspector_state.message_height = self.config.commit_message_height;
+                                let action = render_inspector(
                                     ui,
                                     &mut self.inspector_state,
                                     repo,
                                     self.commit_detail.as_ref(),
                                     self.multi_commit_detail.as_ref(),
-                                ) {
+                                );
+                                self.config.commit_message_height = self.inspector_state.message_height;
+                                if std::mem::take(&mut self.inspector_state.message_height_changed) {
+                                    let _ = ctrlgit_core::config::save_config(&self.config);
+                                }
+                                if let Some(action) = action {
                                     match action {
                                         InspectorAction::SelectFile(file) => {
                                             self.inspector_state.conflict_editor = None;

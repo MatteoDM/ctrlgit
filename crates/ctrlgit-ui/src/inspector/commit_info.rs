@@ -2,7 +2,7 @@
 //! the branches and tags on it, its parents and a summary of the changed files.
 
 use crate::icons::*;
-use crate::inspector::InspectorAction;
+use crate::inspector::{InspectorAction, InspectorState};
 use crate::theme::*;
 use chrono::{DateTime, Local};
 use ctrlgit_core::types::{CommitDetail, RepoState};
@@ -124,8 +124,82 @@ fn small_heading(ui: &mut Ui, text: &str) {
     ui.label(egui::RichText::new(text).font(font_small()).color(COLOR_TEXT_DIM));
 }
 
+/// The description scrolls once it is taller than `state.message_height` and shrinks to fit when
+/// it is shorter. The handle below it sets that height; double-click restores the default.
+fn message_body(ui: &mut Ui, state: &mut InspectorState, hash: &str, description: &str) {
+    let max_height = state.message_height.clamp(MESSAGE_MIN_HEIGHT, MESSAGE_MAX_HEIGHT);
+    let output = ui
+        .scope(|ui| {
+            // A solid bar, shown whenever the message is cut off, not only on hover.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+            egui::ScrollArea::vertical()
+                .id_salt(("commit_message", hash))
+                .max_height(max_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(description).font(font_small()).color(COLOR_TEXT_MUTED))
+                            .wrap(),
+                    );
+                })
+        })
+        .inner;
+    let overflows = output.content_size.y > output.inner_rect.height() + 1.0;
+
+    let (rect, handle) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::click_and_drag());
+    handle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, "Resize commit message"));
+    let handle = handle.on_hover_text("Drag to show more or less of the message (double-click to reset)");
+    let active = handle.hovered() || handle.dragged();
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    // A short grip, more visible while the message is cut off or the handle is in use.
+    let color = if active {
+        COLOR_ACCENT
+    } else if overflows {
+        COLOR_TEXT_DIM
+    } else {
+        COLOR_BORDER
+    };
+    let center = rect.center();
+    ui.painter().line_segment(
+        [center - vec2(14.0, 0.0), center + vec2(14.0, 0.0)],
+        Stroke::new(if active { 2.0 } else { 1.5 }, color),
+    );
+    // The height follows the pointer from where the drag began, not frame deltas: egui may lay a
+    // frame out twice, and adding the delta on each pass would run ahead of the mouse.
+    let start_id = handle.id.with("start_height");
+    if handle.drag_started() {
+        // Starting from what is shown, so a short message does not need a long drag to react.
+        let shown = output.inner_rect.height().min(max_height);
+        ui.data_mut(|data| data.insert_temp(start_id, shown));
+    }
+    if handle.dragged() {
+        let start = ui.data(|data| data.get_temp::<f32>(start_id)).unwrap_or(max_height);
+        let origin = ui.input(|input| input.pointer.press_origin());
+        if let (Some(origin), Some(pointer)) = (origin, handle.interact_pointer_pos()) {
+            state.message_height = (start + pointer.y - origin.y).clamp(MESSAGE_MIN_HEIGHT, MESSAGE_MAX_HEIGHT);
+        }
+    }
+    if handle.drag_stopped() {
+        state.message_height_changed = true;
+    }
+    if handle.double_clicked() {
+        state.message_height = ctrlgit_core::config::default_commit_message_height();
+        state.message_height_changed = true;
+    }
+}
+
+const MESSAGE_MIN_HEIGHT: f32 = 32.0;
+const MESSAGE_MAX_HEIGHT: f32 = 1200.0;
+
 /// Renders the card; clicking a parent asks to select it.
-pub fn render_commit_info(ui: &mut Ui, repo: &RepoState, d: &CommitDetail) -> Option<InspectorAction> {
+pub fn render_commit_info(
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    repo: &RepoState,
+    d: &CommitDetail,
+) -> Option<InspectorAction> {
     let mut action = None;
     let now = chrono::Utc::now().timestamp();
 
@@ -137,7 +211,7 @@ pub fn render_commit_info(ui: &mut Ui, repo: &RepoState, d: &CommitDetail) -> Op
     let description = message_description(&d.body);
     if !description.is_empty() {
         ui.add_space(2.0);
-        ui.add(egui::Label::new(egui::RichText::new(description).font(font_small()).color(COLOR_TEXT_MUTED)).wrap());
+        message_body(ui, state, &d.hash, description);
     }
     ui.add_space(8.0);
 

@@ -1999,3 +1999,50 @@ fn e2e_commit_details_show_people_dates_refs_and_parents() {
         assert!(d.app.selected_hashes.contains(&base), "clicking the parent selects it");
     });
 }
+
+#[test]
+fn e2e_a_long_commit_message_scrolls_in_an_area_the_user_resizes() {
+    run_isolated("e2e_a_long_commit_message_scrolls_in_an_area_the_user_resizes", |area| {
+        let repo = fixture_repo(area);
+        let long: String = (1..=60).map(|i| format!("line {i} of a long description\n")).collect();
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "short one", "-m", "just two\nlines"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "long one", "-m", &long]);
+        let mut d = Driver::open(&repo);
+        let default_height = ctrlgit_core::config::default_commit_message_height();
+
+        // The handle sits right below the message, wherever its scroll area ends.
+        let handle_below = |d: &mut Driver, subject: &str| {
+            d.click_label(subject);
+            d.run_until("the commit details", |app| app.commit_detail.as_ref().is_some_and(|c| c.subject == subject));
+            d.settle();
+            let title = d.texts.iter().find(|hit| hit.text == subject && hit.center.x > 1000.0).expect("title").rect;
+            d.target("Resize commit message").expect("message handle").y - title.max.y
+        };
+
+        // A short message takes only the room it needs.
+        let short_gap = handle_below(&mut d, "short one");
+        assert!(short_gap < 60.0, "two lines take {short_gap}px");
+
+        // A long one stops at the chosen height and scrolls.
+        let long_gap = handle_below(&mut d, "long one");
+        assert!((long_gap - default_height).abs() < 30.0, "60 lines are cut at {default_height}px, not {long_gap}px");
+
+        // Dragging the handle down shows more, and the height is saved.
+        let handle = d.target("Resize commit message").unwrap();
+        d.drag(handle, handle + vec2(0.0, 150.0));
+        let grown = d.app.config.commit_message_height;
+        assert!((grown - (default_height + 150.0)).abs() < 20.0, "dragged to {grown}px");
+        assert!(handle_below(&mut d, "long one") > long_gap + 120.0);
+        let saved = ctrlgit_core::config::load_config();
+        assert_eq!(saved.commit_message_height, grown, "the height is saved");
+
+        // Double-click restores the default. Frames are 1/60 s apart here, so wait out egui's
+        // triple-click window after the click on the commit, or this counts as a third click.
+        for _ in 0..60 {
+            d.step(Vec::new());
+        }
+        let handle = d.target("Resize commit message").unwrap();
+        d.double_click(handle);
+        assert_eq!(d.app.config.commit_message_height, default_height);
+    });
+}

@@ -62,6 +62,10 @@ pub struct InspectorState {
     pub operation_description: String,
     /// Which operation `operation_message` belongs to.
     pub operation_message_key: Option<String>,
+    /// Most height of the commit message before it scrolls; the handle below it changes it.
+    pub message_height: f32,
+    /// Set when the user finished resizing the message, so the app saves the height.
+    pub message_height_changed: bool,
 }
 
 impl Default for InspectorState {
@@ -91,6 +95,8 @@ impl Default for InspectorState {
             operation_summary: String::new(),
             operation_description: String::new(),
             operation_message_key: None,
+            message_height: ctrlgit_core::config::default_commit_message_height(),
+            message_height_changed: false,
         }
     }
 }
@@ -424,7 +430,7 @@ pub fn render_inspector(
                 });
             });
 
-            if let Some(action) = commit_info::render_commit_info(ui, repo, d) {
+            if let Some(action) = commit_info::render_commit_info(ui, state, repo, d) {
                 requested_action = Some(action);
             }
 

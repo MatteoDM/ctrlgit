@@ -226,6 +226,10 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.inspectorWidth", default = "default_inspector_width")]
     pub inspector_width: f32,
 
+    /// Most height the selected commit's message takes in the inspector before it scrolls.
+    #[serde(rename = "ctrlgit.inspector.commitMessageHeight", default = "default_commit_message_height")]
+    pub commit_message_height: f32,
+
     #[serde(rename = "ctrlgit.showInspector", default = "default_true")]
     pub show_inspector: bool,
 
@@ -378,6 +382,9 @@ fn default_ui_zoom_factor() -> f32 {
 fn default_inspector_width() -> f32 {
     340.0
 }
+pub fn default_commit_message_height() -> f32 {
+    140.0
+}
 fn default_author_width() -> f32 {
     130.0
 }
@@ -479,6 +486,7 @@ impl Default for AppConfig {
             show_sidebar: default_true(),
             sidebar_open_sections: std::collections::BTreeMap::new(),
             inspector_width: default_inspector_width(),
+            commit_message_height: default_commit_message_height(),
             show_inspector: default_true(),
             graph_width: None,
             author_width: default_author_width(),
