@@ -995,3 +995,36 @@ fn fast_forward_branch_moves_a_branch_that_is_not_checked_out() {
     assert!(error.to_string().contains("Cannot fast-forward"), "{error}");
     assert_eq!(git(&repo, &["rev-parse", "diverged"]), own);
 }
+
+#[test]
+fn redo_restores_what_undo_reverted() {
+    let area = TestArea::new("undo_redo");
+    let repo = area.repo("repo");
+    let base = commit_file(&repo, "a.txt", "a\n", "base");
+    let second = commit_file(&repo, "b.txt", "b\n", "second");
+
+    // Nothing to redo before an undo.
+    assert!(!ctrlgit_core::ops::can_redo(root(&repo)));
+    ctrlgit_core::ops::redo(root(&repo)).expect_err("redo without undo");
+
+    // Commit: undo moves HEAD back keeping the file, redo restores the commit.
+    ctrlgit_core::ops::undo(root(&repo)).expect("undo commit");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base);
+    assert!(repo.join("b.txt").exists(), "undo keeps the changes");
+    ctrlgit_core::ops::undo(root(&repo)).expect_err("a second undo does not silently redo");
+    assert!(ctrlgit_core::ops::can_redo(root(&repo)));
+    ctrlgit_core::ops::redo(root(&repo)).expect("redo commit");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), second);
+    assert_eq!(status(&repo), "");
+    assert!(!ctrlgit_core::ops::can_redo(root(&repo)));
+
+    // Checkout: undo returns to the previous branch, redo goes back.
+    git(&repo, &["checkout", "-q", "-b", "topic"]);
+    ctrlgit_core::ops::undo(root(&repo)).expect("undo checkout");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
+    ctrlgit_core::ops::redo(root(&repo)).expect("redo checkout");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "topic");
+    // After a redo, undo works again.
+    ctrlgit_core::ops::undo(root(&repo)).expect("undo after redo");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
+}

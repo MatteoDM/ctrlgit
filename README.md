@@ -83,7 +83,7 @@ Inspired by the polished visual organization of modern tools like GitKraken and 
 - **Top Toolbar**:
   - **Integrated Commit Search**: Instant filtering by commit subject, author, or SHA directly from the top bar.
   - **Solo Branch View**: Restrict graph view to show only commits reachable from the selected branch.
-  - **Fast Actions**: Undo, Fetch All, Pull, Push, Branch, Stash, and Pop stay together in a dedicated wrapped Git action bar below the main toolbar at every window width, including full screen.
+  - **Fast Actions**: Undo, Redo, Fetch (its arrow picks Fetch All or a Pull variant as the default), Push, Branch, Stash, Pop and Terminal stay together in a dedicated wrapped Git action bar below the main toolbar at every window width, including full screen.
   - **Configured Pull**: The primary Pull action honors the configured rebase and autostash preferences; right-click offers fast-forward-only and rebase variants.
   - **Responsive behavior**: Network operations and stash creation run in the background so the UI remains responsive while Git works.
   - **Cheap live refresh**: History is rebuilt only when refs actually move (detected from the filesystem); otherwise a refresh is a single `git status`, and remotes are fetched in the background every 5 minutes.
@@ -170,6 +170,7 @@ ctrlgit-app/
 | **Commit Staged Changes** | `Ctrl + Enter` | Commit message box |
 | **Refresh Repository** | `F5` | Global |
 | **Undo Last Git Action** | `Ctrl + Z` | Global |
+| **Redo Undone Git Action** | `Ctrl + Shift + Z` / `Ctrl + Y` | Global |
 | **Open Repository** | `Ctrl + O` | Global |
 | **Clone Repository** | `Ctrl + Shift + O` | Global |
 | **Toggle Diagnostic Console** | `Ctrl + \`` or `Ctrl + J` | Global |
@@ -270,6 +271,7 @@ The file is written by the Settings view; every key is optional and falls back t
   "ctrlgit.ui.zoomFactor": 1.2,
   "ctrlgit.repository.refreshIntervalSeconds": 5,
   "ctrlgit.fetch.autoIntervalMinutes": 5,
+  "ctrlgit.toolbar.fetchAction": "fetchAll",
   "ctrlgit.sidebar.openSections": { "local": true, "tags": false, "stashes": false },
   "ctrlgit.graph.initialLoadCommits": 1000,
   "ctrlgit.graph.showAuthor": true,

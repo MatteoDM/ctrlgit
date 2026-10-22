@@ -1350,14 +1350,77 @@ pub fn merge_continue(root: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Tags appended to the reflog entries Undo and Redo write, so Redo knows there is something to
+/// restore. Checkout entries keep git's "checkout: moving from A to B" form, which `@{-1}` reads.
+const UNDO_TAG: &str = "[ctrlgit-undo]";
+const REDO_TAG: &str = "[ctrlgit-redo]";
+const UNDO_RESET: &str = "ctrlgit-undo reset";
+const REDO_RESET: &str = "ctrlgit-redo reset";
+
+fn last_head_action(root: &str) -> String {
+    git_exec(root, &["reflog", "-1", "--format=%gs", "HEAD"])
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// The `(from, to)` of a "checkout: moving from A to B" reflog entry, without a trailing tag.
+fn parse_checkout_entry(entry: &str) -> Option<(&str, &str)> {
+    let rest = entry.strip_prefix("checkout: moving from ")?;
+    let rest = rest
+        .strip_suffix(UNDO_TAG)
+        .or_else(|| rest.strip_suffix(REDO_TAG))
+        .unwrap_or(rest)
+        .trim_end();
+    rest.split_once(" to ")
+}
+
+/// Checks out the branch a checkout entry moved away from, recording `tag` in the reflog.
+fn reverse_checkout(root: &str, from: &str, to: &str, tag: &str) -> AppResult<()> {
+    let message = format!("checkout: moving from {to} to {from} {tag}");
+    git_exec_env(root, &["checkout", from], &[("GIT_REFLOG_ACTION", message.as_str())])?;
+    Ok(())
+}
+
+fn was_undo(entry: &str) -> bool {
+    entry.ends_with(UNDO_TAG) || entry.starts_with(UNDO_RESET)
+}
+
+/// Undoes the last branch checkout, or moves HEAD back to where it was before the last commit,
+/// reset or merge (keeping the changes in the working tree).
 pub fn undo(root: &str) -> AppResult<String> {
-    let reflog_out = git_exec(root, &["reflog", "-1", "--format=%gs", "HEAD"]).unwrap_or_default();
-    if reflog_out.starts_with("checkout:") {
-        git_exec(root, &["checkout", "@{-1}"])?;
+    let last = last_head_action(root);
+    if was_undo(&last) {
+        return Err(AppError::GitError(
+            "The last action was an undo; use Redo to restore it.".to_string(),
+        ));
+    }
+    if let Some((from, to)) = parse_checkout_entry(&last) {
+        reverse_checkout(root, from, to, UNDO_TAG)?;
         Ok("Undid branch checkout".to_string())
     } else {
-        git_exec(root, &["reset", "--mixed", "HEAD@{1}"])?;
+        git_exec_env(root, &["reset", "--mixed", "HEAD@{1}"], &[("GIT_REFLOG_ACTION", UNDO_RESET)])?;
         Ok("Undid commit / reset to previous HEAD".to_string())
+    }
+}
+
+/// Whether the last HEAD movement was an Undo that Redo can restore.
+pub fn can_redo(root: &str) -> bool {
+    was_undo(&last_head_action(root))
+}
+
+/// Restores what the last Undo reverted. Fails when the last HEAD movement was not an Undo.
+pub fn redo(root: &str) -> AppResult<String> {
+    let last = last_head_action(root);
+    if !was_undo(&last) {
+        return Err(AppError::GitError("Nothing to redo: the last action was not an undo.".to_string()));
+    }
+    if let Some((from, to)) = parse_checkout_entry(&last) {
+        reverse_checkout(root, from, to, REDO_TAG)?;
+        Ok("Redid branch checkout".to_string())
+    } else {
+        git_exec_env(root, &["reset", "--mixed", "HEAD@{1}"], &[("GIT_REFLOG_ACTION", REDO_RESET)])?;
+        Ok("Redid the undone commit / reset".to_string())
     }
 }
 

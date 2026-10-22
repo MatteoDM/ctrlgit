@@ -1589,3 +1589,54 @@ fn e2e_force_delete_dialog_keeps_its_buttons_apart_for_long_names() {
         },
     );
 }
+
+#[test]
+fn e2e_fetch_button_arrow_chooses_the_default_operation() {
+    run_isolated("e2e_fetch_button_arrow_chooses_the_default_operation", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        assert!(d.has("Fetch"));
+
+        d.click_label("Fetch options");
+        for option in [
+            "Fetch All",
+            "Pull (fast-forward if possible)",
+            "Pull (fast-forward only)",
+            "Pull (rebase)",
+        ] {
+            assert!(d.has(&format!("○  {option}")) || d.has(&format!("◉  {option}")), "{option}");
+        }
+        d.click_label("○  Pull (fast-forward only)");
+        assert_eq!(d.app.config.toolbar_fetch_action, "pullFfOnly");
+        assert!(d.has("Pull") && !d.has("Fetch"), "the button now pulls");
+
+        // The fixture has no remote, so the pull fails, but it is the chosen variant that ran.
+        d.click_label("Pull");
+        d.run_until("the pull to finish", |app| !app.git_action_running && !app.is_refreshing);
+        let status = d.app.status_message.as_ref().map(|m| m.0.clone()).unwrap_or_default();
+        assert!(status.contains("Pull (fast-forward only)"), "{status}");
+    });
+}
+
+#[test]
+fn e2e_toolbar_undo_then_redo_restores_the_commit() {
+    run_isolated("e2e_toolbar_undo_then_redo_restores_the_commit", |area| {
+        let repo = fixture_repo(area);
+        let second = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        let base = git_stdout(&repo, &["rev-parse", "HEAD~1"]).trim().to_string();
+        let mut d = Driver::open(&repo);
+        assert!(!d.app.redo_available, "Redo starts disabled");
+        assert!(d.has("Redo") && d.has("Branch") && d.has("Publish"), "{:?}", d.visible_labels());
+        assert!(
+            d.widget_matches("Terminal").iter().any(|w| w.center.y < TOOLBAR_HEIGHT + 60.0),
+            "Terminal sits in the toolbar"
+        );
+
+        d.click_label("Undo");
+        assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]).trim(), base);
+        assert!(d.app.redo_available);
+        d.click_label("Redo");
+        assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]).trim(), second);
+        assert!(!d.app.redo_available);
+    });
+}

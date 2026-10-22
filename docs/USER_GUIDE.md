@@ -29,13 +29,14 @@ CtrlGit's layout is structured for maximum productivity without clutter:
   - **Search Input**: Live interactive commit search. Type message keywords, commit SHAs, or author names.
   - **Solo View**: *Solo this Branch in Graph* (in any branch's right-click menu) shows only the commits reachable from that branch. While it is on, a coloured banner above the graph has a **Show All Branches** button to leave it; the branch's menu offers the same.
   - **Git Action Bar** (anchored directly below the main toolbar and kept visible at all window widths):
-    - **Undo**: Reverts the last supported Git operation.
-    - **Fetch**: Fetches updates from remotes (`git fetch --all --prune`). CtrlGit also fetches every remote in the background every 5 minutes (configurable in *Settings → General → Remote Updates*), so remote branches and ahead/behind counts stay current. Remotes that need a password or passphrase are skipped instead of prompting; the first failure is shown in the status bar.
-    - **Pull**: Pulls changes (`git pull`, with ff-only / autostash options).
+    - **Undo** (`Ctrl+Z`): Reverts the last commit, reset or branch checkout, keeping the changes in the working tree.
+    - **Redo** (`Ctrl+Shift+Z` / `Ctrl+Y`): Restores what the last Undo reverted. It is enabled only right after an Undo and until another Git operation runs.
+    - **Fetch**: Fetches updates from remotes (`git fetch --all --prune`). The arrow next to it picks what the button runs — *Fetch All*, *Pull (fast-forward if possible)*, *Pull (fast-forward only)* or *Pull (rebase)* — and the button is relabelled *Pull* for the pull variants. The choice is saved (`ctrlgit.toolbar.fetchAction`). CtrlGit also fetches every remote in the background every 5 minutes (configurable in *Settings → General → Remote Updates*), so remote branches and ahead/behind counts stay current. Remotes that need a password or passphrase are skipped instead of prompting; the first failure is shown in the status bar.
     - **Push**: Pushes changes to the upstream remote.
     - **Branch**: Quick branch creation from HEAD.
     - **Stash**: Saves working tree to stash. Right-click offers custom message prompt.
-    - **Pop**: Pops latest stash (`stash@{0}`). Right-click opens pop menu for all stashes.
+    - **Pop**: Pops latest stash (`stash@{0}`). Right-click opens pop menu for all stashes. Stash and Pop are dimmed when there is nothing to stash or pop.
+    - **Terminal**: Opens a system terminal in the repository root.
   - **Quick Actions**:
     - **Folder Icon**: Reveals repo directory in system file manager (Nautilus, Dolphin, Finder, Explorer).
     - **Terminal Icon**: Spawns your preferred external terminal inside the repo root safely.

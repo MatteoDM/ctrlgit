@@ -172,6 +172,60 @@ const UNFOCUSED_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 /// (last compare key, filter text) identifying a cached Compare file tree.
 type CompareTreeKey = (Option<(String, String)>, String);
 
+/// What the toolbar's Fetch button runs (`ctrlgit.toolbar.fetchAction`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolbarFetchMode {
+    FetchAll,
+    Pull,
+    PullFfOnly,
+    PullRebase,
+}
+
+impl ToolbarFetchMode {
+    pub const ALL: [ToolbarFetchMode; 4] = [
+        ToolbarFetchMode::FetchAll,
+        ToolbarFetchMode::Pull,
+        ToolbarFetchMode::PullFfOnly,
+        ToolbarFetchMode::PullRebase,
+    ];
+
+    pub fn from_config(value: &str) -> Self {
+        match value {
+            "pull" => ToolbarFetchMode::Pull,
+            "pullFfOnly" => ToolbarFetchMode::PullFfOnly,
+            "pullRebase" => ToolbarFetchMode::PullRebase,
+            _ => ToolbarFetchMode::FetchAll,
+        }
+    }
+
+    pub fn config_value(self) -> &'static str {
+        match self {
+            ToolbarFetchMode::FetchAll => "fetchAll",
+            ToolbarFetchMode::Pull => "pull",
+            ToolbarFetchMode::PullFfOnly => "pullFfOnly",
+            ToolbarFetchMode::PullRebase => "pullRebase",
+        }
+    }
+
+    pub fn menu_label(self) -> &'static str {
+        match self {
+            ToolbarFetchMode::FetchAll => "Fetch All",
+            ToolbarFetchMode::Pull => "Pull (fast-forward if possible)",
+            ToolbarFetchMode::PullFfOnly => "Pull (fast-forward only)",
+            ToolbarFetchMode::PullRebase => "Pull (rebase)",
+        }
+    }
+
+    fn status_label(self) -> &'static str {
+        match self {
+            ToolbarFetchMode::FetchAll => "Fetch all remotes",
+            ToolbarFetchMode::Pull => "Pull",
+            ToolbarFetchMode::PullFfOnly => "Pull (fast-forward only)",
+            ToolbarFetchMode::PullRebase => "Pull (rebase)",
+        }
+    }
+}
+
 pub struct CtrlGitApp {
     pub repo_root: String,
     pub repo_state: Option<RepoState>,
@@ -282,6 +336,8 @@ pub struct CtrlGitApp {
     pub git_action_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
     pub git_action_rx: crossbeam_channel::Receiver<(String, Result<(), String>)>,
     pub git_action_running: bool,
+    /// Set after an Undo; Redo restores it until another Git action runs.
+    pub redo_available: bool,
     pub status_after_refresh: Option<String>,
 
     pub folder_pick_tx: crossbeam_channel::Sender<PathBuf>,
@@ -457,6 +513,7 @@ impl CtrlGitApp {
             git_action_tx,
             git_action_rx,
             git_action_running: false,
+            redo_available: false,
             status_after_refresh: None,
 
             folder_pick_tx,
@@ -713,64 +770,57 @@ impl CtrlGitApp {
                         ui.separator();
                     }
 
-                    let undo_button = if compact {
-                        codicon_icon_button(ui, Codicon::Undo, 14.0, "Undo last action (Ctrl+Z)")
-                    } else {
-                        codicon_button(ui, Codicon::Undo, "Undo")
-                            .on_hover_text("Undo last action (Ctrl+Z)")
-                    };
+                    let undo_button = toolbar_button(ui, Codicon::Undo, "Undo", true, compact)
+                        .on_hover_text("Undo the last commit, reset or checkout (Ctrl+Z)");
                     if undo_button.clicked() {
-                        match undo(&self.repo_root) {
-                            Ok(msg) => self.set_status(msg),
-                            Err(error) => self.set_status(format!("Undo failed: {}", error)),
-                        }
-                        self.refresh_state();
+                        self.run_undo();
                     }
+                    let redo_button = toolbar_button(ui, Codicon::Redo, "Redo", self.redo_available, compact)
+                        .on_hover_text("Redo what the last Undo reverted");
+                    if redo_button.clicked() {
+                        self.run_redo();
+                    }
+                    ui.separator();
 
-                    let fetch_button = if compact {
-                        codicon_icon_button(
-                            ui,
-                            Codicon::RepoFetch,
-                            14.0,
-                            "Fetch all remotes and prune deleted remote branches",
-                        )
+                    // Fetch / pull: the arrow chooses what the button runs, like GitKraken.
+                    let mode = ToolbarFetchMode::from_config(&self.config.toolbar_fetch_action);
+                    let (icon, label) = if mode == ToolbarFetchMode::FetchAll {
+                        (Codicon::RepoFetch, "Fetch")
                     } else {
-                        codicon_button(ui, Codicon::RepoFetch, "Fetch All")
-                            .on_hover_text("Fetch all remotes and prune deleted remote branches")
+                        (Codicon::RepoPull, "Pull")
                     };
+                    let fetch_button = toolbar_button(ui, icon, label, true, compact)
+                        .on_hover_text(mode.menu_label());
                     if fetch_button.clicked() {
-                        self.run_git_action_async("Fetch all remotes", |root| {
-                            fetch(&root).map_err(|error| error.to_string())
-                        });
+                        self.run_toolbar_fetch(mode);
                     }
-
-                    let pull_tooltip =
-                        "Pull using the configured rebase/autostash options; right-click for variants";
-                    let pull_button = if compact {
-                        codicon_icon_button(ui, Codicon::RepoPull, 14.0, pull_tooltip)
-                    } else {
-                        codicon_button(ui, Codicon::RepoPull, "Pull")
-                            .on_hover_text(pull_tooltip)
-                    };
-                    if pull_button.clone().clicked() {
-                        let action = self.configured_pull_action();
-                        self.run_git_action_async("Pull", move |root| {
-                            pull(&root, Some(&action)).map_err(|error| error.to_string())
-                        });
+                    let (arrow_rect, arrow) = ui.allocate_exact_size(vec2(14.0, if compact { 30.0 } else { 40.0 }), Sense::click());
+                    if arrow.hovered() {
+                        ui.painter().rect_filled(arrow_rect, CornerRadius::same(3), ui.visuals().widgets.hovered.bg_fill);
                     }
-                    pull_button.context_menu(|ui| {
-                        if ui.button("Pull (fast-forward only)").clicked() {
-                            self.run_git_action_async("Pull (fast-forward only)", |root| {
-                                pull(&root, Some("pullFfOnly"))
-                                    .map_err(|error| error.to_string())
-                            });
-                            ui.close();
-                        }
-                        if ui.button("Pull (rebase)").clicked() {
-                            self.run_git_action_async("Pull (rebase)", |root| {
-                                pull(&root, Some("pullRebase")).map_err(|error| error.to_string())
-                            });
-                            ui.close();
+                    paint_codicon(
+                        ui.painter(),
+                        Rect::from_center_size(arrow_rect.center(), vec2(10.0, 10.0)),
+                        Codicon::ChevronDown,
+                        COLOR_TEXT_MUTED,
+                    );
+                    let arrow = accessible(arrow, egui::Role::Button, None, "Fetch options")
+                        .on_hover_text("Choose what the Fetch button does");
+                    egui::Popup::menu(&arrow).show(|ui| {
+                        ui.set_min_width(300.0);
+                        ui.label(
+                            egui::RichText::new("Select a default pull/fetch operation to execute when clicking this button")
+                                .color(COLOR_TEXT_DIM),
+                        );
+                        ui.separator();
+                        for option in ToolbarFetchMode::ALL {
+                            let selected = option == mode;
+                            let text = format!("{}  {}", if selected { "◉" } else { "○" }, option.menu_label());
+                            if ui.add(egui::Button::selectable(selected, text)).clicked() {
+                                self.config.toolbar_fetch_action = option.config_value().to_string();
+                                let _ = ctrlgit_core::config::save_config(&self.config);
+                                ui.close();
+                            }
                         }
                     });
 
@@ -783,13 +833,13 @@ impl CtrlGitApp {
                             Some(upstream) if upstream.ahead > 0 => (
                                 format!("Push ↑{}", upstream.ahead),
                                 format!(
-                                    "Push {} commit(s) to {} ({} commit(s) to pull)",
+                                    "Push {} commit(s) to {} ({} commit(s) to pull); right-click to force push",
                                     upstream.ahead, upstream.name, upstream.behind
                                 ),
                             ),
                             Some(upstream) => (
                                 "Push".to_string(),
-                                format!("Push current branch to {}", upstream.name),
+                                format!("Push current branch to {}; right-click to force push", upstream.name),
                             ),
                             None => (
                                 "Publish".to_string(),
@@ -804,12 +854,8 @@ impl CtrlGitApp {
                             "Push current branch; first push sets an upstream if needed".to_string(),
                         ),
                     };
-                    let push_button = if compact {
-                        codicon_icon_button(ui, Codicon::RepoPush, 14.0, &push_tooltip)
-                    } else {
-                        codicon_button(ui, Codicon::RepoPush, &push_label)
-                            .on_hover_text(&push_tooltip)
-                    };
+                    let push_button = toolbar_button(ui, Codicon::RepoPush, &push_label, true, compact)
+                        .on_hover_text(&push_tooltip);
                     if push_button.clone().clicked() {
                         self.run_git_action_async("Push", |root| {
                             push(&root, None).map_err(|error| error.to_string())
@@ -830,14 +876,8 @@ impl CtrlGitApp {
                         }
                     });
 
-                    ui.separator();
-
-                    let branch_button = if compact {
-                        codicon_icon_button(ui, Codicon::GitBranch, 14.0, "Create branch")
-                    } else {
-                        codicon_button(ui, Codicon::GitBranch, "Branch")
-                            .on_hover_text("Create Branch...")
-                    };
+                    let branch_button = toolbar_button(ui, Codicon::GitBranch, "Branch", true, compact)
+                        .on_hover_text("Create a branch at HEAD");
                     if branch_button.clicked() {
                         self.prompt_modal = Some(PromptModal::CreateBranch {
                             at: "HEAD".to_string(),
@@ -845,22 +885,17 @@ impl CtrlGitApp {
                         });
                     }
 
-                    let changes_exist = self
-                        .repo_state
-                        .as_ref()
-                        .is_some_and(|repo| repo.changes > 0);
                     if self.config.scm_stash_buttons {
-                        let stash_tooltip = if changes_exist {
-                            "Stash working tree changes (right-click for options)"
-                        } else {
-                            "Working tree is clean; click to check for changes"
-                        };
-                        let stash_button = if compact {
-                            codicon_icon_button(ui, Codicon::Stash, 14.0, stash_tooltip)
-                        } else {
-                            codicon_button(ui, Codicon::Stash, "Stash")
-                                .on_hover_text(stash_tooltip)
-                        };
+                        let changes_exist = self
+                            .repo_state
+                            .as_ref()
+                            .is_some_and(|repo| repo.changes > 0);
+                        let stash_button = toolbar_button(ui, Codicon::Stash, "Stash", changes_exist, compact)
+                            .on_hover_text(if changes_exist {
+                                "Stash working tree changes (right-click for options)"
+                            } else {
+                                "Working tree is clean: nothing to stash"
+                            });
                         if stash_button.clone().clicked() {
                             self.run_git_action_async("Stash", |root| {
                                 stash_push(&root, None, false, Some("CtrlGit quick stash"))
@@ -884,63 +919,98 @@ impl CtrlGitApp {
                                 ui.close();
                             }
                         });
-                    }
 
-                    let has_stashes = self
-                        .repo_state
-                        .as_ref()
-                        .is_some_and(|repo| !repo.stashes.is_empty());
-                    let stashes: Vec<(String, String)> = self
-                        .repo_state
-                        .as_ref()
-                        .map(|repo| {
-                            repo.stashes
-                                .iter()
-                                .map(|stash| (stash.r#ref.clone(), stash.message.clone()))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let pop_tooltip = if has_stashes {
-                        "Apply and remove the latest stash"
-                    } else {
-                        "No stashes saved; click to check"
-                    };
-                    let pop_button = if compact {
-                        codicon_icon_button(ui, Codicon::Stash, 14.0, pop_tooltip)
-                    } else {
-                        codicon_button(ui, Codicon::Stash, "Pop").on_hover_text(pop_tooltip)
-                    };
-                    pop_button.context_menu(|ui| {
-                        if stashes.is_empty() {
-                            ui.label(
-                                egui::RichText::new("No stashes saved").color(COLOR_TEXT_DIM),
-                            );
-                        } else {
+                        let stashes: Vec<(String, String)> = self
+                            .repo_state
+                            .as_ref()
+                            .map(|repo| {
+                                repo.stashes
+                                    .iter()
+                                    .map(|stash| (stash.r#ref.clone(), stash.message.clone()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let has_stashes = !stashes.is_empty();
+                        let pop_button = toolbar_button(ui, Codicon::StashPop, "Pop", has_stashes, compact)
+                            .on_hover_text(if has_stashes {
+                                "Apply and remove the latest stash (right-click to pick one)"
+                            } else {
+                                "No stashes saved"
+                            });
+                        pop_button.context_menu(|ui| {
                             ui.label(
                                 egui::RichText::new("Pop specific stash:")
                                     .font(font_small())
                                     .color(COLOR_TEXT_DIM),
                             );
                             for (stash_ref, message) in &stashes {
-                                if ui.button(format!("🍿 Pop '{}' ({})", stash_ref, message)).clicked()
-                                {
+                                if ui.button(format!("🍿 Pop '{}' ({})", stash_ref, message)).clicked() {
                                     let stash_ref = stash_ref.clone();
                                     self.run_git_action_async("Pop stash", move |root| {
-                                        stash_pop(&root, &stash_ref)
-                                            .map_err(|error| error.to_string())
+                                        stash_pop(&root, &stash_ref).map_err(|error| error.to_string())
                                     });
                                     ui.close();
                                 }
                             }
-                        }
-                    });
-                    if pop_button.clicked() {
-                        self.run_git_action_async("Pop stash", |root| {
-                            stash_pop(&root, "stash@{0}").map_err(|error| error.to_string())
                         });
+                        if pop_button.clicked() {
+                            self.run_git_action_async("Pop stash", |root| {
+                                stash_pop(&root, "stash@{0}").map_err(|error| error.to_string())
+                            });
+                        }
+                    }
+
+                    ui.separator();
+                    let terminal_button = toolbar_button(ui, Codicon::Terminal, "Terminal", true, compact)
+                        .on_hover_text("Open a system terminal in the repository root");
+                    if terminal_button.clicked() {
+                        if let Err(e) = open_terminal(&self.repo_root) {
+                            self.set_status(format!("Failed to open terminal: {}", e));
+                        }
                     }
                 });
             });
+    }
+
+    fn run_undo(&mut self) {
+        match undo(&self.repo_root) {
+            Ok(msg) => {
+                self.redo_available = true;
+                self.set_status(msg);
+            }
+            Err(error) => self.set_status(format!("Undo failed: {}", error)),
+        }
+        self.refresh_state();
+    }
+
+    fn run_redo(&mut self) {
+        match redo(&self.repo_root) {
+            Ok(msg) => self.set_status(msg),
+            Err(error) => self.set_status(format!("Redo failed: {}", error)),
+        }
+        self.redo_available = false;
+        self.refresh_state();
+    }
+
+    /// Runs what the toolbar's Fetch button is set to.
+    fn run_toolbar_fetch(&mut self, mode: ToolbarFetchMode) {
+        let autostash = self.config.pull_autostash;
+        let pull_mode = match mode {
+            ToolbarFetchMode::FetchAll => {
+                self.run_git_action_async("Fetch all remotes", |root| {
+                    fetch(&root).map_err(|error| error.to_string())
+                });
+                return;
+            }
+            ToolbarFetchMode::Pull if autostash => "pullAutostash",
+            ToolbarFetchMode::Pull => "pull",
+            ToolbarFetchMode::PullFfOnly => "pullFfOnly",
+            ToolbarFetchMode::PullRebase if autostash => "pullRebaseAutostash",
+            ToolbarFetchMode::PullRebase => "pullRebase",
+        };
+        self.run_git_action_async(mode.status_label(), move |root| {
+            pull(&root, Some(pull_mode)).map_err(|error| error.to_string())
+        });
     }
 
     fn open_conflict_file(&mut self, mut file: FileChange) {
@@ -975,6 +1045,7 @@ impl CtrlGitApp {
             self.set_status("A Git operation is already running");
             return;
         }
+        self.redo_available = false;
 
         self.git_action_running = true;
         self.set_status(format!("{}…", label));
@@ -1025,6 +1096,7 @@ impl CtrlGitApp {
         F: FnOnce(&str) -> Result<String, String> + Send + 'static,
     {
         self.local_jobs_pending += 1;
+        self.redo_available = false;
         self.set_status(format!("{label}…"));
         if self
             .local_job_tx
@@ -1305,6 +1377,7 @@ impl CtrlGitApp {
         self.repo_root = path.clone();
         self.last_periodic_refresh = Instant::now();
         self.solo_branch = None; // a branch filter from another repository would hide everything
+        self.redo_available = false;
         self.selected_hashes.clear();
         self.commit_detail = None;
         self.multi_commit_detail = None;
@@ -1992,12 +2065,14 @@ impl eframe::App for CtrlGitApp {
             self.inspector_state.diff_content = None;
             self.editor_file_path = None;
         }
-        if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Z)) {
-            match undo(&self.repo_root) {
-                Ok(msg) => self.set_status(msg),
-                Err(e) => self.set_status(format!("Undo failed: {}", e)),
-            }
-            self.refresh_state();
+        let redo_keys = ui.input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && ((i.modifiers.shift && i.key_pressed(egui::Key::Z)) || i.key_pressed(egui::Key::Y))
+        });
+        if redo_keys {
+            self.run_redo();
+        } else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Z)) {
+            self.run_undo();
         }
         if ui.input(|i| {
             (i.modifiers.command || i.modifiers.ctrl)

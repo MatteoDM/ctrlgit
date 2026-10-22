@@ -93,6 +93,11 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.pull.rebase", default = "default_true")]
     pub pull_rebase: bool,
 
+    /// What the toolbar's Fetch button runs: "fetchAll", "pull" (fast-forward if possible),
+    /// "pullFfOnly" or "pullRebase". Chosen from the arrow next to the button.
+    #[serde(rename = "ctrlgit.toolbar.fetchAction", default = "default_toolbar_fetch_action")]
+    pub toolbar_fetch_action: String,
+
     /// Minutes between background fetches of all remotes; 0 disables them.
     #[serde(
         rename = "ctrlgit.fetch.autoIntervalMinutes",
@@ -353,6 +358,9 @@ fn default_load_commits() -> u32 {
 fn default_repository_refresh_interval_seconds() -> u32 {
     5
 }
+fn default_toolbar_fetch_action() -> String {
+    "fetchAll".to_string()
+}
 fn default_auto_fetch_interval_minutes() -> u32 {
     5
 }
@@ -435,6 +443,7 @@ impl Default for AppConfig {
             confirm_clear_stashes: default_true(),
             pull_autostash: default_true(),
             pull_rebase: default_true(),
+            toolbar_fetch_action: default_toolbar_fetch_action(),
             auto_fetch_interval_minutes: default_auto_fetch_interval_minutes(),
             submodules_update_on_checkout: default_true(),
             submodules_update_in_background: default_true(),
@@ -540,6 +549,7 @@ mod tests {
         assert_eq!(config.ui_zoom_factor, 1.2);
         assert_eq!(config.repository_refresh_interval_seconds, 5);
         assert_eq!(config.auto_fetch_interval_minutes, 5);
+        assert_eq!(config.toolbar_fetch_action, "fetchAll");
     }
 
     #[test]

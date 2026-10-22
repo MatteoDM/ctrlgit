@@ -19,6 +19,8 @@ pub enum Codicon {
     Refresh,
     Edit,
     Undo,
+    Redo,
+    StashPop,
     ArrowDown,
     ArrowUp,
     RepoFetch,
@@ -292,6 +294,27 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
             ));
             painter.line_segment([pt(7.0, 4.0), pt(4.5, 6.5)], bold_stroke);
             painter.line_segment([pt(7.0, 9.0), pt(4.5, 6.5)], bold_stroke);
+        }
+
+        Codicon::Redo => {
+            // Mirror of Undo: curved arrow pointing clockwise
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [pt(3.0, 12.0), pt(3.0, 6.5), pt(9.0, 6.5), pt(11.5, 6.5)],
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+            painter.line_segment([pt(9.0, 4.0), pt(11.5, 6.5)], bold_stroke);
+            painter.line_segment([pt(9.0, 9.0), pt(11.5, 6.5)], bold_stroke);
+        }
+
+        Codicon::StashPop => {
+            // Open tray with an arrow rising out of it
+            let tray = vec![pt(2.5, 9.5), pt(2.5, 13.5), pt(13.5, 13.5), pt(13.5, 9.5)];
+            painter.add(egui::epaint::PathShape::line(tray, stroke));
+            painter.line_segment([pt(8.0, 11.0), pt(8.0, 2.5)], bold_stroke);
+            painter.line_segment([pt(5.0, 5.5), pt(8.0, 2.5)], bold_stroke);
+            painter.line_segment([pt(11.0, 5.5), pt(8.0, 2.5)], bold_stroke);
         }
 
         Codicon::ArrowDown | Codicon::RepoPull => {
@@ -659,6 +682,44 @@ pub fn codicon_button(ui: &mut Ui, icon: Codicon, label: &str) -> Response {
     accessible(resp, Role::Button, None, label)
 }
 
+/// Toolbar button with the icon above its label. A disabled button is dimmed and ignores clicks;
+/// `compact` drops the label on narrow toolbars.
+pub fn toolbar_button(ui: &mut Ui, icon: Codicon, label: &str, enabled: bool, compact: bool) -> Response {
+    let font = egui::FontId::proportional(11.5);
+    let text_w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE).size().x;
+    let size = if compact {
+        vec2(30.0, 30.0)
+    } else {
+        vec2(text_w.max(18.0) + 16.0, 40.0)
+    };
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    if ui.is_rect_visible(rect) {
+        let fg = if !enabled {
+            ui.visuals().widgets.noninteractive.fg_stroke.color.linear_multiply(0.45)
+        } else if resp.hovered() {
+            ui.painter().rect_filled(rect, CornerRadius::same(4), ui.visuals().widgets.hovered.bg_fill);
+            ui.visuals().widgets.hovered.fg_stroke.color
+        } else {
+            ui.visuals().widgets.inactive.fg_stroke.color
+        };
+        let icon_size = 16.0;
+        let icon_center_y = if compact { rect.center().y } else { rect.top() + 4.0 + icon_size / 2.0 };
+        let icon_rect = Rect::from_center_size(pos2(rect.center().x, icon_center_y), vec2(icon_size, icon_size));
+        paint_codicon(ui.painter(), icon_rect, icon, fg);
+        if !compact {
+            ui.painter().text(
+                pos2(rect.center().x, rect.bottom() - 3.0),
+                Align2::CENTER_BOTTOM,
+                label,
+                font,
+                fg,
+            );
+        }
+    }
+    accessible(resp, Role::Button, None, label)
+}
+
 /// Gives a widget an accessible name, so tests and assistive tech can find icon-only buttons.
 pub(crate) fn accessible(resp: Response, role: Role, selected: Option<bool>, label: &str) -> Response {
     if !label.is_empty() {
@@ -770,6 +831,8 @@ mod tests {
         Codicon::Refresh,
         Codicon::Edit,
         Codicon::Undo,
+        Codicon::Redo,
+        Codicon::StashPop,
         Codicon::ArrowDown,
         Codicon::ArrowUp,
         Codicon::RepoFetch,
@@ -819,7 +882,7 @@ mod tests {
         });
         output.textures_delta.clear();
 
-        assert_eq!(ALL_CODICONS.len(), 51);
+        assert_eq!(ALL_CODICONS.len(), 53);
         assert!(output.shapes.len() >= ALL_CODICONS.len());
     }
 

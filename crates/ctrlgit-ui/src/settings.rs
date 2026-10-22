@@ -1650,6 +1650,12 @@ const SHORTCUTS: &[ShortcutDef] = &[
         description: "Revert the most recent staging, commit, or branch action",
     },
     ShortcutDef {
+        keys: "Ctrl + Shift + Z  /  Ctrl + Y",
+        action: "Redo Git Action",
+        context: "Global",
+        description: "Restore what the last Undo reverted",
+    },
+    ShortcutDef {
         keys: "Ctrl + F",
         action: "Find / Filter in Graph",
         context: "Graph",
