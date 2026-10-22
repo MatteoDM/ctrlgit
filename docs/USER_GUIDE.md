@@ -25,8 +25,8 @@ CtrlGit's layout is structured for maximum productivity without clutter:
 
 - **Top Bar**:
   - **Menus**: `File` and `Repository` sit on the left, like in most desktop applications.
-  - **Tabs**: Switch between `Graph`, `Compare` (diff two commits), and `Changes` (staged/unstaged staging area). The tabs are centred on the graph area, between the sidebar and the inspector. `Settings` is reached from the gear button.
-  - **Search Input**: Live interactive commit search. Type message keywords, commit SHAs, or author names.
+  - **Tabs**: Switch between `Graph`, `Compare` (diff two commits), and `Changes` (staged/unstaged staging area). The tabs are centred on the graph area, between the sidebar and the inspector. `Settings` is reached from *File → Settings* or `Ctrl + ,`.
+  - **Search**: Live interactive commit search from the action bar's **Search** button (Ctrl+F). Type message keywords, commit SHAs, or author names.
   - **Solo View**: *Solo this Branch in Graph* (in any branch's right-click menu) shows only the commits reachable from that branch. While it is on, a coloured banner above the graph has a **Show All Branches** button to leave it; the branch's menu offers the same.
   - **Git Action Bar** (anchored directly below the main toolbar and kept visible at all window widths):
     - **Undo** (`Ctrl+Z`): Reverts the last commit, reset or branch checkout, keeping the changes in the working tree.
@@ -36,11 +36,9 @@ CtrlGit's layout is structured for maximum productivity without clutter:
     - **Branch**: Quick branch creation from HEAD.
     - **Stash**: Saves working tree to stash. Right-click offers custom message prompt.
     - **Pop**: Pops latest stash (`stash@{0}`). Right-click opens pop menu for all stashes. Stash and Pop are dimmed when there is nothing to stash or pop.
-    - **Terminal**: Opens a system terminal in the repository root.
-  - **Quick Actions**:
-    - **Folder Icon**: Reveals repo directory in system file manager (Nautilus, Dolphin, Finder, Explorer).
-    - **Terminal Icon**: Spawns your preferred external terminal inside the repo root safely.
-    - **Console Toggle (`>_`)**: Opens the bottom diagnostic command log drawer.
+    - **Terminal** (a system terminal in the repository root), **Editor** (opens the repository in your configured editor), **Folder** (the system file manager) and **Search** (Ctrl+F; the search field opens in the bar) follow the Git actions, in the same style.
+  - **Panel toggles**: the two buttons at the top right show or hide the sidebar (Ctrl+Shift+B) and the inspector (Ctrl+B).
+  - **Console Toggle (`>_`)** in the status bar opens the bottom diagnostic command log drawer.
 - **Left Sidebar**:
   - Dual tabs: **Refs** (Git branches, remotes, tags, worktrees, stashes, submodules) and **File Explorer** (repo file tree).
   - Click a section title to expand or collapse it; the state is remembered across repositories, submodules and restarts.
@@ -233,7 +231,7 @@ Press **`Ctrl + \``** or click the **`>_`** button in the top toolbar to toggle 
 
 ## 11. Preferences & Settings
 
-Press **`Ctrl + ,`** or use the gear button to open **Settings**. A search box filters every category; changes are saved immediately.
+Press **`Ctrl + ,`** or use *File → Settings* to open **Settings**. A search box filters every category; changes are saved immediately.
 - **General**: Pull defaults (rebase / autostash), repository refresh interval (default every 5 seconds; 1 to 60 seconds; at most every 30 seconds while the window is in the background), automatic fetch interval (default every 5 minutes, `0` turns it off), clone and workspace defaults, external code editor, prompts, recent repositories.
 - **Appearance**: Panel sizes, interface zoom (default `1.2x`, equivalent to two `Ctrl +` presses), sidebar (`Ctrl + Shift + B`) and inspector (`Ctrl + B`) visibility, Git action bar, theme.
 - **Git & Identity**: Author name and e-mail attached to your commits.

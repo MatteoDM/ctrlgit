@@ -102,15 +102,21 @@ struct TextHit {
     text: String,
     center: Pos2,
     clip: Rect,
+    /// Where the text itself is drawn.
+    rect: Rect,
 }
 
 fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>) {
     match shape {
-        Shape::Text(text) => out.push(TextHit {
-            text: text.galley.job.text.clone(),
-            center: Rect::from_min_size(text.pos, text.galley.rect.size()).center(),
-            clip,
-        }),
+        Shape::Text(text) => {
+            let rect = Rect::from_min_size(text.pos, text.galley.rect.size());
+            out.push(TextHit {
+                text: text.galley.job.text.clone(),
+                center: rect.center(),
+                clip,
+                rect,
+            })
+        }
         Shape::Vec(shapes) => {
             for shape in shapes {
                 collect_texts(shape, clip, out);
@@ -1919,5 +1925,77 @@ fn e2e_rebase_stop_lets_the_replayed_commit_message_be_edited() {
             "feature change, rebased on main"
         );
         assert_eq!(git_stdout(&repo, &["branch", "--show-current"]).trim(), "feature");
+    });
+}
+
+#[test]
+fn e2e_tools_live_in_the_action_bar_and_the_commit_header_does_not_overlap() {
+    run_isolated(
+        "e2e_tools_live_in_the_action_bar_and_the_commit_header_does_not_overlap",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open_with(&repo, |app| app.config.inspector_width = 260.0);
+
+            for label in ["Folder", "Search", "Terminal"] {
+                let in_bar = d.widget_matches(label).iter().filter(|w| w.center.y < 120.0).count();
+                assert_eq!(in_bar, 1, "one `{label}` at the top, in the action bar");
+            }
+            for gone in [
+                "Open System Terminal in repository root",
+                "Find in Graph (Ctrl+F)",
+                "Settings (Ctrl+,)",
+                "Reload the repository (F5)",
+            ] {
+                assert!(d.widget_matches(gone).is_empty(), "`{gone}` is no longer a top-bar icon");
+            }
+            d.click_label("Search");
+            assert!(d.app.graph_search_open);
+            assert!(d.has("Close search (Esc)"), "the search field opens in the action bar");
+            d.click_label("Close search (Esc)");
+
+            // An older commit of the branch shows Reword and its hash next to the title.
+            d.click_label("base");
+            d.run_until("the commit details", |app| app.commit_detail.is_some());
+            d.settle();
+            let reword = d.target("Reword").or_else(|| d.target("Edit commit message")).expect("reword button");
+            let title = d
+                .texts
+                .iter()
+                .find(|hit| hit.text.starts_with("Commit") && hit.center.y < reword.y + 10.0 && hit.center.x > 1000.0)
+                .map(|hit| hit.rect)
+                .expect("commit title");
+            // The title ends before the buttons start (Reword is ~70px wide around its centre).
+            assert!(title.max.x < reword.x - 30.0, "title {title:?} runs into the Reword button at {reword:?}");
+        },
+    );
+}
+
+#[test]
+fn e2e_commit_details_show_people_dates_refs_and_parents() {
+    run_isolated("e2e_commit_details_show_people_dates_refs_and_parents", |area| {
+        let repo = fixture_repo(area);
+        let base = git_stdout(&repo, &["rev-parse", "HEAD~1"]).trim().to_string();
+        let mut d = Driver::open(&repo);
+        d.click_label("second");
+        d.run_until("the commit details", |app| app.commit_detail.is_some());
+        d.settle();
+
+        let labels = d.visible_labels();
+        let has = |predicate: &dyn Fn(&str) -> bool| labels.iter().any(|label| predicate(label));
+        assert!(has(&|l| l == "CtrlGit UI E2E"), "author name: {labels:?}");
+        assert!(has(&|l| l == "ui-e2e@example.invalid"), "author email");
+        let year = chrono::Local::now().format("%Y").to_string();
+        assert!(
+            has(&|l| l.starts_with("Authored ") && l.contains(&year) && l.contains(':') && l.ends_with("just now")),
+            "authored date, time and age: {labels:?}"
+        );
+        assert!(!has(&|l| l.contains('\0')), "no stray NUL from git show -z");
+        assert_eq!(labels.iter().filter(|l| l.as_str() == "second").count(), 2, "subject shown once in the details (and once in the graph)");
+        assert!(has(&|l| l == "On") && has(&|l| l == "main"), "the branch on the commit");
+        assert!(has(&|l| l == "Parent"), "the parent heading");
+        assert!(has(&|l| l == "2 modified" || l == "1 added"), "the change summary: {labels:?}");
+
+        d.click_label(&base[..7]);
+        assert!(d.app.selected_hashes.contains(&base), "clicking the parent selects it");
     });
 }

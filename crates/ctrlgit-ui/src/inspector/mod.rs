@@ -1,4 +1,5 @@
 pub mod blame_view;
+pub mod commit_info;
 pub mod conflict_merge;
 pub mod diff_view;
 pub mod file_tree;
@@ -25,6 +26,8 @@ pub enum InspectorAction {
     Commit { message: String, amend: bool },
     RewordCommitPrompt { hash: String },
     CopyHash(String),
+    /// Select this commit in the graph (a parent clicked in the commit details).
+    SelectCommit(String),
     /// Finish the in-progress operation; `message` is the merge commit message.
     ContinueOperation { kind: String, message: Option<String> },
     AbortOperation(String),
@@ -377,137 +380,53 @@ pub fn render_inspector(
     if let Some(d) = detail {
         // Commit Details Mode
         ui.vertical(|ui| {
+            // Buttons first, right to left, taking what they need; the title truncates in the rest.
             ui.horizontal(|ui| {
-                let avail_w = ui.available_width();
                 let is_head = repo.head.as_deref() == Some(&d.hash);
-                let compact = avail_w < 300.0;
-                let right_w = if compact {
-                    if is_head { 48.0 } else { 24.0 }
-                } else if is_head {
-                    160.0
-                } else {
-                    75.0
-                };
-                let left_w = (avail_w - right_w - 4.0).max(10.0);
+                let compact = ui.available_width() < 300.0;
+                let on_branch = repo.branch.is_some()
+                    && repo.head.as_deref().is_some_and(|head| {
+                        crate::branch_menu::is_ancestor(repo, &d.hash, head) != Some(false)
+                    });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let short_sha = &d.hash[..7.min(d.hash.len())];
+                    let copy = if compact {
+                        codicon_icon_button(ui, Codicon::GitCommit, 14.0, "Copy full commit SHA")
+                    } else {
+                        codicon_button(ui, Codicon::GitCommit, short_sha).on_hover_text("Copy full SHA")
+                    };
+                    if copy.clicked() {
+                        requested_action = Some(InspectorAction::CopyHash(d.hash.clone()));
+                    }
 
-                ui.allocate_ui_with_layout(
-                    vec2(left_w, 24.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.set_clip_rect(ui.max_rect());
-                        let title = if left_w < 100.0 {
-                            "Commit"
+                    // Reword: any commit of the checked-out branch (older ones go through a rebase).
+                    if is_head || on_branch {
+                        let reword = if compact {
+                            codicon_icon_button(ui, Codicon::Edit, 14.0, "Edit commit message")
                         } else {
-                            "Commit Details"
+                            codicon_button(ui, Codicon::Edit, "Reword").on_hover_text("Edit commit message")
                         };
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(title).font(font_heading()).strong(),
-                            )
-                            .truncate(),
-                        );
-                    },
-                );
-
-                ui.allocate_ui_with_layout(
-                    vec2(right_w, 24.0),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        if compact {
-                            if codicon_icon_button(
-                                ui,
-                                Codicon::GitCommit,
-                                14.0,
-                                "Copy full commit SHA",
-                            )
-                            .clicked()
-                            {
-                                requested_action = Some(InspectorAction::CopyHash(d.hash.clone()));
-                            }
-                        } else {
-                            let short_sha = &d.hash[..7.min(d.hash.len())];
-                            if codicon_button(ui, Codicon::GitCommit, short_sha)
-                                .on_hover_text("Copy full SHA")
-                                .clicked()
-                            {
-                                requested_action = Some(InspectorAction::CopyHash(d.hash.clone()));
-                            }
-                        }
-
-                                // Reword: any commit of the checked-out branch (older ones go through a rebase).
-                        let on_branch = repo.branch.is_some()
-                            && repo.head.as_deref().is_some_and(|head| {
-                                crate::branch_menu::is_ancestor(repo, &d.hash, head) != Some(false)
+                        if reword.clicked() {
+                            requested_action = Some(InspectorAction::RewordCommitPrompt {
+                                hash: d.hash.clone(),
                             });
-                        if is_head || on_branch {
-                            if compact {
-                                if codicon_icon_button(
-                                    ui,
-                                    Codicon::Edit,
-                                    14.0,
-                                    "Reword commit message",
-                                )
-                                .clicked()
-                                {
-                                    requested_action = Some(InspectorAction::RewordCommitPrompt {
-                                        hash: d.hash.clone(),
-                                    });
-                                }
-                            } else {
-                                if codicon_button(ui, Codicon::Edit, "Reword")
-                                    .on_hover_text("Edit commit message")
-                                    .clicked()
-                                {
-                                    requested_action = Some(InspectorAction::RewordCommitPrompt {
-                                        hash: d.hash.clone(),
-                                    });
-                                }
-                            }
                         }
-                    },
-                );
+                    }
+
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let title = if ui.available_width() < 110.0 { "Commit" } else { "Commit Details" };
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(title).font(font_heading()).strong())
+                                .truncate(),
+                        );
+                    });
+                });
             });
 
-            ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(&d.subject)
-                        .font(font_body())
-                        .strong()
-                        .color(Color32::WHITE),
-                )
-                .wrap(),
-            );
-
-            if !d.body.trim().is_empty() {
-                ui.add_space(2.0);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&d.body)
-                            .font(font_small())
-                            .color(COLOR_TEXT_MUTED),
-                    )
-                    .wrap(),
-                );
+            if let Some(action) = commit_info::render_commit_info(ui, repo, d) {
+                requested_action = Some(action);
             }
-
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("Author:")
-                        .font(font_small())
-                        .color(COLOR_TEXT_DIM),
-                );
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!("{} <{}>", d.author, d.email))
-                            .font(font_small())
-                            .color(COLOR_TEXT_PRIMARY),
-                    )
-                    .truncate(),
-                );
-            });
 
             ui.add_space(8.0);
             ui.separator();

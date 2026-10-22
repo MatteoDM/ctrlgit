@@ -970,6 +970,42 @@ impl CtrlGitApp {
                             self.set_status(format!("Failed to open terminal: {}", e));
                         }
                     }
+                    if ctrlgit_core::is_editor_available(&self.config.editor_command) {
+                        let editor_name = if self.config.editor_command.trim().is_empty() {
+                            "code".to_string()
+                        } else {
+                            self.config.editor_command.trim().to_string()
+                        };
+                        let editor_button = toolbar_button(ui, Codicon::Code, "Editor", true, compact)
+                            .on_hover_text(format!("Open the repository in {editor_name}"));
+                        if editor_button.clicked() {
+                            match ctrlgit_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
+                                Ok(()) => self.set_status(format!("Opened in {editor_name}")),
+                                Err(e) => self.set_status(format!("Failed to open editor: {}", e)),
+                            }
+                        }
+                    }
+                    let folder_button = toolbar_button(ui, Codicon::FolderOpen, "Folder", true, compact)
+                        .on_hover_text("Open the repository folder in the file manager");
+                    if folder_button.clicked() {
+                        match open::that_detached(&self.repo_root) {
+                            Ok(()) => self.set_status("Opened repository in file manager"),
+                            Err(e) => self.set_status(format!("Could not open file manager: {}", e)),
+                        }
+                    }
+
+                    ui.separator();
+                    if self.graph_search_open {
+                        self.render_graph_search(ui);
+                    } else {
+                        let search_button = toolbar_button(ui, Codicon::Search, "Search", true, compact)
+                            .on_hover_text("Find commits by message, author or hash (Ctrl+F)");
+                        if search_button.clicked() {
+                            self.graph_search_open = true;
+                            self.graph_search_focus = true;
+                            self.active_tab = AppTab::Graph;
+                        }
+                    }
                 });
             });
     }
@@ -1181,6 +1217,48 @@ impl CtrlGitApp {
         {
             self.open_conflict_file(file);
         }
+    }
+
+    /// The commit search field, shown in the action bar while searching (Ctrl+F).
+    fn render_graph_search(&mut self, ui: &mut egui::Ui) {
+        let search_frame = egui::Frame::new()
+            .fill(COLOR_BG_PRIMARY)
+            .stroke(Stroke::new(1.0, COLOR_ACCENT))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(egui::Margin::symmetric(6, 3));
+        search_frame.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (ic_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                paint_codicon(ui.painter(), ic_rect, Codicon::Search, COLOR_ACCENT);
+
+                let text_edit = egui::TextEdit::singleline(&mut self.search_query)
+                    .hint_text("Search commits...")
+                    .desired_width(180.0);
+                let resp = ui.add(text_edit);
+                if self.graph_search_focus {
+                    resp.request_focus();
+                    self.graph_search_focus = false;
+                }
+                if resp.changed() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                    self.refresh_state();
+                }
+
+                if !self.search_query.trim().is_empty() {
+                    let count = self.repo_state.as_ref().map(|r| r.rows.len()).unwrap_or(0);
+                    let more = self.repo_state.as_ref().map(|r| r.has_more).unwrap_or(false);
+                    let badge_txt = if more { format!("{}+", count) } else { format!("{}", count) };
+                    ui.label(egui::RichText::new(badge_txt).font(font_small()).color(COLOR_TEXT_DIM));
+                }
+
+                if codicon_icon_button(ui, Codicon::Close, 11.0, "Close search (Esc)").clicked() {
+                    self.graph_search_open = false;
+                    if !self.search_query.is_empty() {
+                        self.search_query.clear();
+                        self.refresh_state();
+                    }
+                }
+            });
+        });
     }
 
     fn open_conflict_file(&mut self, mut file: FileChange) {
@@ -2355,20 +2433,9 @@ impl eframe::App for CtrlGitApp {
         // Top Toolbar & Menu Bar (GitKraken Layout)
         egui::Panel::top("top_menu").show(ui, |ui| {
             let avail_w = ui.available_width();
-            let is_wide = avail_w >= 1200.0 && !self.graph_search_open;
 
-            let mut needed_right_w: f32 = 0.0;
-            needed_right_w += 26.0 * 2.0 + 4.0; // Panel toggles
-            needed_right_w += 26.0 * 2.0 + 8.0; // Settings, Refresh, Separator
-            if is_wide {
-                needed_right_w += 26.0 * 2.0 + 8.0; // Explorer, Terminal
-                if ctrlgit_core::is_editor_available(&self.config.editor_command) {
-                    needed_right_w += 26.0;
-                }
-            }
-            if self.graph_search_open {
-                needed_right_w += 210.0;
-            }
+            // Only the panel toggles live on the right; tools are in the action bar above the graph.
+            let needed_right_w: f32 = 26.0 * 2.0 + 4.0;
             let right_need_w = needed_right_w.min((avail_w * 0.88).max(180.0));
 
             // Primary tabs are centred on the graph area, i.e. between the sidebar and the inspector.
@@ -2594,46 +2661,10 @@ impl eframe::App for CtrlGitApp {
                     self.render_primary_tabs(ui)
                 });
 
-                // Right Zone: Panel Toggles, Tools, Git Actions
+                // Right Zone: panel toggles only; tools sit in the action bar above the graph.
                 top_bar_zone(ui, right_rect, zone_rtl, |ui| {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-
-                    if self.active_tab == AppTab::Settings {
-                        if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Refresh (F5)").clicked() {
-                            self.refresh_state();
-                        }
-                        ui.separator();
-
-                        if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Open in System File Manager (Explorer)").clicked() {
-                            match open::that_detached(&self.repo_root) {
-                                Ok(()) => self.set_status("Opened repository in file manager"),
-                                Err(e) => self.set_status(format!("Could not open file manager: {}", e)),
-                            }
-                        }
-
-                        if codicon_icon_button(ui, Codicon::Terminal, 14.0, "Open System Terminal in repository root").clicked() {
-                            if let Err(e) = open_terminal(&self.repo_root) {
-                                self.set_status(format!("Failed to open terminal: {}", e));
-                            }
-                        }
-
-                        if ctrlgit_core::is_editor_available(&self.config.editor_command) {
-                            let editor_name = if self.config.editor_command.trim().is_empty() {
-                                "code"
-                            } else {
-                                self.config.editor_command.trim()
-                            };
-                            let tooltip = format!("Open repository in {} ({})", editor_name, &self.repo_root);
-                            if codicon_icon_button(ui, Codicon::Code, 14.0, &tooltip).clicked() {
-                                if let Err(e) = ctrlgit_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
-                                    self.set_status(format!("Failed to open editor: {}", e));
-                                } else {
-                                    self.set_status(format!("Opened in {}", editor_name));
-                                }
-                            }
-                        }
-                    } else {
-                        // 1. Panel Toggles
+                    if self.active_tab != AppTab::Settings {
                         let is_insp = self.config.show_inspector;
                         let insp_tt = if is_insp { "Hide Inspector Panel (Ctrl+B)" } else { "Show Inspector Panel (Ctrl+B)" };
                         if codicon_icon_toggle_button(ui, Codicon::LayoutSidebarRight, 14.0, is_insp, insp_tt).clicked() {
@@ -2647,101 +2678,7 @@ impl eframe::App for CtrlGitApp {
                             self.config.show_sidebar = !self.config.show_sidebar;
                             let _ = ctrlgit_core::config::save_config(&self.config);
                         }
-
-                        ui.separator();
-
-                        // 2. Settings & Refresh
-                        if codicon_icon_button(ui, Codicon::Settings, 14.0, "Settings (Ctrl+,)").clicked() {
-                            self.active_tab = AppTab::Settings;
-                        }
-                        if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Refresh (F5)").clicked() {
-                            self.refresh_state();
-                        }
-                        ui.separator();
-
-                        // 3. System Tools
-                        if is_wide {
-                            if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Open in System File Manager (Explorer)").clicked() {
-                                match open::that_detached(&self.repo_root) {
-                                    Ok(()) => self.set_status("Opened repository in file manager"),
-                                    Err(e) => self.set_status(format!("Could not open file manager: {}", e)),
-                                }
-                            }
-
-                            if codicon_icon_button(ui, Codicon::Terminal, 14.0, "Open System Terminal in repository root").clicked() {
-                                if let Err(e) = open_terminal(&self.repo_root) {
-                                    self.set_status(format!("Failed to open terminal: {}", e));
-                                }
-                            }
-
-                            if ctrlgit_core::is_editor_available(&self.config.editor_command) {
-                                let editor_name = if self.config.editor_command.trim().is_empty() {
-                                    "code"
-                                } else {
-                                    self.config.editor_command.trim()
-                                };
-                                let tooltip = format!("Open repository in {} ({})", editor_name, &self.repo_root);
-                                if codicon_icon_button(ui, Codicon::Code, 14.0, &tooltip).clicked() {
-                                    if let Err(e) = ctrlgit_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
-                                        self.set_status(format!("Failed to open editor: {}", e));
-                                    } else {
-                                        self.set_status(format!("Opened in {}", editor_name));
-                                    }
-                                }
-                            }
-                        }
-
-                        ui.separator();
-
-                        // Search trigger / Integrated Search Bar
-                        if self.graph_search_open {
-                            let search_frame = egui::Frame::new()
-                                .fill(COLOR_BG_PRIMARY)
-                                .stroke(Stroke::new(1.0, COLOR_ACCENT))
-                                .corner_radius(CornerRadius::same(4))
-                                .inner_margin(egui::Margin::symmetric(6, 3));
-                            search_frame.show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let (ic_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                                    paint_codicon(ui.painter(), ic_rect, Codicon::Search, COLOR_ACCENT);
-
-                                    let text_edit = egui::TextEdit::singleline(&mut self.search_query)
-                                        .hint_text("Search commits...")
-                                        .desired_width(180.0);
-                                    let resp = ui.add(text_edit);
-                                    if self.graph_search_focus {
-                                        resp.request_focus();
-                                        self.graph_search_focus = false;
-                                    }
-                                    if resp.changed() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                                        self.refresh_state();
-                                    }
-
-                                    if !self.search_query.trim().is_empty() {
-                                        let count = self.repo_state.as_ref().map(|r| r.rows.len()).unwrap_or(0);
-                                        let more = self.repo_state.as_ref().map(|r| r.has_more).unwrap_or(false);
-                                        let badge_txt = if more { format!("{}+", count) } else { format!("{}", count) };
-                                        ui.label(egui::RichText::new(badge_txt).font(font_small()).color(COLOR_TEXT_DIM));
-                                    }
-
-                                    if codicon_icon_button(ui, Codicon::Close, 11.0, "Close search (Esc)").clicked() {
-                                        self.graph_search_open = false;
-                                        if !self.search_query.is_empty() {
-                                            self.search_query.clear();
-                                            self.refresh_state();
-                                        }
-                                    }
-                                });
-                            });
-                        } else {
-                            if codicon_icon_button(ui, Codicon::Search, 14.0, "Find in Graph (Ctrl+F)").clicked() {
-                                self.graph_search_open = true;
-                                self.graph_search_focus = true;
-                                self.active_tab = AppTab::Graph;
-                            }
-                        }
                     }
-
                 });
 
             });
@@ -3513,6 +3450,10 @@ impl eframe::App for CtrlGitApp {
                                         }
                                         InspectorAction::RewordCommitPrompt { hash } => {
                                             self.open_reword_prompt(hash);
+                                        }
+                                        InspectorAction::SelectCommit(hash) => {
+                                            self.graph_state.scroll_to_hash = Some(hash.clone());
+                                            self.select_commit_in_graph(hash);
                                         }
                                         InspectorAction::CopyHash(hash) => {
                                             ui.ctx().copy_text(hash.clone());
