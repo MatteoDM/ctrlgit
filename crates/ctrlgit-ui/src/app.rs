@@ -2,7 +2,7 @@ use crossbeam_channel::{Receiver, unbounded};
 use ctrlgit_core::config::{CtrlGitConfig, load_config};
 use ctrlgit_core::git_exec;
 use ctrlgit_core::ops::*;
-use ctrlgit_core::repo::{assemble_repo_state, get_commit_detail};
+use ctrlgit_core::repo::{RefreshCursor, RefreshOutcome, get_commit_detail, refresh_repo_state};
 use ctrlgit_core::types::{CommitDetail, DiffSource, FileChange, Filter, RepoState, Row, Scope};
 use ctrlgit_core::watcher::{WatcherHandle, start_watcher};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -129,6 +129,14 @@ pub enum PromptModal {
     },
 }
 
+/// (epoch, repository root, refresh result, announce) sent by the background refresh thread.
+type RefreshMessage = (u64, String, Option<(RefreshOutcome, RefreshCursor)>, bool);
+
+/// How long after opening a repository the first background fetch starts.
+const FIRST_AUTO_FETCH_DELAY: Duration = Duration::from_secs(3);
+/// Slowest periodic refresh while the window is in the background.
+const UNFOCUSED_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+
 /// (last compare key, filter text) identifying a cached Compare file tree.
 type CompareTreeKey = (Option<(String, String)>, String);
 
@@ -197,8 +205,20 @@ pub struct CtrlGitApp {
     pub refresh_epoch: u64,
     pub last_periodic_refresh: Instant,
     pub last_refresh_interval_seconds: u32,
-    pub refresh_tx: crossbeam_channel::Sender<(u64, String, Option<RepoState>, bool)>,
-    pub refresh_rx: crossbeam_channel::Receiver<(u64, String, Option<RepoState>, bool)>,
+    pub refresh_tx: crossbeam_channel::Sender<RefreshMessage>,
+    pub refresh_rx: crossbeam_channel::Receiver<RefreshMessage>,
+    /// What the last refresh saw; lets the periodic refresh skip unchanged history.
+    pub refresh_cursor: Option<RefreshCursor>,
+    /// A full refresh was requested while another refresh was running.
+    pub pending_full_refresh: bool,
+    pub window_focused: bool,
+
+    pub auto_fetch_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
+    pub auto_fetch_rx: crossbeam_channel::Receiver<(String, Result<(), String>)>,
+    pub auto_fetch_running: bool,
+    pub next_auto_fetch: Instant,
+    /// The last background fetch failed; the error is reported once, not on every retry.
+    pub auto_fetch_failing: bool,
 
     pub git_action_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
     pub git_action_rx: crossbeam_channel::Receiver<(String, Result<(), String>)>,
@@ -247,6 +267,7 @@ impl CtrlGitApp {
         };
 
         let (refresh_tx, refresh_rx) = unbounded();
+        let (auto_fetch_tx, auto_fetch_rx) = unbounded();
         let (git_action_tx, git_action_rx) = unbounded();
         let (folder_pick_tx, folder_pick_rx) = unbounded();
         let (clone_dest_pick_tx, clone_dest_pick_rx) = unbounded();
@@ -333,6 +354,14 @@ impl CtrlGitApp {
             last_refresh_interval_seconds: initial_refresh_interval,
             refresh_tx,
             refresh_rx,
+            refresh_cursor: None,
+            pending_full_refresh: false,
+            window_focused: true,
+            auto_fetch_tx,
+            auto_fetch_rx,
+            auto_fetch_running: false,
+            next_auto_fetch: Instant::now() + FIRST_AUTO_FETCH_DELAY,
+            auto_fetch_failing: false,
             git_action_tx,
             git_action_rx,
             git_action_running: false,
@@ -903,8 +932,26 @@ impl CtrlGitApp {
     }
 
     fn refresh_state_with_status(&mut self, announce: bool) {
-        if self.repo_root.is_empty() || self.is_refreshing {
+        self.start_refresh(announce, true);
+    }
+
+    /// Cheap refresh for timers, the file watcher and focus changes: rebuilds history only
+    /// when refs moved, otherwise just re-reads the working tree.
+    pub fn refresh_incremental(&mut self) {
+        self.start_refresh(false, false);
+    }
+
+    fn start_refresh(&mut self, announce: bool, full: bool) {
+        if self.repo_root.is_empty() {
             return;
+        }
+        if self.is_refreshing {
+            // Don't drop an explicit refresh: its filter or commit limit may have changed.
+            self.pending_full_refresh |= full;
+            return;
+        }
+        if full {
+            self.pending_full_refresh = false;
         }
         self.is_refreshing = true;
         self.refresh_epoch += 1;
@@ -913,6 +960,11 @@ impl CtrlGitApp {
         let limit = self.commit_limit;
         let config = self.config.clone();
         let tx = self.refresh_tx.clone();
+        let cursor = if full {
+            None
+        } else {
+            self.refresh_cursor.clone()
+        };
 
         let scope = self.solo_branch.as_ref().map(|b| Scope::Refs {
             refs: vec![format!("refs/heads/{}", b)],
@@ -928,11 +980,49 @@ impl CtrlGitApp {
         std::thread::Builder::new()
             .name("ctrlgit-bg-refresh".into())
             .spawn(move || {
-                let res =
-                    assemble_repo_state(&root, limit, filter.as_ref(), scope.as_ref(), &config);
+                let res = refresh_repo_state(
+                    &root,
+                    limit,
+                    filter.as_ref(),
+                    scope.as_ref(),
+                    &config,
+                    cursor.as_ref(),
+                );
                 let _ = tx.send((epoch, root, res.ok(), announce));
             })
             .ok();
+    }
+
+    /// Starts a background `git fetch --all --prune` when the configured interval elapsed.
+    fn maybe_start_auto_fetch(&mut self, ctx: &egui::Context) {
+        let minutes = self.config.auto_fetch_interval_minutes;
+        if minutes == 0
+            || self.auto_fetch_running
+            || self.git_action_running
+            || Instant::now() < self.next_auto_fetch
+            || !self
+                .repo_state
+                .as_ref()
+                .is_some_and(|repo| !repo.remotes.is_empty())
+        {
+            return;
+        }
+
+        self.auto_fetch_running = true;
+        self.next_auto_fetch = Instant::now() + Duration::from_secs(u64::from(minutes) * 60);
+        let root = self.repo_root.clone();
+        let tx = self.auto_fetch_tx.clone();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-auto-fetch".into())
+            .spawn(move || {
+                let result = fetch_in_background(&root).map_err(|error| error.to_string());
+                let _ = tx.send((root, result));
+                ctx.request_repaint();
+            });
+        if spawned.is_err() {
+            self.auto_fetch_running = false;
+        }
     }
 
     fn refresh_selected_working_diff(&mut self, repo: &RepoState) -> Option<String> {
@@ -1036,6 +1126,10 @@ impl CtrlGitApp {
         self.refresh_epoch += 1;
         let epoch = self.refresh_epoch;
         self.is_refreshing = true;
+        self.refresh_cursor = None;
+        self.pending_full_refresh = false;
+        self.next_auto_fetch = Instant::now() + FIRST_AUTO_FETCH_DELAY;
+        self.auto_fetch_failing = false;
 
         let (tx, rx) = unbounded();
         self._watcher_handle = start_watcher(&path, tx.clone()).ok();
@@ -1050,7 +1144,7 @@ impl CtrlGitApp {
         std::thread::Builder::new()
             .name("ctrlgit-bg-refresh".into())
             .spawn(move || {
-                let res = assemble_repo_state(&root, limit, None, None, &config);
+                let res = refresh_repo_state(&root, limit, None, None, &config, None);
                 let _ = refresh_tx.send((epoch, root, res.ok(), true));
             })
             .ok();
@@ -1260,12 +1354,18 @@ impl eframe::App for CtrlGitApp {
         }
 
         let now = Instant::now();
-        let refresh_interval = Duration::from_secs(u64::from(refresh_interval_seconds));
+        let focused = ctx.input(|i| i.focused);
+        let regained_focus = focused && !self.window_focused;
+        self.window_focused = focused;
+        let mut refresh_interval = Duration::from_secs(u64::from(refresh_interval_seconds));
+        if !focused {
+            refresh_interval = refresh_interval.max(UNFOCUSED_REFRESH_INTERVAL);
+        }
         let elapsed = now.duration_since(self.last_periodic_refresh);
-        if elapsed >= refresh_interval {
+        if regained_focus || elapsed >= refresh_interval {
             self.last_periodic_refresh = now;
             if !self.is_refreshing {
-                self.refresh_state_with_status(false);
+                self.refresh_incremental();
             }
         }
         let until_next_refresh = refresh_interval
@@ -1277,14 +1377,71 @@ impl eframe::App for CtrlGitApp {
             should_refresh = true;
         }
         if should_refresh {
-            self.refresh_state();
+            self.refresh_incremental();
         }
 
-        while let Ok((epoch, root, maybe_state, announce)) = self.refresh_rx.try_recv() {
+        self.maybe_start_auto_fetch(ctx);
+        while let Ok((root, result)) = self.auto_fetch_rx.try_recv() {
+            self.auto_fetch_running = false;
+            if root != self.repo_root {
+                continue;
+            }
+            match result {
+                Ok(()) => {
+                    if self.auto_fetch_failing {
+                        self.set_status("Background fetch is working again");
+                    }
+                    self.auto_fetch_failing = false;
+                }
+                Err(error) => {
+                    if !self.auto_fetch_failing {
+                        self.set_status(format!("Background fetch failed: {}", error));
+                    }
+                    self.auto_fetch_failing = true;
+                }
+            }
+            self.refresh_incremental();
+        }
+
+        while let Ok((epoch, root, result, announce)) = self.refresh_rx.try_recv() {
             if epoch != self.refresh_epoch || root != self.repo_root {
                 continue;
             }
             self.is_refreshing = false;
+            let maybe_state = match result {
+                Some((RefreshOutcome::Full(state), cursor)) => {
+                    self.refresh_cursor = Some(cursor);
+                    Some(*state)
+                }
+                Some((RefreshOutcome::Working(snapshot), cursor)) => {
+                    if let Some(mut repo) = self.repo_state.take() {
+                        repo.apply_working(snapshot);
+                        self.refresh_cursor = Some(cursor);
+                        let selected_diff_error = self.refresh_selected_working_diff(&repo);
+                        self.repo_state = Some(repo);
+                        if let Some(status) = self.status_after_refresh.take() {
+                            self.set_status(status);
+                        } else if let Some(error) = selected_diff_error {
+                            self.set_status(error);
+                        }
+                    } else {
+                        self.pending_full_refresh = true;
+                    }
+                    ctx.request_repaint();
+                    continue;
+                }
+                Some((RefreshOutcome::Unchanged, cursor)) => {
+                    self.refresh_cursor = Some(cursor);
+                    if let Some(status) = self.status_after_refresh.take() {
+                        self.set_status(status);
+                    }
+                    continue;
+                }
+                None => {
+                    self.refresh_cursor = None;
+                    None
+                }
+            };
             if let Some(new_state) = maybe_state {
                 let has_filter = !self.search_query.trim().is_empty();
                 let first_match = if has_filter {
@@ -1383,7 +1540,11 @@ impl eframe::App for CtrlGitApp {
             ctx.request_repaint();
         }
 
-        if self.git_action_running {
+        if self.pending_full_refresh && !self.is_refreshing {
+            self.refresh_state_with_status(false);
+        }
+
+        if self.git_action_running || self.is_refreshing || self.auto_fetch_running {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
@@ -6652,6 +6813,7 @@ fn render_ref_picker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ctrlgit_core::repo::assemble_repo_state;
     use std::fs;
     use std::process::Command;
 
@@ -6903,10 +7065,26 @@ mod tests {
         app.refresh_epoch = 7;
         app.is_refreshing = true;
         app.refresh_tx
-            .send((6, String::new(), Some(RepoState::default()), true))
+            .send((
+                6,
+                String::new(),
+                Some((
+                    RefreshOutcome::Full(Box::default()),
+                    RefreshCursor::default(),
+                )),
+                true,
+            ))
             .expect("send stale refresh result");
         app.refresh_tx
-            .send((7, String::new(), Some(RepoState::default()), true))
+            .send((
+                7,
+                String::new(),
+                Some((
+                    RefreshOutcome::Full(Box::default()),
+                    RefreshCursor::default(),
+                )),
+                true,
+            ))
             .expect("send current refresh result");
         app.git_action_tx
             .send((

@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::git::exec::{git_exec, git_exec_stdin};
+use crate::git::exec::{git_exec, git_exec_env, git_exec_stdin};
 use crate::git::parse::*;
 use crate::types::*;
 use std::path::Path;
@@ -13,6 +13,20 @@ pub struct InteractiveCherryPickItem {
 
 pub fn fetch(root: &str) -> AppResult<()> {
     git_exec(root, &["fetch", "--all", "--prune"])?;
+    Ok(())
+}
+
+/// Fetches every remote without user interaction, for the periodic background fetch.
+///
+/// Credential helpers and SSH may not open prompts or dialogs: a remote that needs input
+/// fails instead. `FETCH_HEAD` is not written, so a fetch that brings nothing new leaves the
+/// repository untouched and does not trigger a refresh.
+pub fn fetch_in_background(root: &str) -> AppResult<()> {
+    git_exec_env(
+        root,
+        &["fetch", "--all", "--prune", "--no-write-fetch-head", "--quiet"],
+        &[("SSH_ASKPASS_REQUIRE", "never"), ("GCM_INTERACTIVE", "never")],
+    )?;
     Ok(())
 }
 

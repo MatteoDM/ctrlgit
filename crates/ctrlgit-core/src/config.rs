@@ -93,6 +93,13 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.pull.rebase", default = "default_true")]
     pub pull_rebase: bool,
 
+    /// Minutes between background fetches of all remotes; 0 disables them.
+    #[serde(
+        rename = "ctrlgit.fetch.autoIntervalMinutes",
+        default = "default_auto_fetch_interval_minutes"
+    )]
+    pub auto_fetch_interval_minutes: u32,
+
     #[serde(
         rename = "ctrlgit.submodules.updateOnCheckout",
         default = "default_true"
@@ -325,6 +332,9 @@ fn default_load_commits() -> u32 {
 fn default_repository_refresh_interval_seconds() -> u32 {
     5
 }
+fn default_auto_fetch_interval_minutes() -> u32 {
+    5
+}
 fn default_sidebar_width() -> f32 {
     240.0
 }
@@ -404,6 +414,7 @@ impl Default for AppConfig {
             confirm_clear_stashes: default_true(),
             pull_autostash: default_true(),
             pull_rebase: default_true(),
+            auto_fetch_interval_minutes: default_auto_fetch_interval_minutes(),
             submodules_update_on_checkout: default_true(),
             submodules_update_in_background: default_true(),
             submodules_recurse: default_true(),
@@ -498,5 +509,6 @@ mod tests {
 
         assert_eq!(config.ui_zoom_factor, 1.2);
         assert_eq!(config.repository_refresh_interval_seconds, 5);
+        assert_eq!(config.auto_fetch_interval_minutes, 5);
     }
 }

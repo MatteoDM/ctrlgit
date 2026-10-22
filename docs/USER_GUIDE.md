@@ -30,7 +30,7 @@ CtrlGit's layout is structured for maximum productivity without clutter:
   - **Solo View Dropdown**: Filter graph visibility to show only commits reachable from a specific branch.
   - **Git Action Bar** (anchored directly below the main toolbar and kept visible at all window widths):
     - **Undo**: Reverts the last supported Git operation.
-    - **Fetch**: Fetches updates from remotes (`git fetch --all --prune`).
+    - **Fetch**: Fetches updates from remotes (`git fetch --all --prune`). CtrlGit also fetches every remote in the background every 5 minutes (configurable in *Settings → General → Remote Updates*), so remote branches and ahead/behind counts stay current. Remotes that need a password or passphrase are skipped instead of prompting; the first failure is shown in the status bar.
     - **Pull**: Pulls changes (`git pull`, with ff-only / autostash options).
     - **Push**: Pushes changes to the upstream remote.
     - **Branch**: Quick branch creation from HEAD.
@@ -209,7 +209,7 @@ Press **`Ctrl + \``** or click the **`>_`** button in the top toolbar to toggle 
 ## 11. Preferences & Settings
 
 Press **`Ctrl + ,`** or use the gear button to open **Settings**. A search box filters every category; changes are saved immediately.
-- **General**: Pull defaults (rebase / autostash), repository refresh interval (default every 5 seconds; 1 to 60 seconds), clone and workspace defaults, external code editor, prompts, recent repositories.
+- **General**: Pull defaults (rebase / autostash), repository refresh interval (default every 5 seconds; 1 to 60 seconds; at most every 30 seconds while the window is in the background), automatic fetch interval (default every 5 minutes, `0` turns it off), clone and workspace defaults, external code editor, prompts, recent repositories.
 - **Appearance**: Panel sizes, interface zoom (default `1.2x`, equivalent to two `Ctrl +` presses), sidebar (`Ctrl + Shift + B`) and inspector (`Ctrl + B`) visibility, Git action bar, theme.
 - **Git & Identity**: Author name and e-mail attached to your commits.
 - **Graph View**: Number of commits loaded at start, Author / Date / SHA columns, branch and lane colours.

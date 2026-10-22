@@ -1068,3 +1068,41 @@ fn e2e_stash_message_is_typed_and_saved_in_the_prompt() {
         },
     );
 }
+
+#[test]
+fn e2e_incremental_refresh_picks_up_external_edits_and_commits() {
+    run_isolated(
+        "e2e_incremental_refresh_picks_up_external_edits_and_commits",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the initial refresh to finish", |app| !app.is_refreshing);
+            let rows_before = d.app.repo_state.as_ref().expect("repository state").rows.len();
+            assert!(d.app.refresh_cursor.is_some());
+
+            fs::write(repo.join("a.txt"), "edited outside CtrlGit\n").expect("edit a.txt");
+            d.app.refresh_incremental();
+            d.run_until("the external edit to be listed", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.changes == 2)
+            });
+            assert_eq!(
+                d.app.repo_state.as_ref().expect("repository state").rows.len(),
+                rows_before,
+                "a working-tree refresh keeps the history"
+            );
+
+            d.run_until("the edit refresh to finish", |app| !app.is_refreshing);
+            git(&repo, &["commit", "-qam", "committed outside CtrlGit"]);
+            d.app.refresh_incremental();
+            d.run_until("the external commit to appear in the graph", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.rows.len() == rows_before + 1 && r.changes == 0)
+            });
+            assert!(
+                !d.app.auto_fetch_running,
+                "a repository without remotes is never fetched"
+            );
+        },
+    );
+}
