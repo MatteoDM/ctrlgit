@@ -710,9 +710,6 @@ fn history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo() {
     let head = git(&repo, &["rev-parse", "HEAD"]);
     reword_commit(root(&repo), &head[..8], "new message").expect("reword HEAD");
     assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "new message");
-    let err = reword_commit(root(&repo), &base2, "not HEAD")
-        .expect_err("older commits cannot be reworded directly");
-    assert!(err.to_string().contains("Only HEAD"));
 
     let old_head = git(&repo, &["rev-parse", "HEAD"]);
     reset(root(&repo), &base2, "soft").expect("soft reset");
@@ -1027,4 +1024,62 @@ fn redo_restores_what_undo_reverted() {
     // After a redo, undo works again.
     ctrlgit_core::ops::undo(root(&repo)).expect("undo after redo");
     assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
+}
+
+#[test]
+fn reword_rewrites_an_older_commit_keeping_content_author_and_merges() {
+    let area = TestArea::new("reword_older");
+    let repo = area.repo("repo");
+    let bare = area.path().join("origin.git");
+    git(area.path(), &["init", "--bare", "-q", "--initial-branch=main", bare.to_str().unwrap()]);
+    git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+
+    commit_file(&repo, "a.txt", "a\n", "base");
+    // The commit to reword, by another author at a fixed date.
+    fs::write(repo.join("b.txt"), "b\n").unwrap();
+    git(&repo, &["add", "b.txt"]);
+    git(
+        &repo,
+        &["-c", "user.name=Ada", "-c", "user.email=ada@example.invalid", "commit", "-qm", "tpyo in subject", "--date=2001-02-03T04:05:06+01:00"],
+    );
+    let target = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["push", "-q", "origin", "main"]);
+    // After it: a side branch merged back with a merge commit, and one more commit.
+    git(&repo, &["checkout", "-q", "-b", "side"]);
+    commit_file(&repo, "side.txt", "side\n", "side work");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "c.txt", "c\n", "main work");
+    git(&repo, &["merge", "-q", "--no-ff", "side", "-m", "merge side"]);
+    commit_file(&repo, "d.txt", "d\n", "last");
+    let trees_before = git(&repo, &["log", "--format=%T", &format!("{target}..HEAD")]);
+    // An uncommitted change survives the rewrite.
+    fs::write(repo.join("a.txt"), "a edited\n").unwrap();
+
+    let impact = ctrlgit_core::ops::reword_impact(root(&repo), &target).expect("impact");
+    assert_eq!(impact.commits_after, 4);
+    assert!(impact.published, "the commit was pushed");
+
+    reword_commit(root(&repo), &target[..10], "fix typo in subject\n\nwith a body")
+        .expect("reword an older commit");
+
+    let reworded = git(&repo, &["rev-parse", "HEAD~3"]);
+    assert_ne!(reworded, target, "the commit was recreated");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%B", "HEAD~2~1"]).trim(), "fix typo in subject\n\nwith a body");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%an <%ae> %ad", "--date=iso-strict", "HEAD~2~1"]), "Ada <ada@example.invalid> 2001-02-03T04:05:06+01:00");
+    assert_eq!(git(&repo, &["log", "--format=%T", "HEAD~2~1..HEAD"]), trees_before, "no content changed");
+    assert_eq!(git(&repo, &["rev-list", "--merges", "--count", "HEAD"]), "1", "the merge is kept");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "a edited\n", "uncommitted change restored");
+    assert!(ctrlgit_core::ops::commit_message(root(&repo), "HEAD").unwrap() == "last");
+
+    // A commit outside the current branch is refused without touching anything.
+    git(&repo, &["checkout", "-q", "-b", "other", "HEAD~1"]);
+    commit_file(&repo, "o.txt", "o\n", "other only");
+    let other_only = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["stash", "-q"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    let main_before = git(&repo, &["rev-parse", "main"]);
+    let error = reword_commit(root(&repo), &other_only, "nope").expect_err("not on this branch");
+    assert!(error.to_string().contains("not part of 'main'"), "{error}");
+    assert_eq!(git(&repo, &["rev-parse", "main"]), main_before);
 }

@@ -1836,3 +1836,32 @@ fn e2e_external_merge_tool_resolves_the_file_when_it_closes() {
         },
     );
 }
+
+#[test]
+fn e2e_graph_rewords_an_older_commit_through_a_rebase() {
+    run_isolated("e2e_graph_rewords_an_older_commit_through_a_rebase", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+
+        d.context_click_label("base");
+        d.click_label("✏ Edit commit message...");
+        match d.app.prompt_modal.as_mut() {
+            Some(PromptModal::RewordCommit { message, impact, .. }) => {
+                assert_eq!(message, "base", "the full message is loaded");
+                assert_eq!(impact.map(|i| i.commits_after), Some(1), "one commit is replayed");
+                *message = "base, reworded".into();
+            }
+            other => panic!("expected the reword dialog, got {}", other.is_some()),
+        }
+        assert!(d.has("Rewrite Commit"));
+        d.click_label("Rewrite Commit");
+        d.run_until("the history to be rewritten", |app| app.prompt_modal.is_none() && !app.is_refreshing);
+        assert_eq!(git_stdout(&repo, &["log", "-1", "--format=%s", "HEAD~1"]).trim(), "base, reworded");
+        assert_eq!(git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(), "second");
+        assert_eq!(
+            fs::read_to_string(repo.join("dir/b.txt")).expect("read b"),
+            "bee changed\n",
+            "the uncommitted change is kept"
+        );
+    });
+}

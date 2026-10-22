@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::git::exec::{git_exec, git_exec_env, git_exec_stdin};
+use crate::git::exec::{git_exec, git_exec_env, git_exec_stdin, git_exec_stdin_env};
 use crate::git::parse::*;
 use crate::types::*;
 use std::path::Path;
@@ -1555,20 +1555,101 @@ pub fn redo(root: &str) -> AppResult<String> {
     }
 }
 
-pub fn reword_commit(root: &str, hash: &str, message: &str) -> AppResult<()> {
-    let head = git_exec(root, &["rev-parse", "HEAD"])
+/// The full message of a commit (subject and body).
+pub fn commit_message(root: &str, hash: &str) -> AppResult<String> {
+    Ok(git_exec(root, &["log", "-1", "--format=%B", hash])?.trim_end().to_string())
+}
+
+/// What rewording `hash` involves: how many commits after it are replayed, and whether it is
+/// already on a remote branch (so the branch will need a force push).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RewordImpact {
+    pub commits_after: usize,
+    pub published: bool,
+}
+
+pub fn reword_impact(root: &str, hash: &str) -> AppResult<RewordImpact> {
+    let commits_after = git_exec(root, &["rev-list", "--count", &format!("{hash}..HEAD")])?
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    let published = !git_exec(root, &["branch", "-r", "--contains", hash])
         .unwrap_or_default()
         .trim()
-        .to_string();
-    if head.starts_with(hash) || hash.starts_with(&head) {
-        git_exec(root, &["commit", "--amend", "-m", message])?;
-        Ok(())
-    } else {
-        Err(crate::error::AppError::GitError(
-            "Only HEAD commit can be reworded directly. For older commits, use Interactive Rebase."
-                .to_string(),
-        ))
+        .is_empty();
+    Ok(RewordImpact {
+        commits_after,
+        published,
+    })
+}
+
+/// Changes a commit's message. HEAD is amended; an older commit of the current branch is
+/// recreated with the same tree, parents, author and date, and the commits after it are replayed
+/// on top (keeping merges, stashing uncommitted changes meanwhile). Their content does not
+/// change, so the replay cannot conflict.
+pub fn reword_commit(root: &str, hash: &str, message: &str) -> AppResult<()> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Err(AppError::General("The commit message cannot be empty.".to_string()));
     }
+    let target = git_exec(root, &["rev-parse", "--verify", &format!("{hash}^{{commit}}")])?
+        .trim()
+        .to_string();
+    let head = git_exec(root, &["rev-parse", "HEAD"])?.trim().to_string();
+    if target == head {
+        git_exec_stdin(root, &["commit", "--amend", "--cleanup=strip", "-F", "-"], message)?;
+        return Ok(());
+    }
+    let branch = current_branch_name(root).ok_or_else(|| {
+        AppError::GitError("Check out a branch to reword one of its older commits.".to_string())
+    })?;
+    if git_exec(root, &["merge-base", "--is-ancestor", &target, &head]).is_err() {
+        return Err(AppError::GitError(format!(
+            "Commit {} is not part of '{branch}', so it cannot be reworded from here.",
+            &target[..7.min(target.len())]
+        )));
+    }
+
+    let info = git_exec(root, &["log", "-1", "--format=%T%x00%P%x00%an%x00%ae%x00%ad", "--date=raw", &target])?;
+    let fields: Vec<&str> = info.trim_end_matches('\n').split('\0').collect();
+    let [tree, parents, name, email, date] = fields[..] else {
+        return Err(AppError::GitError(format!("Could not read commit {target}")));
+    };
+    let mut args = vec!["commit-tree".to_string(), tree.to_string()];
+    for parent in parents.split_whitespace() {
+        args.push("-p".to_string());
+        args.push(parent.to_string());
+    }
+    args.push("-F".to_string());
+    args.push("-".to_string());
+    let reworded = git_exec_stdin_env(
+        root,
+        &args,
+        &format!("{message}\n"),
+        &[
+            ("GIT_AUTHOR_NAME", name),
+            ("GIT_AUTHOR_EMAIL", email),
+            ("GIT_AUTHOR_DATE", date),
+        ],
+    )?
+    .trim()
+    .to_string();
+
+    let result = git_exec_env(
+        root,
+        &["rebase", "--rebase-merges", "--autostash", "--onto", &reworded, &target, &branch],
+        &[("GIT_EDITOR", "true")],
+    );
+    if let Err(error) = result {
+        if crate::git::gitdir::detect_operation(Path::new(root)).as_deref() == Some("rebase") {
+            let _ = git_exec(root, &["rebase", "--abort"]);
+        }
+        return Err(AppError::GitError(format!(
+            "Could not replay the commits after {}: {error}",
+            &target[..7.min(target.len())]
+        )));
+    }
+    Ok(())
 }
 
 pub fn worktree_add(

@@ -249,6 +249,8 @@ pub enum GraphAction {
     },
     CopySha(String),
     CopySubject(String),
+    /// Edit the message of a commit of the checked-out branch.
+    RewordCommit(String),
     OpenWorkingChanges,
     StashChanges,
     StashStaged,
@@ -1207,6 +1209,19 @@ pub fn render_graph_canvas(
                     }
                     if ui.button("Checkout Commit (detached HEAD)").on_hover_text("Checkout raw commit hash directly without a branch").clicked() {
                         requested_action = Some(GraphAction::Checkout(row.hash.clone()));
+                        ui.close();
+                    }
+                    let on_branch = repo.branch.is_some()
+                        && repo.head.as_deref().is_some_and(|head| {
+                            crate::branch_menu::is_ancestor(repo, &row.hash, head) != Some(false)
+                        });
+                    if on_branch
+                        && ui
+                            .button("✏ Edit commit message...")
+                            .on_hover_text("Reword this commit; older commits are rewritten with a rebase")
+                            .clicked()
+                    {
+                        requested_action = Some(GraphAction::RewordCommit(row.hash.clone()));
                         ui.close();
                     }
                     if ui.button("+ Create Branch Here...").clicked() {

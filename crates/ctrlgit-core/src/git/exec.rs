@@ -169,6 +169,16 @@ pub fn git_exec_stdin<P: AsRef<Path>, S: AsRef<str>>(
     git_exec_internal(repo_path.as_ref(), args, Some(stdin_data), &[])
 }
 
+/// Executes a git command with standard input and extra environment variables.
+pub fn git_exec_stdin_env<P: AsRef<Path>, S: AsRef<str>>(
+    repo_path: P,
+    args: &[S],
+    stdin_data: &str,
+    envs: &[(&str, &str)],
+) -> AppResult<String> {
+    git_exec_internal(repo_path.as_ref(), args, Some(stdin_data), envs)
+}
+
 fn git_exec_internal<S: AsRef<str>>(
     repo_path: &Path,
     args: &[S],

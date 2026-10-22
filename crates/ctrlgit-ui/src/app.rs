@@ -75,6 +75,8 @@ pub enum PromptModal {
     RewordCommit {
         hash: String,
         message: String,
+        /// For a commit older than HEAD: what the rewrite involves.
+        impact: Option<RewordImpact>,
     },
     AddWorktree {
         path: String,
@@ -1143,6 +1145,21 @@ impl CtrlGitApp {
                 self.inspector_state.conflict_editor = Some(editor);
             }
         }
+    }
+
+    /// Opens the reword dialog with the commit's full message and, for an older commit, what
+    /// rewriting it involves.
+    fn open_reword_prompt(&mut self, hash: String) {
+        let message = match commit_message(&self.repo_root, &hash) {
+            Ok(message) => message,
+            Err(error) => {
+                self.set_status(format!("Could not read the commit message: {error}"));
+                return;
+            }
+        };
+        let is_head = self.repo_state.as_ref().and_then(|r| r.head.as_deref()) == Some(hash.as_str());
+        let impact = if is_head { None } else { reword_impact(&self.repo_root, &hash).ok() };
+        self.prompt_modal = Some(PromptModal::RewordCommit { hash, message, impact });
     }
 
     /// Brings the conflicts panel into view (the inspector, on the working changes) and opens the
@@ -3494,14 +3511,8 @@ impl eframe::App for CtrlGitApp {
                                                     .map_err(|e| format!("Commit failed: {}", e))
                                             });
                                         }
-                                        InspectorAction::RewordCommitPrompt {
-                                            hash,
-                                            current_msg,
-                                        } => {
-                                            self.prompt_modal = Some(PromptModal::RewordCommit {
-                                                hash,
-                                                message: current_msg,
-                                            });
+                                        InspectorAction::RewordCommitPrompt { hash } => {
+                                            self.open_reword_prompt(hash);
                                         }
                                         InspectorAction::CopyHash(hash) => {
                                             ui.ctx().copy_text(hash.clone());
@@ -4202,6 +4213,9 @@ impl eframe::App for CtrlGitApp {
                                         }
                                         Err(e) => self.set_status(format!("Bisect bad failed: {}", e)),
                                     }
+                                }
+                                GraphAction::RewordCommit(hash) => {
+                                    self.open_reword_prompt(hash);
                                 }
                                 GraphAction::CopySubject(subject) => {
                                     ui.ctx().copy_text(subject);
@@ -5583,12 +5597,39 @@ fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::RewordCommit { hash, message } => {
+                    PromptModal::RewordCommit { hash, message, impact } => {
                         let short_hash = &hash[..7.min(hash.len())];
-                        ui.label(egui::RichText::new(format!("Reword HEAD commit {}", short_hash)).color(COLOR_TEXT_DIM));
+                        let heading = match impact {
+                            None => format!("Edit the message of the last commit ({short_hash})"),
+                            Some(_) => format!("Edit the message of commit {short_hash}"),
+                        };
+                        ui.label(egui::RichText::new(heading).color(COLOR_TEXT_DIM));
+                        if let Some(impact) = impact {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "This rewrites the commit with a rebase and replays the {} commit{} after it; their content does not change.",
+                                    impact.commits_after,
+                                    if impact.commits_after == 1 { "" } else { "s" }
+                                ))
+                                .font(font_small())
+                                .color(COLOR_WARNING),
+                            );
+                            if impact.published {
+                                ui.label(
+                                    egui::RichText::new("⚠ Already pushed: the branch will need a force push afterwards.")
+                                        .font(font_small())
+                                        .color(COLOR_DANGER),
+                                );
+                            }
+                        }
                         ui.add_space(6.0);
                         ui.label("Commit message:");
-                        ui.add(egui::TextEdit::multiline(message).desired_rows(4));
+                        ui.add(
+                            egui::TextEdit::multiline(message)
+                                .desired_rows(6)
+                                .desired_width(f32::INFINITY),
+                        );
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             if ui.button("Cancel").clicked() {
@@ -5596,9 +5637,22 @@ fn render_prompt_modal(
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let valid = !message.trim().is_empty();
-                                if ui.add_enabled(valid, egui::Button::new("Save Message")).clicked() {
+                                let label = if impact.is_some() { "Rewrite Commit" } else { "Save Message" };
+                                if ui.add_enabled(valid, egui::Button::new(label)).clicked() {
                                     match reword_commit(repo_root, hash, message.trim()) {
-                                        Ok(_) => status_update = Some("Reworded commit message".to_string()),
+                                        Ok(_) => {
+                                            status_update = Some(match impact {
+                                                Some(impact) if impact.published => format!(
+                                                    "Reworded {short_hash} and replayed {} commit(s); force push to update the remote",
+                                                    impact.commits_after
+                                                ),
+                                                Some(impact) => format!(
+                                                    "Reworded {short_hash} and replayed {} commit(s)",
+                                                    impact.commits_after
+                                                ),
+                                                None => "Reworded commit message".to_string(),
+                                            })
+                                        }
                                         Err(e) => status_update = Some(format!("Reword failed: {}", e)),
                                     }
                                     close = true;

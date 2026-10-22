@@ -23,7 +23,7 @@ pub enum InspectorAction {
     DiscardFiles(Vec<String>),
     DiscardAll,
     Commit { message: String, amend: bool },
-    RewordCommitPrompt { hash: String, current_msg: String },
+    RewordCommitPrompt { hash: String },
     CopyHash(String),
     /// Finish the in-progress operation; `message` is the merge commit message.
     ContinueOperation { kind: String, message: Option<String> },
@@ -435,8 +435,12 @@ pub fn render_inspector(
                             }
                         }
 
-                        // Reword button if this is HEAD
-                        if is_head {
+                                // Reword: any commit of the checked-out branch (older ones go through a rebase).
+                        let on_branch = repo.branch.is_some()
+                            && repo.head.as_deref().is_some_and(|head| {
+                                crate::branch_menu::is_ancestor(repo, &d.hash, head) != Some(false)
+                            });
+                        if is_head || on_branch {
                             if compact {
                                 if codicon_icon_button(
                                     ui,
@@ -448,7 +452,6 @@ pub fn render_inspector(
                                 {
                                     requested_action = Some(InspectorAction::RewordCommitPrompt {
                                         hash: d.hash.clone(),
-                                        current_msg: d.subject.clone(),
                                     });
                                 }
                             } else {
@@ -458,7 +461,6 @@ pub fn render_inspector(
                                 {
                                     requested_action = Some(InspectorAction::RewordCommitPrompt {
                                         hash: d.hash.clone(),
-                                        current_msg: d.subject.clone(),
                                     });
                                 }
                             }
