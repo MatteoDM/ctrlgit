@@ -14,6 +14,10 @@ as the GitHub release notes, so add a `## [X.Y.Z]` section before tagging `vX.Y.
 - Opening or switching repositories no longer lists every tracked file up front; the *Files*
   tab loads the list in the background when it is shown.
 - The `git` executable is located once instead of searching `PATH` on every command.
+- Selecting a commit, staging and unstaging (files, all changes, selected lines), committing,
+  checking out and confirmed discards/resets no longer freeze the window while git runs. They
+  go through one background queue in click order, so a commit always includes what was staged
+  just before it, and several quick clicks are queued instead of rejected.
 
 ### Fixed
 - Sidebar rows keep their status badges (`SYNC`, `GONE`, `synced`, `current`, ...) pinned to the

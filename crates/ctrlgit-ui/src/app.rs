@@ -133,6 +133,24 @@ pub enum PromptModal {
 /// (epoch, repository root, refresh result, announce) sent by the background refresh thread.
 type RefreshMessage = (u64, String, Option<(RefreshOutcome, RefreshCursor)>, bool);
 
+/// A local Git job (stage, commit, checkout, ...) run on the serial worker. It returns the
+/// status message to show, or the error message.
+type LocalJob = Box<dyn FnOnce(&str) -> Result<String, String> + Send>;
+
+/// What the UI does after a local Git job succeeds.
+pub enum JobFollowUp {
+    /// Update submodules if configured, as after any checkout.
+    Checkout { target: String },
+    /// Reload the diff of the file being edited; close it when nothing is left.
+    ReloadDiff { file: FileChange, source: DiffSource },
+}
+
+/// (repository root, job result, follow-up) from the local Git worker.
+type LocalJobResult = (String, Result<String, String>, Option<JobFollowUp>);
+
+/// (request id, repository root, commit hash, detail or error) from a background load.
+type CommitDetailMessage = (u64, String, String, Result<Option<CommitDetail>, String>);
+
 /// (request id, repository root, file path, diff or error) from a background diff load.
 type DiffMessage = (u64, String, String, Result<String, String>);
 
@@ -235,6 +253,22 @@ pub struct CtrlGitApp {
     pub diff_request_id: u64,
     /// The selected file's diff is being loaded; the panel shows a spinner meanwhile.
     pub diff_loading: bool,
+    /// A diff request whose empty answer closes the diff panel (after staging selected lines).
+    pub diff_close_if_empty: Option<u64>,
+
+    /// Serial worker for local Git jobs: one at a time, in click order, so a commit never runs
+    /// before the staging clicked just before it.
+    pub local_job_tx: crossbeam_channel::Sender<(String, LocalJob, Option<JobFollowUp>)>,
+    pub local_result_rx: crossbeam_channel::Receiver<LocalJobResult>,
+    pub local_jobs_pending: usize,
+
+    pub commit_detail_tx: crossbeam_channel::Sender<CommitDetailMessage>,
+    pub commit_detail_rx: crossbeam_channel::Receiver<CommitDetailMessage>,
+    pub commit_detail_request_id: u64,
+    /// The commit whose details are being loaded; the inspector shows a spinner meanwhile.
+    pub commit_detail_loading: Option<String>,
+    /// Open the first changed file once the loading commit details arrive (double click).
+    pub open_first_file_on_detail: bool,
     pub window_focused: bool,
 
     pub auto_fetch_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
@@ -293,6 +327,22 @@ impl CtrlGitApp {
         let (refresh_tx, refresh_rx) = unbounded();
         let (auto_fetch_tx, auto_fetch_rx) = unbounded();
         let (diff_tx, diff_rx) = unbounded();
+        let (commit_detail_tx, commit_detail_rx) = unbounded();
+        let (local_job_tx, local_job_rx) =
+            unbounded::<(String, LocalJob, Option<JobFollowUp>)>();
+        let (local_result_tx, local_result_rx) = unbounded::<LocalJobResult>();
+        let worker_ctx = ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("ctrlgit-local-git".into())
+            .spawn(move || {
+                for (root, job, follow_up) in local_job_rx {
+                    let result = job(&root);
+                    if local_result_tx.send((root, result, follow_up)).is_err() {
+                        break;
+                    }
+                    worker_ctx.request_repaint();
+                }
+            });
         let (git_action_tx, git_action_rx) = unbounded();
         let (folder_pick_tx, folder_pick_rx) = unbounded();
         let (clone_dest_pick_tx, clone_dest_pick_rx) = unbounded();
@@ -386,6 +436,15 @@ impl CtrlGitApp {
             diff_rx,
             diff_request_id: 0,
             diff_loading: false,
+            diff_close_if_empty: None,
+            local_job_tx,
+            local_result_rx,
+            local_jobs_pending: 0,
+            commit_detail_tx,
+            commit_detail_rx,
+            commit_detail_request_id: 0,
+            commit_detail_loading: None,
+            open_first_file_on_detail: false,
             window_focused: true,
             auto_fetch_tx,
             auto_fetch_rx,
@@ -536,34 +595,28 @@ impl CtrlGitApp {
             self.prompt_modal = Some(PromptModal::DestructiveConfirm { action });
             return;
         }
-        let msg = run_destructive(&action, &self.repo_root);
-        self.set_status(msg);
-        self.after_destructive(&action);
-        self.refresh_after_git_action();
+        self.queue_destructive(action);
     }
 
-    /// Clears the selection that pointed at changes a destructive action may have removed.
-    fn after_destructive(&mut self, action: &DestructiveAction) {
-        match action {
-            DestructiveAction::DiscardSelectedPatch { file, .. } => {
-                self.inspector_state.diff_selection.clear();
-                match get_file_diff(&self.repo_root, &DiffSource::Unstaged, &file.path, &file.status) {
-                    Ok(new_diff) if !new_diff.trim().is_empty() => {
-                        self.inspector_state.diff_content = Some(new_diff);
-                    }
-                    _ => {
-                        self.inspector_state.selected_file = None;
-                        self.inspector_state.diff_content = None;
-                    }
-                }
-            }
+    /// Runs a confirmed destructive action on the local Git worker, after any staging queued
+    /// before it.
+    fn queue_destructive(&mut self, action: DestructiveAction) {
+        let follow_up = match &action {
+            // Keep the file open on what is left of its diff; close it when nothing is.
+            DestructiveAction::DiscardSelectedPatch { file, .. } => Some(JobFollowUp::ReloadDiff {
+                file: file.clone(),
+                source: DiffSource::Unstaged,
+            }),
             _ => {
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
                 self.inspector_state.selected_files.clear();
                 self.inspector_state.diff_selection.clear();
+                None
             }
-        }
+        };
+        let label = destructive_question(&action).1;
+        self.queue_local_job(label, follow_up, move |root| Ok(run_destructive(&action, root)));
     }
 
     fn render_git_action_toolbar(&mut self, ui: &mut egui::Ui) {
@@ -962,6 +1015,78 @@ impl CtrlGitApp {
         }
     }
 
+    /// Queues a local Git job on the serial worker. The window stays responsive; the status bar
+    /// shows `label…` until it finishes, then the repository is refreshed.
+    fn queue_local_job<F>(&mut self, label: &str, follow_up: Option<JobFollowUp>, job: F)
+    where
+        F: FnOnce(&str) -> Result<String, String> + Send + 'static,
+    {
+        self.local_jobs_pending += 1;
+        self.set_status(format!("{label}…"));
+        if self
+            .local_job_tx
+            .send((self.repo_root.clone(), Box::new(job), follow_up))
+            .is_err()
+        {
+            self.local_jobs_pending -= 1;
+            self.set_status(format!("Could not start {label}"));
+        }
+    }
+
+    /// Runs what a successful local job asks for.
+    fn after_local_job(&mut self, follow_up: JobFollowUp) {
+        match follow_up {
+            JobFollowUp::Checkout { target } => self.update_submodules_after_checkout(&target),
+            JobFollowUp::ReloadDiff { file, source } => {
+                let still_selected = self
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .is_some_and(|selected| selected.path == file.path);
+                if still_selected {
+                    self.inspector_state.diff_selection.clear();
+                    self.request_file_diff(source, &file, false);
+                    self.diff_close_if_empty = Some(self.diff_request_id);
+                }
+            }
+        }
+    }
+
+    /// Loads a commit's details on a worker thread; the inspector shows a spinner meanwhile.
+    fn request_commit_detail(&mut self, hash: &str) {
+        self.commit_detail_request_id += 1;
+        let id = self.commit_detail_request_id;
+        self.commit_detail_loading = Some(hash.to_string());
+        let tx = self.commit_detail_tx.clone();
+        let root = self.repo_root.clone();
+        let hash = hash.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-commit-detail".into())
+            .spawn(move || {
+                let result = get_commit_detail(&root, &hash).map_err(|e| e.to_string());
+                let _ = tx.send((id, root, hash, result));
+            });
+        if spawned.is_err() {
+            self.commit_detail_loading = None;
+        }
+    }
+
+    /// Opens the first changed file of the commit shown in the inspector.
+    fn open_first_commit_file(&mut self) {
+        let Some(detail) = self.commit_detail.as_ref() else {
+            return;
+        };
+        let Some(first) = detail.files.first().cloned() else {
+            return;
+        };
+        let source = DiffSource::Commit {
+            hash: detail.hash.clone(),
+            parent: detail.parents.first().cloned(),
+        };
+        self.inspector_state.selected_file = Some(first.clone());
+        self.request_file_diff(source, &first, true);
+    }
+
     /// Recreates a local tag that exists only on `remote`, in the background (network).
     fn restore_remote_tag(&mut self, remote: String, tag: String) {
         self.run_git_action_async("Restore tag", move |root| {
@@ -1255,72 +1380,67 @@ impl CtrlGitApp {
     }
 
     fn load_commit_detail_view(&mut self, hash: &str) {
-        if let Ok(detail) = get_commit_detail(&self.repo_root, hash) {
-            self.commit_detail = detail;
-            self.multi_commit_detail = None;
-            // CRITICAL: Do NOT auto-select a file or auto-open diff view when selecting a commit!
-            // Keeping selected_file = None and diff_content = None leaves the central area on the Graph,
-            // allowing multi-selection with Control / Shift and browsing the commit's changed files in the inspector.
-            self.inspector_state.selected_file = None;
-            self.inspector_state.diff_content = None;
-            self.inspector_state.conflict_editor = None;
-            self.inspector_state.diff_selection.clear();
-            self.inspector_state.is_working_tree = false;
-            self.inspector_state.is_staged = false;
-        }
+        self.request_commit_detail(hash);
+        // CRITICAL: Do NOT auto-select a file or auto-open diff view when selecting a commit!
+        // Keeping selected_file = None and diff_content = None leaves the central area on the Graph,
+        // allowing multi-selection with Control / Shift and browsing the commit's changed files in the inspector.
+        self.inspector_state.selected_file = None;
+        self.inspector_state.diff_content = None;
+        self.inspector_state.conflict_editor = None;
+        self.inspector_state.diff_selection.clear();
+        self.inspector_state.is_working_tree = false;
+        self.inspector_state.is_staged = false;
     }
 
     pub fn checkout_branch(&mut self, branch_or_ref: &str) {
-        let update_sub = self.config.submodules_update_on_checkout;
-        let recurse_sub = self.config.submodules_recurse;
+        let target = branch_or_ref.to_string();
+        let job_target = target.clone();
+        self.queue_local_job(
+            &format!("Checking out '{}'", target),
+            Some(JobFollowUp::Checkout { target }),
+            move |root| {
+                checkout(root, &job_target, false, false)
+                    .map(|_| format!("Checked out '{}'", job_target))
+                    .map_err(|e| format!("Checkout failed: {}", e))
+            },
+        );
+    }
 
-        match checkout(&self.repo_root, branch_or_ref, false, false) {
-            Ok(_) => {
-                let has_submodules = self
-                    .repo_state
-                    .as_ref()
-                    .map(|r| !r.submodules.is_empty())
-                    .unwrap_or(false)
-                    || std::path::Path::new(&self.repo_root)
-                        .join(".gitmodules")
-                        .exists();
-
-                if has_submodules && update_sub {
-                    self.set_status(format!(
-                        "Checked out '{}' (updating submodules in background...)",
-                        branch_or_ref
-                    ));
-                    let root = self.repo_root.clone();
-                    let tx = self.watcher_tx.clone();
-
-                    std::thread::Builder::new()
-                        .name("submodule-bg-update".into())
-                        .spawn(move || {
-                            let mut args = vec!["submodule", "update", "--init"];
-                            if recurse_sub {
-                                args.push("--recursive");
-                            }
-                            match git_exec(&root, &args) {
-                                Ok(_) => {
-                                    // Trigger watcher refresh to update submodules in UI
-                                    let _ = tx.send("submodules_updated".to_string());
-                                }
-                                Err(e) => {
-                                    eprintln!("Submodule background update failed: {}", e);
-                                }
-                            }
-                        })
-                        .ok();
-                } else {
-                    self.set_status(format!("Checked out '{}'", branch_or_ref));
-                }
-
-                self.refresh_state();
-            }
-            Err(e) => {
-                self.set_status(format!("Checkout failed: {}", e));
-            }
+    /// Starts `git submodule update` in the background after a checkout, if configured.
+    fn update_submodules_after_checkout(&mut self, target: &str) {
+        let has_submodules = self
+            .repo_state
+            .as_ref()
+            .is_some_and(|r| !r.submodules.is_empty())
+            || std::path::Path::new(&self.repo_root)
+                .join(".gitmodules")
+                .exists();
+        if !has_submodules || !self.config.submodules_update_on_checkout {
+            return;
         }
+        self.set_status(format!(
+            "Checked out '{}' (updating submodules in background...)",
+            target
+        ));
+        let recurse_sub = self.config.submodules_recurse;
+        let root = self.repo_root.clone();
+        let tx = self.watcher_tx.clone();
+        std::thread::Builder::new()
+            .name("submodule-bg-update".into())
+            .spawn(move || {
+                let mut args = vec!["submodule", "update", "--init"];
+                if recurse_sub {
+                    args.push("--recursive");
+                }
+                match git_exec(&root, &args) {
+                    // Trigger a watcher refresh to update submodules in the UI.
+                    Ok(_) => {
+                        let _ = tx.send("submodules_updated".to_string());
+                    }
+                    Err(e) => eprintln!("Submodule background update failed: {}", e),
+                }
+            })
+            .ok();
     }
 
     fn select_commit(&mut self, hash: String) {
@@ -1494,6 +1614,54 @@ impl eframe::App for CtrlGitApp {
             self.refresh_incremental();
         }
 
+        while let Ok((root, result, follow_up)) = self.local_result_rx.try_recv() {
+            self.local_jobs_pending = self.local_jobs_pending.saturating_sub(1);
+            if root != self.repo_root {
+                continue;
+            }
+            match result {
+                Ok(message) => {
+                    self.set_status(message);
+                    if let Some(follow_up) = follow_up {
+                        self.after_local_job(follow_up);
+                    }
+                }
+                Err(message) => self.set_status(message),
+            }
+            // One refresh once the queue drains, not one per queued click.
+            if self.local_jobs_pending == 0 {
+                self.status_after_refresh = self.status_message.as_ref().map(|(m, _)| m.clone());
+                self.refresh_state();
+            }
+            ctx.request_repaint();
+        }
+
+        while let Ok((id, root, hash, result)) = self.commit_detail_rx.try_recv() {
+            if id != self.commit_detail_request_id {
+                continue;
+            }
+            self.commit_detail_loading = None;
+            let still_selected = self.selected_hashes.len() == 1 && self.selected_hashes.contains(&hash);
+            if root != self.repo_root || !still_selected {
+                self.open_first_file_on_detail = false;
+                continue;
+            }
+            match result {
+                Ok(detail) => {
+                    self.commit_detail = detail;
+                    self.multi_commit_detail = None;
+                    if std::mem::take(&mut self.open_first_file_on_detail) {
+                        self.open_first_commit_file();
+                    }
+                }
+                Err(error) => {
+                    self.open_first_file_on_detail = false;
+                    self.set_status(format!("Could not load commit {}: {}", &hash[..7.min(hash.len())], error));
+                }
+            }
+            ctx.request_repaint();
+        }
+
         while let Ok((id, root, path, result)) = self.diff_rx.try_recv() {
             let still_selected = self
                 .inspector_state
@@ -1507,7 +1675,12 @@ impl eframe::App for CtrlGitApp {
             if root != self.repo_root || !still_selected {
                 continue;
             }
+            let close_if_empty = self.diff_close_if_empty.take() == Some(id);
             match result {
+                Ok(diff) if close_if_empty && diff.trim().is_empty() => {
+                    self.inspector_state.selected_file = None;
+                    self.inspector_state.diff_content = None;
+                }
                 Ok(diff) => self.inspector_state.diff_content = Some(diff),
                 Err(error) => {
                     self.inspector_state.diff_content = Some(String::new());
@@ -1658,7 +1831,13 @@ impl eframe::App for CtrlGitApp {
             self.refresh_state_with_status(false);
         }
 
-        if self.git_action_running || self.is_refreshing || self.auto_fetch_running || self.diff_loading {
+        if self.git_action_running
+            || self.is_refreshing
+            || self.auto_fetch_running
+            || self.diff_loading
+            || self.local_jobs_pending > 0
+            || self.commit_detail_loading.is_some()
+        {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
@@ -2955,7 +3134,14 @@ impl eframe::App for CtrlGitApp {
                         .resizable(false)
                         .show_separator_line(true)
                         .show(ui, |ui| {
-                            if let Some(ref repo) = self.repo_state {
+                            let loading_detail = self.commit_detail_loading.as_ref().is_some_and(|hash| {
+                                self.selected_hashes.len() == 1 && self.selected_hashes.contains(hash)
+                            });
+                            if loading_detail {
+                                ui.centered_and_justified(|ui| {
+                                    ui.spinner();
+                                });
+                            } else if let Some(ref repo) = self.repo_state {
                                 if let Some(action) = render_inspector(
                                     ui,
                                     &mut self.inspector_state,
@@ -3019,12 +3205,18 @@ impl eframe::App for CtrlGitApp {
                                             self.open_conflict_file(file);
                                         }
                                         InspectorAction::StageFiles(paths) => {
-                                            let _ = stage_files(&self.repo_root, &paths);
-                                            self.refresh_state();
+                                            self.queue_local_job("Staging", None, move |root| {
+                                                stage_files(root, &paths)
+                                                    .map(|_| format!("Staged {} file(s)", paths.len()))
+                                                    .map_err(|e| format!("Stage failed: {}", e))
+                                            });
                                         }
                                         InspectorAction::UnstageFiles(paths) => {
-                                            let _ = unstage_files(&self.repo_root, &paths);
-                                            self.refresh_state();
+                                            self.queue_local_job("Unstaging", None, move |root| {
+                                                unstage_files(root, &paths)
+                                                    .map(|_| format!("Unstaged {} file(s)", paths.len()))
+                                                    .map_err(|e| format!("Unstage failed: {}", e))
+                                            });
                                         }
                                         InspectorAction::DiscardFiles(paths) => {
                                             self.request_destructive(DestructiveAction::DiscardFiles(paths));
@@ -3033,15 +3225,13 @@ impl eframe::App for CtrlGitApp {
                                             self.request_destructive(DestructiveAction::DiscardAll);
                                         }
                                         InspectorAction::Commit { message, amend } => {
-                                            match commit_changes(&self.repo_root, &message, amend) {
-                                                Ok(_) => {
-                                                    self.set_status("Changes committed");
-                                                    self.refresh_state();
-                                                }
-                                                Err(e) => {
-                                                    self.set_status(format!("Commit failed: {}", e))
-                                                }
-                                            }
+                                            // Queued behind any staging still running, so it
+                                            // commits exactly what was staged before the click.
+                                            self.queue_local_job("Committing", None, move |root| {
+                                                commit_changes(root, &message, amend)
+                                                    .map(|_| "Changes committed".to_string())
+                                                    .map_err(|e| format!("Commit failed: {}", e))
+                                            });
                                         }
                                         InspectorAction::RewordCommitPrompt {
                                             hash,
@@ -3466,25 +3656,16 @@ impl eframe::App for CtrlGitApp {
                                         SelectedPatchMode::Stage,
                                     );
                                     if let Some(patch) = patch_opt {
-                                        match stage_selected_patch(&self.repo_root, &patch) {
-                                            Ok(_) => {
-                                                self.set_status(format!("Staged selected changes in {}", file.path));
-                                                self.inspector_state.diff_selection.clear();
-                                                self.refresh_state();
-                                                let diff_source = DiffSource::Unstaged;
-                                                if let Ok(new_diff) = get_file_diff(&self.repo_root, &diff_source, &file.path, &file.status) {
-                                                    if new_diff.trim().is_empty() {
-                                                        self.inspector_state.selected_file = None;
-                                                        self.inspector_state.diff_content = None;
-                                                    } else {
-                                                        self.inspector_state.diff_content = Some(new_diff);
-                                                    }
-                                                }
-                                            }
-                                            Err(e) => {
-                                                self.set_status(format!("Stage selected failed: {}", e));
-                                            }
-                                        }
+                                        let path = file.path.clone();
+                                        self.queue_local_job(
+                                            "Staging selected lines",
+                                            Some(JobFollowUp::ReloadDiff { file: file.clone(), source: DiffSource::Unstaged }),
+                                            move |root| {
+                                                stage_selected_patch(root, &patch)
+                                                    .map(|_| format!("Staged selected changes in {}", path))
+                                                    .map_err(|e| format!("Stage selected failed: {}", e))
+                                            },
+                                        );
                                     } else {
                                         self.set_status("No valid changes selected to stage");
                                     }
@@ -3513,25 +3694,16 @@ impl eframe::App for CtrlGitApp {
                                         SelectedPatchMode::Unstage,
                                     );
                                     if let Some(patch) = patch_opt {
-                                        match unstage_selected_patch(&self.repo_root, &patch) {
-                                            Ok(_) => {
-                                                self.set_status(format!("Unstaged selected changes in {}", file.path));
-                                                self.inspector_state.diff_selection.clear();
-                                                self.refresh_state();
-                                                let diff_source = DiffSource::Staged;
-                                                if let Ok(new_diff) = get_file_diff(&self.repo_root, &diff_source, &file.path, &file.status) {
-                                                    if new_diff.trim().is_empty() {
-                                                        self.inspector_state.selected_file = None;
-                                                        self.inspector_state.diff_content = None;
-                                                    } else {
-                                                        self.inspector_state.diff_content = Some(new_diff);
-                                                    }
-                                                }
-                                            }
-                                            Err(e) => {
-                                                self.set_status(format!("Unstage selected failed: {}", e));
-                                            }
-                                        }
+                                        let path = file.path.clone();
+                                        self.queue_local_job(
+                                            "Unstaging selected lines",
+                                            Some(JobFollowUp::ReloadDiff { file: file.clone(), source: DiffSource::Staged }),
+                                            move |root| {
+                                                unstage_selected_patch(root, &patch)
+                                                    .map(|_| format!("Unstaged selected changes in {}", path))
+                                                    .map_err(|e| format!("Unstage selected failed: {}", e))
+                                            },
+                                        );
                                     } else {
                                         self.set_status("No valid changes selected to unstage");
                                     }
@@ -3642,18 +3814,8 @@ impl eframe::App for CtrlGitApp {
                                 }
                                 GraphAction::OpenCommitDiff(hash) => {
                                     self.select_commit_in_graph(hash);
-                                    if let Some(ref detail) = self.commit_detail {
-                                        if let Some(first) = detail.files.first().cloned() {
-                                            let diff_source = DiffSource::Commit {
-                                                hash: detail.hash.clone(),
-                                                parent: detail.parents.first().cloned(),
-                                            };
-                                            if let Ok(diff) = get_file_diff(&self.repo_root, &diff_source, &first.path, &first.status) {
-                                                self.inspector_state.selected_file = Some(first);
-                                                self.inspector_state.diff_content = Some(diff);
-                                            }
-                                        }
-                                    }
+                                    // The details arrive in the background; open the first file then.
+                                    self.open_first_file_on_detail = true;
                                 }
                                 GraphAction::ToggleSelectCommit(hash) => {
                                     if self.selected_hashes.contains(&hash) {
@@ -3822,14 +3984,18 @@ impl eframe::App for CtrlGitApp {
                                     self.set_status(format!("Copied tag '{}' to clipboard", name));
                                 }
                                 GraphAction::StageAll => {
-                                    let _ = stage_all(&self.repo_root);
-                                    self.set_status("Staged all changes");
-                                    self.refresh_state();
+                                    self.queue_local_job("Staging all changes", None, |root| {
+                                        stage_all(root)
+                                            .map(|_| "Staged all changes".to_string())
+                                            .map_err(|e| format!("Stage all failed: {}", e))
+                                    });
                                 }
                                 GraphAction::UnstageAll => {
-                                    let _ = unstage_all(&self.repo_root);
-                                    self.set_status("Unstaged all changes");
-                                    self.refresh_state();
+                                    self.queue_local_job("Unstaging all changes", None, |root| {
+                                        unstage_all(root)
+                                            .map(|_| "Unstaged all changes".to_string())
+                                            .map_err(|e| format!("Unstage all failed: {}", e))
+                                    });
                                 }
                                 GraphAction::DiscardAll => {
                                     self.request_destructive(DestructiveAction::DiscardAll);
@@ -4796,10 +4962,11 @@ impl eframe::App for CtrlGitApp {
             &mut executed,
         ) {
             if let Some(action) = executed {
-                self.after_destructive(&action);
+                self.queue_destructive(action);
+            } else {
+                self.set_status(msg);
+                self.refresh_after_git_action();
             }
-            self.set_status(msg);
-            self.refresh_after_git_action();
         }
 
         render_preferences_modal(&ctx, &mut self.preferences_modal, &mut self.config);
@@ -5095,7 +5262,8 @@ fn render_prompt_modal(
                                         .corner_radius(CornerRadius::same(4)),
                                     );
                                     if confirm.clicked() {
-                                        status_update = Some(run_destructive(action, repo_root));
+                                        // The app queues it behind any running staging.
+                                        status_update = Some(String::new());
                                         *executed = Some(action.clone());
                                         close = true;
                                     }
@@ -7314,6 +7482,13 @@ mod tests {
         assert_eq!(app.config.recent_repos.first(), Some(&app.repo_root));
         assert!(app.editor_file_path.is_none());
         app.checkout_branch("topic");
+        assert_eq!(app.local_jobs_pending, 1, "checkout runs on the local Git worker");
+        let (_, result, follow_up) = app
+            .local_result_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("checkout result");
+        assert_eq!(result.as_deref(), Ok("Checked out 'topic'"));
+        assert!(matches!(follow_up, Some(JobFollowUp::Checkout { ref target }) if target == "topic"));
         assert_eq!(
             git_exec(&repo, &["branch", "--show-current"])
                 .expect("read current branch")

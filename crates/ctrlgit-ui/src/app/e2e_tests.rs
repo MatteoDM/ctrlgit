@@ -1217,3 +1217,35 @@ fn e2e_clicking_a_changed_file_loads_its_diff_in_the_background() {
     );
 }
 
+
+#[test]
+fn e2e_local_git_jobs_run_in_click_order() {
+    run_isolated("e2e_local_git_jobs_run_in_click_order", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the repository to load", |app| !app.is_refreshing);
+
+        // A stage and a commit clicked back to back: the commit must see the staged file.
+        let paths = vec!["dir/b.txt".to_string()];
+        d.app.queue_local_job("Staging", None, move |root| {
+            stage_files(root, &paths).map(|_| "Staged".into()).map_err(|e| e.to_string())
+        });
+        d.app.queue_local_job("Committing", None, |root| {
+            commit_changes(root, "queued commit", false)
+                .map(|_| "Changes committed".into())
+                .map_err(|e| e.to_string())
+        });
+        assert_eq!(d.app.local_jobs_pending, 2);
+
+        d.run_until("both jobs and the refresh to finish", |app| {
+            app.local_jobs_pending == 0
+                && app.repo_state.as_ref().is_some_and(|r| {
+                    r.changes == 0 && r.rows.first().is_some_and(|row| row.subject == "queued commit")
+                })
+        });
+        assert_eq!(
+            git_stdout(&repo, &["show", "--name-only", "--format=", "HEAD"]).trim(),
+            "dir/b.txt"
+        );
+    });
+}
