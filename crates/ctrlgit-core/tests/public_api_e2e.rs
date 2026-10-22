@@ -128,6 +128,9 @@ fn public_git_output_parsers_handle_realistic_records() {
     let parsed_detail = parse_commit_detail(&detail, files.clone()).expect("parse commit detail");
     assert_eq!(parsed_detail.subject, "subject");
     assert_eq!(parsed_detail.body, "subject\nbody");
+    // `git show -z` terminates the record with a NUL that is not part of the message.
+    let nul_terminated = parse_commit_detail(&format!("{detail}\0"), Vec::new()).expect("parse -z output");
+    assert_eq!(nul_terminated.body, "subject\nbody");
     assert_eq!(parsed_detail.files.len(), 1);
     assert!(parse_commit_detail("short", Vec::new()).is_none());
 

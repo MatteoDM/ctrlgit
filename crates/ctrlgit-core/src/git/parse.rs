@@ -58,7 +58,12 @@ pub fn parse_commit_detail(output: &str, files: Vec<FileChange>) -> Option<Commi
     let committer = parts[5].to_string();
     let committer_email = parts[6].to_string();
     let commit_date = parts[7].parse::<i64>().unwrap_or(0);
-    let body = parts[8..].join(&FIELD_SEP.to_string()).trim().to_string();
+    // `git show -z` ends the record with a NUL; it is not part of the message.
+    let body = parts[8..]
+        .join(&FIELD_SEP.to_string())
+        .trim_end_matches('\0')
+        .trim()
+        .to_string();
     let subject = body.lines().next().unwrap_or("").to_string();
 
     Some(CommitDetail {
