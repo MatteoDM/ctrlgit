@@ -100,7 +100,7 @@ Inspired by the polished visual organization of modern tools like GitKraken and 
     - **Conflicts**: Per-file cyan status badges; select a conflicted file to open the central three-way editor.
   - **File Explorer Tab**: Complete filesystem tree of the repository with whole-row clicking and double-click to reveal.
 - **Settings & Preferences View**:
-  - Dedicated full-workbench settings interface with categorized navigation (General, Git, Appearance, Keybindings, Graph, Terminal).
+  - Dedicated full-workbench settings interface with search and categorized navigation (General, Appearance, Git & Identity, Graph View, Submodules & Worktrees, Diff & Blame, Confirmations, Shortcuts).
   - Persisted to standard OS configuration paths (`~/.config/ctrlgit/config.json`).
 
 ---
@@ -110,6 +110,9 @@ Inspired by the polished visual organization of modern tools like GitKraken and 
 ```
 ctrlgit-app/
 ├── Cargo.toml                    # Root workspace configuration (Rust 2024 edition)
+├── .claude/skills/               # Claude Code skills for working on this repository
+├── .github/workflows/release.yml # CI (tests on Linux/Windows/macOS) and release pipeline
+├── scripts/package.sh            # Packages release binaries (CtrlGit.app on macOS)
 ├── apps/
 │   └── ctrlgit/                  # Main desktop entry point
 │       ├── assets/               # Application icons and desktop assets
@@ -120,16 +123,19 @@ ctrlgit-app/
 │   │   │   ├── config.rs         # Configuration loader & persistent JSON model
 │   │   │   ├── error.rs          # Unified AppError and AppResult types
 │   │   │   ├── git/
+│   │   │   │   ├── discover.rs   # Repository discovery and root detection
 │   │   │   │   ├── exec.rs       # Command runner with safe UTF-8 boundaries & logging
 │   │   │   │   └── parse.rs      # Streaming parsers for log, diffs, refs, status, worktrees
-│   │   │   ├── ops.rs            # Staging, partial diff patches, branch, stash, worktree ops
+│   │   │   ├── ops.rs            # Staging, partial diff patches, branch, stash, worktree, conflict ops
 │   │   │   ├── repo.rs           # Repository state assembler & commit detail builder
 │   │   │   ├── types.rs          # Data transfer objects (Row, Branch, Stash, Diff, FileChange)
 │   │   │   └── watcher.rs        # Multi-threaded filesystem watcher (crossbeam + notify)
-│   │   └── tests/                # Core unit and integration test suite (27 tests)
+│   │   └── tests/                # Integration tests against temporary Git repositories
 │   └── ctrlgit-ui/               # Immediate-mode desktop interface (egui 0.37 + wgpu)
+│       ├── tests/                # Headless UI tests (conflict editor, public widgets)
 │       └── src/
-│           ├── app.rs            # Top-level CtrlGitApp, workbench layout, modals, routing
+│           ├── app.rs            # Top-level CtrlGitApp, workbench layout, prompt modals, routing
+│           ├── app/e2e_tests.rs  # Headless end-to-end tests driving the whole app
 │           ├── console.rs        # Diagnostic Git command log drawer
 │           ├── dialog.rs         # Safe native folder dialog launcher
 │           ├── graph/
@@ -139,10 +145,11 @@ ctrlgit-app/
 │           ├── icons.rs          # Vector-painted Codicons (GitBranch, Stash, Tag, Sync, etc.)
 │           ├── inspector/
 │           │   ├── blame_view.rs # File editor and interactive blame viewer
+│           │   ├── conflict_merge.rs # In-place two-sided merge conflict editor
 │           │   ├── diff_view.rs  # Unified & Side-by-Side diff renderer with drag-selection
 │           │   ├── file_tree.rs  # Hierarchical stage tree & flat file list
 │           │   └── mod.rs        # Commit detail, multi-commit compare, stage controls
-│           ├── modals/           # Interactive Cherry-Pick, Worktree, and Stash modals
+│           ├── modals/           # Cherry-pick, clone, open-repository and preferences modals
 │           ├── settings.rs       # Settings content, categories, shortcuts, and filter search
 │           ├── sidebar/          # Dual-tab sidebar (Refs tree and File Explorer)
 │           └── theme.rs          # VS Code Dark+ color palette & typography
@@ -158,12 +165,17 @@ ctrlgit-app/
 | Action | Shortcut / Gesture | Context |
 | :--- | :--- | :--- |
 | **Search Commits** | `Ctrl + F` | Global / Toolbar |
-| **Commit Staged Changes** | `Ctrl + Enter` | Stage Inspector |
-| **Stage All Changes** | `Ctrl + Shift + A` | WIP Row / Stage |
-| **Unstage All Changes** | `Ctrl + Shift + U` | Stage Inspector |
-| **Refresh Repository** | `Ctrl + R` or `F5` | Global |
-| **Toggle Diagnostic Console** | `Ctrl + \`` | Global |
-| **Open Preferences** | `Ctrl + ,` | Global |
+| **Commit Staged Changes** | `Ctrl + Enter` | Commit message box |
+| **Refresh Repository** | `F5` | Global |
+| **Undo Last Git Action** | `Ctrl + Z` | Global |
+| **Open Repository** | `Ctrl + O` | Global |
+| **Clone Repository** | `Ctrl + Shift + O` | Global |
+| **Toggle Diagnostic Console** | `Ctrl + \`` or `Ctrl + J` | Global |
+| **Open / Exit Settings** | `Ctrl + ,` | Global |
+| **Toggle Sidebar** | `Ctrl + Shift + B` | Global |
+| **Toggle Inspector** | `Ctrl + B` | Global |
+| **Close Modal / Exit Settings** | `Esc` | Global |
+| **Back to Parent Repository** | `Alt + Left` / `Alt + Up` | Submodule |
 | **Select Multiple Commits** | `Ctrl + Click` | Commit Graph |
 | **Select Commit Range** | `Shift + Click` | Commit Graph |
 | **Checkout Branch** | Left-Click Branch Chip | Commit Graph |
@@ -173,7 +185,9 @@ ctrlgit-app/
 | **Stage Selected Lines** | Right-Click Selection → Stage | Diff Viewer |
 | **Discard Selected Lines**| Right-Click Selection → Discard | Diff Viewer |
 | **Resize Columns** | Click & Drag Splitter Line | Graph / SHA / Date / Author |
-| **Back Navigation** | Mouse Button 4 | Graph / Views |
+| **Back Navigation** | Mouse Button 4 | Settings / Submodule |
+
+The in-app cheat sheet lives under *Settings → Shortcuts*.
 
 ---
 
@@ -213,11 +227,12 @@ cargo test --workspace
 The `CI and Release` workflow (`.github/workflows/release.yml`) runs on every push and pull request.
 Binaries are built only when the tests pass on Linux, Windows and macOS.
 
-To publish a release, bump `version` in the workspace `Cargo.toml`, commit it, then tag it:
+To publish a release, bump `version` in the workspace `Cargo.toml` (the version shown in Settings follows it), commit it together with `Cargo.lock`, then tag it:
 ```bash
-git tag v0.2.0
-git push origin v0.2.0
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
+Tags containing a `-` (for example `v0.3.0-rc.1`) are published as prereleases.
 The tag must match the Cargo version, otherwise the release stops before building. The workflow publishes
 a GitHub release with these archives and a `SHA256SUMS.txt`:
 - `ctrlgit-vX.Y.Z-linux-x86_64.tar.gz` and `ctrlgit-vX.Y.Z-linux-aarch64.tar.gz`
@@ -241,23 +256,45 @@ CtrlGit stores user settings in standard operating system directories:
 - **macOS**: `~/Library/Application Support/ctrlgit/config.json`
 - **Windows**: `%APPDATA%\ctrlgit\config.json`
 
-Example configuration snippet:
+The file is written by the Settings view; every key is optional and falls back to its default. Example snippet:
 ```json
 {
-  "theme": "dark",
-  "font_size": 13.0,
-  "default_diff_mode": "split",
-  "diff_context_lines": 5,
-  "auto_fetch": true,
-  "auto_fetch_interval_minutes": 5,
-  "auto_update_submodules": true,
-  "branch_label_colors": true,
-  "show_author": true,
-  "show_date": true,
-  "show_sha": true,
-  "terminal_emulator": "auto"
+  "ctrlgit.ui.zoomFactor": 1.2,
+  "ctrlgit.repository.refreshIntervalSeconds": 5,
+  "ctrlgit.graph.initialLoadCommits": 1000,
+  "ctrlgit.graph.showAuthor": true,
+  "ctrlgit.graph.showDate": true,
+  "ctrlgit.graph.showSha": true,
+  "ctrlgit.graph.branchLabelColors": true,
+  "ctrlgit.diff.style": "unified",
+  "ctrlgit.pull.rebase": true,
+  "ctrlgit.pull.autostash": true,
+  "ctrlgit.submodules.updateOnCheckout": true,
+  "ctrlgit.editor.command": "code",
+  "ctrlgit.confirm.hardReset": true,
+  "ctrlgit.confirm.discardAll": true
 }
 ```
+The external terminal is detected automatically (on Linux `xdg-terminal-exec`, then common emulators such as `kitty`, `alacritty`, `wezterm`, `foot`, `ptyxis`, `gnome-terminal`, `konsole` and `xterm`; Windows Terminal or `cmd.exe` on Windows, Terminal.app on macOS).
+
+A panic writes its message and backtrace to stderr and to `/tmp/ctrlgit_crash.log`.
+
+---
+
+## 🤖 Developing with Claude Code
+
+The repository ships project skills in [`.claude/skills/`](.claude/skills/) that Claude Code loads automatically:
+
+| Skill | Use it to |
+| :--- | :--- |
+| [`add-git-operation`](.claude/skills/add-git-operation/SKILL.md) | Add or change a Git operation end to end (core `ops.rs`, parsers, UI wiring, confirmations, tests) |
+| [`add-setting`](.claude/skills/add-setting/SKILL.md) | Add a persistent preference without breaking existing `config.json` files |
+| [`write-tests`](.claude/skills/write-tests/SKILL.md) | Write core integration tests and headless egui end-to-end tests on throwaway repositories |
+| [`run-app`](.claude/skills/run-app/SKILL.md) | Launch and debug the desktop app safely on a scratch repository |
+| [`verify`](.claude/skills/verify/SKILL.md) | Check a change the way CI does before committing |
+| [`release`](.claude/skills/release/SKILL.md) | Bump the version, tag and publish a release |
+
+Invoke one explicitly with `/<skill-name>`, or just describe the task and Claude picks the matching skill.
 
 ---
 

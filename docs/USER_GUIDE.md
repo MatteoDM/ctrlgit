@@ -208,11 +208,14 @@ Press **`Ctrl + \``** or click the **`>_`** button in the top toolbar to toggle 
 
 ## 11. Preferences & Settings
 
-Press **`Ctrl + ,`** or navigate to the **Settings** tab:
-- **General**: Default repository folder, automatic repository refresh interval, auto-update submodules.
-- **Git Options**: Default diff mode (Split vs Unified), diff context line count (`-U5`), branch label styling.
-- **Terminal Emulator**: Configure preferred terminal (`auto`, `kitty`, `alacritty`, `wezterm`, `gnome-terminal`, `xterm`).
-- **Graph & Columns**: Toggle Author, Date, and SHA column visibility.
-- **Interface Zoom**: Set the default UI scale at startup (default `1.2x`, equivalent to two `Ctrl +` presses).
-- **Repository Refresh**: Refresh repository status and the selected working-tree diff automatically (default every 5 seconds; configurable from 1 to 60 seconds).
-- Settings are saved to `~/.config/ctrlgit/config.json`.
+Press **`Ctrl + ,`** or use the gear button to open **Settings**. A search box filters every category; changes are saved immediately.
+- **General**: Pull defaults (rebase / autostash), repository refresh interval (default every 5 seconds; 1 to 60 seconds), clone and workspace defaults, external code editor, prompts, recent repositories.
+- **Appearance**: Panel sizes, interface zoom (default `1.2x`, equivalent to two `Ctrl +` presses), sidebar (`Ctrl + Shift + B`) and inspector (`Ctrl + B`) visibility, Git action bar, theme.
+- **Git & Identity**: Author name and e-mail attached to your commits.
+- **Graph View**: Number of commits loaded at start, Author / Date / SHA columns, branch and lane colours.
+- **Submodules & Worktrees**: Submodule updates on checkout and in the background, status badges, worktree folder.
+- **Diff & Blame**: Default diff style (unified or split) and blame annotations.
+- **Confirmations**: Choose which destructive actions (discard all, discard files, discard selected lines, hard reset, drop stash, clear stashes) ask before running. All are on by default.
+- **Shortcuts**: Keyboard and mouse cheat sheet.
+
+The external terminal opened by the terminal button is detected automatically (on Linux `xdg-terminal-exec` first, then common emulators). Settings are saved to `~/.config/ctrlgit/config.json` (macOS: `~/Library/Application Support/ctrlgit/`, Windows: `%APPDATA%\ctrlgit\`).

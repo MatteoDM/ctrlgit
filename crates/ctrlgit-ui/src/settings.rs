@@ -241,7 +241,7 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
                     ui.label(
-                        egui::RichText::new("CtrlGit v0.2.0")
+                        egui::RichText::new(concat!("CtrlGit v", env!("CARGO_PKG_VERSION")))
                             .font(font_small())
                             .color(COLOR_TEXT_MUTED),
                     );

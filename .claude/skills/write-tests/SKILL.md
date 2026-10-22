@@ -1,0 +1,117 @@
+---
+name: write-tests
+description: Write or fix CtrlGit tests — ctrlgit-core integration tests against throwaway git repositories, and headless egui end-to-end tests that drive the whole CtrlGitApp with synthetic clicks and keys. Use when adding tests for a feature or bug fix, when a test is flaky or fails on Windows/macOS CI, or when asked how the test suite works.
+---
+
+# Write CtrlGit tests
+
+All tests use real `git` on temporary repositories. Hard rules, because CI runs on Linux,
+Windows and macOS and developers run the suite on their own machines:
+
+- **Never** touch the developer's repositories, `$HOME` or real config. Every fixture lives under
+  `std::env::temp_dir()` with a unique name (pid + nanos + counter) and is removed in `Drop` or at
+  the end of the test.
+- Every fixture repo sets `user.name`, `user.email` (`*@example.invalid`) and
+  `core.autocrlf false`, and inits with `-b main` — otherwise results differ per machine/OS.
+- Use `-q` on git setup commands and assert they succeeded with stderr in the message.
+- Compare paths after `canonicalize()` (macOS `/var` → `/private/var`, Windows `\\?\`).
+- No sleeps for correctness; poll for a condition with a bounded loop (`run_until`).
+- Anything that calls `save_config` or `load_config` must run in an isolated child process (below).
+
+## Core integration tests — `crates/ctrlgit-core/tests/*.rs`
+
+Each file is its own crate and copies a small fixture helper (there is no shared test-utils crate;
+keep it that way unless asked). The canonical shape, from `test_conflict_ops.rs`:
+
+```rust
+static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+struct TestRepo(PathBuf);
+
+impl TestRepo {
+    fn new() -> Self {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
+        let nonce = format!("{nanos}_{}", NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed));
+        let root = std::env::temp_dir()
+            .join(format!("ctrlgit_<topic>_{}_{}", std::process::id(), nonce));
+        std::fs::create_dir_all(&root).expect("create temporary repository");
+        Self(root)
+    }
+    fn path(&self) -> &Path { &self.0 }
+}
+
+impl Drop for TestRepo {
+    fn drop(&mut self) { std::fs::remove_dir_all(&self.0).expect("remove temporary repository"); }
+}
+
+fn git(root: &Path, args: &[&str]) -> String { /* Command::new("git"), assert success, return stdout */ }
+```
+
+Then build the exact state you need with `git(...)` (a merge conflict, a stash, a bare remote for
+push tests — see `test_push_ops.rs`), call the `ctrlgit_core` function under test with
+`repo.path().to_str().unwrap()`, and assert on the repository with `git(...)` afterwards.
+
+Files by topic: `test_repo.rs` (state assembly), `test_stash_ops.rs`, `test_push_ops.rs`,
+`test_conflict_ops.rs` (merge/delete-modify/submodule conflicts), `ops_workflows_e2e.rs`
+(multi-step workflows), `public_api_e2e.rs` (parsers, discovery, config, watcher, command log),
+`test_live_repo.rs`.
+
+Config round-trips use the isolated-child pattern in `public_api_e2e.rs`
+(`config_load_save_round_trips_in_an_isolated_process`): the test re-executes its own binary with
+`--exact <name>` and `XDG_CONFIG_HOME` pointing to a temp dir. It is `#[cfg(target_os = "linux")]`
+because only Linux honours `XDG_CONFIG_HOME`.
+
+## Headless UI end-to-end tests — `crates/ctrlgit-ui/src/app/e2e_tests.rs`
+
+These live inside the crate (`#[cfg(test)] mod e2e_tests;` in `app.rs`) so they can build a
+`CtrlGitApp` with `from_context` and read its private state. Template:
+
+```rust
+#[test]
+fn e2e_<area>_<behaviour>() {
+    run_isolated("e2e_<area>_<behaviour>", |area| {   // name MUST equal the fn name
+        let repo = fixture_repo(area);                 // 2 commits + unstaged edit to dir/b.txt
+        let mut d = Driver::open(&repo);               // waits until repo_state has changes
+
+        d.click_label("Stash");                        // find widget by visible/accessible label
+        d.run_until("the working tree to be stashed", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+        });
+        assert_eq!(git_stdout(&repo, &["stash", "list"]).lines().count(), 1);
+    });
+}
+```
+
+- `run_isolated` re-runs the test in a child process with `XDG_CONFIG_HOME` and `HOME` set to a
+  temp area, because the app saves config on many clicks. The string must match the test function
+  name exactly or the child runs nothing and the test passes vacuously.
+- `Driver` feeds `RawInput` through the same `logic` + `ui` path eframe uses on a 1440×900
+  viewport, and finds widgets through AccessKit and painted text. Helpers: `click_label`,
+  `click_label_below_toolbar` (when the label also exists in the toolbar), `context_click_label`
+  (right-click), `click`/`click_with(pos, button)`, `key(Key, Modifiers)`, `type_text`, `settle`,
+  `run_until(what, predicate)`, `has`, `count_text`, `toggled`, `visible_labels` (print it when a
+  label is not found).
+- Git actions started with `run_git_action_async` and refreshes run on threads: after a click that
+  runs git, always `run_until` the resulting `app.repo_state`, never assert immediately.
+- Use `Driver::open_with(&repo, |app| ...)` to change initial state (e.g. expand a collapsed panel).
+- For destructive actions test both: cancel/Escape leaves the files intact, and confirming runs it.
+- Assert on the real repository (`git_stdout`, `fs::read_to_string`) as well as on `d.app` state.
+
+Component-level UI tests that don't need the whole app (e.g. `tests/conflict_editor_e2e.rs`)
+render one widget with `egui::Context::run_ui` / `ctx.run` and synthetic `RawInput`, then inspect
+the emitted `Shape::Text` to check what is visible. Pure helpers (lane layout, patch building, ref
+ranking) get plain unit tests in the module's `mod tests`.
+
+## Running
+
+```bash
+cargo test --workspace --locked                     # what CI runs (Linux, Windows, macOS)
+cargo test -p ctrlgit-core --test test_conflict_ops # one core integration file
+cargo test -p ctrlgit-ui --lib app::e2e_tests       # all app e2e tests
+cargo test -p ctrlgit-ui --lib app::e2e_tests::e2e_toolbar_stash_then_pop_restores_the_change
+cargo test -p ctrlgit-ui --test conflict_editor_e2e
+```
+
+Add `-- --nocapture` to see the `[git] ... $ git ...` lines every command prints, which is the
+fastest way to see what an operation actually ran. Inside `run_isolated` the child's output is
+only shown when it fails.

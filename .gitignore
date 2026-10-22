@@ -3,6 +3,9 @@ target/
 **/*.rs.bk
 *.pdb
 
+# Release archives written by scripts/package.sh
+dist/
+
 # Logs & temp files
 *.log
 

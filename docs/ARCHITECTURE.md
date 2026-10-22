@@ -51,7 +51,8 @@ ctrlgit-app/
             │   ├── diff_view.rs  # Unified & Side-by-Side diff renderer with drag-selection
             │   ├── file_tree.rs  # Stage file tree & flat file list
             │   └── mod.rs        # Stage controls & commit details
-            ├── modals/           # Cherry-pick, worktree, stash, and force push dialogs
+            ├── modals/           # Cherry-pick, clone, open-repository and preferences modals
+            │                     # (prompt/confirmation modals live in app.rs)
             ├── settings.rs       # Settings content, category navigation, search filter
             ├── sidebar/          # Dual-tab sidebar (Git Refs & File Explorer)
             └── theme.rs          # Theme configuration & VS Code Dark+ color palette
@@ -148,3 +149,21 @@ Colors match the professional VS Code Dark+ developer palette:
 1. **Filesystem Watcher**: Runs in a separate background thread using `notify::RecommendedWatcher`. File change events are transmitted over an unbounded `crossbeam_channel::Receiver` and polled on every UI frame without locking.
 2. **Safe Terminal Spawning**: Spawns external terminals in an independent POSIX process group (`process_group(0)`) with `Stdio::null()` for stdin/stdout/stderr, ensuring GUI stability even if the terminal process exits or fails.
 3. **Guardrails for Destructive Git Actions**: Rebase, force push, hard reset, and discard operations require explicit interactive confirmations.
+4. **Background Work**: Repository refreshes (`assemble_repo_state`) and slow Git actions (fetch, pull, push, stash, merge, clone) run on named worker threads (`ctrlgit-bg-refresh`, `ctrlgit-git-action`). Results come back over crossbeam channels drained in `CtrlGitApp::logic` each frame; a refresh epoch discards snapshots that are stale because the repository or a Git action changed in the meantime. Only one Git action runs at a time.
+
+---
+
+## 6. UI Event Flow
+
+Panels never run Git commands themselves. `render_sidebar`, `render_graph_canvas` and `render_inspector` return action enums (`SidebarAction`, `GraphAction`, `InspectorAction`); `app.rs` matches on them and calls `ctrlgit-core`. Actions that need input open a `PromptModal`; actions that can lose work go through `DestructiveAction` and `request_destructive`, which asks for confirmation unless the matching `ctrlgit.confirm.*` setting is turned off.
+
+---
+
+## 7. Testing
+
+All tests use the real `git` binary on temporary repositories and never touch the user's repositories or configuration:
+- `crates/ctrlgit-core/tests/`: integration tests for operations, parsers, conflicts, push/stash workflows, configuration and the watcher.
+- `crates/ctrlgit-ui/src/app/e2e_tests.rs`: headless end-to-end tests. A `Driver` feeds synthetic pointer and keyboard events through the same `logic` + `ui` path eframe uses and locates widgets through AccessKit labels. Each test runs in a child process with `XDG_CONFIG_HOME`/`HOME` pointing to a temporary folder.
+- `crates/ctrlgit-ui/tests/`: component-level UI tests such as the conflict editor.
+
+CI runs `cargo test --workspace --locked` on Linux, Windows and macOS before any release build.
