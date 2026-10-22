@@ -204,22 +204,27 @@ pub fn render_drop_menu(ctx: &egui::Context, menu: &BranchDropMenu) -> DropMenuO
                     );
                 });
                 ui.separator();
-                for action in &menu.actions {
-                    let mut button = ui.button(action.label());
-                    if let Some(branch) = action.checks_out(menu.current.as_deref()) {
-                        button = button.on_hover_text(format!("Checks out '{branch}' first"));
+                // Same look as egui's context menus: frameless rows highlighted on hover,
+                // spanning the menu's width.
+                egui::containers::menu::menu_style(ui.style_mut());
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                    for action in &menu.actions {
+                        let mut button = ui.button(action.label());
+                        if let Some(branch) = action.checks_out(menu.current.as_deref()) {
+                            button = button.on_hover_text(format!("Checks out '{branch}' first"));
+                        }
+                        if button.clicked() {
+                            outcome = DropMenuOutcome::Run(action.clone());
+                        }
                     }
-                    if button.clicked() {
-                        outcome = DropMenuOutcome::Run(action.clone());
+                    if let Some(note) = &menu.note {
+                        ui.label(egui::RichText::new(note).font(font_small()).color(COLOR_TEXT_DIM));
                     }
-                }
-                if let Some(note) = &menu.note {
-                    ui.label(egui::RichText::new(note).font(font_small()).color(COLOR_TEXT_DIM));
-                }
-                ui.separator();
-                if ui.button("Cancel").clicked() {
-                    outcome = DropMenuOutcome::Close;
-                }
+                    ui.separator();
+                    if ui.button("Cancel").clicked() {
+                        outcome = DropMenuOutcome::Close;
+                    }
+                });
             });
         });
     let pressed_outside = ctx.input(|i| i.pointer.any_pressed())
