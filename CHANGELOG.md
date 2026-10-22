@@ -1,0 +1,33 @@
+# Changelog
+
+All notable changes to CtrlGit. The release workflow publishes the section matching the tag
+as the GitHub release notes, so add a `## [X.Y.Z]` section before tagging `vX.Y.Z`.
+
+## [0.3.0] - 2026-10-22
+
+First published release with downloadable builds for Linux (x86_64, aarch64), Windows (x86_64)
+and macOS (Apple Silicon, Intel).
+
+### Added
+- Background fetch of every remote, every 5 minutes by default
+  (*Settings → General → Remote Updates*, `0` turns it off). Remotes that need a password or
+  passphrase are skipped instead of opening a prompt; the first failure is shown in the status bar.
+- The window refreshes as soon as it regains focus.
+
+### Changed
+- Much cheaper live refresh: history is rebuilt only when refs actually move, detected from the
+  filesystem. An idle repository now costs one `git status` per refresh instead of ~22 git
+  processes, and submodules are inspected only when one of them moves.
+- The refresh timer slows to 30 seconds while the window is in the background.
+- A full refresh requested while another refresh is running is queued instead of dropped.
+
+### Fixed
+- Windows: no console window opens next to the app, and git commands no longer flash `cmd`
+  windows.
+- Windows: repositories, the external editor, terminal and file manager use plain `C:\...`
+  paths instead of `\\?\C:\...`; paths already saved in the configuration are cleaned up.
+- Windows: VS Code, Cursor and VSCodium installed as `.cmd` launchers open the repository in a
+  new window, like on Linux and macOS.
+- The file watcher follows linked worktrees and `packed-refs`, and ignores `FETCH_HEAD`, `index`
+  and lock files.
+- The crash log is written to the system temp directory on every platform.

@@ -22,19 +22,27 @@ publishing.
    they didn't say (patch/minor/major per semver).
 2. Bump `version` under `[workspace.package]` in the root `Cargo.toml`. All crates inherit it;
    the About text in Settings uses `CARGO_PKG_VERSION`, so nothing else holds the number.
+   Add a `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md` (Added / Changed / Fixed, written
+   for users). The `release` job publishes that section as the release notes and fails if it is
+   missing. Draft it from `git log --oneline v<previous>..HEAD`.
 3. Refresh the lockfile and verify (see the `verify` skill):
    ```bash
    cargo build --workspace
    cargo test --workspace --locked
    ```
-4. Commit: `chore: release vX.Y.Z` with `Cargo.toml` and `Cargo.lock`.
-5. **Ask the user before pushing** — pushing a tag publishes a public release. Then:
+4. Commit: `chore: release vX.Y.Z` with `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`.
+5. Push `main` and **dry-run the build**: *Actions → CI and Release → Run workflow* on `main`
+   (or `gh workflow run release.yml --ref main`). It runs tests, `prepare` and all five `build`
+   jobs but not `release`. Only a fully green dry run means the tag will publish; the build
+   stage only runs on tags or manual runs, so a green push CI says nothing about packaging.
+   Optionally download the Windows artifact and check that `ctrlgit.exe` opens without a
+   console window.
+6. **Ask the user before tagging** — pushing a tag publishes a public release. Then:
    ```bash
-   git push origin main
    git tag vX.Y.Z
    git push origin vX.Y.Z
    ```
-6. Follow the run with `gh run list --workflow release.yml --limit 3` /
+7. Follow the run with `gh run list --workflow release.yml --limit 3` /
    `gh run watch <id>`; when it finishes, `gh release view vX.Y.Z` should list 5 archives plus
    `SHA256SUMS.txt`.
 

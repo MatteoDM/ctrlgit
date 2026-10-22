@@ -228,7 +228,11 @@ cargo test --workspace
 The `CI and Release` workflow (`.github/workflows/release.yml`) runs on every push and pull request.
 Binaries are built only when the tests pass on Linux, Windows and macOS.
 
-To publish a release, bump `version` in the workspace `Cargo.toml` (the version shown in Settings follows it), commit it together with `Cargo.lock`, then tag it:
+To publish a release:
+1. Bump `version` in the workspace `Cargo.toml` (the version shown in Settings follows it) and add a `## [X.Y.Z]` section to [`CHANGELOG.md`](CHANGELOG.md); that section becomes the release notes, and the release stops if it is missing.
+2. Commit with `Cargo.lock` and push `main`.
+3. Dry run: in *Actions → CI and Release → Run workflow* start the workflow on `main`. It runs the tests and builds all five archives without publishing anything; they are kept as run artifacts for 14 days.
+4. When the dry run is green, tag and push:
 ```bash
 git tag vX.Y.Z
 git push origin vX.Y.Z
@@ -239,6 +243,8 @@ a GitHub release with these archives and a `SHA256SUMS.txt`:
 - `ctrlgit-vX.Y.Z-linux-x86_64.tar.gz` and `ctrlgit-vX.Y.Z-linux-aarch64.tar.gz`
 - `ctrlgit-vX.Y.Z-windows-x86_64.zip`
 - `ctrlgit-vX.Y.Z-macos-arm64.tar.gz` and `ctrlgit-vX.Y.Z-macos-x86_64.tar.gz` (each contains `CtrlGit.app`)
+
+Every archive includes `LICENSE`; the Linux and Windows ones also include `README.md`. On Windows the release `ctrlgit.exe` is a GUI application: it opens no console window (debug builds keep it for logs).
 
 The macOS app is ad-hoc signed, not notarized. On first launch macOS may block it: right-click the app and choose *Open*.
 
@@ -279,7 +285,7 @@ The file is written by the Settings view; every key is optional and falls back t
 ```
 The external terminal is detected automatically (on Linux `xdg-terminal-exec`, then common emulators such as `kitty`, `alacritty`, `wezterm`, `foot`, `ptyxis`, `gnome-terminal`, `konsole` and `xterm`; Windows Terminal or `cmd.exe` on Windows, Terminal.app on macOS).
 
-A panic writes its message and backtrace to stderr and to `/tmp/ctrlgit_crash.log`.
+A panic writes its message and backtrace to stderr and to `ctrlgit_crash.log` in the system temp directory (`/tmp` on Linux, `%TEMP%` on Windows).
 
 ---
 

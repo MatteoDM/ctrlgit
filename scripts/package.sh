@@ -27,6 +27,7 @@ case "$(uname -s)" in
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "$bin" "$app/Contents/MacOS/ctrlgit"
     cp "$root/apps/ctrlgit/assets/icon.icns" "$app/Contents/Resources/icon.icns"
+    cp "$root/LICENSE" "$app/Contents/Resources/LICENSE"
     cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -51,8 +52,8 @@ PLIST
     ;;
   *)
     cp "$bin" "$stage/ctrlgit"
-    cp "$root/README.md" "$stage/README.md"
-    tar -C "$stage" -czf "$dist/$name.tar.gz" ctrlgit README.md
+    cp "$root/README.md" "$root/LICENSE" "$stage/"
+    tar -C "$stage" -czf "$dist/$name.tar.gz" ctrlgit README.md LICENSE
     ;;
 esac
 

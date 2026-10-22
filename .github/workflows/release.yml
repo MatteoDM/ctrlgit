@@ -135,9 +135,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force dist | Out-Null
           $name = "ctrlgit-v$env:VERSION-$env:LABEL"
-          Compress-Archive -Path "target/$env:TARGET/release/ctrlgit.exe" -DestinationPath "dist/$name.zip" -Force
+          Compress-Archive -Path "target/$env:TARGET/release/ctrlgit.exe", README.md, LICENSE -DestinationPath "dist/$name.zip" -Force
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: ctrlgit-${{ matrix.artifact }}
           path: dist/*
@@ -155,7 +155,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           pattern: ctrlgit-*
           merge-multiple: true
@@ -172,7 +172,17 @@ jobs:
         run: |
           prerelease=()
           if [[ "$TAG" == *-* ]]; then prerelease=(--prerelease); fi
+          # The CHANGELOG.md section for this version, without its heading, becomes the notes.
+          awk -v version="${TAG#v}" '
+            /^## \[/ { if (found) exit; found = index($0, "[" version "]") > 0; next }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if [[ ! -s notes.md ]]; then
+            echo "CHANGELOG.md has no section for ${TAG#v}" >&2
+            exit 1
+          fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "CtrlGit $TAG" --generate-notes --verify-tag "${prerelease[@]}"
+            gh release create "$TAG" --title "CtrlGit $TAG" --notes-file notes.md \
+              --verify-tag "${prerelease[@]}"
           fi
           gh release upload "$TAG" dist/* --clobber
