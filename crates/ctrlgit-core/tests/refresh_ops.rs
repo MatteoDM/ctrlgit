@@ -24,7 +24,9 @@ impl TestArea {
             std::process::id()
         ));
         std::fs::create_dir_all(&root).expect("create temporary area");
-        Self(root.canonicalize().expect("canonicalize temporary area"))
+        // Not canonicalized: on Windows that yields a `\\?\C:\...` path, which git reads as a
+        // host name when it is used as a remote or submodule URL.
+        Self(root)
     }
 
     fn repo(&self, name: &str) -> PathBuf {
