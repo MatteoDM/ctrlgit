@@ -85,6 +85,7 @@ Inspired by the polished visual organization of modern tools like GitKraken and 
   - **Fast Actions**: Undo, Fetch All, Pull, Push, Branch, Stash, and Pop stay together in a dedicated wrapped Git action bar below the main toolbar at every window width, including full screen.
   - **Configured Pull**: The primary Pull action honors the configured rebase and autostash preferences; right-click offers fast-forward-only and rebase variants.
   - **Responsive behavior**: Network operations and stash creation run in the background so the UI remains responsive while Git works.
+  - **Cheap live refresh**: History is rebuilt only when refs actually move (detected from the filesystem); otherwise a refresh is a single `git status`, and remotes are fetched in the background every 5 minutes.
   - **External Directory Reveal**: One-click reveal of repository root in the system file manager.
   - **Terminal Launcher**: Launches configured terminal in the repo root.
   - **Diagnostic Console Drawer**: Bottom sliding drawer showing a live, searchable log of all executed Git commands, exit codes, execution times, and stdout/stderr output.
@@ -261,6 +262,7 @@ The file is written by the Settings view; every key is optional and falls back t
 {
   "ctrlgit.ui.zoomFactor": 1.2,
   "ctrlgit.repository.refreshIntervalSeconds": 5,
+  "ctrlgit.fetch.autoIntervalMinutes": 5,
   "ctrlgit.graph.initialLoadCommits": 1000,
   "ctrlgit.graph.showAuthor": true,
   "ctrlgit.graph.showDate": true,

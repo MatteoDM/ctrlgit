@@ -1,0 +1,286 @@
+use ctrlgit_core::config::AppConfig;
+use ctrlgit_core::ops::fetch_in_background;
+use ctrlgit_core::repo::{RefreshCursor, RefreshOutcome, refresh_repo_state};
+use ctrlgit_core::types::RepoState;
+use ctrlgit_core::{GitCommandLogEntry, get_git_command_log};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+struct TestArea(PathBuf);
+
+impl TestArea {
+    fn new(name: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock is after Unix epoch")
+            .as_nanos();
+        let nonce = format!("{nanos}_{}", NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed));
+        let root = std::env::temp_dir().join(format!(
+            "ctrlgit_refresh_{name}_{}_{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("create temporary area");
+        Self(root.canonicalize().expect("canonicalize temporary area"))
+    }
+
+    fn repo(&self, name: &str) -> PathBuf {
+        let repo = self.0.join(name);
+        std::fs::create_dir_all(&repo).expect("create repository directory");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        configure(&repo);
+        repo
+    }
+}
+
+impl Drop for TestArea {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).expect("remove temporary area");
+    }
+}
+
+fn configure(repo: &Path) {
+    git(repo, &["config", "user.name", "CtrlGit Test"]);
+    git(repo, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(repo, &["config", "core.autocrlf", "false"]);
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("start git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn commit_file(repo: &Path, path: &str, content: &str, message: &str) {
+    std::fs::write(repo.join(path), content).expect("write file");
+    git(repo, &["add", path]);
+    git(repo, &["commit", "-qm", message]);
+}
+
+fn root(path: &Path) -> &str {
+    path.to_str().expect("UTF-8 temp path")
+}
+
+fn refresh(repo: &Path, cursor: Option<&RefreshCursor>) -> (RefreshOutcome, RefreshCursor) {
+    refresh_repo_state(root(repo), 200, None, None, &AppConfig::default(), cursor)
+        .expect("refresh repository")
+}
+
+fn full_state(repo: &Path) -> (RepoState, RefreshCursor) {
+    match refresh(repo, None) {
+        (RefreshOutcome::Full(state), cursor) => (*state, cursor),
+        (other, _) => panic!("a refresh without cursor must be full, got {other:?}"),
+    }
+}
+
+/// Git commands this test ran in `repo` after the command with id `after`. The log is shared
+/// by every test in the process, so entries are filtered by repository.
+fn commands_since(repo: &Path, after: u64) -> Vec<GitCommandLogEntry> {
+    get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.id > after && Path::new(&entry.repo_path) == repo)
+        .collect()
+}
+
+fn last_command_id() -> u64 {
+    get_git_command_log().last().map_or(0, |entry| entry.id)
+}
+
+#[test]
+fn idle_refresh_runs_only_git_status_and_stashes_need_no_rev_list() {
+    let area = TestArea::new("idle");
+    let repo = area.repo("repo");
+    commit_file(&repo, "file.txt", "base\n", "base");
+    std::fs::write(repo.join("file.txt"), "stashed\n").expect("modify file");
+    std::fs::write(repo.join("new.txt"), "untracked\n").expect("write untracked file");
+    git(&repo, &["stash", "push", "-u", "-q", "-m", "with untracked"]);
+
+    let before = last_command_id();
+    let (state, cursor) = full_state(&repo);
+    let stash = &state.stashes[0];
+    assert_eq!(stash.snapshot_parents.len(), 2, "index and untracked snapshots");
+    for snapshot in &stash.snapshot_parents {
+        assert!(
+            !state.rows.iter().any(|row| &row.hash == snapshot),
+            "stash snapshot commits stay out of the history"
+        );
+    }
+    assert!(state.rows.iter().any(|row| row.hash == stash.hash));
+    assert!(
+        commands_since(&repo, before)
+            .iter()
+            .all(|entry| !entry.command.starts_with("git rev-list")),
+        "stash parents come from `git stash list`"
+    );
+
+    let before = last_command_id();
+    let (outcome, next) = refresh(&repo, Some(&cursor));
+    assert!(matches!(outcome, RefreshOutcome::Unchanged), "got {outcome:?}");
+    assert_eq!(next, cursor);
+    let commands = commands_since(&repo, before);
+    assert_eq!(commands.len(), 1, "idle refresh ran {commands:?}");
+    assert!(commands[0].command.starts_with("git status"));
+}
+
+#[test]
+fn working_tree_edits_are_incremental_and_new_commits_rebuild_history() {
+    let area = TestArea::new("edits");
+    let repo = area.repo("repo");
+    commit_file(&repo, "file.txt", "base\n", "base");
+    let (mut state, cursor) = full_state(&repo);
+    assert_eq!(state.changes, 0);
+
+    std::fs::write(repo.join("file.txt"), "edited\n").expect("edit file");
+    let (outcome, cursor) = refresh(&repo, Some(&cursor));
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!("an edit only changes the working tree, got {outcome:?}");
+    };
+    assert!(snapshot.submodules.is_none());
+    assert_eq!(snapshot.changes, 1);
+    state.apply_working(snapshot);
+    assert_eq!(state.working.unstaged[0].path, "file.txt");
+    assert_eq!(state.rows.len(), 1, "history rows are kept");
+
+    // Same `git status` line, different content: the selected diff must still refresh.
+    std::fs::write(repo.join("file.txt"), "edited again, longer\n").expect("edit file again");
+    let (outcome, cursor) = refresh(&repo, Some(&cursor));
+    assert!(
+        matches!(outcome, RefreshOutcome::Working(_)),
+        "a second edit of a modified file is a change, got {outcome:?}"
+    );
+    let (outcome, cursor) = refresh(&repo, Some(&cursor));
+    assert!(matches!(outcome, RefreshOutcome::Unchanged), "got {outcome:?}");
+
+    git(&repo, &["commit", "-qam", "outside CtrlGit"]);
+    let (outcome, _) = refresh(&repo, Some(&cursor));
+    let RefreshOutcome::Full(state) = outcome else {
+        panic!("a new commit must rebuild history, got {outcome:?}");
+    };
+    assert_eq!(state.rows.len(), 2);
+    assert_eq!(state.rows[0].subject, "outside CtrlGit");
+    assert_eq!(state.changes, 0);
+}
+
+#[test]
+fn conflicting_merge_is_reported_without_a_history_rebuild() {
+    let area = TestArea::new("merge");
+    let repo = area.repo("repo");
+    commit_file(&repo, "conflict.txt", "base\n", "base");
+    git(&repo, &["checkout", "-qb", "incoming"]);
+    commit_file(&repo, "conflict.txt", "incoming\n", "incoming");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "conflict.txt", "current\n", "current");
+    let (_, cursor) = full_state(&repo);
+
+    let merge = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(&repo)
+        .output()
+        .expect("start merge");
+    assert!(!merge.status.success(), "the merge must conflict");
+
+    let (outcome, _) = refresh(&repo, Some(&cursor));
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!("a conflicting merge does not move refs, got {outcome:?}");
+    };
+    assert_eq!(snapshot.operation.as_deref(), Some("merge"));
+    assert_eq!(snapshot.conflict_files.len(), 1);
+    assert_eq!(snapshot.conflict_files[0].path, "conflict.txt");
+}
+
+#[test]
+fn a_commit_inside_a_submodule_refreshes_only_the_submodules() {
+    let area = TestArea::new("submodule");
+    let source = area.repo("source");
+    commit_file(&source, "lib.txt", "v1\n", "lib v1");
+    let parent = area.repo("parent");
+    commit_file(&parent, "root.txt", "root\n", "root");
+    git(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            root(&source),
+            "deps/lib",
+        ],
+    );
+    git(&parent, &["commit", "-qm", "add submodule"]);
+
+    let (state, cursor) = full_state(&parent);
+    let submodule = &state.submodules[0];
+    assert_eq!(submodule.path, "deps/lib");
+    assert_eq!(submodule.head_branch.as_deref(), Some("main"));
+    assert_eq!(submodule.ahead, Some(0));
+    assert_eq!(submodule.head, submodule.recorded);
+
+    let checkout = parent.join("deps/lib");
+    configure(&checkout);
+    commit_file(&checkout, "lib.txt", "v2\n", "lib v2");
+    let (outcome, cursor) = refresh(&parent, Some(&cursor));
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!("a submodule commit does not move the parent's refs, got {outcome:?}");
+    };
+    let submodules = snapshot.submodules.expect("submodules are re-inspected");
+    assert_eq!(submodules[0].ahead, Some(1));
+    assert_eq!(submodules[0].behind, Some(0));
+
+    commit_file(&checkout, "lib.txt", "v3\n", "lib v3");
+    let (outcome, _) = refresh(&parent, Some(&cursor));
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!("a second submodule commit keeps the parent status line, got {outcome:?}");
+    };
+    let submodules = snapshot
+        .submodules
+        .expect("a moved submodule HEAD is noticed even when the parent status is unchanged");
+    assert_eq!(submodules[0].ahead, Some(2));
+}
+
+#[test]
+fn background_fetch_updates_remote_branches_without_writing_fetch_head() {
+    let area = TestArea::new("fetch");
+    let remote = area.0.join("origin.git");
+    git(&area.0, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    let upstream = area.repo("upstream");
+    commit_file(&upstream, "file.txt", "one\n", "one");
+    git(&upstream, &["remote", "add", "origin", root(&remote)]);
+    git(&upstream, &["push", "-q", "origin", "main"]);
+
+    git(&area.0, &["clone", "-q", root(&remote), "local"]);
+    let local = area.0.join("local");
+    configure(&local);
+    let (_, cursor) = full_state(&local);
+
+    commit_file(&upstream, "file.txt", "two\n", "two");
+    git(&upstream, &["push", "-q", "origin", "main"]);
+
+    fetch_in_background(root(&local)).expect("background fetch");
+    assert!(
+        !local.join(".git/FETCH_HEAD").exists(),
+        "an unchanged FETCH_HEAD would wake the watcher on every fetch"
+    );
+    let (outcome, _) = refresh(&local, Some(&cursor));
+    let RefreshOutcome::Full(state) = outcome else {
+        panic!("fetched commits change remote refs, got {outcome:?}");
+    };
+    let main = state
+        .branches
+        .iter()
+        .find(|branch| branch.name == "main")
+        .expect("local main");
+    assert_eq!(main.upstream.as_ref().map(|u| u.behind), Some(1));
+}

@@ -128,7 +128,16 @@ pub fn find_git() -> AppResult<PathBuf> {
 
 /// Executes a git command in the given repository path.
 pub fn git_exec<P: AsRef<Path>, S: AsRef<str>>(repo_path: P, args: &[S]) -> AppResult<String> {
-    git_exec_internal(repo_path.as_ref(), args, None)
+    git_exec_internal(repo_path.as_ref(), args, None, &[])
+}
+
+/// Executes a git command with extra environment variables, e.g. to forbid credential prompts.
+pub fn git_exec_env<P: AsRef<Path>, S: AsRef<str>>(
+    repo_path: P,
+    args: &[S],
+    envs: &[(&str, &str)],
+) -> AppResult<String> {
+    git_exec_internal(repo_path.as_ref(), args, None, envs)
 }
 
 /// Executes a git command in the given repository path, passing standard input.
@@ -137,13 +146,14 @@ pub fn git_exec_stdin<P: AsRef<Path>, S: AsRef<str>>(
     args: &[S],
     stdin_data: &str,
 ) -> AppResult<String> {
-    git_exec_internal(repo_path.as_ref(), args, Some(stdin_data))
+    git_exec_internal(repo_path.as_ref(), args, Some(stdin_data), &[])
 }
 
 fn git_exec_internal<S: AsRef<str>>(
     repo_path: &Path,
     args: &[S],
     stdin_data: Option<&str>,
+    envs: &[(&str, &str)],
 ) -> AppResult<String> {
     let start_time = Instant::now();
     let git_bin = find_git()?;
@@ -157,6 +167,7 @@ fn git_exec_internal<S: AsRef<str>>(
 
     // Disable terminal prompts
     cmd.env("GIT_TERMINAL_PROMPT", "0");
+    cmd.envs(envs.iter().copied());
 
     // Disable optional locks on read-only inspection commands to avoid contention
     if let Some(&first) = str_args.first() {

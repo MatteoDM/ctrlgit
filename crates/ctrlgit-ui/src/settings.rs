@@ -810,6 +810,27 @@ fn render_general_section(
         );
     }
 
+    if matches_filter(
+        filter,
+        &["fetch", "remote", "background", "auto", "interval", "origin"],
+    ) {
+        card_frame(
+            ui,
+            "Remote Updates",
+            "Fetch every remote in the background so ahead/behind counts and remote branches stay current",
+            |ui| {
+                changed |= setting_u32_slider_row(
+                    ui,
+                    "Automatic fetch interval",
+                    "Minutes between background fetches (git fetch --all --prune); 0 turns them off. Remotes that need a password are skipped",
+                    &mut config.auto_fetch_interval_minutes,
+                    0..=60,
+                    " min",
+                );
+            },
+        );
+    }
+
     // Clone & Workspace card
     if matches_filter(
         filter,

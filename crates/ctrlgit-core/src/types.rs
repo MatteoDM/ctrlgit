@@ -72,6 +72,9 @@ pub struct Stash {
     pub hash: String,
     #[serde(default)]
     pub parent_hash: Option<String>,
+    /// Git's synthetic index and untracked-file snapshot commits (parents after the first).
+    #[serde(rename = "snapshotParents", default)]
+    pub snapshot_parents: Vec<String>,
     pub message: String,
     pub date: i64,
 }

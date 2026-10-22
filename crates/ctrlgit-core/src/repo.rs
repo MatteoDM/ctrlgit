@@ -4,8 +4,175 @@ use crate::git::exec::git_exec;
 use crate::git::parse::*;
 use crate::types::*;
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::Path;
+
+/// Everything a refresh needs to tell whether the repository changed since the last one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RefreshCursor {
+    history: Option<u64>,
+    status: u64,
+    submodules: u64,
+    operation: Option<String>,
+    submodule_paths: Vec<String>,
+}
+
+/// The part of [`RepoState`] that changes when files are edited, staged or conflicted.
+#[derive(Debug, Clone)]
+pub struct WorkingSnapshot {
+    pub working: WorkingState,
+    pub changes: usize,
+    pub conflict_files: Vec<ConflictFile>,
+    pub operation: Option<String>,
+    /// `None` when no submodule moved, so the previous list is still valid.
+    pub submodules: Option<Vec<Submodule>>,
+}
+
+/// Result of [`refresh_repo_state`].
+#[derive(Debug, Clone)]
+pub enum RefreshOutcome {
+    /// History or refs changed (or there was no previous refresh): a complete new state.
+    Full(Box<RepoState>),
+    /// Only the working tree, operation or submodules changed.
+    Working(WorkingSnapshot),
+    /// Nothing changed since the cursor was taken.
+    Unchanged,
+}
+
+impl RepoState {
+    /// Applies a working-tree refresh, keeping history, refs and the commit rows.
+    pub fn apply_working(&mut self, snapshot: WorkingSnapshot) {
+        self.working = snapshot.working;
+        self.changes = snapshot.changes;
+        self.conflict_files = snapshot.conflict_files;
+        self.operation = snapshot.operation;
+        if let Some(submodules) = snapshot.submodules {
+            self.submodules = submodules;
+        }
+    }
+}
+
+/// Refreshes the repository doing as little work as possible.
+///
+/// Without a cursor, or when the history fingerprint (HEAD, refs, packed-refs, stash reflog,
+/// config — read from the filesystem) moved, the whole state is rebuilt. Otherwise only
+/// `git status` runs; submodules are re-inspected only when one of them moved. An idle
+/// repository therefore costs a single git process per refresh.
+pub fn refresh_repo_state(
+    root: &str,
+    limit: usize,
+    filter: Option<&Filter>,
+    scope: Option<&Scope>,
+    config: &CtrlGitConfig,
+    cursor: Option<&RefreshCursor>,
+) -> AppResult<(RefreshOutcome, RefreshCursor)> {
+    let root_path = Path::new(root);
+    // Taken before reading anything, so a change made during the refresh is seen next time.
+    let history = crate::git::gitdir::history_fingerprint(root_path);
+
+    let Some(previous) = cursor.filter(|c| history.is_some() && c.history == history) else {
+        let (state, status) = assemble_repo_state_with_status(root, limit, filter, scope, config)?;
+        let submodule_paths: Vec<String> =
+            state.submodules.iter().map(|s| s.path.clone()).collect();
+        let next = RefreshCursor {
+            history,
+            status: working_digest(root_path, &status, &state.working),
+            submodules: submodule_digest(root_path, &submodule_paths, &state.working),
+            operation: state.operation.clone(),
+            submodule_paths,
+        };
+        return Ok((RefreshOutcome::Full(Box::new(state)), next));
+    };
+
+    let status_out = git_exec(root, STATUS_ARGS)?;
+    let working = parse_status(&status_out);
+    let operation = crate::git::gitdir::detect_operation(root_path);
+    let mut next = RefreshCursor {
+        history,
+        status: working_digest(root_path, &status_out, &working),
+        submodules: submodule_digest(root_path, &previous.submodule_paths, &working),
+        operation: operation.clone(),
+        submodule_paths: previous.submodule_paths.clone(),
+    };
+    if &next == previous {
+        return Ok((RefreshOutcome::Unchanged, next));
+    }
+
+    let submodules = (next.submodules != previous.submodules).then(|| {
+        let submodules = detect_submodules_with_status(root, &working);
+        next.submodule_paths = submodules.iter().map(|s| s.path.clone()).collect();
+        next.submodules = submodule_digest(root_path, &next.submodule_paths, &working);
+        submodules
+    });
+    let snapshot = WorkingSnapshot {
+        changes: change_count(&working),
+        conflict_files: conflict_files_from(&working),
+        working,
+        operation,
+        submodules,
+    };
+    Ok((RefreshOutcome::Working(snapshot), next))
+}
+
+/// Fingerprints `git status` output plus the size and mtime of every changed file and of the
+/// index, so editing an already-modified file or re-staging it still counts as a change.
+fn working_digest(root: &Path, status_out: &str, working: &WorkingState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    status_out.hash(&mut hasher);
+    let index = crate::git::gitdir::resolve_git_dirs(root).map(|dirs| dirs.git_dir.join("index"));
+    let changed = working.unstaged.iter().chain(&working.conflicts);
+    for path in index
+        .into_iter()
+        .chain(changed.map(|file| root.join(&file.path)))
+    {
+        std::fs::metadata(path)
+            .ok()
+            .map(|meta| (meta.len(), meta.modified().ok()))
+            .hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Fingerprints `.gitmodules`, each submodule's own history and its status entries in the
+/// parent, so a commit or checkout inside a submodule is noticed without running git there.
+fn submodule_digest(root: &Path, paths: &[String], working: &WorkingState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::fs::metadata(root.join(".gitmodules"))
+        .ok()
+        .map(|meta| (meta.len(), meta.modified().ok()))
+        .hash(&mut hasher);
+    for path in paths {
+        path.hash(&mut hasher);
+        crate::git::gitdir::history_fingerprint(&root.join(path)).hash(&mut hasher);
+        for file in working
+            .staged
+            .iter()
+            .chain(&working.unstaged)
+            .chain(&working.conflicts)
+            .filter(|file| &file.path == path)
+        {
+            file.status.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn change_count(working: &WorkingState) -> usize {
+    working.staged.len() + working.unstaged.len() + working.conflicts.len()
+}
+
+fn conflict_files_from(working: &WorkingState) -> Vec<ConflictFile> {
+    working
+        .conflicts
+        .iter()
+        .map(|c| ConflictFile {
+            path: c.path.clone(),
+            conflicts: 1,
+            resolvable: Vec::new(),
+        })
+        .collect()
+}
 
 pub fn assemble_repo_state(
     root: &str,
@@ -14,6 +181,17 @@ pub fn assemble_repo_state(
     scope: Option<&Scope>,
     config: &CtrlGitConfig,
 ) -> AppResult<RepoState> {
+    assemble_repo_state_with_status(root, limit, filter, scope, config).map(|(state, _)| state)
+}
+
+/// Builds the full state and returns the `git status` output it used.
+fn assemble_repo_state_with_status(
+    root: &str,
+    limit: usize,
+    filter: Option<&Filter>,
+    scope: Option<&Scope>,
+    config: &CtrlGitConfig,
+) -> AppResult<(RepoState, String)> {
     let repo_path = Path::new(root);
     if !repo_path.exists() {
         return Err(AppError::General(format!("Path does not exist: {}", root)));
@@ -32,12 +210,11 @@ pub fn assemble_repo_state(
         stashes,
         worktrees,
         remotes,
-        working,
+        (status_out, working),
         identity,
         op,
         bisect,
         parent_repo,
-        submodules,
         recent_moves,
     ) = std::thread::scope(|s| {
         let t_head = s.spawn(|| {
@@ -75,25 +252,16 @@ pub fn assemble_repo_state(
             parse_remotes(&remote_out)
         });
         let t_status = s.spawn(|| {
-            let status_out = git_exec(
-                root,
-                &[
-                    "status",
-                    "--porcelain=v1",
-                    "-z",
-                    "--untracked-files=all",
-                    "--ignore-submodules=dirty",
-                ],
-            )
-            .unwrap_or_default();
-            parse_status(&status_out)
+            let status_out = git_exec(root, STATUS_ARGS).unwrap_or_default();
+            let working = parse_status(&status_out);
+            (status_out, working)
         });
         let t_identity = s.spawn(|| {
             let identity_out = git_exec(root, &["config", "--get-regexp", "^user\\.(name|email)$"])
                 .unwrap_or_default();
             parse_identity(&identity_out)
         });
-        let t_op = s.spawn(|| detect_operation(repo_path));
+        let t_op = s.spawn(|| crate::git::gitdir::detect_operation(repo_path));
         let t_bisect = s.spawn(|| detect_bisect(root));
         let t_parent = s.spawn(|| {
             git_exec(root, &["rev-parse", "--show-superproject-working-tree"])
@@ -109,7 +277,6 @@ pub fn assemble_repo_state(
                     RepoInfo { root: p, name }
                 })
         });
-        let t_submodules = s.spawn(|| detect_submodules(root));
         let t_reflog = s.spawn(|| {
             git_exec(root, &["reflog", "--max-count=50", "--format=%gs", "HEAD"])
                 .unwrap_or_default()
@@ -127,12 +294,11 @@ pub fn assemble_repo_state(
             t_op.join().unwrap(),
             t_bisect.join().unwrap(),
             t_parent.join().unwrap(),
-            t_submodules.join().unwrap(),
             t_reflog.join().unwrap(),
         )
     });
 
-    let internal_stash_hashes = internal_stash_commit_hashes(root, &stashes);
+    let internal_stash_hashes = internal_stash_commit_hashes(&stashes);
     let (commits, has_more) = if let Some(Filter::Message { query }) = filter {
         let search_cap = limit.max(2000);
         let mut matched =
@@ -238,20 +404,13 @@ pub fn assemble_repo_state(
     let recent_branches =
         parse_recent_branches(&recent_moves, &parsed_refs.branches, branch.as_deref());
 
-    let conflict_files: Vec<ConflictFile> = working
-        .conflicts
-        .iter()
-        .map(|c| ConflictFile {
-            path: c.path.clone(),
-            conflicts: 1,
-            resolvable: Vec::new(),
-        })
-        .collect();
+    let conflict_files = conflict_files_from(&working);
+    let submodules = detect_submodules_with_status(root, &working);
 
     let github = detect_github_info(root, &remotes);
-    let changes_count = working.staged.len() + working.unstaged.len() + working.conflicts.len();
+    let changes_count = change_count(&working);
 
-    Ok(RepoState {
+    let state = RepoState {
         root: root.to_string(),
         name,
         head,
@@ -294,20 +453,17 @@ pub fn assemble_repo_state(
         open_branches: config.branches_open_in.clone(),
         home: None,
         parent_repo,
-    })
+    };
+    Ok((state, status_out))
 }
 
-fn internal_stash_commit_hashes(root: &str, stashes: &[Stash]) -> HashSet<String> {
-    let mut internal_hashes = HashSet::new();
-    for stash in stashes {
-        let Ok(output) = git_exec(root, &["rev-list", "--parents", "-n", "1", &stash.hash]) else {
-            continue;
-        };
-        // A stash commit's first parent is the base commit; later parents are
-        // Git's synthetic index and optional untracked-file snapshots.
-        internal_hashes.extend(output.split_whitespace().skip(2).map(str::to_string));
-    }
-    internal_hashes
+fn internal_stash_commit_hashes(stashes: &[Stash]) -> HashSet<String> {
+    // A stash commit's first parent is the base commit; later parents are
+    // Git's synthetic index and optional untracked-file snapshots.
+    stashes
+        .iter()
+        .flat_map(|stash| stash.snapshot_parents.iter().cloned())
+        .collect()
 }
 
 fn add_user_history_refs(args: &mut Vec<String>, stashes: &[Stash]) {
@@ -326,7 +482,7 @@ pub fn get_commits(root: &str, offset: usize, limit: usize) -> AppResult<Vec<Row
     )
     .map(|output| parse_stashes(&output))
     .unwrap_or_default();
-    let internal_stash_hashes = internal_stash_commit_hashes(root, &stashes);
+    let internal_stash_hashes = internal_stash_commit_hashes(&stashes);
 
     let count_to_fetch = offset
         .saturating_add(limit)
@@ -432,33 +588,6 @@ pub fn get_commit_detail(root: &str, hash: &str) -> AppResult<Option<CommitDetai
     }
 
     Ok(detail)
-}
-
-fn detect_operation(repo_path: &Path) -> Option<String> {
-    let repo_root = repo_path.to_str()?;
-    let git_dir = git_exec(repo_root, &["rev-parse", "--absolute-git-dir"]).ok()?;
-    let git_dir = Path::new(git_dir.trim());
-    if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
-        return Some("rebase".to_string());
-    }
-    if git_dir.join("MERGE_HEAD").exists() {
-        return Some("merge".to_string());
-    }
-    if git_dir.join("CHERRY_PICK_HEAD").exists() {
-        return Some("cherry-pick".to_string());
-    }
-    if git_dir.join("REVERT_HEAD").exists() {
-        return Some("revert".to_string());
-    }
-    if git_dir.join("sequencer/todo").exists() {
-        if let Ok(todo) = fs::read_to_string(git_dir.join("sequencer/todo")) {
-            if todo.starts_with("revert") {
-                return Some("revert".to_string());
-            }
-            return Some("cherry-pick".to_string());
-        }
-    }
-    None
 }
 
 fn detect_bisect(root: &str) -> Option<Bisect> {

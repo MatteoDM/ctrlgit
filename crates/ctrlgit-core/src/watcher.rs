@@ -1,7 +1,7 @@
 use crate::error::{AppError, AppResult};
 use crossbeam_channel::Sender;
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
@@ -36,36 +36,16 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
     )
     .map_err(|e| AppError::General(format!("Failed to create watcher: {}", e)))?;
 
-    let git_path = repo_path.join(".git");
-    let actual_git_dir = if git_path.is_file() {
-        if let Ok(content) = std::fs::read_to_string(&git_path) {
-            if let Some(rest) = content.trim().strip_prefix("gitdir:") {
-                let p = PathBuf::from(rest.trim());
-                if p.is_relative() {
-                    repo_path.join(p).canonicalize().ok()
-                } else {
-                    p.canonicalize().ok()
-                }
-            } else {
-                None
-            }
-        } else {
-            None
+    // HEAD and operation markers live in the worktree's git dir; refs and packed-refs in the
+    // common dir, which differs for linked worktrees.
+    if let Some(dirs) = crate::git::gitdir::resolve_git_dirs(&repo_path) {
+        let _ = watcher.watch(&dirs.git_dir, RecursiveMode::NonRecursive);
+        if dirs.common_dir != dirs.git_dir {
+            let _ = watcher.watch(&dirs.common_dir, RecursiveMode::NonRecursive);
         }
-    } else if git_path.is_dir() {
-        Some(git_path)
-    } else {
-        None
-    };
-
-    if let Some(git_dir) = actual_git_dir {
-        let refs_dir = git_dir.join("refs");
+        let refs_dir = dirs.common_dir.join("refs");
         if refs_dir.exists() {
             let _ = watcher.watch(&refs_dir, RecursiveMode::Recursive);
-        }
-        let head_file = git_dir.join("HEAD");
-        if head_file.exists() {
-            let _ = watcher.watch(&head_file, RecursiveMode::NonRecursive);
         }
     }
 
@@ -90,11 +70,7 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
                             notify::EventKind::Other => continue,
                             _ => {}
                         }
-                        let is_relevant = event.paths.iter().any(|p| {
-                            let p_str = p.to_string_lossy();
-                            (p_str.ends_with("HEAD") || p_str.contains("refs"))
-                                && !p_str.ends_with(".lock")
-                        });
+                        let is_relevant = event.paths.iter().any(|p| is_history_path(p));
                         if is_relevant {
                             had_events = true;
                         }
@@ -120,4 +96,51 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
         .map_err(|e| AppError::General(format!("Failed to spawn watcher thread: {}", e)))?;
 
     Ok(WatcherHandle { shutdown })
+}
+
+/// Files whose change means history, refs or an in-progress operation changed. `FETCH_HEAD`,
+/// `ORIG_HEAD`, `index` and lock files are ignored: they change on every fetch or staging
+/// without moving anything the history view shows.
+fn is_history_path(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if name.ends_with(".lock") {
+        return false;
+    }
+    matches!(
+        name,
+        "HEAD" | "packed-refs" | "MERGE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD"
+    ) || path
+        .components()
+        .any(|c| matches!(c, Component::Normal(part) if part == "refs"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_history_path;
+    use std::path::Path;
+
+    #[test]
+    fn only_history_files_trigger_a_refresh() {
+        for relevant in [
+            "/r/.git/HEAD",
+            "/r/.git/packed-refs",
+            "/r/.git/MERGE_HEAD",
+            "/r/.git/refs/heads/main",
+            "/r/.git/refs/remotes/origin/main",
+        ] {
+            assert!(is_history_path(Path::new(relevant)), "{relevant}");
+        }
+        for ignored in [
+            "/r/.git/FETCH_HEAD",
+            "/r/.git/ORIG_HEAD",
+            "/r/.git/index",
+            "/r/.git/index.lock",
+            "/r/.git/refs/heads/main.lock",
+            "/r/.git/config",
+        ] {
+            assert!(!is_history_path(Path::new(ignored)), "{ignored}");
+        }
+    }
 }
