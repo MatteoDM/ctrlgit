@@ -240,11 +240,18 @@ pub fn render_unified(
     let mut requested_action = None;
 
     let mut flat_map: Vec<(usize, usize)> = Vec::new();
+    // Index of each hunk's first line in `flat_map`, so a line's flat position is a lookup
+    // instead of a scan (the scan made drag-selection quadratic in the diff length).
+    let mut hunk_offsets: Vec<usize> = Vec::with_capacity(hunks.len());
     for (h_idx, hunk) in hunks.iter().enumerate() {
+        hunk_offsets.push(flat_map.len());
         for (l_idx, _) in hunk.lines.iter().enumerate() {
             flat_map.push((h_idx, l_idx));
         }
     }
+    let flat_index = |(h, l): (usize, usize)| hunk_offsets.get(h).map(|offset| offset + l);
+    // Only rows inside the viewport get widgets and text; the rest is plain space.
+    let visible = ui.clip_rect();
 
     let row_height = 22.0;
     let max_line_len = hunks
@@ -294,6 +301,11 @@ pub fn render_unified(
         ui.add_space(2.0);
 
         for (line_idx, line) in hunk.lines.iter().enumerate() {
+            let row_top = ui.cursor().min.y;
+            if row_top + row_height < visible.top() || row_top > visible.bottom() {
+                ui.add_space(row_height);
+                continue;
+            }
             let (gutter_bg, code_bg, stripe_color, text_color, l_old, l_new, prefix) = match line {
                 DiffLine::Add { new_num, .. } => (
                     COLOR_DIFF_ADD_GUTTER_BG,
@@ -359,10 +371,9 @@ pub fn render_unified(
                     let is_shift = ui.input(|i| i.modifiers.shift);
                     if is_shift && selection_state.last_clicked.is_some() {
                         let anchor = selection_state.last_clicked.unwrap();
-                        if let (Some(a_idx), Some(c_idx)) = (
-                            flat_map.iter().position(|&x| x == anchor),
-                            flat_map.iter().position(|&x| x == (hunk_idx, line_idx)),
-                        ) {
+                        if let (Some(a_idx), Some(c_idx)) =
+                            (flat_index(anchor), flat_index((hunk_idx, line_idx)))
+                        {
                             let min = a_idx.min(c_idx);
                             let max = a_idx.max(c_idx);
                             for idx in min..=max {
@@ -405,10 +416,9 @@ pub fn render_unified(
                     if let Some(hover_pos) = ui.input(|i| i.pointer.hover_pos()) {
                         if hover_pos.y >= row_rect.top() && hover_pos.y <= row_rect.bottom() {
                             if let Some(anchor) = selection_state.drag_start {
-                                if let (Some(a_idx), Some(c_idx)) = (
-                                    flat_map.iter().position(|&x| x == anchor),
-                                    flat_map.iter().position(|&x| x == (hunk_idx, line_idx)),
-                                ) {
+                                if let (Some(a_idx), Some(c_idx)) =
+                                    (flat_index(anchor), flat_index((hunk_idx, line_idx)))
+                                {
                                     let min = a_idx.min(c_idx);
                                     let max = a_idx.max(c_idx);
                                     for idx in min..=max {
@@ -2008,6 +2018,32 @@ fn parse_hunk_numbers(line: &str, old_num: &mut usize, new_num: &mut usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unified_view_draws_only_the_rows_in_view() {
+        let mut diff = String::from("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,6000 +1,6000 @@\n");
+        for i in 0..6000 {
+            diff.push_str(&format!("-old line {i}\n+new line {i}\n"));
+        }
+        let ctx = egui::Context::default();
+        let mut selection = DiffSelectionState::default();
+        let mut mode = DiffMode::Unified;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            render_diff_viewer(ui, &diff, "f.rs", &mut mode, &mut selection, true, false);
+        });
+        output.textures_delta.clear();
+        let texts = output
+            .shapes
+            .iter()
+            .filter(|clipped| matches!(clipped.shape, egui::Shape::Text(_)))
+            .count();
+        // 800px of 22px rows is ~36 rows with a few texts each; 12,000 rows would be thousands.
+        assert!(texts < 400, "{texts} text shapes for a 12,000-line diff");
+    }
 
     #[test]
     fn test_parse_diff_and_split_rows() {

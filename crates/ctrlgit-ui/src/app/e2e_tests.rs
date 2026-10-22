@@ -1190,3 +1190,30 @@ fn e2e_tag_deleted_locally_is_listed_as_remote_tag_and_can_be_restored() {
         },
     );
 }
+
+#[test]
+fn e2e_clicking_a_changed_file_loads_its_diff_in_the_background() {
+    run_isolated(
+        "e2e_clicking_a_changed_file_loads_its_diff_in_the_background",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            d.click_label("b.txt");
+            assert_eq!(
+                d.app.inspector_state.selected_file.as_ref().map(|f| f.path.as_str()),
+                Some("dir/b.txt"),
+                "the file is selected on the click itself"
+            );
+            d.run_until("the diff to arrive", |app| {
+                !app.diff_loading
+                    && app
+                        .inspector_state
+                        .diff_content
+                        .as_deref()
+                        .is_some_and(|diff| diff.contains("+bee changed"))
+            });
+        },
+    );
+}
+

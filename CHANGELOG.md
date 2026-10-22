@@ -3,6 +3,23 @@
 All notable changes to CtrlGit. The release workflow publishes the section matching the tag
 as the GitHub release notes, so add a `## [X.Y.Z]` section before tagging `vX.Y.Z`.
 
+## [Unreleased]
+
+### Changed
+- Large diffs open and scroll smoothly: the unified diff view draws only the rows on screen
+  (a 12,000-line diff went from ~230 ms for the first frame and ~25 ms per frame to ~9 ms and
+  under 1 ms), and drag-selecting lines no longer slows down with the diff length.
+- Clicking a file loads its diff in the background with a spinner instead of freezing the
+  window while git runs; the open diff also refreshes in the background while you edit.
+- Opening or switching repositories no longer lists every tracked file up front; the *Files*
+  tab loads the list in the background when it is shown.
+- The `git` executable is located once instead of searching `PATH` on every command.
+
+### Fixed
+- Sidebar rows keep their status badges (`SYNC`, `GONE`, `synced`, `current`, ...) pinned to the
+  right when the sidebar is narrow: names are shortened with "…" first, then badges switch to a
+  compact form, instead of overlapping the icon and the name.
+
 ## [0.3.0] - 2026-10-22
 
 First published release with downloadable builds for Linux (x86_64, aarch64), Windows (x86_64)

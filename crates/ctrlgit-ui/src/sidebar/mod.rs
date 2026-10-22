@@ -91,6 +91,10 @@ pub struct SidebarState {
     // File tree caching
     pub repo_files: Vec<String>,
     pub last_repo_root: String,
+    /// `repo_files` holds the files of `last_repo_root`.
+    pub files_loaded: bool,
+    /// Background `git ls-files` for the Files tab, started only when that tab is shown.
+    pub files_loading: Option<crossbeam_channel::Receiver<Vec<String>>>,
     pub selected_file: Option<String>,
     pub expanded_folders: HashSet<String>,
     pub explorer_initialized: bool,
@@ -121,6 +125,8 @@ impl Default for SidebarState {
             edit_group_focus: false,
             repo_files: Vec::new(),
             last_repo_root: String::new(),
+            files_loaded: false,
+            files_loading: None,
             selected_file: None,
             expanded_folders: HashSet::new(),
             explorer_initialized: false,
@@ -792,7 +798,11 @@ pub fn render_sidebar(
     // Mode switcher: Git Refs vs Files (VS Code style)
     ui.add_space(2.0);
     if state.last_repo_root != repo.root {
-        state.repo_files = ctrlgit_core::get_repo_files(&repo.root).unwrap_or_default();
+        // Listing every tracked file is slow on large repositories (especially on Windows), so
+        // it is not done on every repository switch: the Files tab loads it in the background.
+        state.repo_files.clear();
+        state.files_loaded = false;
+        state.files_loading = None;
         state.last_repo_root = repo.root.clone();
         state.expanded_folders.clear();
         state.explorer_initialized = false;
@@ -929,6 +939,27 @@ pub fn render_sidebar(
     if state.tab == SidebarTab::Explorer {
         ui.add_space(4.0);
 
+        if let Some(files) = state.files_loading.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            state.repo_files = files;
+            state.files_loaded = true;
+            state.files_loading = None;
+            state.cached_tree = None;
+        }
+        if !state.files_loaded && state.files_loading.is_none() {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let root = repo.root.clone();
+            let ctx = ui.ctx().clone();
+            let spawned = std::thread::Builder::new()
+                .name("ctrlgit-list-files".into())
+                .spawn(move || {
+                    let _ = tx.send(ctrlgit_core::get_repo_files(&root).unwrap_or_default());
+                    ctx.request_repaint();
+                });
+            if spawned.is_ok() {
+                state.files_loading = Some(rx);
+            }
+        }
+
         let filter_lower = state.filter.to_lowercase();
         let needs_rebuild = state.cached_tree.is_none()
             || state.cached_filter != filter_lower
@@ -948,7 +979,7 @@ pub fn render_sidebar(
         }
 
         // Auto-initialize top-level folders on first load
-        if !state.explorer_initialized {
+        if !state.explorer_initialized && state.files_loaded {
             if let Some(ref tree) = state.cached_tree {
                 for node in tree.values() {
                     if let TreeNode::Folder { path, .. } = node {
@@ -1006,11 +1037,18 @@ pub fn render_sidebar(
             }
         }
         if reload_clicked {
-            state.repo_files = ctrlgit_core::get_repo_files(&repo.root).unwrap_or_default();
-            state.last_repo_root = repo.root.clone();
+            state.files_loaded = false;
+            state.files_loading = None;
             state.expanded_folders.clear();
             state.explorer_initialized = false;
             state.cached_tree = None;
+        }
+        if !state.files_loaded {
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.spinner();
+                ui.label(egui::RichText::new("Loading files…").font(font_small()).color(COLOR_TEXT_DIM));
+            });
         }
 
         ui.add_space(4.0);

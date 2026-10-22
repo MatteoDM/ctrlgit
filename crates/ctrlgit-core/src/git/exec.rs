@@ -135,8 +135,15 @@ pub fn hide_console_window(cmd: &mut Command) {
 
 /// Finds the `git` executable on the host system using the `which` crate.
 pub fn find_git() -> AppResult<PathBuf> {
-    which::which("git")
-        .map_err(|e| AppError::GitError(format!("Git executable not found in PATH: {}", e)))
+    // Searching PATH (with PATHEXT on Windows) costs file system lookups on every git call;
+    // the location doesn't change while the app runs, so it is resolved once.
+    static GIT_BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(path) = GIT_BIN.get() {
+        return Ok(path.clone());
+    }
+    let path = which::which("git")
+        .map_err(|e| AppError::GitError(format!("Git executable not found in PATH: {}", e)))?;
+    Ok(GIT_BIN.get_or_init(|| path).clone())
 }
 
 /// Executes a git command in the given repository path.

@@ -133,6 +133,9 @@ pub enum PromptModal {
 /// (epoch, repository root, refresh result, announce) sent by the background refresh thread.
 type RefreshMessage = (u64, String, Option<(RefreshOutcome, RefreshCursor)>, bool);
 
+/// (request id, repository root, file path, diff or error) from a background diff load.
+type DiffMessage = (u64, String, String, Result<String, String>);
+
 /// How many recently left repositories keep their last state for instant switching.
 const REPO_CACHE_SIZE: usize = 8;
 
@@ -225,6 +228,13 @@ pub struct CtrlGitApp {
     pub pending_full_refresh: bool,
     /// Recently left repositories, most recent last.
     pub repo_cache: Vec<CachedRepo>,
+
+    pub diff_tx: crossbeam_channel::Sender<DiffMessage>,
+    pub diff_rx: crossbeam_channel::Receiver<DiffMessage>,
+    /// The latest file diff requested; older answers are ignored.
+    pub diff_request_id: u64,
+    /// The selected file's diff is being loaded; the panel shows a spinner meanwhile.
+    pub diff_loading: bool,
     pub window_focused: bool,
 
     pub auto_fetch_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
@@ -282,6 +292,7 @@ impl CtrlGitApp {
 
         let (refresh_tx, refresh_rx) = unbounded();
         let (auto_fetch_tx, auto_fetch_rx) = unbounded();
+        let (diff_tx, diff_rx) = unbounded();
         let (git_action_tx, git_action_rx) = unbounded();
         let (folder_pick_tx, folder_pick_rx) = unbounded();
         let (clone_dest_pick_tx, clone_dest_pick_rx) = unbounded();
@@ -371,6 +382,10 @@ impl CtrlGitApp {
             refresh_cursor: None,
             pending_full_refresh: false,
             repo_cache: Vec::new(),
+            diff_tx,
+            diff_rx,
+            diff_request_id: 0,
+            diff_loading: false,
             window_focused: true,
             auto_fetch_tx,
             auto_fetch_rx,
@@ -921,6 +936,32 @@ impl CtrlGitApp {
         }
     }
 
+    /// Loads a file's diff on a worker thread so a click never blocks the window on git. With
+    /// `show_loading` the panel shows a spinner until it arrives; otherwise (background
+    /// refreshes) the current diff stays on screen and is replaced in place.
+    fn request_file_diff(&mut self, source: DiffSource, file: &FileChange, show_loading: bool) {
+        self.diff_request_id += 1;
+        let id = self.diff_request_id;
+        if show_loading {
+            self.diff_loading = true;
+            self.inspector_state.diff_content = Some(String::new());
+        }
+        let tx = self.diff_tx.clone();
+        let root = self.repo_root.clone();
+        let path = file.path.clone();
+        let status = file.status.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-diff".into())
+            .spawn(move || {
+                let result =
+                    get_file_diff(&root, &source, &path, &status).map_err(|e| e.to_string());
+                let _ = tx.send((id, root, path, result));
+            });
+        if spawned.is_err() {
+            self.diff_loading = false;
+        }
+    }
+
     /// Recreates a local tag that exists only on `remote`, in the background (network).
     fn restore_remote_tag(&mut self, remote: String, tag: String) {
         self.run_git_action_async("Restore tag", move |root| {
@@ -1084,18 +1125,12 @@ impl CtrlGitApp {
         } else {
             DiffSource::Unstaged
         };
-        match get_file_diff(&self.repo_root, &source, &file.path, &file.status) {
-            Ok(diff) => {
-                self.inspector_state.selected_file = Some(file.clone());
-                self.inspector_state.is_staged = is_staged;
-                self.inspector_state.diff_content = Some(diff);
-                None
-            }
-            Err(error) => {
-                self.inspector_state.diff_content = None;
-                Some(format!("Failed to refresh selected diff: {}", error))
-            }
-        }
+        let file = file.clone();
+        self.inspector_state.selected_file = Some(file.clone());
+        self.inspector_state.is_staged = is_staged;
+        // The current diff stays visible and is replaced when the new one arrives.
+        self.request_file_diff(source, &file, false);
+        None
     }
 
     fn refresh_after_git_action(&mut self) {
@@ -1459,6 +1494,29 @@ impl eframe::App for CtrlGitApp {
             self.refresh_incremental();
         }
 
+        while let Ok((id, root, path, result)) = self.diff_rx.try_recv() {
+            let still_selected = self
+                .inspector_state
+                .selected_file
+                .as_ref()
+                .is_some_and(|file| file.path == path);
+            if id != self.diff_request_id {
+                continue;
+            }
+            self.diff_loading = false;
+            if root != self.repo_root || !still_selected {
+                continue;
+            }
+            match result {
+                Ok(diff) => self.inspector_state.diff_content = Some(diff),
+                Err(error) => {
+                    self.inspector_state.diff_content = Some(String::new());
+                    self.set_status(format!("Could not load the diff of {}: {}", path, error));
+                }
+            }
+            ctx.request_repaint();
+        }
+
         while let Ok((epoch, root, result, announce)) = self.refresh_rx.try_recv() {
             if epoch != self.refresh_epoch || root != self.repo_root {
                 continue;
@@ -1600,7 +1658,7 @@ impl eframe::App for CtrlGitApp {
             self.refresh_state_with_status(false);
         }
 
-        if self.git_action_running || self.is_refreshing || self.auto_fetch_running {
+        if self.git_action_running || self.is_refreshing || self.auto_fetch_running || self.diff_loading {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
@@ -2942,14 +3000,7 @@ impl eframe::App for CtrlGitApp {
                                                         DiffSource::Unstaged
                                                     }
                                                 };
-                                            if let Ok(diff) = get_file_diff(
-                                                &self.repo_root,
-                                                &diff_source,
-                                                &file.path,
-                                                &file.status,
-                                            ) {
-                                                self.inspector_state.diff_content = Some(diff);
-                                            }
+                                            self.request_file_diff(diff_source, &file, true);
                                         }
                                         InspectorAction::SelectWorkingFile { file, is_staged } => {
                                             self.inspector_state.conflict_editor = None;
@@ -2962,14 +3013,7 @@ impl eframe::App for CtrlGitApp {
                                             } else {
                                                 DiffSource::Unstaged
                                             };
-                                            if let Ok(diff) = get_file_diff(
-                                                &self.repo_root,
-                                                &diff_source,
-                                                &file.path,
-                                                &file.status,
-                                            ) {
-                                                self.inspector_state.diff_content = Some(diff);
-                                            }
+                                            self.request_file_diff(diff_source, &file, true);
                                         }
                                         InspectorAction::SelectConflictFile(file) => {
                                             self.open_conflict_file(file);
@@ -3390,6 +3434,10 @@ impl eframe::App for CtrlGitApp {
                                         ui.spinner();
                                     });
                                 }
+                            } else if self.diff_loading {
+                                ui.centered_and_justified(|ui| {
+                                    ui.spinner();
+                                });
                             } else {
                                 if let Some(act) = render_diff_viewer(
                                     ui,
@@ -7292,11 +7340,18 @@ mod tests {
         app.inspector_state.is_staged = false;
         app.inspector_state.diff_content = Some("stale diff".into());
         assert!(app.refresh_selected_working_diff(&fresh_state).is_none());
-        let refreshed_diff = app
-            .inspector_state
-            .diff_content
-            .as_deref()
-            .expect("selected working-tree diff");
+        assert_eq!(
+            app.inspector_state.diff_content.as_deref(),
+            Some("stale diff"),
+            "the shown diff stays until the new one arrives"
+        );
+        let (id, _, path, refreshed_diff) = app
+            .diff_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("background diff for the selected file");
+        assert_eq!(id, app.diff_request_id);
+        assert_eq!(path, "file.txt");
+        let refreshed_diff = refreshed_diff.expect("selected working-tree diff");
         assert!(refreshed_diff.contains("updated outside CtrlGit"));
         assert!(!refreshed_diff.contains("stale diff"));
 
