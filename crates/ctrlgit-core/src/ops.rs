@@ -184,6 +184,35 @@ pub fn fast_forward(root: &str, target: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Fast-forwards local `branch` to `to` (a branch, remote branch or commit) without checking it
+/// out. The checked-out branch goes through `merge --ff-only`; any other branch is moved with a
+/// fetch from the repository itself, which refuses non-fast-forward updates and branches checked
+/// out in another worktree.
+pub fn fast_forward_branch(root: &str, branch: &str, to: &str) -> AppResult<()> {
+    let current = git_exec(root, &["branch", "--show-current"])?;
+    if current.trim() == branch {
+        return fast_forward(root, to);
+    }
+    let target = git_exec(root, &["rev-parse", "--verify", &format!("{to}^{{commit}}")])?;
+    let target = target.trim();
+    let old = git_exec(root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
+    if git_exec(root, &["merge-base", "--is-ancestor", old.trim(), target]).is_err() {
+        return Err(AppError::GitError(format!(
+            "Cannot fast-forward '{branch}' to '{to}': '{branch}' has commits that '{to}' does not contain."
+        )));
+    }
+    git_exec(
+        root,
+        &[
+            "fetch",
+            "--no-write-fetch-head",
+            ".",
+            &format!("{target}:refs/heads/{branch}"),
+        ],
+    )?;
+    Ok(())
+}
+
 pub fn create_branch(root: &str, name: &str, at: &str, checkout_after: bool) -> AppResult<()> {
     if checkout_after {
         git_exec(root, &["checkout", "-b", name, at])?;

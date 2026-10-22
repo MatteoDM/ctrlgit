@@ -962,3 +962,36 @@ fn bisect_optional_arguments_and_checkout_undo_are_supported() {
         .is_some()
     );
 }
+
+#[test]
+fn fast_forward_branch_moves_a_branch_that_is_not_checked_out() {
+    let area = TestArea::new("fast_forward_branch");
+    let repo = area.repo("repo");
+    let base = commit_file(&repo, "a.txt", "a\n", "base");
+    git(&repo, &["branch", "behind"]);
+    git(&repo, &["checkout", "-q", "-b", "ahead"]);
+    let tip = commit_file(&repo, "b.txt", "b\n", "ahead");
+    git(&repo, &["checkout", "-q", "main"]);
+
+    ctrlgit_core::ops::fast_forward_branch(root(&repo), "behind", "ahead")
+        .expect("fast-forward a branch that is not checked out");
+    assert_eq!(git(&repo, &["rev-parse", "behind"]), tip);
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base, "HEAD did not move");
+
+    // The checked-out branch goes through `merge --ff-only`, updating the working tree.
+    ctrlgit_core::ops::fast_forward_branch(root(&repo), "main", "ahead")
+        .expect("fast-forward the checked-out branch");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), tip);
+    assert!(repo.join("b.txt").exists());
+    assert_eq!(status(&repo), "");
+
+    // A branch with its own commits is never moved.
+    git(&repo, &["checkout", "-q", "-b", "diverged", &base]);
+    let own = commit_file(&repo, "c.txt", "c\n", "diverged");
+    git(&repo, &["checkout", "-q", "main"]);
+    let error = ctrlgit_core::ops::fast_forward_branch(root(&repo), "diverged", "ahead")
+        .expect_err("diverged branch cannot be fast-forwarded");
+    assert!(error.to_string().contains("Cannot fast-forward"), "{error}");
+    assert_eq!(git(&repo, &["rev-parse", "diverged"]), own);
+}

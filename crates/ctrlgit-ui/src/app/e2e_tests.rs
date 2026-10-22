@@ -246,6 +246,47 @@ impl Driver {
         self.settle();
     }
 
+    fn double_click(&mut self, pos: Pos2) {
+        self.step(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false, true, false] {
+            self.step(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        self.settle();
+    }
+
+    /// Presses on `from`, moves in steps past the drag threshold and releases on `to`.
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.step(vec![Event::PointerMoved(from)]);
+        self.step(vec![Event::PointerButton {
+            pos: from,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }]);
+        for i in 1..=8 {
+            let t = i as f32 / 8.0;
+            self.step(vec![Event::PointerMoved(from + (to - from) * t)]);
+        }
+        self.step(vec![Event::PointerButton {
+            pos: to,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        self.settle();
+    }
+
+    fn drag_label_onto(&mut self, source: &str, target: &str) {
+        let from = self.target(source).unwrap_or_else(|| panic!("no `{source}`: {:?}", self.visible_labels()));
+        let to = self.target(target).unwrap_or_else(|| panic!("no `{target}`: {:?}", self.visible_labels()));
+        self.drag(from, to);
+    }
+
     /// egui takes modifier state from `ModifiersChanged`, not from the key event itself.
     fn key(&mut self, key: Key, modifiers: Modifiers) {
         self.step(vec![Event::ModifiersChanged(modifiers)]);
@@ -1372,6 +1413,152 @@ fn commit_on_branch(repo: &Path, name: &str, file: &str) -> String {
     git(repo, &["checkout", "-q", "main"]);
     git(repo, &["stash", "pop", "-q"]);
     git_stdout(repo, &["rev-parse", name]).trim().to_string()
+}
+
+fn current_branch_is(name: &'static str) -> impl Fn(&CtrlGitApp) -> bool {
+    move |app| app.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some(name)
+}
+
+#[test]
+fn e2e_graph_branch_label_menu_renames_the_branch() {
+    run_isolated("e2e_graph_branch_label_menu_renames_the_branch", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["branch", "topic"]);
+        let mut d = Driver::open(&repo);
+
+        // The commit menu offers rename for each local branch on the commit.
+        d.context_click_label("second");
+        assert!(d.has("✏ Rename branch 'topic'..."), "{:?}", d.visible_labels());
+        d.key(Key::Escape, Modifiers::NONE);
+
+        // The label's own menu shows the branch's actions, rename included.
+        d.context_click_label("Branch label topic");
+        assert!(d.has("✓ Checkout Branch"));
+        assert!(d.has("🗑 Delete Branch"));
+        d.click_label("✏ Rename Branch...");
+        assert!(matches!(d.app.prompt_modal, Some(PromptModal::RenameBranch { .. })));
+        d.type_text("renamed");
+        d.click_label("Rename Branch");
+        d.run_until("the branch to be renamed", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.branches.iter().any(|b| b.name == "renamed"))
+        });
+        assert!(git_stdout(&repo, &["branch", "--list", "topic"]).trim().is_empty());
+    });
+}
+
+#[test]
+fn e2e_graph_branch_label_checks_out_on_double_click_only() {
+    run_isolated("e2e_graph_branch_label_checks_out_on_double_click_only", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["branch", "topic", "HEAD~1"]);
+        let base = git_stdout(&repo, &["rev-parse", "HEAD~1"]).trim().to_string();
+        let mut d = Driver::open(&repo);
+
+        d.click_label("Branch label topic");
+        assert!(d.app.selected_hashes.contains(&base), "a single click selects the commit");
+        assert_eq!(d.app.repo_state.as_ref().and_then(|r| r.branch.as_deref()), Some("main"));
+
+        let pos = d.target("Branch label topic").expect("topic label");
+        d.double_click(pos);
+        d.run_until("the double-clicked branch to be checked out", current_branch_is("topic"));
+    });
+}
+
+#[test]
+fn e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward() {
+    run_isolated(
+        "e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward",
+        |area| {
+            let repo = fixture_repo(area);
+            let topic = commit_on_branch(&repo, "topic", "topic.txt");
+            let mut d = Driver::open(&repo);
+
+            d.drag_label_onto("Branch label topic", "Local branch main");
+            let menu = d.app.branch_drop_menu.as_ref().expect("drop menu opens where released");
+            assert_eq!((menu.source.as_str(), menu.target.as_str()), ("topic", "main"));
+            assert!(d.has("Merge 'topic' into 'main'"));
+            d.click_label("⏩ Fast-forward 'main' to 'topic'");
+            d.run_until("main to be fast-forwarded", |app| {
+                app.branch_drop_menu.is_none()
+                    && app.repo_state.as_ref().and_then(|r| r.head.clone()).as_deref()
+                        == Some(topic.as_str())
+            });
+            assert_eq!(git_stdout(&repo, &["rev-parse", "main"]).trim(), topic);
+            assert!(repo.join("dir/b.txt").exists());
+        },
+    );
+}
+
+#[test]
+fn e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches() {
+    run_isolated(
+        "e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches",
+        |area| {
+            let repo = fixture_repo(area);
+            commit_on_branch(&repo, "topic", "topic.txt");
+            git(&repo, &["stash", "-q"]);
+            fs::write(repo.join("main.txt"), "main\n").expect("write main file");
+            git(&repo, &["add", "--", "main.txt"]);
+            git(&repo, &["commit", "-qm", "main work"]);
+            git(&repo, &["stash", "pop", "-q"]);
+            let mut d = Driver::open(&repo);
+
+            d.drag_label_onto("Local branch topic", "Branch label main");
+            assert!(d.app.branch_drop_menu.is_some(), "{:?}", d.visible_labels());
+            assert!(
+                !d.has("⏩ Fast-forward 'main' to 'topic'"),
+                "diverged branches cannot be fast-forwarded"
+            );
+            assert!(d.has("Rebase 'main' onto 'topic'"));
+            d.click_label("Merge 'topic' into 'main'");
+            d.run_until("the merge to finish", |app| {
+                app.branch_drop_menu.is_none() && app.local_jobs_pending == 0 && !app.is_refreshing
+            });
+            let merged = Command::new("git")
+                .args(["merge-base", "--is-ancestor", "topic", "main"])
+                .current_dir(&repo)
+                .status()
+                .expect("run git merge-base");
+            assert!(merged.success(), "main now contains topic");
+        },
+    );
+}
+
+#[test]
+fn e2e_drop_menu_is_dismissed_with_escape() {
+    run_isolated("e2e_drop_menu_is_dismissed_with_escape", |area| {
+        let repo = fixture_repo(area);
+        let topic = commit_on_branch(&repo, "topic", "topic.txt");
+        let mut d = Driver::open(&repo);
+        d.drag_label_onto("Local branch topic", "Local branch main");
+        assert!(d.app.branch_drop_menu.is_some());
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(d.app.branch_drop_menu.is_none());
+        assert_ne!(git_stdout(&repo, &["rev-parse", "main"]).trim(), topic, "nothing ran");
+    });
+}
+
+#[test]
+fn e2e_solo_mode_has_a_visible_exit_button() {
+    run_isolated("e2e_solo_mode_has_a_visible_exit_button", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["branch", "topic", "HEAD~1"]);
+        let mut d = Driver::open(&repo);
+
+        d.context_click_label("Branch label topic");
+        d.click_label("🎯 Solo this Branch in Graph");
+        d.run_until("solo mode", |app| app.solo_branch.as_deref() == Some("topic") && !app.is_refreshing);
+        d.settle();
+        // The branch's menu now offers the way out too.
+        d.context_click_label("Branch label topic");
+        assert!(d.has("✕ Show All Branches (exit solo)"));
+        d.key(Key::Escape, Modifiers::NONE);
+
+        d.click_label("✕ Show All Branches");
+        assert!(d.app.solo_branch.is_none());
+    });
 }
 
 #[test]

@@ -10,6 +10,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::branch_menu::{
+    BranchAction, BranchDropMenu, DropAction, DropMenuOutcome, drop_menu_for, paint_drag_ghost,
+    render_drop_menu,
+};
 use crate::console::{ConsoleDrawerState, render_console_drawer};
 use crate::dialog::{spawn_safe_folder_dialog, spawn_safe_folder_dialog_with_title};
 use crate::graph::{GraphAction, GraphCanvasState, render_graph_canvas};
@@ -95,11 +99,6 @@ pub enum PromptModal {
     BranchFromStash {
         stash_ref: String,
         branch_name: String,
-    },
-    BranchDropMenu {
-        source_branch: String,
-        target_branch: String,
-        current_branch: Option<String>,
     },
     DeleteBranchConfirm {
         name: String,
@@ -189,6 +188,8 @@ pub struct CtrlGitApp {
     pub graph_search_focus: bool,
     pub solo_branch: Option<String>,
     pub prompt_modal: Option<PromptModal>,
+    /// The menu opened where a branch was dropped on another one.
+    pub branch_drop_menu: Option<BranchDropMenu>,
 
     // Compare tab state
     pub compare_base: String,
@@ -383,6 +384,7 @@ impl CtrlGitApp {
             graph_search_focus: false,
             solo_branch: None,
             prompt_modal: None,
+            branch_drop_menu: None,
 
             compare_base: "HEAD~1".to_string(),
             compare_target: "HEAD".to_string(),
@@ -1385,6 +1387,133 @@ impl CtrlGitApp {
         self.inspector_state.diff_selection.clear();
         self.inspector_state.is_working_tree = false;
         self.inspector_state.is_staged = false;
+    }
+
+    /// Runs an action chosen from a branch's menu (graph label or sidebar row) or a drag and drop.
+    fn handle_branch_action(&mut self, ctx: &egui::Context, action: BranchAction) {
+        match action {
+            BranchAction::Checkout(name) => self.checkout_branch(&name),
+            BranchAction::Pull => {
+                let action = self.configured_pull_action();
+                self.run_git_action_async("Pull", move |root| {
+                    pull(&root, Some(&action)).map_err(|e| e.to_string())
+                });
+            }
+            BranchAction::Push => {
+                self.run_git_action_async("Push", |root| push(&root, None).map_err(|e| e.to_string()));
+            }
+            BranchAction::ForcePushPrompt(branch) => {
+                self.prompt_modal = Some(PromptModal::ForcePushConfirm {
+                    branch,
+                    reason: "Force push requested from branch context menu.".to_string(),
+                });
+            }
+            BranchAction::MergeIntoCurrent(name) => {
+                self.queue_local_job(&format!("Merging '{name}'"), None, move |root| {
+                    merge(root, &name)
+                        .map(|_| format!("Merged '{name}'"))
+                        .map_err(|e| format!("Merge failed: {e}"))
+                });
+            }
+            BranchAction::FastForwardCurrent(name) => {
+                self.queue_local_job(&format!("Fast-forwarding to '{name}'"), None, move |root| {
+                    fast_forward(root, &name)
+                        .map(|_| format!("Fast-forwarded to '{name}'"))
+                        .map_err(|e| format!("Fast-forward failed: {e}"))
+                });
+            }
+            BranchAction::RebaseCurrentOnto(name) => {
+                self.queue_local_job(&format!("Rebasing onto '{name}'"), None, move |root| {
+                    rebase(root, &name, None)
+                        .map(|_| format!("Rebased onto '{name}'. The remote branch may need a force push."))
+                        .map_err(|e| format!("Rebase failed: {e}"))
+                });
+            }
+            BranchAction::CreateBranchPrompt(at) => {
+                self.prompt_modal = Some(PromptModal::CreateBranch { at, name: String::new() });
+            }
+            BranchAction::CreateTagPrompt(at) => {
+                self.prompt_modal = Some(PromptModal::CreateTag { at, name: String::new() });
+            }
+            BranchAction::Solo(branch) => {
+                self.solo_branch = Some(branch);
+                self.refresh_state();
+            }
+            BranchAction::ExitSolo => {
+                self.solo_branch = None;
+                self.refresh_state();
+            }
+            BranchAction::RenamePrompt(old) => {
+                self.prompt_modal = Some(PromptModal::RenameBranch { old, new: String::new() });
+            }
+            BranchAction::CopyName(name) => {
+                ctx.copy_text(name.clone());
+                self.set_status(format!("Copied branch name: {name}"));
+            }
+            BranchAction::Delete(name) => self.delete_local_branch(name),
+            BranchAction::ForceDeletePrompt(name) => {
+                self.prompt_modal = Some(PromptModal::DeleteBranchConfirm { name, unmerged: true });
+            }
+            BranchAction::Dropped { source, target } => {
+                if let Some(repo) = self.repo_state.as_ref() {
+                    let pos = ctx.pointer_latest_pos().unwrap_or_default();
+                    self.branch_drop_menu = Some(drop_menu_for(repo, &source, &target, pos));
+                }
+            }
+        }
+    }
+
+    /// Runs the action picked in the drop menu, checking out the branch it changes when needed.
+    fn run_drop_action(&mut self, action: DropAction) {
+        let current = self.repo_state.as_ref().and_then(|repo| repo.branch.clone());
+        let label = action.label();
+        match action {
+            DropAction::FastForward { branch, to } => {
+                self.queue_local_job(&label, None, move |root| {
+                    fast_forward_branch(root, &branch, &to)
+                        .map(|_| format!("Fast-forwarded '{branch}' to '{to}'"))
+                        .map_err(|e| format!("Fast-forward failed: {e}"))
+                });
+            }
+            DropAction::Merge { source, into } => {
+                self.queue_local_job(&label, None, move |root| {
+                    if current.as_deref() != Some(into.as_str()) {
+                        checkout(root, &into, false, false)
+                            .map_err(|e| format!("Could not check out '{into}': {e}"))?;
+                    }
+                    merge(root, &source)
+                        .map(|_| format!("Merged '{source}' into '{into}'"))
+                        .map_err(|e| format!("Merge into '{into}' failed: {e}"))
+                });
+            }
+            DropAction::Rebase { branch, onto } => {
+                self.queue_local_job(&label, None, move |root| {
+                    rebase(root, &onto, Some(&branch))
+                        .map(|_| format!("Rebased '{branch}' onto '{onto}'"))
+                        .map_err(|e| format!("Rebase failed: {e}"))
+                });
+            }
+        }
+    }
+
+    /// Deletes a local branch, asking before discarding unmerged commits.
+    fn delete_local_branch(&mut self, name: String) {
+        let is_current = self.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some(name.as_str());
+        if is_current {
+            self.set_status(format!(
+                "Cannot delete current checked-out branch '{}'. Switch to another branch first.",
+                name
+            ));
+            return;
+        }
+        match delete_branch(&self.repo_root, &name, false) {
+            Ok(_) => self.set_status(format!("Deleted branch '{}'", name)),
+            Err(e) if e.to_string().contains("not fully merged") => {
+                self.prompt_modal = Some(PromptModal::DeleteBranchConfirm { name, unmerged: true });
+            }
+            Err(e) => self.set_status(format!("Failed to delete branch '{}': {}", name, e)),
+        }
+        self.refresh_state();
     }
 
     pub fn checkout_branch(&mut self, branch_or_ref: &str) {
@@ -2796,42 +2925,6 @@ impl eframe::App for CtrlGitApp {
                             SidebarAction::CheckoutBranch(branch) => {
                                 self.checkout_branch(&branch);
                             }
-                            SidebarAction::DeleteBranch(name) => {
-                                let is_current = self.repo_state.as_ref()
-                                    .and_then(|r| r.branch.as_deref())
-                                    == Some(name.as_str());
-                                if is_current {
-                                    self.set_status(format!("Cannot delete current checked-out branch '{}'. Switch to another branch first.", name));
-                                } else {
-                                    match delete_branch(&self.repo_root, &name, false) {
-                                        Ok(_) => {
-                                            self.set_status(format!("Deleted branch '{}'", name));
-                                            self.refresh_state();
-                                        }
-                                        Err(e) => {
-                                            let err_str = e.to_string();
-                                            if err_str.contains("not fully merged") {
-                                                self.prompt_modal = Some(PromptModal::DeleteBranchConfirm {
-                                                    name: name.clone(),
-                                                    unmerged: true,
-                                                });
-                                            } else {
-                                                self.set_status(format!("Failed to delete branch '{}': {}", name, e));
-                                            }
-                                            self.refresh_state();
-                                        }
-                                    }
-                                }
-                            }
-                            SidebarAction::ForceDeleteBranchPrompt(name) => {
-                                self.prompt_modal = Some(PromptModal::DeleteBranchConfirm {
-                                    name,
-                                    unmerged: true,
-                                });
-                            }
-                            SidebarAction::RenameBranchPrompt(old) => {
-                                self.prompt_modal = Some(PromptModal::RenameBranch { old, new: String::new() });
-                            }
                             SidebarAction::CreateBranchPrompt(at) => {
                                 self.prompt_modal = Some(PromptModal::CreateBranch { at, name: String::new() });
                             }
@@ -2870,17 +2963,8 @@ impl eframe::App for CtrlGitApp {
                                     });
                                 }
                             }
-                            SidebarAction::BranchDrop { source, target } => {
-                                if source != target {
-                                    self.prompt_modal = Some(PromptModal::BranchDropMenu {
-                                        source_branch: source,
-                                        target_branch: target,
-                                        current_branch: self
-                                            .repo_state
-                                            .as_ref()
-                                            .and_then(|repo| repo.branch.clone()),
-                                    });
-                                }
+                            SidebarAction::Branch(action) => {
+                                self.handle_branch_action(ui.ctx(), action);
                             }
                             SidebarAction::FetchRemoteTag { remote, tag } => {
                                 self.restore_remote_tag(remote, tag);
@@ -2966,19 +3050,6 @@ impl eframe::App for CtrlGitApp {
                                     }
                                     Err(e) => self.set_status(format!("Fast-forward failed: {}", e)),
                                 }
-                            }
-                            SidebarAction::ForcePushBranchPrompt(branch) => {
-                                self.prompt_modal = Some(PromptModal::ForcePushConfirm {
-                                    branch,
-                                    reason: "Force push requested from branch context menu.".to_string(),
-                                });
-                            }
-                            SidebarAction::PullBranch => {
-                                let action = self.configured_pull_action();
-                                self.run_git_action_async("Pull", move |root| pull(&root, Some(&action)).map_err(|e| e.to_string()));
-                            }
-                            SidebarAction::PushBranch => {
-                                self.run_git_action_async("Push", |root| push(&root, None).map_err(|e| e.to_string()));
                             }
                             SidebarAction::CopyBranchName(name) => {
                                 ui.ctx().copy_text(name.clone());
@@ -3922,31 +3993,10 @@ impl eframe::App for CtrlGitApp {
                                     });
                                 }
                                 GraphAction::DeleteBranch(name) => {
-                                    let is_current = self.repo_state.as_ref()
-                                        .and_then(|r| r.branch.as_deref())
-                                        == Some(name.as_str());
-                                    if is_current {
-                                        self.set_status(format!("Cannot delete current checked-out branch '{}'. Switch to another branch first.", name));
-                                    } else {
-                                        match delete_branch(&self.repo_root, &name, false) {
-                                            Ok(_) => {
-                                                self.set_status(format!("Deleted branch '{}'", name));
-                                                self.refresh_state();
-                                            }
-                                            Err(e) => {
-                                                let err_str = e.to_string();
-                                                if err_str.contains("not fully merged") {
-                                                    self.prompt_modal = Some(PromptModal::DeleteBranchConfirm {
-                                                        name: name.clone(),
-                                                        unmerged: true,
-                                                    });
-                                                } else {
-                                                    self.set_status(format!("Failed to delete branch '{}': {}", name, e));
-                                                }
-                                                self.refresh_state();
-                                            }
-                                        }
-                                    }
+                                    self.delete_local_branch(name);
+                                }
+                                GraphAction::Branch(action) => {
+                                    self.handle_branch_action(ui.ctx(), action);
                                 }
                                 GraphAction::ForceDeleteBranchPrompt(name) => {
                                     self.prompt_modal = Some(PromptModal::DeleteBranchConfirm {
@@ -4991,6 +5041,18 @@ impl eframe::App for CtrlGitApp {
             }
         }
 
+        if let Some(menu) = self.branch_drop_menu.as_ref() {
+            match render_drop_menu(&ctx, menu) {
+                DropMenuOutcome::Open => {}
+                DropMenuOutcome::Close => self.branch_drop_menu = None,
+                DropMenuOutcome::Run(action) => {
+                    self.branch_drop_menu = None;
+                    self.run_drop_action(action);
+                }
+            }
+        }
+        paint_drag_ghost(&ctx);
+
         render_preferences_modal(&ctx, &mut self.preferences_modal, &mut self.config);
 
         if let Some(folder) = self.open_repo_modal.render(&ctx, &self.config.recent_repos) {
@@ -5228,7 +5290,6 @@ fn render_prompt_modal(
             }
             PromptModal::StashSave { .. } => "Stash Changes",
             PromptModal::BranchFromStash { .. } => "Branch from Stash",
-            PromptModal::BranchDropMenu { .. } => "Branch Actions",
             PromptModal::DeleteBranchConfirm { unmerged, .. } => {
                 if *unmerged {
                     "Confirm Force Delete Branch"
@@ -5905,126 +5966,6 @@ fn render_prompt_modal(
                                 }
                             });
                         });
-                    }
-                    PromptModal::BranchDropMenu {
-                        source_branch,
-                        target_branch,
-                        current_branch,
-                    } => {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Choose an action for '{}' relative to '{}'.",
-                                source_branch, target_branch
-                            ))
-                            .color(COLOR_TEXT_DIM),
-                        );
-                        ui.add_space(8.0);
-                        if current_branch.as_deref() != Some(target_branch.as_str()) {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "This action will first check out '{}'.",
-                                    target_branch
-                                ))
-                                .color(COLOR_WARNING),
-                            );
-                        }
-                        ui.add_space(8.0);
-                        ui.vertical(|ui| {
-                            if ui
-                                .button(format!(
-                                    "Merge '{}' into '{}'",
-                                    source_branch, target_branch
-                                ))
-                                .clicked()
-                            {
-                                let result = (|| {
-                                    if current_branch.as_deref()
-                                        != Some(target_branch.as_str())
-                                    {
-                                        checkout(repo_root, target_branch, false, false)?;
-                                    }
-                                    merge(repo_root, source_branch)
-                                })();
-                                status_update = Some(match result {
-                                    Ok(()) => format!(
-                                        "Merged '{}' into '{}'",
-                                        source_branch, target_branch
-                                    ),
-                                    Err(e) => format!(
-                                        "Merge into '{}' failed: {}",
-                                        target_branch, e
-                                    ),
-                                });
-                                close = true;
-                            }
-                            if ui
-                                .button(format!(
-                                    "Fast-forward '{}' to '{}'",
-                                    target_branch, source_branch
-                                ))
-                                .clicked()
-                            {
-                                let result = (|| {
-                                    if current_branch.as_deref()
-                                        != Some(target_branch.as_str())
-                                    {
-                                        checkout(repo_root, target_branch, false, false)?;
-                                    }
-                                    fast_forward(repo_root, source_branch)
-                                })();
-                                status_update = Some(match result {
-                                    Ok(()) => format!(
-                                        "Fast-forwarded '{}' to '{}'",
-                                        target_branch, source_branch
-                                    ),
-                                    Err(e) => format!(
-                                        "Fast-forward failed: {}",
-                                        e
-                                    ),
-                                });
-                                close = true;
-                            }
-                            if ui
-                                .button(format!(
-                                    "Rebase '{}' onto '{}'",
-                                    source_branch, target_branch
-                                ))
-                                .clicked()
-                            {
-                                let result = (|| {
-                                    if current_branch.as_deref()
-                                        != Some(source_branch.as_str())
-                                    {
-                                        checkout(repo_root, source_branch, false, false)?;
-                                    }
-                                    rebase(repo_root, target_branch, None)
-                                })();
-                                status_update = Some(match result {
-                                    Ok(()) => format!(
-                                        "Rebased '{}' onto '{}'",
-                                        source_branch, target_branch
-                                    ),
-                                    Err(e) => format!("Rebase failed: {}", e),
-                                });
-                                close = true;
-                            }
-                            if ui.button(format!("Checkout '{}'", source_branch)).clicked() {
-                                match checkout(repo_root, source_branch, false, false) {
-                                    Ok(()) => {
-                                        status_update =
-                                            Some(format!("Checked out '{}'", source_branch));
-                                    }
-                                    Err(e) => {
-                                        status_update = Some(format!("Checkout failed: {}", e));
-                                    }
-                                }
-                                close = true;
-                            }
-                        });
-                        ui.add_space(10.0);
-                        if ui.button("Cancel").clicked() {
-                            close = true;
-                        }
                     }
                     PromptModal::ConflictResolver {
                         paths,

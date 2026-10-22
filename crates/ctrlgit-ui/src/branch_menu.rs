@@ -1,0 +1,469 @@
+//! Actions on one local branch, shared by the graph's branch labels and the sidebar's branch rows:
+//! the right-click menu, dragging a branch onto another one, and the menu that opens where it is
+//! dropped. Only actions that can do something are offered, judged from the loaded history.
+
+use crate::icons::*;
+use crate::theme::*;
+use ctrlgit_core::types::{Branch, RepoState, Scope};
+use egui::{Color32, CornerRadius, Pos2, Response, Stroke, Ui, pos2, vec2};
+use std::collections::{HashMap, HashSet};
+
+/// What is carried while a branch label or sidebar row is dragged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchDragPayload {
+    pub name: String,
+    pub remote: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BranchAction {
+    Checkout(String),
+    Pull,
+    Push,
+    ForcePushPrompt(String),
+    /// Merge the branch into the checked-out one.
+    MergeIntoCurrent(String),
+    /// Fast-forward the checked-out branch to the branch.
+    FastForwardCurrent(String),
+    /// Rebase the checked-out branch onto the branch.
+    RebaseCurrentOnto(String),
+    CreateBranchPrompt(String),
+    CreateTagPrompt(String),
+    Solo(String),
+    /// Leave solo mode and show every branch again.
+    ExitSolo,
+    RenamePrompt(String),
+    CopyName(String),
+    Delete(String),
+    ForceDeletePrompt(String),
+    /// `source` was dropped on local branch `target`: open the drop menu there.
+    Dropped {
+        source: BranchDragPayload,
+        target: String,
+    },
+}
+
+/// An action offered by the drop menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DropAction {
+    FastForward { branch: String, to: String },
+    Merge { source: String, into: String },
+    Rebase { branch: String, onto: String },
+}
+
+impl DropAction {
+    pub fn label(&self) -> String {
+        match self {
+            DropAction::FastForward { branch, to } => format!("⏩ Fast-forward '{branch}' to '{to}'"),
+            DropAction::Merge { source, into } => format!("Merge '{source}' into '{into}'"),
+            DropAction::Rebase { branch, onto } => format!("Rebase '{branch}' onto '{onto}'"),
+        }
+    }
+
+    /// The branch the action checks out, if it is not the current one.
+    fn checks_out<'a>(&'a self, current: Option<&str>) -> Option<&'a str> {
+        let branch = match self {
+            DropAction::FastForward { .. } => return None,
+            DropAction::Merge { into, .. } => into,
+            DropAction::Rebase { branch, .. } => branch,
+        };
+        (current != Some(branch.as_str())).then_some(branch.as_str())
+    }
+}
+
+/// The drop menu, open at `pos` until an action is chosen or it is dismissed.
+#[derive(Clone, Debug)]
+pub struct BranchDropMenu {
+    pub source: String,
+    pub target: String,
+    pub current: Option<String>,
+    pub pos: Pos2,
+    pub actions: Vec<DropAction>,
+    /// Why some or all actions are missing.
+    pub note: Option<String>,
+}
+
+pub enum DropMenuOutcome {
+    Open,
+    Close,
+    Run(DropAction),
+}
+
+/// Whether `ancestor` is reachable from `descendant` through the loaded commits. `None` when the
+/// walk reaches a commit outside the loaded history, so the answer is unknown.
+pub fn is_ancestor(repo: &RepoState, ancestor: &str, descendant: &str) -> Option<bool> {
+    if ancestor == descendant {
+        return Some(true);
+    }
+    let parents: HashMap<&str, &[String]> = repo
+        .rows
+        .iter()
+        .map(|row| (row.hash.as_str(), row.parents.as_slice()))
+        .collect();
+    let mut seen = HashSet::new();
+    let mut stack = vec![descendant];
+    let mut complete = true;
+    while let Some(hash) = stack.pop() {
+        if !seen.insert(hash) {
+            continue;
+        }
+        let Some(row_parents) = parents.get(hash) else {
+            complete = false;
+            continue;
+        };
+        for parent in row_parents.iter() {
+            if parent == ancestor {
+                return Some(true);
+            }
+            stack.push(parent.as_str());
+        }
+    }
+    complete.then_some(false)
+}
+
+fn branch_hash<'a>(repo: &'a RepoState, payload: &BranchDragPayload) -> Option<&'a str> {
+    if payload.remote {
+        repo.remote_branches
+            .iter()
+            .find(|rb| rb.name == payload.name)
+            .map(|rb| rb.hash.as_str())
+    } else {
+        repo.branches
+            .iter()
+            .find(|b| b.name == payload.name)
+            .map(|b| b.hash.as_str())
+    }
+}
+
+/// The actions that make sense after dropping `source` on local branch `target`.
+pub fn drop_menu_for(
+    repo: &RepoState,
+    source: &BranchDragPayload,
+    target: &str,
+    pos: Pos2,
+) -> BranchDropMenu {
+    let mut menu = BranchDropMenu {
+        source: source.name.clone(),
+        target: target.to_string(),
+        current: repo.branch.clone(),
+        pos,
+        actions: Vec::new(),
+        note: None,
+    };
+    let source_hash = branch_hash(repo, source);
+    let target_hash = repo
+        .branches
+        .iter()
+        .find(|b| b.name == target)
+        .map(|b| b.hash.as_str());
+    let (Some(source_hash), Some(target_hash)) = (source_hash, target_hash) else {
+        menu.note = Some("This branch no longer exists.".to_string());
+        return menu;
+    };
+    if source_hash == target_hash {
+        menu.note = Some(format!("'{}' and '{}' point at the same commit.", source.name, target));
+        return menu;
+    }
+
+    let target_behind = is_ancestor(repo, target_hash, source_hash);
+    let source_merged = is_ancestor(repo, source_hash, target_hash);
+    let (s, t) = (source.name.clone(), target.to_string());
+    if target_behind != Some(false) {
+        menu.actions.push(DropAction::FastForward { branch: t.clone(), to: s.clone() });
+    }
+    if source_merged == Some(true) {
+        menu.note = Some(format!("'{t}' already contains '{s}'."));
+        return menu;
+    }
+    menu.actions.push(DropAction::Merge { source: s.clone(), into: t.clone() });
+    if target_behind != Some(true) {
+        menu.actions.push(DropAction::Rebase { branch: t.clone(), onto: s.clone() });
+        if !source.remote {
+            menu.actions.push(DropAction::Rebase { branch: s, onto: t });
+        }
+    }
+    menu
+}
+
+/// Draws the drop menu as a popup at its position.
+pub fn render_drop_menu(ctx: &egui::Context, menu: &BranchDropMenu) -> DropMenuOutcome {
+    let mut outcome = DropMenuOutcome::Open;
+    let area = egui::Area::new(egui::Id::unique("branch_drop_menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(menu.pos)
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                ui.set_min_width(240.0);
+                ui.horizontal(|ui| {
+                    let (icon, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+                    paint_codicon(ui.painter(), icon, Codicon::GitMerge, COLOR_ACCENT);
+                    ui.label(
+                        egui::RichText::new(format!("'{}' → '{}'", menu.source, menu.target))
+                            .font(font_heading()),
+                    );
+                });
+                ui.separator();
+                for action in &menu.actions {
+                    let mut button = ui.button(action.label());
+                    if let Some(branch) = action.checks_out(menu.current.as_deref()) {
+                        button = button.on_hover_text(format!("Checks out '{branch}' first"));
+                    }
+                    if button.clicked() {
+                        outcome = DropMenuOutcome::Run(action.clone());
+                    }
+                }
+                if let Some(note) = &menu.note {
+                    ui.label(egui::RichText::new(note).font(font_small()).color(COLOR_TEXT_DIM));
+                }
+                ui.separator();
+                if ui.button("Cancel").clicked() {
+                    outcome = DropMenuOutcome::Close;
+                }
+            });
+        });
+    let pressed_outside = ctx.input(|i| i.pointer.any_pressed())
+        && !area.response.contains_pointer();
+    if matches!(outcome, DropMenuOutcome::Open)
+        && (pressed_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)))
+    {
+        outcome = DropMenuOutcome::Close;
+    }
+    outcome
+}
+
+/// Makes `resp` a drag source for `name`, a drop target when it is a local branch, and returns
+/// the branch dropped on it this frame. Highlights `rect` while a droppable branch hovers it.
+pub fn branch_drag_and_drop(
+    ui: &Ui,
+    resp: &Response,
+    rect: egui::Rect,
+    name: &str,
+    remote: bool,
+) -> Option<BranchDragPayload> {
+    resp.dnd_set_drag_payload(BranchDragPayload {
+        name: name.to_string(),
+        remote,
+    });
+    if remote {
+        return None;
+    }
+    let droppable = |payload: &BranchDragPayload| payload.remote || payload.name != name;
+    if resp
+        .dnd_hover_payload::<BranchDragPayload>()
+        .is_some_and(|payload| droppable(&payload))
+    {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(3),
+            Stroke::new(2.0, COLOR_ACCENT),
+            egui::epaint::StrokeKind::Inside,
+        );
+    }
+    resp.dnd_release_payload::<BranchDragPayload>()
+        .filter(|payload| droppable(payload))
+        .map(|payload| (*payload).clone())
+}
+
+/// Paints the dragged branch next to the pointer, wherever it is.
+pub fn paint_drag_ghost(ctx: &egui::Context) {
+    let Some(payload) = egui::DragAndDrop::payload::<BranchDragPayload>(ctx) else {
+        return;
+    };
+    let Some(pointer) = ctx.pointer_latest_pos() else {
+        return;
+    };
+    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("branch_drag_ghost"),
+    ));
+    let galley = painter.layout_no_wrap(payload.name.clone(), font_small(), COLOR_TEXT_BRIGHT);
+    let rect = egui::Rect::from_min_size(
+        pointer + vec2(14.0, 6.0),
+        vec2(galley.size().x + 30.0, 20.0),
+    );
+    painter.rect_filled(rect, CornerRadius::same(3), COLOR_BG_SELECTED);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(3),
+        Stroke::new(1.0, COLOR_ACCENT),
+        egui::epaint::StrokeKind::Inside,
+    );
+    let icon = egui::Rect::from_min_size(pos2(rect.left() + 5.0, rect.center().y - 6.0), vec2(12.0, 12.0));
+    let icon_kind = if payload.remote { Codicon::Cloud } else { Codicon::GitBranch };
+    paint_codicon(&painter, icon, icon_kind, COLOR_ACCENT);
+    painter.galley(
+        pos2(icon.right() + 6.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        Color32::WHITE,
+    );
+}
+
+/// Whether the graph is in solo mode on local branch `name`.
+pub fn is_solo(repo: &RepoState, name: &str) -> bool {
+    matches!(&repo.scope, Some(Scope::Refs { refs }) if refs.len() == 1 && refs[0] == format!("refs/heads/{name}"))
+}
+
+/// The right-click menu of local branch `branch`, with the actions that apply to it now.
+pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Option<BranchAction> {
+    let mut action = None;
+    let name = &branch.name;
+    let mut item = |ui: &mut Ui, text: egui::WidgetText, chosen: BranchAction| {
+        if ui.button(text).clicked() {
+            action = Some(chosen);
+            ui.close();
+        }
+    };
+    ui.set_min_width(240.0);
+    ui.horizontal(|ui| {
+        let (icon, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+        paint_codicon(ui.painter(), icon, Codicon::GitBranch, COLOR_ACCENT);
+        ui.label(egui::RichText::new(name).font(font_heading()));
+    });
+    ui.separator();
+
+    if branch.current {
+        if branch.upstream.is_some() {
+            item(ui, "⬇ Pull (fast-forward)".into(), BranchAction::Pull);
+        }
+        let push_label = branch.upstream.as_ref().map_or_else(
+            || "⬆ Push and set upstream".to_string(),
+            |upstream| format!("⬆ Push to {}", upstream.name),
+        );
+        item(ui, push_label.into(), BranchAction::Push);
+        if branch.upstream.is_some() {
+            item(ui, "Force Push branch...".into(), BranchAction::ForcePushPrompt(name.clone()));
+        }
+    } else {
+        item(ui, "✓ Checkout Branch".into(), BranchAction::Checkout(name.clone()));
+        if let (Some(current), Some(head)) = (repo.branch.as_deref(), repo.head.as_deref()) {
+            let current_behind = is_ancestor(repo, head, &branch.hash);
+            let merged = is_ancestor(repo, &branch.hash, head);
+            if current_behind != Some(false) && head != branch.hash {
+                item(
+                    ui,
+                    format!("⏩ Fast-forward '{current}' to '{name}'").into(),
+                    BranchAction::FastForwardCurrent(name.clone()),
+                );
+            }
+            if merged != Some(true) {
+                item(
+                    ui,
+                    format!("Merge '{name}' into '{current}'").into(),
+                    BranchAction::MergeIntoCurrent(name.clone()),
+                );
+                if current_behind != Some(true) {
+                    item(
+                        ui,
+                        format!("Rebase '{current}' onto '{name}'").into(),
+                        BranchAction::RebaseCurrentOnto(name.clone()),
+                    );
+                }
+            } else {
+                ui.label(
+                    egui::RichText::new(format!("'{current}' already contains '{name}'"))
+                        .font(font_small())
+                        .color(COLOR_TEXT_DIM),
+                );
+            }
+        }
+    }
+    ui.separator();
+    item(ui, "+ Create Branch Here...".into(), BranchAction::CreateBranchPrompt(name.clone()));
+    item(ui, "🏷 Create Tag Here...".into(), BranchAction::CreateTagPrompt(name.clone()));
+    if is_solo(repo, name) {
+        item(ui, "✕ Show All Branches (exit solo)".into(), BranchAction::ExitSolo);
+    } else {
+        item(ui, "🎯 Solo this Branch in Graph".into(), BranchAction::Solo(name.clone()));
+    }
+    ui.separator();
+    item(ui, "✏ Rename Branch...".into(), BranchAction::RenamePrompt(name.clone()));
+    item(ui, "📋 Copy Branch Name".into(), BranchAction::CopyName(name.clone()));
+    if !branch.current {
+        ui.separator();
+        item(ui, "🗑 Delete Branch".into(), BranchAction::Delete(name.clone()));
+        item(
+            ui,
+            egui::RichText::new("🗑 Force Delete (-D)...").color(COLOR_DANGER).into(),
+            BranchAction::ForceDeletePrompt(name.clone()),
+        );
+    }
+    action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ctrlgit_core::types::{GraphRow, Row};
+
+    fn row(hash: &str, parents: &[&str]) -> Row {
+        Row {
+            hash: hash.into(),
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            author: String::new(),
+            email: String::new(),
+            date: 0,
+            subject: String::new(),
+            graph: GraphRow { col: 0, color: 0, top: Vec::new(), bottom: Vec::new() },
+        }
+    }
+
+    fn branch(name: &str, hash: &str, current: bool) -> Branch {
+        Branch { name: name.into(), hash: hash.into(), current, upstream: None }
+    }
+
+    /// main: a <- b ; feature: b <- c ; other: a <- d (diverged from main).
+    fn repo() -> RepoState {
+        RepoState {
+            branch: Some("main".into()),
+            head: Some("b".into()),
+            branches: vec![
+                branch("main", "b", true),
+                branch("feature", "c", false),
+                branch("other", "d", false),
+                branch("old", "a", false),
+            ],
+            rows: vec![row("c", &["b"]), row("d", &["a"]), row("b", &["a"]), row("a", &[])],
+            ..RepoState::default()
+        }
+    }
+
+    fn local(name: &str) -> BranchDragPayload {
+        BranchDragPayload { name: name.into(), remote: false }
+    }
+
+    #[test]
+    fn ancestry_is_read_from_the_loaded_history() {
+        let repo = repo();
+        assert_eq!(is_ancestor(&repo, "a", "c"), Some(true));
+        assert_eq!(is_ancestor(&repo, "c", "a"), Some(false));
+        assert_eq!(is_ancestor(&repo, "d", "c"), Some(false));
+        let mut truncated = repo.clone();
+        truncated.rows.pop();
+        truncated.rows[2].parents = vec!["unloaded".into()];
+        assert_eq!(is_ancestor(&truncated, "x", "b"), None, "unknown past the loaded history");
+    }
+
+    #[test]
+    fn drop_menu_offers_only_applicable_actions() {
+        let repo = repo();
+        // main is behind feature: fast-forward, merge and the other rebase are offered.
+        let menu = drop_menu_for(&repo, &local("feature"), "main", Pos2::ZERO);
+        assert_eq!(
+            menu.actions,
+            vec![
+                DropAction::FastForward { branch: "main".into(), to: "feature".into() },
+                DropAction::Merge { source: "feature".into(), into: "main".into() },
+            ]
+        );
+        // Diverged branches: no fast-forward, merge and both rebases.
+        let menu = drop_menu_for(&repo, &local("other"), "main", Pos2::ZERO);
+        assert!(!menu.actions.iter().any(|a| matches!(a, DropAction::FastForward { .. })));
+        assert_eq!(menu.actions.len(), 3);
+        // Already merged: nothing to merge or rebase, and the menu says why.
+        let menu = drop_menu_for(&repo, &local("old"), "main", Pos2::ZERO);
+        assert!(menu.actions.is_empty());
+        assert!(menu.note.unwrap().contains("already contains"));
+    }
+}

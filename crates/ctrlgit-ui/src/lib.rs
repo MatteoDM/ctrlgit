@@ -1,4 +1,5 @@
 pub mod app;
+pub mod branch_menu;
 pub mod console;
 pub mod dialog;
 pub mod graph;

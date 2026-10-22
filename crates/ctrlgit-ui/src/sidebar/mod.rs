@@ -1,3 +1,4 @@
+use crate::branch_menu::{BranchAction, branch_drag_and_drop, local_branch_menu};
 use crate::icons::*;
 use crate::inspector::file_tree::{TreeNode, render_repo_tree_node};
 use crate::theme::*;
@@ -9,19 +10,14 @@ use std::collections::HashSet;
 pub enum SidebarAction {
     SelectCommit(String),
     CheckoutBranch(String),
-    DeleteBranch(String),
-    ForceDeleteBranchPrompt(String),
-    RenameBranchPrompt(String),
     CreateBranchPrompt(String),
     CreateTagPrompt(String),
     SoloBranch(String),
     MergeBranch(String),
-    BranchDrop { source: String, target: String },
+    /// An action on one local branch, from its menu or a drag and drop.
+    Branch(BranchAction),
     RebaseOnto(String),
     FastForward(String),
-    ForcePushBranchPrompt(String),
-    PullBranch,
-    PushBranch,
     CopyBranchName(String),
     DeleteRemoteBranch(String),
     CheckoutTag(String),
@@ -1260,19 +1256,15 @@ pub fn render_sidebar(
                 let is_current = b.current;
                 let text_color = if is_current { COLOR_ACCENT_GREEN } else { COLOR_TEXT_PRIMARY };
                 let branch_name = b.name.clone();
-                let current_branch = repo.branch.clone();
 
                 let (row_rect, resp) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click_and_drag());
-                resp.dnd_set_drag_payload(branch_name.clone());
-                let dropped_source = resp.dnd_release_payload::<String>();
-                if let Some(source) = dropped_source.as_ref() {
-                    if source.as_str() != branch_name {
-                        requested_action = Some(SidebarAction::BranchDrop {
-                            source: source.as_str().to_string(),
-                            target: branch_name.clone(),
-                        });
-                    }
+                let dropped_source = branch_drag_and_drop(ui, &resp, row_rect, &branch_name, false);
+                if let Some(source) = dropped_source.clone() {
+                    requested_action = Some(SidebarAction::Branch(BranchAction::Dropped {
+                        source,
+                        target: branch_name.clone(),
+                    }));
                 }
                 if is_current {
                     ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_ACCENT_GREEN.linear_multiply(0.12));
@@ -1361,97 +1353,8 @@ pub fn render_sidebar(
 
                 // Context Menu on ENTIRE row
                 branch_row.context_menu(|ui| {
-                    ui.set_min_width(220.0);
-                    if is_current {
-                        if ui.button("⬇ Pull (fast-forward)").clicked() {
-                            requested_action = Some(SidebarAction::PullBranch);
-                            ui.close();
-                        }
-                        let push_label = b.upstream.as_ref().map_or_else(
-                            || "⬆ Push and set upstream".to_string(),
-                            |upstream| format!("⬆ Push to {}", upstream.name),
-                        );
-                        if ui.button(push_label).clicked() {
-                            requested_action = Some(SidebarAction::PushBranch);
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("+ Create Branch Here...").clicked() {
-                            requested_action = Some(SidebarAction::CreateBranchPrompt(branch_name.clone()));
-                            ui.close();
-                        }
-                        if ui.button("🏷 Create Tag Here...").clicked() {
-                            requested_action = Some(SidebarAction::CreateTagPrompt(branch_name.clone()));
-                            ui.close();
-                        }
-                        if ui.button("Force Push branch...").clicked() {
-                            requested_action = Some(SidebarAction::ForcePushBranchPrompt(branch_name.clone()));
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("🎯 Solo this Branch in Graph").clicked() {
-                            requested_action = Some(SidebarAction::SoloBranch(branch_name.clone()));
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("✏ Rename Branch...").clicked() {
-                            requested_action = Some(SidebarAction::RenameBranchPrompt(branch_name.clone()));
-                            ui.close();
-                        }
-                        if ui.button("📋 Copy Branch Name").clicked() {
-                            requested_action = Some(SidebarAction::CopyBranchName(branch_name.clone()));
-                            ui.close();
-                        }
-                    } else {
-                        if ui.button("✓ Checkout Branch").clicked() {
-                            requested_action = Some(SidebarAction::CheckoutBranch(branch_name.clone()));
-                            ui.close();
-                        }
-                        ui.separator();
-                        if let Some(ref current) = current_branch {
-                            if ui.button(format!("⏩ Fast-forward '{}' to '{}'", current, branch_name)).on_hover_text("Fast-forward merge into current branch (--ff-only)").clicked() {
-                                requested_action = Some(SidebarAction::FastForward(branch_name.clone()));
-                                ui.close();
-                            }
-                            if ui.button(format!("Merge '{}' into '{}'", branch_name, current)).clicked() {
-                                requested_action = Some(SidebarAction::MergeBranch(branch_name.clone()));
-                                ui.close();
-                            }
-                            if ui.button(format!("Rebase '{}' onto '{}'", current, branch_name)).clicked() {
-                                requested_action = Some(SidebarAction::RebaseOnto(branch_name.clone()));
-                                ui.close();
-                            }
-                        }
-                        ui.separator();
-                        if ui.button("+ Create Branch Here...").clicked() {
-                            requested_action = Some(SidebarAction::CreateBranchPrompt(branch_name.clone()));
-                            ui.close();
-                        }
-                        if ui.button("🏷 Create Tag Here...").clicked() {
-                            requested_action = Some(SidebarAction::CreateTagPrompt(branch_name.clone()));
-                            ui.close();
-                        }
-                        if ui.button("🎯 Solo this Branch in Graph").clicked() {
-                            requested_action = Some(SidebarAction::SoloBranch(branch_name.clone()));
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("✏ Rename Branch...").clicked() {
-                            requested_action = Some(SidebarAction::RenameBranchPrompt(branch_name.clone()));
-                            ui.close();
-                        }
-                        if ui.button("🗑 Delete Branch").on_hover_text("Safely delete branch (git branch -d). If unmerged, prompts for force-delete.").clicked() {
-                            requested_action = Some(SidebarAction::DeleteBranch(branch_name.clone()));
-                            ui.close();
-                        }
-                        if ui.button(egui::RichText::new("🗑 Force Delete (-D)...").color(COLOR_DANGER)).on_hover_text("Open confirmation to force delete branch and discard unmerged commits").clicked() {
-                            requested_action = Some(SidebarAction::ForceDeleteBranchPrompt(branch_name.clone()));
-                            ui.close();
-                        }
-                        if ui.button("📋 Copy Branch Name").clicked() {
-                            requested_action = Some(SidebarAction::CopyBranchName(branch_name.clone()));
-                            ui.close();
-                        }
+                    if let Some(action) = local_branch_menu(ui, repo, b) {
+                        requested_action = Some(SidebarAction::Branch(action));
                     }
                 });
             }
@@ -1487,7 +1390,8 @@ pub fn render_sidebar(
                     let rb_name = rb.name.clone();
                     let current_branch = repo.branch.clone();
 
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click_and_drag());
+                    let _ = branch_drag_and_drop(ui, &resp, row_rect, &rb_name, true);
                     if resp.hovered() {
                         ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
