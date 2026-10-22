@@ -216,8 +216,11 @@ impl Driver {
         self.step(Vec::new());
     }
 
+    /// Steps frames until `done` holds. The deadline is generous because git runs on background
+    /// threads and shared CI runners (macOS especially) can be several times slower than a laptop.
     fn run_until(&mut self, what: &str, done: impl Fn(&CtrlGitApp) -> bool) {
-        for _ in 0..400 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             self.step(Vec::new());
             if done(&self.app) {
                 return;
@@ -807,14 +810,19 @@ fn e2e_sidebar_merges_a_branch_into_the_current_one() {
         git(&repo, &["add", "e.txt"]);
         git(&repo, &["commit", "-qm", "feature commit"]);
         git(&repo, &["checkout", "-q", "main"]);
+        let feature_head = git_stdout(&repo, &["rev-parse", "feat"]).trim().to_string();
 
         let mut d = Driver::open(&repo);
         d.context_click_label("Local branch feat");
         d.click_label("Merge 'feat' into 'main'");
+        // The graph lists every branch, so the feature commit is visible before the merge runs;
+        // wait for HEAD itself to reach it instead.
         d.run_until("the merge to land on main", |app| {
-            app.repo_state
-                .as_ref()
-                .is_some_and(|r| r.rows.iter().any(|row| row.subject == "feature commit"))
+            !app.git_action_running
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.head.as_deref() == Some(feature_head.as_str()))
         });
         assert!(repo.join("e.txt").exists());
         assert!(git_stdout(&repo, &["log", "--format=%s", "main"]).contains("feature commit"));
