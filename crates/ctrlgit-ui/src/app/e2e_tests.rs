@@ -1096,8 +1096,10 @@ fn e2e_clear_all_stashes_asks_before_removing_everything() {
             );
 
             d.click_label("Clear stashes");
+            // The dialog closes at once; `git stash clear` runs on the local job queue, and
+            // reading the stash list while it deletes the ref fails on Windows.
             d.run_until("the stashes to be cleared", |app| {
-                app.prompt_modal.is_none()
+                app.prompt_modal.is_none() && app.local_jobs_pending == 0
             });
             assert_eq!(git_stdout(&repo, &["stash", "list"]).trim(), "");
         },
@@ -2011,11 +2013,23 @@ fn e2e_a_long_commit_message_scrolls_in_an_area_the_user_resizes() {
         let default_height = ctrlgit_core::config::default_commit_message_height();
 
         // The handle sits right below the message, wherever its scroll area ends.
+        // A background refresh can request the details again; the inspector shows a spinner
+        // until they are back, so wait for no request in flight, not only for the details.
+        d.run_until("the repository to load", |app| !app.is_refreshing);
         let handle_below = |d: &mut Driver, subject: &str| {
             d.click_label(subject);
-            d.run_until("the commit details", |app| app.commit_detail.as_ref().is_some_and(|c| c.subject == subject));
+            d.run_until("the commit details", |app| {
+                app.commit_detail.as_ref().is_some_and(|c| c.subject == subject)
+                    && app.commit_detail_loading.is_none()
+                    && !app.is_refreshing
+            });
             d.settle();
-            let title = d.texts.iter().find(|hit| hit.text == subject && hit.center.x > 1000.0).expect("title").rect;
+            let title = d
+                .texts
+                .iter()
+                .find(|hit| hit.text == subject && hit.center.x > 1000.0)
+                .unwrap_or_else(|| panic!("title `{subject}` in the inspector: {:?}", d.visible_labels()))
+                .rect;
             d.target("Resize commit message").expect("message handle").y - title.max.y
         };
 
