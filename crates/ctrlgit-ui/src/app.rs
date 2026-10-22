@@ -2004,7 +2004,10 @@ impl eframe::App for CtrlGitApp {
             } else {
                 0.0
             };
-            let inspector_w = if self.active_tab == AppTab::Graph && self.config.show_inspector {
+            // Compare keeps the Graph anchor so switching between them doesn't shift the tabs.
+            let inspector_w = if matches!(self.active_tab, AppTab::Graph | AppTab::Compare)
+                && self.config.show_inspector
+            {
                 self.config.inspector_width.clamp(200.0, 750.0)
             } else {
                 0.0
