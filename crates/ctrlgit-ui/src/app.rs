@@ -1320,13 +1320,7 @@ impl CtrlGitApp {
         self.sidebar_state.cached_tree = None;
         self.sidebar_state.repo_files.clear();
         self.sidebar_state.expanded_folders.clear();
-        self.graph_state.layouts.clear();
-        self.graph_state.branches_by_hash.clear();
-        self.graph_state.remote_branches_by_hash.clear();
-        self.graph_state.tags_by_hash.clear();
-        self.graph_state.remote_tags_by_hash.clear();
-        self.graph_state.stashes_by_hash.clear();
-        self.graph_state.worktrees_by_hash.clear();
+        self.graph_state.invalidate_cache();
         self.commit_limit = self.config.initial_load_commits as usize;
 
         // Invalidate previous in-flight refreshes

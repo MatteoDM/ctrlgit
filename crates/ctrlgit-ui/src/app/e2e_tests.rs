@@ -1324,3 +1324,39 @@ fn e2e_long_active_branch_keeps_sidebar_badges_inside_a_narrow_sidebar() {
         },
     );
 }
+
+#[test]
+fn e2e_graph_is_drawn_after_reopening_a_repository() {
+    run_isolated("e2e_graph_is_drawn_after_reopening_a_repository", |area| {
+        let repo = fixture_repo(area);
+        let other = area.join("other");
+        fs::create_dir_all(&other).expect("create second repository");
+        git(&other, &["init", "-q", "-b", "main"]);
+        git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+        fs::write(other.join("x.txt"), "x\n").expect("write x.txt");
+        git(&other, &["add", "-A"]);
+        git(&other, &["commit", "-qm", "other"]);
+        fs::write(other.join("x.txt"), "x changed\n").expect("edit x.txt");
+
+        let mut d = Driver::open(&repo);
+        let repo_root = d.app.repo_root.clone();
+        let graph_drawn = |app: &CtrlGitApp| {
+            app.repo_state.as_ref().is_some_and(|state| {
+                state.root == app.repo_root
+                    && !app.is_refreshing
+                    && app.graph_state.layouts.len() == state.rows.len() + 1
+            })
+        };
+        d.run_until("the graph of the first repository", graph_drawn);
+
+        // Opening the repository that is already shown.
+        d.app.open_repository(repo_root.clone());
+        d.run_until("the graph after reopening the same repository", graph_drawn);
+
+        // Leaving for another repository and returning before it was ever drawn.
+        d.app.open_repository(other.to_string_lossy().to_string());
+        d.app.open_repository(repo_root);
+        d.run_until("the graph after returning to a cached repository", graph_drawn);
+    });
+}

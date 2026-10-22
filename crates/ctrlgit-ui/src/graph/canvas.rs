@@ -347,6 +347,26 @@ impl Default for GraphCanvasState {
 }
 
 impl GraphCanvasState {
+    /// Drops the cached layout and ref lookups together with the keys `update_cache` compares,
+    /// so the next frame rebuilds them even when the new state matches the last one drawn
+    /// (reopening the same repository, or returning to a cached one).
+    pub fn invalidate_cache(&mut self) {
+        self.layouts.clear();
+        self.max_lanes = 0;
+        self.last_repo_root.clear();
+        self.last_rows_len = 0;
+        self.last_head.clear();
+        self.last_first_hash.clear();
+        self.last_has_wip = false;
+        self.last_refs_hash = 0;
+        self.branches_by_hash.clear();
+        self.remote_branches_by_hash.clear();
+        self.tags_by_hash.clear();
+        self.remote_tags_by_hash.clear();
+        self.stashes_by_hash.clear();
+        self.worktrees_by_hash.clear();
+    }
+
     pub fn update_cache(&mut self, repo: &RepoState) {
         let first_hash = repo.rows.first().map(|r| r.hash.as_str()).unwrap_or("");
         let head_hash = repo.head.as_deref().unwrap_or("");
