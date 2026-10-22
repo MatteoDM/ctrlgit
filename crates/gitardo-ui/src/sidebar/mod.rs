@@ -145,13 +145,19 @@ fn toggle_repo_group(state: &mut SidebarState, group_name: &str) {
     }
 }
 
+#[derive(Default)]
+struct SectionHeaderResponse {
+    add_clicked: bool,
+    title_clicked: bool,
+}
+
 fn render_collapsing_section_header(
     ui: &mut Ui,
     icon: Codicon,
     title: &str,
     count: usize,
     add_tooltip: Option<&str>,
-) -> bool {
+) -> SectionHeaderResponse {
     let avail_w = ui.available_width();
     let compact = avail_w < 190.0;
     let has_add = add_tooltip.is_some();
@@ -161,9 +167,9 @@ fn render_collapsing_section_header(
     let right_total_w = count_w + add_w + 4.0;
     let left_w = (avail_w - right_total_w).max(20.0);
 
-    let mut add_clicked = false;
+    let mut response = SectionHeaderResponse::default();
 
-    ui.allocate_ui_with_layout(
+    let left = ui.allocate_ui_with_layout(
         vec2(left_w, 18.0),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
@@ -187,13 +193,23 @@ fn render_collapsing_section_header(
         },
     );
 
+    let title_resp = ui.interact(
+        left.response.rect,
+        ui.make_persistent_id(("sidebar_section_title", title)),
+        Sense::click(),
+    );
+    if title_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    response.title_clicked = title_resp.clicked();
+
     ui.allocate_ui_with_layout(
         vec2(right_total_w, 18.0),
         egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
             if let Some(tooltip) = add_tooltip {
                 if codicon_icon_button(ui, Codicon::Add, 11.0, tooltip).clicked() {
-                    add_clicked = true;
+                    response.add_clicked = true;
                 }
             }
             if !compact {
@@ -206,7 +222,7 @@ fn render_collapsing_section_header(
         },
     );
 
-    add_clicked
+    response
 }
 
 pub fn render_sidebar(
@@ -1162,11 +1178,16 @@ pub fn render_sidebar(
         } else if let Some(open) = toggle_all {
             branches_collapsing.set_open(open);
         }
-        let (_, _, body_opt) = branches_collapsing.show_header(ui, |ui| {
-            if render_collapsing_section_header(ui, Codicon::GitBranch, "LOCAL", repo.branches.len(), Some("Create branch...")) {
-                add_branch_clicked = true;
-            }
-        }).body(|ui| {
+        let mut branches_title_clicked = false;
+        let mut branches_header = branches_collapsing.show_header(ui, |ui| {
+            let header = render_collapsing_section_header(ui, Codicon::GitBranch, "LOCAL", repo.branches.len(), Some("Create branch..."));
+            add_branch_clicked |= header.add_clicked;
+            branches_title_clicked = header.title_clicked;
+        });
+        if branches_title_clicked {
+            branches_header.toggle();
+        }
+        let (_, _, body_opt) = branches_header.body(|ui| {
             for b in &repo.branches {
                 if !filter_lower.is_empty() && !b.name.to_lowercase().contains(&filter_lower) {
                     continue;
@@ -1406,9 +1427,15 @@ pub fn render_sidebar(
             if let Some(open) = toggle_all {
                 remotes_collapsing.set_open(open);
             }
-            let (_, _, body_opt) = remotes_collapsing.show_header(ui, |ui| {
-                render_collapsing_section_header(ui, Codicon::Cloud, "REMOTE", repo.remote_branches.len(), None);
-            }).body(|ui| {
+            let mut remotes_title_clicked = false;
+            let mut remotes_header = remotes_collapsing.show_header(ui, |ui| {
+                let header = render_collapsing_section_header(ui, Codicon::Cloud, "REMOTE", repo.remote_branches.len(), None);
+                remotes_title_clicked = header.title_clicked;
+            });
+            if remotes_title_clicked {
+                remotes_header.toggle();
+            }
+            let (_, _, body_opt) = remotes_header.body(|ui| {
                 for rb in &repo.remote_branches {
                     if !filter_lower.is_empty() && !rb.name.to_lowercase().contains(&filter_lower) {
                         continue;
@@ -1506,9 +1533,15 @@ pub fn render_sidebar(
             } else if let Some(open) = toggle_all {
                 submodules_collapsing.set_open(open);
             }
-            let (_, _, body_opt) = submodules_collapsing.show_header(ui, |ui| {
-                render_collapsing_section_header(ui, Codicon::Folder, "SUBMODULES", repo.submodules.len(), None);
-            }).body(|ui| {
+            let mut submodules_title_clicked = false;
+            let mut submodules_header = submodules_collapsing.show_header(ui, |ui| {
+                let header = render_collapsing_section_header(ui, Codicon::Folder, "SUBMODULES", repo.submodules.len(), None);
+                submodules_title_clicked = header.title_clicked;
+            });
+            if submodules_title_clicked {
+                submodules_header.toggle();
+            }
+            let (_, _, body_opt) = submodules_header.body(|ui| {
                 for sub in &repo.submodules {
                     if !filter_lower.is_empty() && !sub.path.to_lowercase().contains(&filter_lower) {
                         continue;
@@ -1639,11 +1672,16 @@ pub fn render_sidebar(
             if let Some(open) = toggle_all {
                 tags_collapsing.set_open(open);
             }
-            let (_, _, body_opt) = tags_collapsing.show_header(ui, |ui| {
-                if render_collapsing_section_header(ui, Codicon::Tag, "TAGS", repo.tags.len(), Some("Create tag...")) {
-                    add_tag_clicked = true;
-                }
-            }).body(|ui| {
+            let mut tags_title_clicked = false;
+            let mut tags_header = tags_collapsing.show_header(ui, |ui| {
+                let header = render_collapsing_section_header(ui, Codicon::Tag, "TAGS", repo.tags.len(), Some("Create tag..."));
+                add_tag_clicked |= header.add_clicked;
+                tags_title_clicked = header.title_clicked;
+            });
+            if tags_title_clicked {
+                tags_header.toggle();
+            }
+            let (_, _, body_opt) = tags_header.body(|ui| {
                 for t in &repo.tags {
                     if !filter_lower.is_empty() && !t.name.to_lowercase().contains(&filter_lower) {
                         continue;
@@ -1726,11 +1764,16 @@ pub fn render_sidebar(
             if let Some(open) = toggle_all {
                 worktrees_collapsing.set_open(open);
             }
-            let (_, _, body_opt) = worktrees_collapsing.show_header(ui, |ui| {
-                if render_collapsing_section_header(ui, Codicon::GitFork, "WORKTREES", repo.worktrees.len(), Some("Add worktree...")) {
-                    add_wt_clicked = true;
-                }
-            }).body(|ui| {
+            let mut worktrees_title_clicked = false;
+            let mut worktrees_header = worktrees_collapsing.show_header(ui, |ui| {
+                let header = render_collapsing_section_header(ui, Codicon::GitFork, "WORKTREES", repo.worktrees.len(), Some("Add worktree..."));
+                add_wt_clicked |= header.add_clicked;
+                worktrees_title_clicked = header.title_clicked;
+            });
+            if worktrees_title_clicked {
+                worktrees_header.toggle();
+            }
+            let (_, _, body_opt) = worktrees_header.body(|ui| {
                 if repo.worktrees.is_empty() {
                     ui.label(egui::RichText::new("  (No worktrees)").font(font_small()).color(COLOR_TEXT_DIM));
                 }
@@ -1883,11 +1926,16 @@ pub fn render_sidebar(
             stashes_collapsing.set_open(open);
         }
         let mut add_stash_clicked = false;
-        let (_, _, body_opt) = stashes_collapsing.show_header(ui, |ui| {
-            if render_collapsing_section_header(ui, Codicon::Stash, "STASHES", repo.stashes.len(), Some("Stash changes...")) {
-                add_stash_clicked = true;
-            }
-        }).body(|ui| {
+        let mut stashes_title_clicked = false;
+        let mut stashes_header = stashes_collapsing.show_header(ui, |ui| {
+            let header = render_collapsing_section_header(ui, Codicon::Stash, "STASHES", repo.stashes.len(), Some("Stash changes..."));
+            add_stash_clicked |= header.add_clicked;
+            stashes_title_clicked = header.title_clicked;
+        });
+        if stashes_title_clicked {
+            stashes_header.toggle();
+        }
+        let (_, _, body_opt) = stashes_header.body(|ui| {
             if repo.stashes.is_empty() {
                 ui.label(egui::RichText::new("No stashes").font(font_small()).color(COLOR_TEXT_MUTED));
             } else {
