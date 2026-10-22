@@ -1009,18 +1009,7 @@ pub fn render_inspector(
                                         .map(|f| f.path.clone())
                                         .collect();
 
-                                    let stage_all_btn = egui::Button::new(
-                                        egui::RichText::new(stage_all_label)
-                                            .font(font_small())
-                                            .color(COLOR_SUCCESS)
-                                            .strong(),
-                                    )
-                                    .fill(COLOR_SUCCESS.linear_multiply(0.12))
-                                    .stroke(Stroke::new(1.0, COLOR_SUCCESS))
-                                    .corner_radius(CornerRadius::same(3));
-
-                                    if ui
-                                        .add(stage_all_btn)
+                                    if panel_kit::section_button(ui, stage_all_label, COLOR_SUCCESS, true)
                                         .on_hover_text("Stage all unstaged files into index")
                                         .clicked()
                                     {
@@ -1659,15 +1648,8 @@ pub fn render_inspector(
                 let can_commit =
                     !state.commit_message.trim().is_empty() && (staged_count > 0 || state.amend);
 
-                let full_msg = if state.commit_description.trim().is_empty() {
-                    state.commit_message.trim().to_string()
-                } else {
-                    format!(
-                        "{}\n\n{}",
-                        state.commit_message.trim(),
-                        state.commit_description.trim()
-                    )
-                };
+                let full_msg =
+                    panel_kit::full_message(&state.commit_message, &state.commit_description);
 
                 // Ctrl+Enter to commit shortcut
                 if commit_ui.input(|i| {
@@ -1697,21 +1679,12 @@ pub fn render_inspector(
 
                 commit_ui.add_space(2.0);
 
-                // Summary input
-                commit_ui.add_sized(
-                    vec2(commit_ui.available_width(), 30.0),
-                    egui::TextEdit::singleline(&mut state.commit_message)
-                        .hint_text("Summary (Ctrl+Enter to commit)"),
-                );
-
-                commit_ui.add_space(3.0);
-
-                // Description input
-                commit_ui.add(
-                    egui::TextEdit::multiline(&mut state.commit_description)
-                        .desired_rows(4)
-                        .desired_width(commit_ui.available_width())
-                        .hint_text("Description"),
+                panel_kit::message_editor(
+                    commit_ui,
+                    "wip_commit_message",
+                    &mut state.commit_message,
+                    &mut state.commit_description,
+                    "Summary (Ctrl+Enter to commit)",
                 );
 
                 commit_ui.add_space(6.0);
@@ -1729,30 +1702,8 @@ pub fn render_inspector(
                     )
                 };
 
-                let commit_btn = egui::Button::new(
-                    egui::RichText::new(btn_text)
-                        .font(font_body())
-                        .strong()
-                        .color(if can_commit {
-                            Color32::WHITE
-                        } else {
-                            COLOR_TEXT_MUTED
-                        }),
-                )
-                .fill(if can_commit {
-                    Color32::from_rgb(35, 134, 54)
-                } else {
-                    COLOR_BG_TERTIARY
-                })
-                .stroke(if can_commit {
-                    Stroke::new(1.0, Color32::from_rgb(46, 160, 67))
-                } else {
-                    Stroke::new(1.0, COLOR_BORDER)
-                })
-                .corner_radius(CornerRadius::same(4))
-                .min_size(vec2(commit_ui.available_width(), 32.0));
-
-                if commit_ui.add_enabled(can_commit, commit_btn).clicked() {
+                let width = commit_ui.available_width();
+                if panel_kit::primary_button(commit_ui, &btn_text, can_commit, width).clicked() {
                     requested_action = Some(InspectorAction::Commit {
                         message: full_msg,
                         amend: state.amend,

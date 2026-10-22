@@ -39,7 +39,6 @@ pub enum SidebarAction {
     BranchFromStashPrompt(String),
     StashPrompt,
     ClearStashes,
-    ResolveConflicts,
     // Repo Header & Switcher Actions
     OpenRepo(String),
     AddRepoPrompt,
@@ -1205,29 +1204,6 @@ pub fn render_sidebar(
                         .on_hover_text(active);
                 });
             });
-            ui.add_space(4.0);
-        }
-
-        if !repo.conflict_files.is_empty() || repo.operation.as_deref() == Some("merge") {
-            let conflict_count = repo.conflict_files.len();
-            let label = if conflict_count > 0 {
-                format!("⚠ Resolve conflicts ({conflict_count})")
-            } else {
-                "↪ Finish merge".to_string()
-            };
-            let button = ui.add(
-                egui::Button::new(
-                    egui::RichText::new(label)
-                        .font(font_body())
-                        .strong()
-                        .color(COLOR_WARNING),
-                )
-                .fill(COLOR_WARNING.linear_multiply(0.14))
-                .min_size(vec2(ui.available_width(), 28.0)),
-            );
-            if button.clicked() {
-                requested_action = Some(SidebarAction::ResolveConflicts);
-            }
             ui.add_space(4.0);
         }
 

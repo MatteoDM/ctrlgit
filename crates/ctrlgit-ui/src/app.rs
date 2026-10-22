@@ -696,10 +696,12 @@ impl CtrlGitApp {
             .as_ref()
             .map(|repo| repo.conflict_files.len())
             .unwrap_or(0);
-        let merge_in_progress = self
+        let operation = self.repo_state.as_ref().and_then(|repo| repo.operation.clone());
+        let operation_hint = self
             .repo_state
             .as_ref()
-            .is_some_and(|repo| repo.operation.as_deref() == Some("merge"));
+            .zip(operation.as_deref())
+            .map(|(repo, kind)| crate::inspector::operation_panel::operation_texts(repo, kind).1);
 
         egui::Frame::new()
             .fill(COLOR_BG_SECONDARY)
@@ -720,52 +722,43 @@ impl CtrlGitApp {
                                 .strong()
                                 .color(COLOR_TEXT_MUTED),
                         );
+                        // During a merge or rebase the badge says so: HEAD alone means little.
+                        let (badge_text, badge_color) = match operation.as_deref() {
+                            Some(kind) => (operation_badge(kind).to_string(), COLOR_WARNING),
+                            None => (branch_name.clone(), COLOR_SUCCESS),
+                        };
                         let branch_badge = egui::Frame::new()
-                            .fill(COLOR_SUCCESS.linear_multiply(0.12))
+                            .fill(badge_color.linear_multiply(0.12))
                             .corner_radius(CornerRadius::same(3))
                             .inner_margin(egui::Margin::symmetric(6, 2));
-                        branch_badge.show(ui, |ui| {
+                        let badge = branch_badge.show(ui, |ui| {
                             ui.label(
-                                egui::RichText::new(&branch_name)
+                                egui::RichText::new(&badge_text)
                                     .font(font_small())
-                                    .color(COLOR_SUCCESS),
+                                    .color(badge_color),
                             );
                         });
+                        if let Some(hint) = &operation_hint {
+                            badge.response.on_hover_text(hint);
+                        }
                     }
                     ui.separator();
 
-                    if conflict_count > 0 || merge_in_progress {
+                    if conflict_count > 0 || operation.is_some() {
+                        // One role: take the user to the conflicts panel and the next conflict.
                         let label = if conflict_count > 0 {
                             format!("Resolve ({conflict_count})")
                         } else {
-                            "Finish merge".to_string()
+                            "Finish".to_string()
                         };
                         let response = if compact {
-                            codicon_icon_button(
-                                ui,
-                                Codicon::Warning,
-                                14.0,
-                                &label,
-                            )
+                            codicon_icon_button(ui, Codicon::Warning, 14.0, &label)
                         } else {
-                            ui.button(
-                                egui::RichText::new(label)
-                                    .strong()
-                                    .color(COLOR_WARNING),
-                            )
-                        };
+                            ui.button(egui::RichText::new(label).strong().color(COLOR_WARNING))
+                        }
+                        .on_hover_text("Show the conflicts panel and open the next conflicted file");
                         if response.clicked() {
-                            if let Some(file) = self
-                                .repo_state
-                                .as_ref()
-                                .and_then(|repo| repo.working.conflicts.first().cloned())
-                            {
-                                self.open_conflict_file(file);
-                            } else if merge_in_progress {
-                                self.run_git_action_async("Continue merge", |root| {
-                                    merge_continue(&root).map_err(|error| error.to_string())
-                                });
-                            }
+                            self.show_operation_panel();
                         }
                         ui.separator();
                     }
@@ -1055,6 +1048,27 @@ impl CtrlGitApp {
         self.run_git_action_async(mode.status_label(), move |root| {
             pull(&root, Some(pull_mode)).map_err(|error| error.to_string())
         });
+    }
+
+    /// Brings the conflicts panel into view (the inspector, on the working changes) and opens the
+    /// next conflicted file in the merge tool.
+    fn show_operation_panel(&mut self) {
+        self.active_tab = AppTab::Graph;
+        if !self.config.show_inspector {
+            self.config.show_inspector = true;
+            let _ = ctrlgit_core::config::save_config(&self.config);
+        }
+        self.selected_hashes.clear();
+        self.selected_hashes.insert("WORKTREE".to_string());
+        self.commit_detail = None;
+        self.multi_commit_detail = None;
+        if let Some(file) = self
+            .repo_state
+            .as_ref()
+            .and_then(|repo| repo.working.conflicts.first().cloned())
+        {
+            self.open_conflict_file(file);
+        }
     }
 
     fn open_conflict_file(&mut self, mut file: FileChange) {
@@ -3007,21 +3021,6 @@ impl eframe::App for CtrlGitApp {
                                 self.inspector_state.diff_content = None;
                                 self.select_commit(hash);
                                 self.active_tab = AppTab::Graph;
-                            }
-                            SidebarAction::ResolveConflicts => {
-                                if let Some(file) = self
-                                    .repo_state
-                                    .as_ref()
-                                    .and_then(|repo| repo.working.conflicts.first().cloned())
-                                {
-                                    self.open_conflict_file(file);
-                                } else if self.repo_state.as_ref().is_some_and(|repo| {
-                                    repo.operation.as_deref() == Some("merge")
-                                }) {
-                                    self.run_git_action_async("Continue merge", |root| {
-                                        merge_continue(&root).map_err(|error| error.to_string())
-                                    });
-                                }
                             }
                             SidebarAction::Branch(action) => {
                                 self.handle_branch_action(ui.ctx(), action);
@@ -6348,6 +6347,16 @@ mod action_tests {
         assert!(!is_push_rejection(
             "Could not resolve host: example.invalid"
         ));
+    }
+}
+
+/// The toolbar badge shown instead of the branch name while an operation is in progress.
+fn operation_badge(kind: &str) -> &'static str {
+    match kind {
+        "merge" => "MERGING",
+        "rebase" => "REBASING",
+        "revert" => "REVERTING",
+        _ => "CHERRY-PICKING",
     }
 }
 
