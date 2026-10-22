@@ -65,6 +65,15 @@ pub struct NamedRef {
     pub hash: String,
 }
 
+/// A tag published on one or more remotes that does not exist locally.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct RemoteTag {
+    pub name: String,
+    /// The commit the tag points to (peeled for annotated tags).
+    pub hash: String,
+    pub remotes: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Stash {
     #[serde(rename = "ref")]
@@ -228,6 +237,9 @@ pub struct RepoState {
     #[serde(rename = "remoteBranches")]
     pub remote_branches: Vec<NamedRef>,
     pub tags: Vec<NamedRef>,
+    /// Tags on a remote but not local (e.g. deleted locally), from the last fetch.
+    #[serde(rename = "remoteOnlyTags", default)]
+    pub remote_only_tags: Vec<RemoteTag>,
     pub stashes: Vec<Stash>,
     pub worktrees: Vec<Worktree>,
     pub submodules: Vec<Submodule>,

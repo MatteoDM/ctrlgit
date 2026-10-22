@@ -13,6 +13,9 @@ and macOS (Apple Silicon, Intel).
   (*Settings → General → Remote Updates*, `0` turns it off). Remotes that need a password or
   passphrase are skipped instead of opening a prompt; the first failure is shown in the status bar.
 - The window refreshes as soon as it regains focus.
+- Remote tags: a tag that exists on a remote but not locally (for example deleted only locally)
+  is shown as a dashed badge with a cloud icon in the graph and under *TAGS* in the sidebar, and
+  can be restored or deleted from the remote. The list is updated on every fetch.
 
 ### Changed
 - Much cheaper live refresh: history is rebuilt only when refs actually move, detected from the
@@ -20,6 +23,8 @@ and macOS (Apple Silicon, Intel).
   processes, and submodules are inspected only when one of them moves.
 - The refresh timer slows to 30 seconds while the window is in the background.
 - A full refresh requested while another refresh is running is queued instead of dropped.
+- Switching to a submodule and back, or between recent repositories, shows the last graph at
+  once and revalidates it in the background instead of reloading from scratch.
 
 ### Fixed
 - Windows: no console window opens next to the app, and git commands no longer flash `cmd`
@@ -31,3 +36,5 @@ and macOS (Apple Silicon, Intel).
 - The file watcher follows linked worktrees and `packed-refs`, and ignores `FETCH_HEAD`, `index`
   and lock files.
 - The crash log is written to the system temp directory on every platform.
+- Opening a submodule no longer keeps the parent's *solo branch* filter, which could leave the
+  graph empty.

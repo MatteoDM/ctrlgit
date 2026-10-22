@@ -97,6 +97,12 @@ Right-click any commit row in the graph:
   **"⏩ Fast-forward '\<current\>' to this commit"**
 - If remote branches reside on this commit, quick fast-forward actions align your local branch with them.
 
+### Tags and Remote Tags
+Local tags are yellow badges in the graph and rows under **TAGS** in the sidebar. Every fetch (manual or background) also reads the tag list of each remote, so a tag that exists on a remote but not locally (for example one you deleted only locally) stays visible:
+- In the graph it is a **dashed, dimmed badge with a cloud icon** on the commit it points to.
+- In the sidebar it is listed under **TAGS** with a cloud icon and the remote names.
+- Click the badge, double-click the sidebar row, or choose **⬇ Restore Tag** to fetch it back as a local tag. The context menu can also copy its name or delete it from `origin`.
+
 ---
 
 ## 4. Diff Viewer & Line-Level Partial Staging
@@ -194,6 +200,7 @@ CtrlGit provides first-class support for Git linked worktrees:
 - **Recursive Updates**: Right-click any submodule to update recursively (`git submodule update --init --recursive`).
 - **Open Submodule**: Opens the submodule directory directly in a new CtrlGit window.
 
+- **Fast switching**: opening a submodule and coming back (or switching between recent repositories) shows the last known graph at once, then checks the repository in the background. If commits, branches, tags, remote refs or submodule states changed meanwhile, the view is updated within a moment; nothing stale stays on screen.
 ---
 
 ## 10. Diagnostic Console Drawer

@@ -133,6 +133,17 @@ pub enum PromptModal {
 /// (epoch, repository root, refresh result, announce) sent by the background refresh thread.
 type RefreshMessage = (u64, String, Option<(RefreshOutcome, RefreshCursor)>, bool);
 
+/// How many recently left repositories keep their last state for instant switching.
+const REPO_CACHE_SIZE: usize = 8;
+
+/// A repository's last state and refresh cursor, kept when switching to another repository
+/// (e.g. into a submodule and back) so it can be shown at once and then revalidated.
+pub struct CachedRepo {
+    pub root: String,
+    pub state: RepoState,
+    pub cursor: RefreshCursor,
+}
+
 /// How long after opening a repository the first background fetch starts.
 const FIRST_AUTO_FETCH_DELAY: Duration = Duration::from_secs(3);
 /// Slowest periodic refresh while the window is in the background.
@@ -212,6 +223,8 @@ pub struct CtrlGitApp {
     pub refresh_cursor: Option<RefreshCursor>,
     /// A full refresh was requested while another refresh was running.
     pub pending_full_refresh: bool,
+    /// Recently left repositories, most recent last.
+    pub repo_cache: Vec<CachedRepo>,
     pub window_focused: bool,
 
     pub auto_fetch_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
@@ -357,6 +370,7 @@ impl CtrlGitApp {
             refresh_rx,
             refresh_cursor: None,
             pending_full_refresh: false,
+            repo_cache: Vec::new(),
             window_focused: true,
             auto_fetch_tx,
             auto_fetch_rx,
@@ -907,6 +921,13 @@ impl CtrlGitApp {
         }
     }
 
+    /// Recreates a local tag that exists only on `remote`, in the background (network).
+    fn restore_remote_tag(&mut self, remote: String, tag: String) {
+        self.run_git_action_async("Restore tag", move |root| {
+            fetch_remote_tag(&root, &remote, &tag).map_err(|e| e.to_string())
+        });
+    }
+
     pub fn open_editor_file(&mut self, path: String) {
         self.active_tab = AppTab::Graph;
         self.inspector_state.conflict_editor = None;
@@ -1094,9 +1115,33 @@ impl CtrlGitApp {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or(path);
 
+        // Keep the repository being left, unfiltered and at the default depth, for a quick return.
+        let initial_limit = self.config.initial_load_commits as usize;
+        let previous_state = self.repo_state.take();
+        let previous_cursor = self.refresh_cursor.take();
+        if let (Some(state), Some(cursor)) = (previous_state, previous_cursor) {
+            let unfiltered = self.search_query.trim().is_empty() && self.solo_branch.is_none();
+            if unfiltered && self.commit_limit == initial_limit && self.repo_root != path {
+                self.repo_cache.retain(|cached| cached.root != self.repo_root);
+                self.repo_cache.push(CachedRepo {
+                    root: self.repo_root.clone(),
+                    state,
+                    cursor,
+                });
+                if self.repo_cache.len() > REPO_CACHE_SIZE {
+                    self.repo_cache.remove(0);
+                }
+            }
+        }
+        let cached = self
+            .repo_cache
+            .iter()
+            .position(|cached| cached.root == path)
+            .map(|index| self.repo_cache.remove(index));
+
         self.repo_root = path.clone();
         self.last_periodic_refresh = Instant::now();
-        self.repo_state = None; // Immediately drop previous repo data from RAM
+        self.solo_branch = None; // a branch filter from another repository would hide everything
         self.selected_hashes.clear();
         self.commit_detail = None;
         self.multi_commit_detail = None;
@@ -1118,6 +1163,7 @@ impl CtrlGitApp {
         self.graph_state.branches_by_hash.clear();
         self.graph_state.remote_branches_by_hash.clear();
         self.graph_state.tags_by_hash.clear();
+        self.graph_state.remote_tags_by_hash.clear();
         self.graph_state.stashes_by_hash.clear();
         self.graph_state.worktrees_by_hash.clear();
         self.commit_limit = self.config.initial_load_commits as usize;
@@ -1136,18 +1182,28 @@ impl CtrlGitApp {
         self.watcher_tx = tx;
         self.watcher_rx = rx;
 
-        let root = path.clone();
-        let limit = self.commit_limit;
-        let config = self.config.clone();
-        let refresh_tx = self.refresh_tx.clone();
+        if let Some(cached) = cached {
+            // Show the last known state at once, then revalidate it: the cursor's fingerprints
+            // rebuild history if refs moved while the repository was not shown, and re-read the
+            // working tree and submodules otherwise.
+            self.repo_state = Some(cached.state);
+            self.refresh_cursor = Some(cached.cursor);
+            self.is_refreshing = false;
+            self.refresh_incremental();
+        } else {
+            let root = path.clone();
+            let limit = self.commit_limit;
+            let config = self.config.clone();
+            let refresh_tx = self.refresh_tx.clone();
 
-        std::thread::Builder::new()
-            .name("ctrlgit-bg-refresh".into())
-            .spawn(move || {
-                let res = refresh_repo_state(&root, limit, None, None, &config, None);
-                let _ = refresh_tx.send((epoch, root, res.ok(), true));
-            })
-            .ok();
+            std::thread::Builder::new()
+                .name("ctrlgit-bg-refresh".into())
+                .spawn(move || {
+                    let res = refresh_repo_state(&root, limit, None, None, &config, None);
+                    let _ = refresh_tx.send((epoch, root, res.ok(), true));
+                })
+                .ok();
+        }
 
         // Track in recent_repos & repo_groups
         self.config.ensure_repo_in_group(&path, None);
@@ -2567,6 +2623,12 @@ impl eframe::App for CtrlGitApp {
                                     });
                                 }
                             }
+                            SidebarAction::FetchRemoteTag { remote, tag } => {
+                                self.restore_remote_tag(remote, tag);
+                            }
+                            SidebarAction::DeleteRemoteTagPrompt(tag) => {
+                                self.prompt_modal = Some(PromptModal::DeleteRemoteTagConfirm { tag });
+                            }
                             SidebarAction::DeleteTag(name) => {
                                 match delete_tag(&self.repo_root, &name) {
                                     Ok(_) => self.set_status(format!("Deleted tag '{}'", name)),
@@ -3679,6 +3741,9 @@ impl eframe::App for CtrlGitApp {
                                 }
                                 GraphAction::DeleteRemoteTagPrompt(tag) => {
                                     self.prompt_modal = Some(PromptModal::DeleteRemoteTagConfirm { tag });
+                                }
+                                GraphAction::FetchRemoteTag { remote, tag } => {
+                                    self.restore_remote_tag(remote, tag);
                                 }
                                 GraphAction::DeleteAllBranchesPrompt { commit_hash, branches } => {
                                     self.prompt_modal = Some(PromptModal::DeleteAllBranchesConfirm {

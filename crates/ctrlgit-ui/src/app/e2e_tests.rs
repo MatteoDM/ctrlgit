@@ -1113,3 +1113,80 @@ fn e2e_incremental_refresh_picks_up_external_edits_and_commits() {
         },
     );
 }
+
+#[test]
+fn e2e_returning_to_a_repository_shows_it_at_once_and_picks_up_new_commits() {
+    run_isolated(
+        "e2e_returning_to_a_repository_shows_it_at_once_and_picks_up_new_commits",
+        |area| {
+            let repo = fixture_repo(area);
+            let other = area.join("other");
+            fs::create_dir_all(&other).expect("create second repository");
+            git(&other, &["init", "-q", "-b", "main"]);
+            git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+            fs::write(other.join("o.txt"), "other\n").expect("write o.txt");
+            git(&other, &["add", "-A"]);
+            git(&other, &["commit", "-qm", "other base"]);
+            let other = canonical_path(&other).expect("canonicalize second repository");
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the first repository to load", |app| !app.is_refreshing);
+            let rows_before = d.app.repo_state.as_ref().expect("repository state").rows.len();
+
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the second repository to load", |app| {
+                !app.is_refreshing
+                    && app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 1)
+            });
+
+            git(&repo, &["commit", "-qam", "committed while away", "--allow-empty"]);
+            d.app.open_repository(repo.to_string_lossy().into_owned());
+            assert!(
+                d.app.repo_state.as_ref().is_some_and(|r| r.rows.len() == rows_before),
+                "the cached graph is shown without waiting for git"
+            );
+            d.run_until("the revalidation to show the new commit", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.rows.len() == rows_before + 1 && r.rows[0].subject == "committed while away"
+                })
+            });
+        },
+    );
+}
+
+#[test]
+fn e2e_tag_deleted_locally_is_listed_as_remote_tag_and_can_be_restored() {
+    run_isolated(
+        "e2e_tag_deleted_locally_is_listed_as_remote_tag_and_can_be_restored",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&area.to_path_buf(), &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+            let remote = area.join("origin.git");
+            git(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+            git(&repo, &["tag", "release-1"]);
+            git(&repo, &["push", "-q", "origin", "main", "--tags"]);
+            ctrlgit_core::ops::fetch(&repo.to_string_lossy()).expect("fetch remote tag list");
+            git(&repo, &["tag", "-d", "release-1"]);
+
+            // The TAGS section starts collapsed.
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.tags_open = true);
+            d.run_until("the remote-only tag to be listed", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.remote_only_tags.iter().any(|t| t.name == "release-1"))
+            });
+            d.settle();
+            assert!(d.has("Remote tag release-1"), "sidebar row: {:?}", d.visible_labels());
+
+            d.context_click_label("Remote tag release-1");
+            d.click_label("⬇ Restore Tag from origin");
+            d.run_until("the tag to be restored locally", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.tags.iter().any(|t| t.name == "release-1") && r.remote_only_tags.is_empty()
+                })
+            });
+            assert_eq!(git_stdout(&repo, &["tag", "--list", "release-1"]).trim(), "release-1");
+        },
+    );
+}

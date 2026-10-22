@@ -41,6 +41,7 @@ Inspired by the polished visual organization of modern tools like GitKraken and 
   - **Left-Click**: Inspects the stash diff in the stage panel immediately.
   - **Right-Click**: Opens dedicated stash actions (*Apply*, *Pop*, *Branch from Stash*, *Drop*, *View Diff*).
 - **Interactive Tag Badges**: Warning-yellow badges with one-click checkout.
+- **Remote Tags**: Tags that exist on a remote but not locally (e.g. deleted only locally) appear as dashed badges with a cloud icon in the graph and the sidebar, ready to restore or delete from the remote.
 - **Worktree Badges**: Cyan chips displaying linked worktrees with quick jump.
 - **Local Branch Actions**: Right-click a local branch or drag it onto another branch to choose checkout, merge, fast-forward, or rebase actions.
 - **In-place Merge Conflict Editor**: Working Changes marks conflicted files with a cyan `C`; selecting one opens side-by-side current/incoming panels with line and whole-side selection, a conflict navigator, editable output, protected manual edits, save-and-stage, external-editor actions, and confirmed merge abort.
@@ -94,7 +95,7 @@ Inspired by the polished visual organization of modern tools like GitKraken and 
     - **Repositories**: Active repository info, quick recent-repo switcher, and group categories with lag-free category creation.
     - **Local Branches**: Checkmarked active branch, status pill, checkout, merge, rebase, drag-and-drop actions, rename, delete.
     - **Remote Branches**: Remote tracking indicators, fast-forward alignment, delete remote branch.
-    - **Tags**: Version tags, checkout, push, delete.
+    - **Tags**: Version tags, checkout, push, delete; remote-only tags with a cloud icon and restore.
     - **Submodules**: Ahead/behind indicators, recursive updates, commit alignment.
     - **Worktrees**: Linked worktree manager, add worktree, lock/unlock with reason, prune stale worktrees.
     - **Stashes**: Complete stash inventory with right-click actions.

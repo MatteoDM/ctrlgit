@@ -417,6 +417,7 @@ fn assemble_repo_state_with_status(
         branch,
         branches: parsed_refs.branches,
         remote_branches: parsed_refs.remote_branches,
+        remote_only_tags: crate::remote_tags::remote_only_tags(root, &parsed_refs.tags),
         tags: parsed_refs.tags,
         stashes,
         worktrees,

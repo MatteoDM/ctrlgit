@@ -25,6 +25,9 @@ pub enum SidebarAction {
     CopyBranchName(String),
     DeleteRemoteBranch(String),
     CheckoutTag(String),
+    /// Recreate a tag that exists only on a remote.
+    FetchRemoteTag { remote: String, tag: String },
+    DeleteRemoteTagPrompt(String),
     DeleteTag(String),
     PushTag(String),
     CopyTagName(String),
@@ -1664,8 +1667,8 @@ pub fn render_sidebar(
             ui.add_space(6.0);
         }
 
-        // Tags (GitKraken: TAGS)
-        if !repo.tags.is_empty() {
+        // Tags (GitKraken: TAGS): local tags, then tags that exist only on a remote.
+        if !repo.tags.is_empty() || !repo.remote_only_tags.is_empty() {
             let mut add_tag_clicked = false;
             let tags_id = ui.make_persistent_id("sidebar_tags_section");
             let mut tags_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), tags_id, state.tags_open);
@@ -1674,7 +1677,7 @@ pub fn render_sidebar(
             }
             let mut tags_title_clicked = false;
             let mut tags_header = tags_collapsing.show_header(ui, |ui| {
-                let header = render_collapsing_section_header(ui, Codicon::Tag, "TAGS", repo.tags.len(), Some("Create tag..."));
+                let header = render_collapsing_section_header(ui, Codicon::Tag, "TAGS", repo.tags.len() + repo.remote_only_tags.len(), Some("Create tag..."));
                 add_tag_clicked |= header.add_clicked;
                 tags_title_clicked = header.title_clicked;
             });
@@ -1745,6 +1748,85 @@ pub fn render_sidebar(
                         if ui.button("📋 Copy Tag Name").clicked() {
                             requested_action = Some(SidebarAction::CopyTagName(tag_name.clone()));
                             ui.close();
+                        }
+                    });
+                }
+
+                for t in &repo.remote_only_tags {
+                    if !filter_lower.is_empty() && !t.name.to_lowercase().contains(&filter_lower) {
+                        continue;
+                    }
+
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    let remotes = t.remotes.join(", ");
+                    let resp = resp.on_hover_text(format!(
+                        "'{}' exists only on {} (deleted locally or never fetched).\nDouble-click to restore it, right-click for more",
+                        t.name, remotes
+                    ));
+                    let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Remote tag {}", t.name));
+                    if resp.hovered() {
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        requested_action = Some(SidebarAction::SelectCommit(t.hash.clone()));
+                    }
+
+                    let first_remote = t.remotes.first().cloned().unwrap_or_else(|| "origin".to_string());
+                    if resp.double_clicked() {
+                        requested_action = Some(SidebarAction::FetchRemoteTag {
+                            remote: first_remote.clone(),
+                            tag: t.name.clone(),
+                        });
+                    }
+
+                    let dim = COLOR_WARNING.linear_multiply(0.6);
+                    let painter = ui.painter();
+                    let icon_rect = Rect::from_min_size(
+                        pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
+                        vec2(14.0, 14.0),
+                    );
+                    paint_codicon(painter, icon_rect, Codicon::Cloud, dim);
+                    let text_clip = painter.with_clip_rect(Rect::from_min_max(
+                        pos2(row_rect.left() + 24.0, row_rect.top()),
+                        pos2(row_rect.right() - 8.0, row_rect.bottom()),
+                    ));
+                    let name_galley = text_clip.layout_no_wrap(t.name.clone(), font_small(), dim);
+                    let name_width = name_galley.size().x;
+                    text_clip.galley(
+                        pos2(row_rect.left() + 24.0, row_rect.center().y - name_galley.size().y / 2.0),
+                        name_galley,
+                        dim,
+                    );
+                    text_clip.text(
+                        pos2(row_rect.left() + 30.0 + name_width, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        &remotes,
+                        font_small(),
+                        COLOR_TEXT_DIM,
+                    );
+
+                    let tag_name = t.name.clone();
+                    let on_origin = t.remotes.iter().any(|remote| remote == "origin");
+                    resp.context_menu(|ui| {
+                        ui.set_min_width(220.0);
+                        if ui.button(format!("⬇ Restore Tag from {}", first_remote)).clicked() {
+                            requested_action = Some(SidebarAction::FetchRemoteTag {
+                                remote: first_remote.clone(),
+                                tag: tag_name.clone(),
+                            });
+                            ui.close();
+                        }
+                        if ui.button("📋 Copy Tag Name").clicked() {
+                            requested_action = Some(SidebarAction::CopyTagName(tag_name.clone()));
+                            ui.close();
+                        }
+                        if on_origin {
+                            ui.separator();
+                            if ui.button(egui::RichText::new("🗑 Delete Tag from origin...").color(COLOR_DANGER)).clicked() {
+                                requested_action = Some(SidebarAction::DeleteRemoteTagPrompt(tag_name.clone()));
+                                ui.close();
+                            }
                         }
                     });
                 }

@@ -2,7 +2,7 @@ use crate::graph::lanes::{GraphRowLayout, compute_graph_lanes, max_lane_count};
 use crate::icons::*;
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
-use ctrlgit_core::types::{Branch, NamedRef, RepoState, Stash, Worktree};
+use ctrlgit_core::types::{Branch, NamedRef, RemoteTag, RepoState, Stash, Worktree};
 use std::collections::{HashMap, HashSet};
 
 pub const ROW_HEIGHT: f32 = 28.0;
@@ -227,6 +227,8 @@ pub enum GraphAction {
     Checkout(String),
     CheckoutBranch(String),
     CheckoutTag(String),
+    /// Recreate a tag that exists only on a remote.
+    FetchRemoteTag { remote: String, tag: String },
     FastForward(String),
     CreateBranchPrompt(String),
     CreateTagPrompt(String),
@@ -287,6 +289,8 @@ pub struct GraphCanvasState {
     pub branches_by_hash: HashMap<String, Vec<Branch>>,
     pub remote_branches_by_hash: HashMap<String, Vec<NamedRef>>,
     pub tags_by_hash: HashMap<String, Vec<NamedRef>>,
+    /// Tags that exist only on a remote, by the commit they point to.
+    pub remote_tags_by_hash: HashMap<String, Vec<RemoteTag>>,
     pub stashes_by_hash: HashMap<String, Vec<Stash>>,
     pub worktrees_by_hash: HashMap<String, Vec<Worktree>>,
     pub scroll_to_hash: Option<String>,
@@ -319,6 +323,7 @@ impl Default for GraphCanvasState {
             branches_by_hash: HashMap::new(),
             remote_branches_by_hash: HashMap::new(),
             tags_by_hash: HashMap::new(),
+            remote_tags_by_hash: HashMap::new(),
             stashes_by_hash: HashMap::new(),
             worktrees_by_hash: HashMap::new(),
             scroll_to_hash: None,
@@ -380,6 +385,9 @@ impl GraphCanvasState {
             t.name.hash(&mut hasher);
             t.hash.hash(&mut hasher);
         }
+        for t in &repo.remote_only_tags {
+            t.hash(&mut hasher);
+        }
         for s in &repo.stashes {
             s.hash.hash(&mut hasher);
         }
@@ -411,6 +419,14 @@ impl GraphCanvasState {
             self.tags_by_hash.clear();
             for t in &repo.tags {
                 self.tags_by_hash
+                    .entry(t.hash.clone())
+                    .or_default()
+                    .push(t.clone());
+            }
+
+            self.remote_tags_by_hash.clear();
+            for t in &repo.remote_only_tags {
+                self.remote_tags_by_hash
                     .entry(t.hash.clone())
                     .or_default()
                     .push(t.clone());
@@ -1835,6 +1851,64 @@ pub fn render_graph_canvas(
 
                             if chip_resp.clicked() {
                                 requested_action = Some(GraphAction::CheckoutTag(t.name.clone()));
+                            }
+
+                            content_x += chip_width + 5.0;
+                        }
+                    }
+                }
+
+                // Remote-only tag chips: dashed, dimmed, with a cloud. The tag was deleted locally
+                // (or never fetched) but still exists on a remote.
+                if let Some(remote_tags) = state.remote_tags_by_hash.get(row.hash.as_str()) {
+                    for t in remote_tags {
+                        let chip_width = t.name.len() as f32 * 6.5 + 28.0;
+                        if content_x + chip_width + 30.0 < max_content_x {
+                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
+                            let remotes = t.remotes.join(", ");
+                            let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "rt", t.name.as_str())), egui::Sense::click())
+                                .on_hover_text(format!("Tag '{}' exists only on {} (not in this repository).\nClick to restore it locally, right-click for more", t.name, remotes));
+                            let hovered = chip_resp.hovered();
+                            if hovered {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            let color = if hovered {
+                                COLOR_WARNING.linear_multiply(0.85)
+                            } else {
+                                COLOR_WARNING.linear_multiply(0.6)
+                            };
+                            if hovered {
+                                row_painter.rect_filled(c_rect, CornerRadius::same(3), COLOR_WARNING.linear_multiply(0.12));
+                            }
+                            paint_dashed_rect(&row_painter, c_rect, color);
+                            let icon_rect = Rect::from_min_size(pos2(c_rect.left() + 4.0, c_rect.center().y - 6.0), vec2(12.0, 12.0));
+                            paint_codicon(&row_painter, icon_rect, Codicon::Cloud, color);
+                            row_painter.text(pos2(c_rect.left() + 20.0, c_rect.center().y), Align2::LEFT_CENTER, &t.name, font_small(), color);
+
+                            let first_remote = t.remotes.first().cloned().unwrap_or_else(|| "origin".to_string());
+                            chip_resp.context_menu(|ui| {
+                                ui.set_min_width(240.0);
+                                ui.label(egui::RichText::new(format!("☁ Remote tag: {}", t.name)).font(font_heading()).color(COLOR_WARNING));
+                                ui.label(egui::RichText::new(format!("Only on {}", remotes)).font(font_small()).color(COLOR_TEXT_DIM));
+                                ui.separator();
+                                if ui.button(format!("⬇ Restore tag '{}' from {}", t.name, first_remote)).clicked() {
+                                    requested_action = Some(GraphAction::FetchRemoteTag { remote: first_remote.clone(), tag: t.name.clone() });
+                                    ui.close();
+                                }
+                                if ui.button("📋 Copy tag name").clicked() {
+                                    requested_action = Some(GraphAction::CopyTagName(t.name.clone()));
+                                    ui.close();
+                                }
+                                if t.remotes.iter().any(|remote| remote == "origin") {
+                                    ui.separator();
+                                    if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote origin...", t.name)).color(COLOR_DANGER)).clicked() {
+                                        requested_action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                            if chip_resp.clicked() {
+                                requested_action = Some(GraphAction::FetchRemoteTag { remote: first_remote, tag: t.name.clone() });
                             }
 
                             content_x += chip_width + 5.0;

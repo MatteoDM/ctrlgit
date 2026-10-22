@@ -286,3 +286,56 @@ fn background_fetch_updates_remote_branches_without_writing_fetch_head() {
         .expect("local main");
     assert_eq!(main.upstream.as_ref().map(|u| u.behind), Some(1));
 }
+
+#[test]
+fn tags_deleted_locally_stay_visible_as_remote_tags_until_restored() {
+    let area = TestArea::new("remote_tags");
+    let remote = area.0.join("origin.git");
+    git(&area.0, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    let upstream = area.repo("upstream");
+    commit_file(&upstream, "file.txt", "one\n", "one");
+    git(&upstream, &["tag", "v1"]);
+    commit_file(&upstream, "file.txt", "two\n", "two");
+    git(&upstream, &["tag", "-a", "v2", "-m", "annotated"]);
+    git(&upstream, &["remote", "add", "origin", root(&remote)]);
+    git(&upstream, &["push", "-q", "origin", "main", "--tags"]);
+
+    git(&area.0, &["clone", "-q", root(&remote), "local"]);
+    let local = area.0.join("local");
+    configure(&local);
+    fetch_in_background(root(&local)).expect("background fetch lists remote tags");
+    let (state, cursor) = full_state(&local);
+    assert!(state.remote_only_tags.is_empty(), "every remote tag exists locally");
+
+    // A fetch that finds nothing new must not force a history rebuild.
+    fetch_in_background(root(&local)).expect("second fetch");
+    let (outcome, cursor) = refresh(&local, Some(&cursor));
+    assert!(matches!(outcome, RefreshOutcome::Unchanged), "got {outcome:?}");
+
+    let v2_commit = git(&local, &["rev-parse", "v2^{commit}"]).trim().to_string();
+    git(&local, &["tag", "-d", "v2"]);
+    let (outcome, _) = refresh(&local, Some(&cursor));
+    let RefreshOutcome::Full(state) = outcome else {
+        panic!("deleting a tag moves refs, got {outcome:?}");
+    };
+    assert_eq!(state.remote_only_tags.len(), 1);
+    let remote_tag = &state.remote_only_tags[0];
+    assert_eq!(remote_tag.name, "v2");
+    assert_eq!(remote_tag.hash, v2_commit, "annotated tags point at their commit");
+    assert_eq!(remote_tag.remotes, ["origin"]);
+    assert!(state.rows.iter().any(|row| row.hash == v2_commit));
+
+    ctrlgit_core::ops::fetch_remote_tag(root(&local), "origin", "v2").expect("restore tag");
+    let (state, _) = full_state(&local);
+    assert!(state.tags.iter().any(|tag| tag.name == "v2"));
+    assert!(state.remote_only_tags.is_empty());
+
+    git(&local, &["tag", "-d", "v1"]);
+    ctrlgit_core::ops::delete_remote_tag(root(&local), "origin", "v1").expect("delete remote tag");
+    let (state, _) = full_state(&local);
+    assert!(
+        state.remote_only_tags.is_empty(),
+        "a tag deleted from the remote is no longer listed"
+    );
+    assert!(!git(&local, &["ls-remote", "--tags", "origin"]).contains("refs/tags/v1"));
+}

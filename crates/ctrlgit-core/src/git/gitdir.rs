@@ -54,14 +54,14 @@ pub fn resolve_git_dirs(root: &Path) -> Option<GitDirs> {
 }
 
 /// Hashes everything that changes when history or refs change: `HEAD`, every loose ref,
-/// `packed-refs`, the stash reflog and the repository config. Loose refs and the other
+/// `packed-refs`, the stash reflog, the repository config and the cached remote tag list. Loose refs and the other
 /// files contribute their size and modification time, so no file is read except `HEAD`.
 pub fn history_fingerprint(root: &Path) -> Option<u64> {
     let dirs = resolve_git_dirs(root)?;
     let mut hasher = DefaultHasher::new();
 
     fs::read(dirs.git_dir.join("HEAD")).ok()?.hash(&mut hasher);
-    for file in ["packed-refs", "logs/refs/stash", "config"] {
+    for file in ["packed-refs", "logs/refs/stash", "config", "ctrlgit/remote-tags"] {
         file.hash(&mut hasher);
         hash_metadata(&dirs.common_dir.join(file), &mut hasher);
     }

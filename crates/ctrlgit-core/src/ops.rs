@@ -13,6 +13,8 @@ pub struct InteractiveCherryPickItem {
 
 pub fn fetch(root: &str) -> AppResult<()> {
     git_exec(root, &["fetch", "--all", "--prune"])?;
+    // Tags removed locally are not fetched again; list what the remotes still have.
+    let _ = crate::remote_tags::refresh_remote_tags(root);
     Ok(())
 }
 
@@ -27,7 +29,7 @@ pub fn fetch_in_background(root: &str) -> AppResult<()> {
         &["fetch", "--all", "--prune", "--no-write-fetch-head", "--quiet"],
         &[("SSH_ASKPASS_REQUIRE", "never"), ("GCM_INTERACTIVE", "never")],
     )?;
-    Ok(())
+    crate::remote_tags::refresh_remote_tags(root)
 }
 
 pub fn pull(root: &str, action: Option<&str>) -> AppResult<()> {
@@ -236,6 +238,16 @@ pub fn delete_tag(root: &str, name: &str) -> AppResult<()> {
 
 pub fn push_tag(root: &str, name: &str) -> AppResult<()> {
     git_exec(root, &["push", "origin", name])?;
+    if let Ok(commit) = git_exec(root, &["rev-parse", &format!("{name}^{{commit}}")]) {
+        let _ = crate::remote_tags::remember_remote_tag(root, "origin", name, commit.trim());
+    }
+    Ok(())
+}
+
+/// Recreates a local tag from a remote, e.g. one that was deleted only locally.
+pub fn fetch_remote_tag(root: &str, remote: &str, tag: &str) -> AppResult<()> {
+    let refspec = format!("refs/tags/{tag}:refs/tags/{tag}");
+    git_exec(root, &["fetch", "--no-write-fetch-head", remote, &refspec])?;
     Ok(())
 }
 
@@ -248,6 +260,7 @@ pub fn delete_remote_tag(root: &str, remote: &str, tag_name: &str) -> AppResult<
     let tag = tag_name.trim();
     if !tag.is_empty() {
         git_exec(root, &["push", remote, "--delete", tag])?;
+        let _ = crate::remote_tags::forget_remote_tag(root, remote, tag);
     }
     Ok(())
 }
