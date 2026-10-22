@@ -243,8 +243,24 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// Rewrites stored repository paths saved in Windows verbatim form (`\\?\C:\...`) by
+    /// older versions, dropping the duplicates that creates.
+    fn normalize_repo_paths(&mut self) {
+        fn normalize(paths: &mut Vec<String>) {
+            let mut seen = std::collections::HashSet::new();
+            for path in paths.iter_mut() {
+                *path = plain_path(path);
+            }
+            paths.retain(|path| seen.insert(path.clone()));
+        }
+        normalize(&mut self.recent_repos);
+        for group in &mut self.repo_groups {
+            normalize(&mut group.repos);
+        }
+    }
+
     pub fn ensure_repo_in_group(&mut self, repo_path: &str, group_name: Option<&str>) {
-        let path = repo_path.to_string();
+        let path = plain_path(repo_path);
         if !self.recent_repos.contains(&path) {
             self.recent_repos.insert(0, path.clone());
         }
@@ -456,6 +472,12 @@ impl Default for AppConfig {
     }
 }
 
+fn plain_path(path: &str) -> String {
+    crate::git::discover::simplify_verbatim_path(PathBuf::from(path))
+        .to_string_lossy()
+        .into_owned()
+}
+
 pub fn get_config_path() -> PathBuf {
     if let Some(base_dirs) = BaseDirs::new() {
         base_dirs.config_dir().join("ctrlgit").join("config.json")
@@ -477,6 +499,8 @@ pub fn load_config() -> AppConfig {
         let _ = save_config(&default);
         default
     };
+
+    config.normalize_repo_paths();
 
     if config.repo_groups.is_empty() && !config.recent_repos.is_empty() {
         config.repo_groups.push(RepoGroup {
@@ -510,5 +534,22 @@ mod tests {
         assert_eq!(config.ui_zoom_factor, 1.2);
         assert_eq!(config.repository_refresh_interval_seconds, 5);
         assert_eq!(config.auto_fetch_interval_minutes, 5);
+    }
+
+    #[test]
+    fn verbatim_windows_repo_paths_are_stored_as_plain_paths() {
+        let mut config: AppConfig = serde_json::from_str(
+            r#"{
+                "ctrlgit.recentRepos": ["\\\\?\\C:\\work\\app", "C:\\work\\app", "C:\\other"],
+                "ctrlgit.repoGroups": [{"name": "Repositories", "repos": ["\\\\?\\C:\\work\\app"]}]
+            }"#,
+        )
+        .unwrap();
+        config.normalize_repo_paths();
+        assert_eq!(config.recent_repos, [r"C:\work\app", r"C:\other"]);
+        assert_eq!(config.repo_groups[0].repos, [r"C:\work\app"]);
+
+        config.ensure_repo_in_group(r"\\?\C:\other", None);
+        assert_eq!(config.recent_repos, [r"C:\work\app", r"C:\other"]);
     }
 }

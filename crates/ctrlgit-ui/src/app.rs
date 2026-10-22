@@ -1,5 +1,6 @@
 use crossbeam_channel::{Receiver, unbounded};
 use ctrlgit_core::config::{CtrlGitConfig, load_config};
+use ctrlgit_core::git::discover::canonical_path;
 use ctrlgit_core::git_exec;
 use ctrlgit_core::ops::*;
 use ctrlgit_core::repo::{RefreshCursor, RefreshOutcome, get_commit_detail, refresh_repo_state};
@@ -251,7 +252,7 @@ impl CtrlGitApp {
 
         let root_str = initial_repo
             .as_ref()
-            .and_then(|p| p.canonicalize().ok())
+            .and_then(|p| canonical_path(p).ok())
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|| {
                 std::env::current_dir()
@@ -1089,8 +1090,7 @@ impl CtrlGitApp {
     }
 
     pub fn open_repository(&mut self, path: String) {
-        let path = std::path::Path::new(&path)
-            .canonicalize()
+        let path = canonical_path(std::path::Path::new(&path))
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or(path);
 
