@@ -78,29 +78,47 @@ fn stash_internal_commits_are_hidden_but_user_commits_remain() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+fn fixture_repo(name: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!("ctrlgit_repo_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create temp repo");
+
+    run_git(&root, &["init", "-b", "main"]);
+    run_git(&root, &["config", "user.name", "CtrlGit Test"]);
+    run_git(&root, &["config", "user.email", "ctrlgit@example.invalid"]);
+    for subject in ["first commit", "second commit on main"] {
+        std::fs::write(root.join("file.txt"), format!("{subject}\n")).expect("write file");
+        run_git(&root, &["add", "file.txt"]);
+        run_git(&root, &["commit", "-m", subject]);
+    }
+    root
+}
+
 #[test]
-fn test_assemble_ctrlgit_app_repo() {
-    let cwd = std::env::current_dir().expect("valid current dir");
+fn test_assemble_repo_state_reports_active_branch() {
+    let root = fixture_repo("active_branch");
     let config = AppConfig::default();
-    let state = assemble_repo_state(cwd.to_str().unwrap(), 10, None, None, &config)
+    let state = assemble_repo_state(root.to_str().unwrap(), 10, None, None, &config)
         .expect("should assemble state");
 
-    assert!(!state.rows.is_empty(), "Should find at least 1 commit");
-    assert!(state.branch.is_some(), "Should find active branch");
+    assert_eq!(state.rows.len(), 2, "Should find both commits");
     assert_eq!(state.branch.as_deref(), Some("main"));
+
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn test_search_filter_branch_and_message() {
-    let cwd = std::env::current_dir().expect("valid current dir");
+    let root = fixture_repo("search_filter");
     let config = AppConfig::default();
+    let root_str = root.to_str().unwrap();
 
-    // Search for branch "main"
+    // Search for the message text "main"
     let filter = ctrlgit_core::types::Filter::Message {
         query: "main".to_string(),
     };
-    let state = assemble_repo_state(cwd.to_str().unwrap(), 10, Some(&filter), None, &config)
-        .expect("should assemble state with branch search");
+    let state = assemble_repo_state(root_str, 10, Some(&filter), None, &config)
+        .expect("should assemble state with message search");
     assert!(
         !state.rows.is_empty(),
         "Should find commits matching 'main'"
@@ -112,9 +130,8 @@ fn test_search_filter_branch_and_message() {
     let filter_sha = ctrlgit_core::types::Filter::Message {
         query: sha_prefix.to_string(),
     };
-    let state_sha =
-        assemble_repo_state(cwd.to_str().unwrap(), 10, Some(&filter_sha), None, &config)
-            .expect("should assemble state with SHA search");
+    let state_sha = assemble_repo_state(root_str, 10, Some(&filter_sha), None, &config)
+        .expect("should assemble state with SHA search");
     assert!(
         state_sha
             .rows
@@ -128,18 +145,14 @@ fn test_search_filter_branch_and_message() {
     let filter_author = ctrlgit_core::types::Filter::Message {
         query: author.clone(),
     };
-    let state_author = assemble_repo_state(
-        cwd.to_str().unwrap(),
-        10,
-        Some(&filter_author),
-        None,
-        &config,
-    )
-    .expect("should assemble state with author search");
+    let state_author = assemble_repo_state(root_str, 10, Some(&filter_author), None, &config)
+        .expect("should assemble state with author search");
     assert!(
         !state_author.rows.is_empty(),
         "Should find commits matching author"
     );
+
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
