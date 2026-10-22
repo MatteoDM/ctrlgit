@@ -1083,3 +1083,89 @@ fn reword_rewrites_an_older_commit_keeping_content_author_and_merges() {
     assert!(error.to_string().contains("not part of 'main'"), "{error}");
     assert_eq!(git(&repo, &["rev-parse", "main"]), main_before);
 }
+
+/// Installs hooks like a company JIRA policy: the branch name must be readable (it is not on a
+/// detached HEAD) and the message must carry the branch's issue id.
+fn install_jira_hooks(repo: &Path) {
+    let hooks = repo.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let scripts = [
+        (
+            "prepare-commit-msg",
+            "#!/bin/sh\ngit symbolic-ref HEAD >/dev/null || { echo 'No branch name...detached HEAD?'; exit 1; }\n",
+        ),
+        (
+            "commit-msg",
+            "#!/bin/sh\nid=$(git symbolic-ref --short HEAD | sed -n 's/.*\\(GEN-[0-9]*\\).*/\\1/p')\ngrep -q \"$id\" \"$1\" || { echo \"wrong JIRA id, the correct id is $id\"; exit 1; }\n",
+        ),
+    ];
+    for (name, script) in scripts {
+        let path = hooks.join(name);
+        fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn replaying_commits_does_not_run_commit_hooks() {
+    let area = TestArea::new("replay_hooks");
+    let repo = area.repo("repo");
+    commit_file(&repo, "a.txt", "a\n", "base");
+    git(&repo, &["checkout", "-q", "-b", "feature/GEN-1"]);
+    let first = commit_file(&repo, "b.txt", "b\n", "GEN-1: first");
+    commit_file(&repo, "c.txt", "c\n", "GEN-1: second");
+    git(&repo, &["checkout", "-q", "-b", "fix/GEN-2", "main"]);
+    let other = commit_file(&repo, "d.txt", "d\n", "GEN-2: fix from another issue");
+    let conflicting = commit_file(&repo, "c.txt", "theirs\n", "GEN-2: touches c");
+    git(&repo, &["checkout", "-q", "feature/GEN-1"]);
+    install_jira_hooks(&repo);
+    // The hooks do apply to a commit made on the branch.
+    fs::write(repo.join("e.txt"), "e\n").unwrap();
+    git(&repo, &["add", "e.txt"]);
+    assert!(!git_output(&repo, &["commit", "-qm", "no issue id"]).status.success(), "the hook is active");
+    git(&repo, &["reset", "-q", "--hard"]);
+
+    // Rewording an older commit replays the later ones on a detached HEAD.
+    reword_commit(root(&repo), &first, "GEN-1: first, reworded").expect("reword despite the hooks");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s", "HEAD~1"]), "GEN-1: first, reworded");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "feature/GEN-1");
+
+    // A commit picked from another issue's branch keeps its own id.
+    cherry_pick(root(&repo), &other).expect("cherry-pick despite the commit-msg hook");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "GEN-2: fix from another issue");
+
+    // After a conflict, continuing commits the resolution without the hooks too.
+    cherry_pick(root(&repo), &conflicting).expect_err("conflicts in c.txt");
+    fs::write(repo.join("c.txt"), "resolved\n").unwrap();
+    git(&repo, &["add", "c.txt"]);
+    ctrlgit_core::ops::continue_operation(root(&repo), "cherry-pick", None).expect("continue the cherry-pick");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "GEN-2: touches c");
+    assert_eq!(status(&repo), "");
+}
+
+#[test]
+fn history_shows_commits_replayed_on_a_detached_head() {
+    let area = TestArea::new("detached_history");
+    let repo = area.repo("repo");
+    commit_file(&repo, "a.txt", "a\n", "base");
+    git(&repo, &["checkout", "-q", "-b", "topic"]);
+    commit_file(&repo, "b.txt", "b\n", "topic one");
+    commit_file(&repo, "a.txt", "topic\n", "topic two");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "a.txt", "main\n", "main change");
+    git(&repo, &["checkout", "-q", "topic"]);
+
+    // The rebase replays "topic one" on a detached HEAD, then stops at the conflict.
+    rebase(root(&repo), "main", None).expect_err("conflicts in a.txt");
+    let replayed = git(&repo, &["rev-parse", "HEAD"]);
+    let state = assemble_repo_state(root(&repo), 100, None, None, &CtrlGitConfig::default()).expect("state");
+    assert!(
+        state.rows.iter().any(|row| row.hash == replayed),
+        "the commit replayed so far is in the graph"
+    );
+    rebase_abort(root(&repo)).unwrap();
+}

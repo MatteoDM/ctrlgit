@@ -2046,3 +2046,43 @@ fn e2e_a_long_commit_message_scrolls_in_an_area_the_user_resizes() {
         assert_eq!(d.app.config.commit_message_height, default_height);
     });
 }
+
+#[test]
+fn e2e_a_repository_that_no_longer_exists_is_forgotten() {
+    run_isolated("e2e_a_repository_that_no_longer_exists_is_forgotten", |area| {
+        let repo = fixture_repo(area);
+        let gone = area.join("gone");
+        let other = area.join("other");
+        for path in [&gone, &other] {
+            fs::create_dir_all(path).unwrap();
+            git(path, &["init", "-q", "-b", "main"]);
+        }
+        let gone = canonical_path(&gone).unwrap().to_string_lossy().into_owned();
+        let other = canonical_path(&other).unwrap().to_string_lossy().into_owned();
+        let mut d = Driver::open(&repo);
+        d.run_until("the repository to load", |app| !app.is_refreshing);
+        let current = d.app.repo_root.clone();
+        d.app.config.ensure_repo_in_group(&other, None);
+        d.app.config.ensure_repo_in_group(&gone, None);
+        fs::remove_dir_all(&gone).unwrap();
+        let listed = |app: &CtrlGitApp, path: &str| {
+            app.config.recent_repos.iter().any(|p| p == path)
+                || app.config.repo_groups.iter().any(|g| g.repos.iter().any(|p| p == path))
+        };
+
+        // Opening it removes it and keeps the repository that is open.
+        d.app.open_repository(gone.clone());
+        assert!(!listed(&d.app, &gone), "the missing repository left the list");
+        assert_eq!(d.app.repo_root, current, "the open repository stays");
+        let status = d.app.status_message.as_ref().map(|m| m.0.clone()).unwrap_or_default();
+        assert!(status.contains("no longer a Git repository"), "{status}");
+
+        // When the open repository is gone too, the first listed one that exists opens.
+        d.app.config.ensure_repo_in_group(&gone, None);
+        d.app.config.remove_repo(&current);
+        fs::remove_dir_all(&current).unwrap();
+        d.app.open_repository(gone.clone());
+        assert_eq!(d.app.repo_root, other, "falls back to a repository that exists");
+        assert!(!listed(&d.app, &gone));
+    });
+}

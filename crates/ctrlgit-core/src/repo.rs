@@ -474,11 +474,16 @@ fn internal_stash_commit_hashes(stashes: &[Stash]) -> HashSet<String> {
         .collect()
 }
 
+/// HEAD is walked too: during a rebase or cherry-pick it is detached, and the commits replayed so
+/// far belong to no branch until the operation ends. `--ignore-missing` keeps an unborn HEAD from
+/// failing the log.
 fn add_user_history_refs(args: &mut Vec<String>, stashes: &[Stash]) {
     args.extend([
         "--branches".to_string(),
         "--remotes".to_string(),
         "--tags".to_string(),
+        "--ignore-missing".to_string(),
+        "HEAD".to_string(),
     ]);
     args.extend(stashes.iter().map(|stash| stash.hash.clone()));
 }

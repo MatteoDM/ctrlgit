@@ -1596,6 +1596,30 @@ impl CtrlGitApp {
     }
 
     pub fn open_repository(&mut self, path: String) {
+        // A repository deleted or moved since it was listed: forget it and stay on the current
+        // one, or, if that is gone too, open the first listed repository that still exists.
+        if !std::path::Path::new(&path).join(".git").exists() {
+            self.config.remove_repo(&path);
+            let _ = ctrlgit_core::config::save_config(&self.config);
+            let message = format!("{path} is no longer a Git repository; removed from the list");
+            let current_is_valid = std::path::Path::new(&self.repo_root).join(".git").exists();
+            if !current_is_valid {
+                let fallback = self
+                    .config
+                    .recent_repos
+                    .iter()
+                    .chain(self.config.repo_groups.iter().flat_map(|group| group.repos.iter()))
+                    .find(|repo| std::path::Path::new(repo).join(".git").exists())
+                    .cloned();
+                if let Some(fallback) = fallback {
+                    self.open_repository(fallback);
+                    // Shown once the fallback has loaded, instead of "Repository refreshed".
+                    self.status_after_refresh = Some(message.clone());
+                }
+            }
+            self.set_status(message);
+            return;
+        }
         let path = canonical_path(std::path::Path::new(&path))
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or(path);

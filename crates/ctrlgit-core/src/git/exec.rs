@@ -194,6 +194,9 @@ fn git_exec_internal<S: AsRef<str>>(
     let mut cmd = Command::new(&git_bin);
     hide_console_window(&mut cmd);
     cmd.current_dir(repo_path);
+    if let Some(dir) = str_args.first().filter(|first| replays_commits(first)).and_then(|_| no_hooks_dir()) {
+        cmd.arg("-c").arg(format!("core.hooksPath={}", dir.display()));
+    }
     cmd.args(&str_args);
 
     // Disable terminal prompts
@@ -284,6 +287,25 @@ fn git_exec_internal<S: AsRef<str>>(
         };
         Err(AppError::GitError(err_msg))
     }
+}
+
+/// Commands that recreate commits that already exist. Their messages were written and checked
+/// when the commits were made, so the repository's hooks do not run again: commit hooks usually
+/// read the branch name, which a rebase's detached HEAD does not have, or compare it with the
+/// message (a JIRA id), which a commit picked from another branch never matches. Either way the
+/// replay stops on every commit and `--continue` fails the same way.
+fn replays_commits(cmd: &str) -> bool {
+    matches!(cmd, "rebase" | "cherry-pick" | "revert")
+}
+
+/// An empty directory for `core.hooksPath`, so no hook is found.
+fn no_hooks_dir() -> Option<&'static Path> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join("ctrlgit-no-hooks");
+        std::fs::create_dir_all(&dir).ok().map(|()| dir)
+    })
+    .as_deref()
 }
 
 fn is_read_only(cmd: &str) -> bool {
