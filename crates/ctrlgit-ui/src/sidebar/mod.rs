@@ -672,44 +672,19 @@ pub fn render_sidebar(
                         },
                     );
 
-                    // Active badge if current
-                    let mut text_right = row_rect.right() - 24.0;
-                    if is_current {
-                        let active_tag = "Active";
-                        let w = active_tag.len() as f32 * 6.5 + 8.0;
-                        let b_rect = Rect::from_min_size(
-                            pos2(text_right - w, row_rect.center().y - 7.0),
-                            vec2(w, 14.0),
-                        );
-                        painter.rect_filled(
-                            b_rect,
-                            CornerRadius::same(2),
-                            COLOR_SUCCESS.linear_multiply(0.2),
-                        );
-                        painter.text(
-                            b_rect.center(),
-                            Align2::CENTER_CENTER,
-                            active_tag,
-                            font_small(),
-                            COLOR_SUCCESS,
-                        );
-                        text_right -= w + 4.0;
-                    }
-
-                    let text_clip = painter.with_clip_rect(Rect::from_min_max(
-                        pos2(row_rect.left() + 24.0, row_rect.top()),
-                        pos2(text_right, row_rect.bottom()),
-                    ));
-                    text_clip.text(
-                        pos2(row_rect.left() + 24.0, row_rect.center().y),
-                        Align2::LEFT_CENTER,
+                    let badges = if is_current {
+                        vec![RowBadge::new("Active", "●", COLOR_SUCCESS)]
+                    } else {
+                        Vec::new()
+                    };
+                    paint_row_label_and_badges(
+                        painter,
+                        row_rect,
+                        20.0,
                         base_name,
                         font_body(),
-                        if is_current {
-                            Color32::WHITE
-                        } else {
-                            COLOR_TEXT_PRIMARY
-                        },
+                        if is_current { Color32::WHITE } else { COLOR_TEXT_PRIMARY },
+                        &badges,
                     );
 
                     let path_owned = repo_path.clone();
@@ -1241,11 +1216,10 @@ pub fn render_sidebar(
                     paint_codicon(painter, icon_rect, Codicon::GitBranch, COLOR_TEXT_MUTED);
                 }
 
-                let text_x = row_rect.left() + 24.0;
-
-                let (tracking_label, tracking_color, tracking_tooltip) = match &b.upstream {
+                let (tracking_label, tracking_compact, tracking_color, tracking_tooltip) = match &b.upstream {
                     Some(up) if up.gone => (
                         "GONE".to_string(),
+                        "!".to_string(),
                         COLOR_WARNING,
                         format!("Upstream {} no longer exists. Push to recreate it.", up.name),
                     ),
@@ -1255,6 +1229,11 @@ pub fn render_sidebar(
                             (ahead, 0) => format!("↑{}", ahead),
                             (0, behind) => format!("↓{}", behind),
                             (ahead, behind) => format!("↑{} ↓{}", ahead, behind),
+                        };
+                        let compact = match (up.ahead, up.behind) {
+                            (0, 0) => "✓".to_string(),
+                            (ahead, behind) if ahead > 0 && behind > 0 => format!("↑{ahead}↓{behind}"),
+                            _ => label.clone(),
                         };
                         let tooltip = format!(
                             "Local branch: {}\nUpstream: {}\n{} commit(s) to push\n{} commit(s) to pull",
@@ -1267,10 +1246,11 @@ pub fn render_sidebar(
                         } else {
                             COLOR_TEXT_MUTED
                         };
-                        (label, color, tooltip)
+                        (label, compact, color, tooltip)
                     }
                     None => (
                         "LOCAL".to_string(),
+                        "L".to_string(),
                         COLOR_TEXT_MUTED,
                         format!(
                             "Local branch: {}\nNo upstream is configured. Push will set one using the default remote.",
@@ -1279,44 +1259,18 @@ pub fn render_sidebar(
                     ),
                 };
 
-                let badge_text = painter.layout_no_wrap(
-                    tracking_label.clone(),
-                    font_small(),
-                    tracking_color,
-                );
-                let badge_width = badge_text.size().x + 10.0;
-                let badge_rect = Rect::from_center_size(
-                    pos2(row_rect.right() - badge_width * 0.5 - 4.0, row_rect.center().y),
-                    vec2(badge_width, 17.0),
-                );
-                painter.rect_filled(
-                    badge_rect,
-                    CornerRadius::same(3),
-                    tracking_color.linear_multiply(0.18),
-                );
-                painter.text(
-                    badge_rect.center(),
-                    Align2::CENTER_CENTER,
-                    tracking_label,
-                    font_small(),
-                    tracking_color,
-                );
-                let text_max_x = badge_rect.left() - 5.0;
                 let branch_row = crate::icons::accessible(resp.clone(), egui::Role::Button, Some(is_current), &format!("Local branch {}", b.name)).on_hover_text(format!(
                     "{}\nDrag this branch onto another local branch for merge, fast-forward, rebase, or checkout actions.",
                     tracking_tooltip
                 ));
-
-                let text_clip = painter.with_clip_rect(Rect::from_min_max(
-                    pos2(text_x, row_rect.top()),
-                    pos2(text_max_x, row_rect.bottom()),
-                ));
-                text_clip.text(
-                    pos2(text_x, row_rect.center().y),
-                    Align2::LEFT_CENTER,
+                paint_row_label_and_badges(
+                    painter,
+                    row_rect,
+                    0.0,
                     &branch_name,
                     font_body(),
                     text_color,
+                    &[RowBadge::new(tracking_label, tracking_compact, tracking_color)],
                 );
 
                 // Context Menu on ENTIRE row
@@ -1577,6 +1531,19 @@ pub fn render_sidebar(
                     } else {
                         "synced".to_string()
                     };
+                    let badge_compact = if sub.conflicted {
+                        "⚠".to_string()
+                    } else if is_uninitialized {
+                        "–".to_string()
+                    } else if is_diverged {
+                        match (sub.ahead.unwrap_or(0), sub.behind.unwrap_or(0)) {
+                            (0, 0) => "M".to_string(),
+                            (ahead, behind) if ahead > 0 && behind > 0 => format!("↑{ahead}↓{behind}"),
+                            _ => badge_text.clone(),
+                        }
+                    } else {
+                        "✓".to_string()
+                    };
 
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
                     let tooltip = if sub.conflicted {
@@ -1607,25 +1574,14 @@ pub fn render_sidebar(
                     );
                     paint_codicon(painter, icon_rect, Codicon::Folder, COLOR_ACCENT);
 
-                    let badge_w = badge_text.len() as f32 * 6.5 + 10.0;
-                    let b_rect = Rect::from_min_size(
-                        pos2(row_rect.right() - badge_w - 4.0, row_rect.center().y - 8.0),
-                        vec2(badge_w, 16.0),
-                    );
-                    painter.rect_filled(b_rect, CornerRadius::same(3), badge_color.linear_multiply(0.2));
-                    painter.rect_stroke(b_rect, CornerRadius::same(3), Stroke::new(1.0, badge_color), egui::epaint::StrokeKind::Inside);
-                    painter.text(b_rect.center(), Align2::CENTER_CENTER, &badge_text, font_small(), badge_color);
-
-                    let text_clip = painter.with_clip_rect(Rect::from_min_max(
-                        pos2(row_rect.left() + 24.0, row_rect.top()),
-                        pos2(b_rect.left() - 4.0, row_rect.bottom()),
-                    ));
-                    text_clip.text(
-                        pos2(row_rect.left() + 24.0, row_rect.center().y),
-                        Align2::LEFT_CENTER,
+                    paint_row_label_and_badges(
+                        painter,
+                        row_rect,
+                        0.0,
                         &sub.name,
                         font_body(),
                         COLOR_TEXT_PRIMARY,
+                        &[RowBadge::new(badge_text, badge_compact, badge_color).outlined()],
                     );
 
                     let sub_path = sub.path.clone();
@@ -1787,23 +1743,14 @@ pub fn render_sidebar(
                         vec2(14.0, 14.0),
                     );
                     paint_codicon(painter, icon_rect, Codicon::Cloud, dim);
-                    let text_clip = painter.with_clip_rect(Rect::from_min_max(
-                        pos2(row_rect.left() + 24.0, row_rect.top()),
-                        pos2(row_rect.right() - 8.0, row_rect.bottom()),
-                    ));
-                    let name_galley = text_clip.layout_no_wrap(t.name.clone(), font_small(), dim);
-                    let name_width = name_galley.size().x;
-                    text_clip.galley(
-                        pos2(row_rect.left() + 24.0, row_rect.center().y - name_galley.size().y / 2.0),
-                        name_galley,
-                        dim,
-                    );
-                    text_clip.text(
-                        pos2(row_rect.left() + 30.0 + name_width, row_rect.center().y),
-                        Align2::LEFT_CENTER,
-                        &remotes,
+                    paint_row_label_and_badges(
+                        painter,
+                        row_rect,
+                        0.0,
+                        &t.name,
                         font_small(),
-                        COLOR_TEXT_DIM,
+                        dim,
+                        &[RowBadge::new(remotes.clone(), "☁", COLOR_TEXT_DIM).fill(Color32::TRANSPARENT)],
                     );
 
                     let tag_name = t.name.clone();
@@ -1898,39 +1845,25 @@ pub fn render_sidebar(
                     );
                     paint_codicon(painter, icon_rect, Codicon::GitFork, COLOR_ACCENT_CYAN);
 
-                    let mut right_x = row_rect.right() - 4.0;
-                    if wt.current {
-                        let badge_text = "current";
-                        let w = badge_text.len() as f32 * 6.5 + 8.0;
-                        let b_rect = Rect::from_min_size(pos2(right_x - w, row_rect.center().y - 7.0), vec2(w, 14.0));
-                        painter.rect_filled(b_rect, CornerRadius::same(2), COLOR_SUCCESS.linear_multiply(0.2));
-                        painter.text(b_rect.center(), Align2::CENTER_CENTER, badge_text, font_small(), COLOR_SUCCESS);
-                        right_x -= w + 4.0;
-                    } else if wt.main {
-                        let badge_text = "main";
-                        let w = badge_text.len() as f32 * 6.5 + 8.0;
-                        let b_rect = Rect::from_min_size(pos2(right_x - w, row_rect.center().y - 7.0), vec2(w, 14.0));
-                        painter.rect_filled(b_rect, CornerRadius::same(2), COLOR_BG_TERTIARY);
-                        painter.text(b_rect.center(), Align2::CENTER_CENTER, badge_text, font_small(), COLOR_TEXT_MUTED);
-                        right_x -= w + 4.0;
-                    }
-
+                    let mut badges = Vec::new();
                     if wt.locked.is_some() {
-                        let lock_rect = Rect::from_min_size(pos2(right_x - 14.0, row_rect.center().y - 7.0), vec2(14.0, 14.0));
-                        paint_codicon(painter, lock_rect, Codicon::Lock, COLOR_WARNING);
-                        right_x -= 18.0;
+                        badges.push(RowBadge::new("locked", "🔒", COLOR_WARNING));
                     }
-
-                    let text_clip = painter.with_clip_rect(Rect::from_min_max(
-                        pos2(row_rect.left() + 24.0, row_rect.top()),
-                        pos2(right_x, row_rect.bottom()),
-                    ));
-                    text_clip.text(
-                        pos2(row_rect.left() + 24.0, row_rect.center().y),
-                        Align2::LEFT_CENTER,
+                    if wt.current {
+                        badges.push(RowBadge::new("current", "●", COLOR_SUCCESS));
+                    } else if wt.main {
+                        badges.push(
+                            RowBadge::new("main", "M", COLOR_TEXT_MUTED).fill(COLOR_BG_TERTIARY),
+                        );
+                    }
+                    paint_row_label_and_badges(
+                        painter,
+                        row_rect,
+                        0.0,
                         &display_name,
                         font_small(),
                         if wt.current { COLOR_ACCENT_GREEN } else { COLOR_TEXT_PRIMARY },
+                        &badges,
                     );
 
                     let wt_path = wt.path.clone();
@@ -2091,9 +2024,209 @@ pub fn render_sidebar(
     requested_action
 }
 
+
+// ---------------------------------------------------------------------------
+// Row layout: icon on the left, badges pinned to the right, label in between.
+// ---------------------------------------------------------------------------
+
+/// Left edge of a row's label, after its 14px icon.
+const ROW_LABEL_X: f32 = 24.0;
+/// Label width kept before badges switch to their compact text.
+const MIN_LABEL_WIDTH: f32 = 28.0;
+const BADGE_GAP: f32 = 4.0;
+const BADGE_PADDING: f32 = 10.0;
+
+/// A status badge at the right of a sidebar row. `compact` is shown when the row is too narrow
+/// for `full` (e.g. `SYNC` -> `✓`), so the badge never overlaps the icon or the label.
+pub(crate) struct RowBadge {
+    pub full: String,
+    pub compact: String,
+    pub color: Color32,
+    pub fill: Color32,
+    pub outlined: bool,
+}
+
+impl RowBadge {
+    pub(crate) fn new(full: impl Into<String>, compact: impl Into<String>, color: Color32) -> Self {
+        Self {
+            full: full.into(),
+            compact: compact.into(),
+            color,
+            fill: color.linear_multiply(0.18),
+            outlined: false,
+        }
+    }
+
+    pub(crate) fn outlined(mut self) -> Self {
+        self.outlined = true;
+        self
+    }
+
+    pub(crate) fn fill(mut self, fill: Color32) -> Self {
+        self.fill = fill;
+        self
+    }
+}
+
+/// Decides how the badges fit in `available` px: whether they use their compact text and how
+/// many leading badges must be dropped. The label shrinks first, down to `MIN_LABEL_WIDTH`,
+/// then badges go compact, then the label may vanish, and only then badges are dropped
+/// (leftmost first; the rightmost is the most important).
+fn fit_badges(available: f32, full: &[f32], compact: &[f32]) -> (bool, usize) {
+    let total = |widths: &[f32]| widths.iter().map(|w| w + BADGE_GAP).sum::<f32>();
+    if total(full) + MIN_LABEL_WIDTH <= available {
+        return (false, 0);
+    }
+    if total(compact) + MIN_LABEL_WIDTH <= available || total(compact) <= available {
+        return (true, 0);
+    }
+    let mut first = 0;
+    while first < compact.len() && total(&compact[first..]) > available {
+        first += 1;
+    }
+    (true, first)
+}
+
+/// Paints a row's label and right-aligned badges. `right_reserved` is space already used at the
+/// right edge (e.g. a remove button). The label is ellipsized instead of being cut mid-glyph.
+pub(crate) fn paint_row_label_and_badges(
+    painter: &egui::Painter,
+    row_rect: Rect,
+    right_reserved: f32,
+    label: &str,
+    label_font: egui::FontId,
+    label_color: Color32,
+    badges: &[RowBadge],
+) {
+    let left = row_rect.left() + ROW_LABEL_X;
+    let right = row_rect.right() - 4.0 - right_reserved;
+    let available = (right - left).max(0.0);
+    let measure = |text: &str| {
+        painter
+            .layout_no_wrap(text.to_owned(), font_small(), Color32::WHITE)
+            .size()
+            .x
+            + BADGE_PADDING
+    };
+    let full: Vec<f32> = badges.iter().map(|b| measure(&b.full)).collect();
+    let compact: Vec<f32> = badges.iter().map(|b| measure(&b.compact)).collect();
+    let (use_compact, first) = fit_badges(available, &full, &compact);
+
+    let mut x = right;
+    for index in (first..badges.len()).rev() {
+        let badge = &badges[index];
+        let (text, width) = if use_compact {
+            (&badge.compact, compact[index])
+        } else {
+            (&badge.full, full[index])
+        };
+        let rect = Rect::from_min_size(pos2(x - width, row_rect.center().y - 8.0), vec2(width, 16.0));
+        painter.rect_filled(rect, CornerRadius::same(3), badge.fill);
+        if badge.outlined {
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(3),
+                Stroke::new(1.0, badge.color),
+                egui::epaint::StrokeKind::Inside,
+            );
+        }
+        painter.text(rect.center(), Align2::CENTER_CENTER, text, font_small(), badge.color);
+        x -= width + BADGE_GAP;
+    }
+
+    let label_width = x - left;
+    if label_width >= 8.0 {
+        let mut job = egui::text::LayoutJob::single_section(
+            label.to_owned(),
+            egui::TextFormat::simple(label_font, label_color),
+        );
+        job.wrap = egui::text::TextWrapping {
+            max_width: label_width,
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        let galley = painter.layout_job(job);
+        let top = row_rect.center().y - galley.size().y / 2.0;
+        painter.galley(pos2(left, top), galley, label_color);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn badges_keep_their_place_and_the_label_gives_way_first() {
+        let full = [40.0, 50.0];
+        let compact = [16.0, 16.0];
+        let total_full = 40.0 + 50.0 + 2.0 * BADGE_GAP;
+        // Wide row: full badges, label keeps at least MIN_LABEL_WIDTH.
+        assert_eq!(fit_badges(total_full + MIN_LABEL_WIDTH, &full, &compact), (false, 0));
+        // Narrower: compact badges before the label disappears.
+        assert_eq!(fit_badges(total_full + MIN_LABEL_WIDTH - 1.0, &full, &compact), (true, 0));
+        // Room for both compact badges only: label hidden, badges stay.
+        assert_eq!(fit_badges(40.0, &full, &compact), (true, 0));
+        // Room for one: the leftmost badge is dropped, the rightmost stays.
+        assert_eq!(fit_badges(25.0, &full, &compact), (true, 1));
+        assert_eq!(fit_badges(0.0, &full, &compact), (true, 2));
+    }
+
+    /// Paints one row at `width` and returns every text with its screen rectangle.
+    fn paint_row(width: f32, label: &str, badges: &[RowBadge]) -> Vec<(String, Rect, bool)> {
+        let ctx = egui::Context::default();
+        let row_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 22.0));
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            paint_row_label_and_badges(
+                ui.painter(),
+                row_rect,
+                0.0,
+                label,
+                font_body(),
+                COLOR_TEXT_PRIMARY,
+                badges,
+            );
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some((
+                    text.galley.text().to_owned(),
+                    Rect::from_min_size(text.pos, text.galley.rect.size()),
+                    text.galley.elided,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn narrow_rows_ellipsize_the_name_and_keep_badges_inside() {
+        let long_name = "feature/a-really-long-branch-name-that-cannot-fit";
+        for width in [260.0, 140.0, 90.0, 60.0] {
+            let texts = paint_row(
+                width,
+                long_name,
+                &[RowBadge::new("SYNC", "✓", COLOR_TEXT_MUTED)],
+            );
+            let badge = texts
+                .iter()
+                .find(|(text, _, _)| text == "SYNC" || text == "✓")
+                .unwrap_or_else(|| panic!("badge missing at width {width}: {texts:?}"));
+            assert!(badge.1.right() <= width, "badge leaves the row at {width}");
+            assert!(badge.1.left() >= ROW_LABEL_X, "badge covers the icon at {width}");
+            if let Some(label) = texts.iter().find(|(text, _, _)| text.starts_with("feature")) {
+                assert!(label.2, "label is ellipsized at {width}");
+                assert!(label.1.right() <= badge.1.left(), "label overlaps the badge at {width}");
+            }
+        }
+        let wide = paint_row(260.0, long_name, &[RowBadge::new("SYNC", "✓", COLOR_TEXT_MUTED)]);
+        assert!(wide.iter().any(|(text, _, _)| text == "SYNC"), "full badge on a wide row");
+        let narrow = paint_row(60.0, long_name, &[RowBadge::new("SYNC", "✓", COLOR_TEXT_MUTED)]);
+        assert!(narrow.iter().any(|(text, _, _)| text == "✓"), "compact badge on a narrow row");
+    }
 
     #[test]
     fn opening_a_different_repository_expands_local_branches_and_submodules() {
