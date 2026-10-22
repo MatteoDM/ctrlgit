@@ -47,8 +47,8 @@ writes `~/.config/ctrlgit/config.json` (macOS `~/Library/Application Support/ctr
   stdout/stderr) is in the in-app console drawer: `Ctrl+\`` or `Ctrl+J`.
 - **Logs**: `RUST_LOG=debug` enables `env_logger` output on stderr (`RUST_LOG=ctrlgit_ui=debug`
   to narrow it).
-- **Panics**: the panic hook writes message + backtrace to stderr and to `/tmp/ctrlgit_crash.log`
-  (hard-coded path in `apps/ctrlgit/src/main.rs`). Use `RUST_BACKTRACE=1` for a full trace.
+- **Panics**: the panic hook writes message + backtrace to stderr and to `ctrlgit_crash.log` in the OS temp dir (`/tmp` on Linux, `%TEMP%` on Windows)
+  (`std::env::temp_dir()`, see `apps/ctrlgit/src/main.rs`). Release builds on Windows have no console, so this file is the only place a panic shows up. Use `RUST_BACKTRACE=1` for a full trace.
 - **Screenshots**: on Linux/Hyprland use computer-use or `grim`; the window title is `CtrlGit`.
 
 ## Prefer a headless test when possible

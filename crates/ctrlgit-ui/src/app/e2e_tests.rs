@@ -94,8 +94,7 @@ fn fixture_repo(area: &Path) -> PathBuf {
     git(&repo, &["commit", "-qm", "second"]);
 
     fs::write(repo.join("dir/b.txt"), "bee changed\n").expect("edit dir/b.txt");
-    repo.canonicalize()
-        .expect("canonicalize fixture repository")
+    canonical_path(&repo).expect("canonicalize fixture repository")
 }
 
 #[derive(Clone)]

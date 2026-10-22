@@ -7177,9 +7177,7 @@ mod tests {
         git_exec(&repo, &["commit", "-qam", "topic commit"]).expect("commit topic file");
         git_exec(&repo, &["checkout", "-q", "main"]).expect("return to main");
 
-        let repo = repo
-            .canonicalize()
-            .expect("canonicalize app test repository");
+        let repo = canonical_path(&repo).expect("canonicalize app test repository");
         let config = CtrlGitConfig {
             clone_default_folder: area.to_string_lossy().into_owned(),
             ..Default::default()

@@ -120,6 +120,19 @@ pub fn clear_git_command_log() {
     }
 }
 
+/// Stops a console program started from the GUI from opening its own console window on
+/// Windows. Every `git` call would otherwise flash a `cmd` window. No-op elsewhere.
+pub fn hide_console_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 /// Finds the `git` executable on the host system using the `which` crate.
 pub fn find_git() -> AppResult<PathBuf> {
     which::which("git")
@@ -162,6 +175,7 @@ fn git_exec_internal<S: AsRef<str>>(
     println!("[git] {} $ git {}", repo_path.display(), str_args.join(" "));
 
     let mut cmd = Command::new(&git_bin);
+    hide_console_window(&mut cmd);
     cmd.current_dir(repo_path);
     cmd.args(&str_args);
 

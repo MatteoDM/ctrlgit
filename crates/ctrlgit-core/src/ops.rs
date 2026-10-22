@@ -1619,16 +1619,15 @@ pub fn get_editor_detected_path(command: &str) -> Option<String> {
 }
 
 pub fn build_editor_args(bin_name: &str, mut args: Vec<String>) -> Vec<String> {
-    let is_vscode_family = bin_name == "code"
-        || bin_name == "code.exe"
-        || bin_name == "code-insiders"
-        || bin_name == "code-insiders.exe"
-        || bin_name == "cursor"
-        || bin_name == "cursor.exe"
-        || bin_name == "vscodium"
-        || bin_name == "vscodium.exe"
-        || bin_name == "codium"
-        || bin_name == "codium.exe";
+    // Windows installs these as `code.cmd`, `cursor.cmd`, ... next to `.exe` variants.
+    let stem = [".exe", ".cmd", ".bat"]
+        .iter()
+        .find_map(|ext| bin_name.strip_suffix(ext))
+        .unwrap_or(bin_name);
+    let is_vscode_family = matches!(
+        stem,
+        "code" | "code-insiders" | "cursor" | "vscodium" | "codium"
+    );
 
     let has_window_flag = args
         .iter()
@@ -1682,6 +1681,11 @@ pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         let mut cmd = std::process::Command::new(&resolved_bin);
+        // Editors installed as `.cmd`/`.bat` shims (e.g. `code.cmd`) run through cmd.exe;
+        // hide that console. Console editors shipped as `.exe` keep their window.
+        if bin_name.ends_with(".cmd") || bin_name.ends_with(".bat") {
+            crate::git::exec::hide_console_window(&mut cmd);
+        }
         cmd.current_dir(clean_path);
         for a in &args {
             cmd.arg(a);
@@ -2202,6 +2206,11 @@ index 84275f9..1913d68 100644
 
         let args_cursor = build_editor_args("cursor", vec![]);
         assert_eq!(args_cursor, vec!["-n"]);
+
+        // Windows launchers
+        for bin in ["code.cmd", "code.exe", "cursor.cmd", "codium.bat"] {
+            assert_eq!(build_editor_args(bin, vec![]), vec!["-n"], "{bin}");
+        }
 
         // Does not duplicate -n or override -r
         let args_existing_n = build_editor_args("code", vec!["-n".to_string()]);

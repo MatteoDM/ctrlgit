@@ -1,3 +1,7 @@
+// Release builds are GUI applications on Windows: no console window next to the app.
+// Debug builds keep the console so `[git]` traces and logs stay visible.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use eframe::egui::{ViewportBuilder, vec2};
 use ctrlgit_ui::CtrlGitApp;
 use std::path::PathBuf;
@@ -15,7 +19,7 @@ fn main() -> eframe::Result {
         let backtrace = std::backtrace::Backtrace::capture();
         let msg = format!("PANIC: {}\nBacktrace:\n{:?}", info, backtrace);
         eprintln!("{}", msg);
-        let _ = std::fs::write("/tmp/ctrlgit_crash.log", msg);
+        let _ = std::fs::write(std::env::temp_dir().join("ctrlgit_crash.log"), msg);
     }));
 
     env_logger::init();
