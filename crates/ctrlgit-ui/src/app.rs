@@ -1,10 +1,10 @@
 use crossbeam_channel::{Receiver, unbounded};
-use gitardo_core::config::{GitardoConfig, load_config};
-use gitardo_core::git_exec;
-use gitardo_core::ops::*;
-use gitardo_core::repo::{assemble_repo_state, get_commit_detail};
-use gitardo_core::types::{CommitDetail, DiffSource, FileChange, Filter, RepoState, Row, Scope};
-use gitardo_core::watcher::{WatcherHandle, start_watcher};
+use ctrlgit_core::config::{CtrlGitConfig, load_config};
+use ctrlgit_core::git_exec;
+use ctrlgit_core::ops::*;
+use ctrlgit_core::repo::{assemble_repo_state, get_commit_detail};
+use ctrlgit_core::types::{CommitDetail, DiffSource, FileChange, Filter, RepoState, Row, Scope};
+use ctrlgit_core::watcher::{WatcherHandle, start_watcher};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -28,7 +28,7 @@ use crate::settings::{SettingsState, render_settings_content, render_settings_si
 use crate::sidebar::{SidebarAction, SidebarState, render_sidebar};
 use crate::theme::*;
 use egui::{Align2, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
-use gitardo_core::types::FileBlameResult;
+use ctrlgit_core::types::FileBlameResult;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppTab {
@@ -132,11 +132,11 @@ pub enum PromptModal {
 /// (last compare key, filter text) identifying a cached Compare file tree.
 type CompareTreeKey = (Option<(String, String)>, String);
 
-pub struct GitardoApp {
+pub struct CtrlGitApp {
     pub repo_root: String,
     pub repo_state: Option<RepoState>,
     pub commit_limit: usize,
-    pub config: GitardoConfig,
+    pub config: CtrlGitConfig,
     pub selected_hashes: HashSet<String>,
     pub commit_detail: Option<CommitDetail>,
     pub multi_commit_detail: Option<MultiCommitDetail>,
@@ -214,7 +214,7 @@ pub struct GitardoApp {
     pub clone_res_rx: crossbeam_channel::Receiver<(Result<String, String>, String)>,
 }
 
-impl GitardoApp {
+impl CtrlGitApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_repo: Option<PathBuf>) -> Self {
         let config = load_config();
         Self::from_context(&cc.egui_ctx, initial_repo, config)
@@ -223,7 +223,7 @@ impl GitardoApp {
     fn from_context(
         ctx: &egui::Context,
         initial_repo: Option<PathBuf>,
-        config: GitardoConfig,
+        config: CtrlGitConfig,
     ) -> Self {
         configure_theme(ctx);
         ctx.set_zoom_factor(config.ui_zoom_factor.clamp(0.8, 2.0));
@@ -748,14 +748,14 @@ impl GitardoApp {
                         };
                         if stash_button.clone().clicked() {
                             self.run_git_action_async("Stash", |root| {
-                                stash_push(&root, None, false, Some("Gitardo quick stash"))
+                                stash_push(&root, None, false, Some("CtrlGit quick stash"))
                                     .map_err(|error| error.to_string())
                             });
                         }
                         stash_button.context_menu(|ui| {
                             if ui.button("Quick stash all changes").clicked() {
                                 self.run_git_action_async("Stash", |root| {
-                                    stash_push(&root, None, false, Some("Gitardo quick stash"))
+                                    stash_push(&root, None, false, Some("CtrlGit quick stash"))
                                         .map_err(|error| error.to_string())
                                 });
                                 ui.close();
@@ -866,7 +866,7 @@ impl GitardoApp {
         let tx = self.git_action_tx.clone();
         let root = self.repo_root.clone();
         if let Err(error) = std::thread::Builder::new()
-            .name("gitardo-git-action".into())
+            .name("ctrlgit-git-action".into())
             .spawn(move || {
                 let result = action(root).map_err(|error| error.to_string());
                 let _ = tx.send((label.to_string(), result));
@@ -926,7 +926,7 @@ impl GitardoApp {
         };
 
         std::thread::Builder::new()
-            .name("gitardo-bg-refresh".into())
+            .name("ctrlgit-bg-refresh".into())
             .spawn(move || {
                 let res =
                     assemble_repo_state(&root, limit, filter.as_ref(), scope.as_ref(), &config);
@@ -1048,7 +1048,7 @@ impl GitardoApp {
         let refresh_tx = self.refresh_tx.clone();
 
         std::thread::Builder::new()
-            .name("gitardo-bg-refresh".into())
+            .name("ctrlgit-bg-refresh".into())
             .spawn(move || {
                 let res = assemble_repo_state(&root, limit, None, None, &config);
                 let _ = refresh_tx.send((epoch, root, res.ok(), true));
@@ -1060,12 +1060,12 @@ impl GitardoApp {
         if self.config.recent_repos.len() > 15 {
             self.config.recent_repos.truncate(15);
         }
-        let _ = gitardo_core::config::save_config(&self.config);
+        let _ = ctrlgit_core::config::save_config(&self.config);
 
         if self.config.auto_open_in_editor
-            && gitardo_core::is_editor_available(&self.config.editor_command)
+            && ctrlgit_core::is_editor_available(&self.config.editor_command)
         {
-            let _ = gitardo_core::open_in_editor(&path, &self.config.editor_command);
+            let _ = ctrlgit_core::open_in_editor(&path, &self.config.editor_command);
         }
     }
 
@@ -1251,7 +1251,7 @@ impl GitardoApp {
     }
 }
 
-impl eframe::App for GitardoApp {
+impl eframe::App for CtrlGitApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let refresh_interval_seconds = self.config.repository_refresh_interval_seconds.clamp(1, 60);
         if refresh_interval_seconds != self.last_refresh_interval_seconds {
@@ -1433,12 +1433,12 @@ impl eframe::App for GitardoApp {
                 && i.key_pressed(egui::Key::B)
         }) {
             self.config.show_sidebar = !self.config.show_sidebar;
-            let _ = gitardo_core::config::save_config(&self.config);
+            let _ = ctrlgit_core::config::save_config(&self.config);
         } else if ui
             .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::B))
         {
             self.config.show_inspector = !self.config.show_inspector;
-            let _ = gitardo_core::config::save_config(&self.config);
+            let _ = ctrlgit_core::config::save_config(&self.config);
         }
         if ui
             .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Comma))
@@ -1534,7 +1534,7 @@ impl eframe::App for GitardoApp {
             needed_right_w += 26.0 * 2.0 + 8.0; // Settings, Refresh, Separator
             if is_wide {
                 needed_right_w += 26.0 * 2.0 + 8.0; // Explorer, Terminal
-                if gitardo_core::is_editor_available(&self.config.editor_command) {
+                if ctrlgit_core::is_editor_available(&self.config.editor_command) {
                     needed_right_w += 26.0;
                 }
             }
@@ -1655,7 +1655,7 @@ impl eframe::App for GitardoApp {
                             .repo_state
                             .as_ref()
                             .map(|r| r.name.as_str())
-                            .unwrap_or("Gitardo");
+                            .unwrap_or("CtrlGit");
                         let current_branch = self
                             .repo_state
                             .as_ref()
@@ -1786,7 +1786,7 @@ impl eframe::App for GitardoApp {
                             }
                         }
 
-                        if gitardo_core::is_editor_available(&self.config.editor_command) {
+                        if ctrlgit_core::is_editor_available(&self.config.editor_command) {
                             let editor_name = if self.config.editor_command.trim().is_empty() {
                                 "code"
                             } else {
@@ -1794,7 +1794,7 @@ impl eframe::App for GitardoApp {
                             };
                             let tooltip = format!("Open repository in {} ({})", editor_name, &self.repo_root);
                             if codicon_icon_button(ui, Codicon::Code, 14.0, &tooltip).clicked() {
-                                if let Err(e) = gitardo_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
+                                if let Err(e) = ctrlgit_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
                                     self.set_status(format!("Failed to open editor: {}", e));
                                 } else {
                                     self.set_status(format!("Opened in {}", editor_name));
@@ -1807,14 +1807,14 @@ impl eframe::App for GitardoApp {
                         let insp_tt = if is_insp { "Hide Inspector Panel (Ctrl+B)" } else { "Show Inspector Panel (Ctrl+B)" };
                         if codicon_icon_toggle_button(ui, Codicon::LayoutSidebarRight, 14.0, is_insp, insp_tt).clicked() {
                             self.config.show_inspector = !self.config.show_inspector;
-                            let _ = gitardo_core::config::save_config(&self.config);
+                            let _ = ctrlgit_core::config::save_config(&self.config);
                         }
 
                         let is_sb = self.config.show_sidebar;
                         let sb_tt = if is_sb { "Hide Left Sidebar (Ctrl+Shift+B)" } else { "Show Left Sidebar (Ctrl+Shift+B)" };
                         if codicon_icon_toggle_button(ui, Codicon::LayoutSidebarLeft, 14.0, is_sb, sb_tt).clicked() {
                             self.config.show_sidebar = !self.config.show_sidebar;
-                            let _ = gitardo_core::config::save_config(&self.config);
+                            let _ = ctrlgit_core::config::save_config(&self.config);
                         }
 
                         ui.separator();
@@ -1843,7 +1843,7 @@ impl eframe::App for GitardoApp {
                                 }
                             }
 
-                            if gitardo_core::is_editor_available(&self.config.editor_command) {
+                            if ctrlgit_core::is_editor_available(&self.config.editor_command) {
                                 let editor_name = if self.config.editor_command.trim().is_empty() {
                                     "code"
                                 } else {
@@ -1851,7 +1851,7 @@ impl eframe::App for GitardoApp {
                                 };
                                 let tooltip = format!("Open repository in {} ({})", editor_name, &self.repo_root);
                                 if codicon_icon_button(ui, Codicon::Code, 14.0, &tooltip).clicked() {
-                                    if let Err(e) = gitardo_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
+                                    if let Err(e) = ctrlgit_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
                                         self.set_status(format!("Failed to open editor: {}", e));
                                     } else {
                                         self.set_status(format!("Opened in {}", editor_name));
@@ -2033,7 +2033,7 @@ impl eframe::App for GitardoApp {
         egui::Panel::bottom("status_bar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
-                let (logs_len, err_count) = gitardo_core::get_git_command_log_summary();
+                let (logs_len, err_count) = ctrlgit_core::get_git_command_log_summary();
                 let is_open = self.console_state.is_open;
 
                 let is_narrow = avail_w < 700.0;
@@ -2048,7 +2048,7 @@ impl eframe::App for GitardoApp {
                     console_label.push_str(&format!(" ⚠ {}", err_count));
                 }
 
-                let has_editor = gitardo_core::is_editor_available(&self.config.editor_command);
+                let has_editor = ctrlgit_core::is_editor_available(&self.config.editor_command);
                 let active_operation = self
                     .repo_state
                     .as_ref()
@@ -2276,7 +2276,7 @@ impl eframe::App for GitardoApp {
                             btn
                         };
                         if ed_btn.on_hover_text(format!("Open in {}", editor_name)).clicked() {
-                            if let Err(e) = gitardo_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
+                            if let Err(e) = ctrlgit_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
                                 self.set_status(format!("Failed to open editor: {}", e));
                             } else {
                                 self.set_status(format!("Opened in {}", editor_name));
@@ -2455,7 +2455,7 @@ impl eframe::App for GitardoApp {
                                 }
                             }
                             SidebarAction::EditorPath(path) => {
-                                if let Err(e) = gitardo_core::open_in_editor(&path, &self.config.editor_command) {
+                                if let Err(e) = ctrlgit_core::open_in_editor(&path, &self.config.editor_command) {
                                     self.set_status(format!("Error opening editor: {}", e));
                                 } else {
                                     let ed_name = if self.config.editor_command.trim().is_empty() { "editor" } else { self.config.editor_command.trim() };
@@ -2637,12 +2637,12 @@ impl eframe::App for GitardoApp {
                 let delta = sb_sep_resp.drag_delta().x;
                 self.config.sidebar_width = (self.config.sidebar_width + delta).clamp(140.0, 600.0);
                 if ui.input(|i| i.pointer.any_released()) {
-                    let _ = gitardo_core::config::save_config(&self.config);
+                    let _ = ctrlgit_core::config::save_config(&self.config);
                 }
             }
             if sb_sep_resp.double_clicked() {
                 self.config.sidebar_width = 240.0;
-                let _ = gitardo_core::config::save_config(&self.config);
+                let _ = ctrlgit_core::config::save_config(&self.config);
             }
         }
 
@@ -2819,12 +2819,12 @@ impl eframe::App for GitardoApp {
                         self.config.inspector_width =
                             (self.config.inspector_width - delta).clamp(200.0, 750.0);
                         if ui.input(|i| i.pointer.any_released()) {
-                            let _ = gitardo_core::config::save_config(&self.config);
+                            let _ = ctrlgit_core::config::save_config(&self.config);
                         }
                     }
                     if insp_sep_resp.double_clicked() {
                         self.config.inspector_width = 340.0;
-                        let _ = gitardo_core::config::save_config(&self.config);
+                        let _ = ctrlgit_core::config::save_config(&self.config);
                     }
                 }
 
@@ -2898,7 +2898,7 @@ impl eframe::App for GitardoApp {
                             Some(ConflictMergeAction::OpenExternal) => {
                                 let full_path = std::path::Path::new(&self.repo_root).join(&file.path);
                                 let full_path = full_path.to_string_lossy();
-                                match gitardo_core::open_in_editor(
+                                match ctrlgit_core::open_in_editor(
                                     &full_path,
                                     &self.config.editor_command,
                                 ) {
@@ -3439,10 +3439,10 @@ impl eframe::App for GitardoApp {
                                     }
                                 }
                                 GraphAction::StashChanges => {
-                                    self.run_git_action_async("Stash", |root| stash_push(&root, None, false, Some("Gitardo quick stash")).map_err(|e| e.to_string()));
+                                    self.run_git_action_async("Stash", |root| stash_push(&root, None, false, Some("CtrlGit quick stash")).map_err(|e| e.to_string()));
                                 }
                                 GraphAction::StashStaged => {
-                                    self.run_git_action_async("Stash staged changes", |root| stash_push(&root, None, true, Some("Gitardo staged stash")).map_err(|e| e.to_string()));
+                                    self.run_git_action_async("Stash staged changes", |root| stash_push(&root, None, true, Some("CtrlGit staged stash")).map_err(|e| e.to_string()));
                                 }
                                 GraphAction::StashPrompt => {
                                     self.prompt_modal = Some(PromptModal::StashSave {
@@ -4236,12 +4236,12 @@ impl eframe::App for GitardoApp {
                                     self.config.inspector_width =
                                         (self.config.inspector_width - delta).clamp(220.0, 600.0);
                                     if ui.input(|i| i.pointer.any_released()) {
-                                        let _ = gitardo_core::config::save_config(&self.config);
+                                        let _ = ctrlgit_core::config::save_config(&self.config);
                                     }
                                 }
                                 if sep_resp.double_clicked() {
                                     self.config.inspector_width = 300.0;
-                                    let _ = gitardo_core::config::save_config(&self.config);
+                                    let _ = ctrlgit_core::config::save_config(&self.config);
                                 }
 
                                 // Right Column: Changed Files Toolbar
@@ -4556,9 +4556,9 @@ impl eframe::App for GitardoApp {
             let target_clone = target_str.clone();
 
             std::thread::Builder::new()
-                .name("gitardo-bg-clone".into())
+                .name("ctrlgit-bg-clone".into())
                 .spawn(move || {
-                    let res = gitardo_core::clone_repository(&url_clone, &target_clone, recurse)
+                    let res = ctrlgit_core::clone_repository(&url_clone, &target_clone, recurse)
                         .map_err(|e| e.to_string());
                     let _ = tx.send((res, target_clone));
                 })
@@ -4599,7 +4599,7 @@ impl eframe::App for GitardoApp {
             self.config.show_date = self.graph_state.show_date;
             self.config.show_sha = self.graph_state.show_sha;
             if ui.input(|i| i.pointer.any_released()) {
-                let _ = gitardo_core::config::save_config(&self.config);
+                let _ = ctrlgit_core::config::save_config(&self.config);
             }
         }
     }
@@ -5622,7 +5622,7 @@ fn render_prompt_modal(
                                             let full_path =
                                                 std::path::Path::new(repo_root).join(path);
                                             let full_path = full_path.to_string_lossy();
-                                            match gitardo_core::open_in_editor(
+                                            match ctrlgit_core::open_in_editor(
                                                 &full_path,
                                                 editor_command,
                                             ) {
@@ -6280,7 +6280,7 @@ fn render_ref_picker(
                                 if let Some(repo) = repo {
                                     // Tags (first priority in compare selection)
                                     let mut matching_tags: Vec<(
-                                        &gitardo_core::types::NamedRef,
+                                        &ctrlgit_core::types::NamedRef,
                                         (u8, usize),
                                     )> = repo
                                         .tags
@@ -6363,7 +6363,7 @@ fn render_ref_picker(
 
                                     // Local branches
                                     let mut matching_local: Vec<(
-                                        &gitardo_core::types::Branch,
+                                        &ctrlgit_core::types::Branch,
                                         (u8, usize),
                                     )> = repo
                                         .branches
@@ -6446,7 +6446,7 @@ fn render_ref_picker(
 
                                     // Remote branches
                                     let mut matching_remote: Vec<(
-                                        &gitardo_core::types::NamedRef,
+                                        &ctrlgit_core::types::NamedRef,
                                         (u8, usize),
                                     )> = repo
                                         .remote_branches
@@ -6529,7 +6529,7 @@ fn render_ref_picker(
 
                                     // Commits
                                     let mut matching_commits: Vec<(
-                                        &gitardo_core::types::Row,
+                                        &ctrlgit_core::types::Row,
                                         (u8, usize),
                                     )> = if s_query.is_empty() {
                                         repo.rows.iter().take(25).map(|r| (r, (3, 0))).collect()
@@ -6702,7 +6702,7 @@ mod tests {
     #[test]
     fn app_renders_all_tabs_responsive_layouts_and_open_modals_headlessly() {
         let repo_path = std::env::temp_dir().join(format!(
-            "gitardo_app_ui_render_{}_{}",
+            "ctrlgit_app_ui_render_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -6711,7 +6711,7 @@ mod tests {
         ));
         fs::create_dir_all(&repo_path).expect("create UI render repository");
         git_exec(&repo_path, &["init", "-q", "-b", "main"]).expect("initialize test repository");
-        git_exec(&repo_path, &["config", "user.name", "Gitardo UI Test"])
+        git_exec(&repo_path, &["config", "user.name", "CtrlGit UI Test"])
             .expect("configure test repository author");
         git_exec(&repo_path, &["config", "user.email", "ui-test@example.invalid"])
             .expect("configure test repository email");
@@ -6728,10 +6728,10 @@ mod tests {
         git_exec(&repo_path, &["commit", "-qm", "second commit"]).expect("commit staged file");
 
         let ctx = egui::Context::default();
-        let mut app = GitardoApp::from_context(
+        let mut app = CtrlGitApp::from_context(
             &ctx,
             Some(repo_path.clone()),
-            GitardoConfig {
+            CtrlGitConfig {
                 show_sidebar: true,
                 show_inspector: true,
                 ..Default::default()
@@ -6898,7 +6898,7 @@ mod tests {
     #[test]
     fn app_logic_ignores_stale_refreshes_and_handles_async_action_results() {
         let ctx = egui::Context::default();
-        let mut app = GitardoApp::from_context(&ctx, None, GitardoConfig::default());
+        let mut app = CtrlGitApp::from_context(&ctx, None, CtrlGitConfig::default());
         app.repo_root.clear();
         app.refresh_epoch = 7;
         app.is_refreshing = true;
@@ -6948,11 +6948,11 @@ mod tests {
 
     #[test]
     fn public_app_methods_use_a_real_repository_and_isolated_config() {
-        const CHILD_MARKER: &str = "GITARDO_APP_API_E2E_CHILD";
-        const TEST_ROOT: &str = "GITARDO_APP_API_E2E_ROOT";
+        const CHILD_MARKER: &str = "CTRLGIT_APP_API_E2E_CHILD";
+        const TEST_ROOT: &str = "CTRLGIT_APP_API_E2E_ROOT";
         if std::env::var_os(CHILD_MARKER).is_none() {
             let area = std::env::temp_dir().join(format!(
-                "gitardo_app_api_{}_{}",
+                "ctrlgit_app_api_{}_{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -6985,7 +6985,7 @@ mod tests {
         let repo = area.join("repo");
         fs::create_dir_all(&repo).expect("create app test repository");
         git_exec(&repo, &["init", "-q", "-b", "main"]).expect("initialize app test repository");
-        git_exec(&repo, &["config", "user.name", "Gitardo UI E2E"])
+        git_exec(&repo, &["config", "user.name", "CtrlGit UI E2E"])
             .expect("configure repository user");
         git_exec(&repo, &["config", "user.email", "ui-e2e@example.invalid"])
             .expect("configure repository email");
@@ -7000,12 +7000,12 @@ mod tests {
         let repo = repo
             .canonicalize()
             .expect("canonicalize app test repository");
-        let config = GitardoConfig {
+        let config = CtrlGitConfig {
             clone_default_folder: area.to_string_lossy().into_owned(),
             ..Default::default()
         };
         let mut app =
-            GitardoApp::from_context(&egui::Context::default(), Some(repo.clone()), config);
+            CtrlGitApp::from_context(&egui::Context::default(), Some(repo.clone()), config);
 
         assert_eq!(app.default_clone_dir(), Some(area.clone()));
         app.set_status("API status");
@@ -7030,7 +7030,7 @@ mod tests {
             "topic"
         );
 
-        fs::write(repo.join("file.txt"), "updated outside Gitardo\n")
+        fs::write(repo.join("file.txt"), "updated outside CtrlGit\n")
             .expect("modify working-tree file");
         let fresh_state = assemble_repo_state(
             repo.to_str().expect("UTF-8 repository path"),
@@ -7054,7 +7054,7 @@ mod tests {
             .diff_content
             .as_deref()
             .expect("selected working-tree diff");
-        assert!(refreshed_diff.contains("updated outside Gitardo"));
+        assert!(refreshed_diff.contains("updated outside CtrlGit"));
         assert!(!refreshed_diff.contains("stale diff"));
 
         let previous_epoch = app.refresh_epoch;

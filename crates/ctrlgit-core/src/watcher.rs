@@ -72,7 +72,7 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
     let root_str = root.to_string();
 
     std::thread::Builder::new()
-        .name("gitardo-watcher".into())
+        .name("ctrlgit-watcher".into())
         .spawn(move || {
             let _watcher = watcher; // Keep alive in this thread
             let mut debounce_timer: Option<Instant> = None;

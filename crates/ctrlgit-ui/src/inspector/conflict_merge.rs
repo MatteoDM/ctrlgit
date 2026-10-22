@@ -1,5 +1,5 @@
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Stroke, Ui, Vec2, vec2};
-use gitardo_core::ops::ConflictVersions;
+use ctrlgit_core::ops::ConflictVersions;
 
 const CONFLICT_ACCENT: Color32 = Color32::from_rgb(100, 230, 222);
 const CURRENT_COLOR: Color32 = Color32::from_rgb(64, 190, 200);

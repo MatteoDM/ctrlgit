@@ -12,8 +12,8 @@ license = "MIT"
 authors = ["Matteo Dal Molin <matteodalmo@gmail.com>"]
 
 [workspace.dependencies]
-gitardo-core = { path = "crates/gitardo-core" }
-gitardo-ui = { path = "crates/gitardo-ui" }
+ctrlgit-core = { path = "crates/ctrlgit-core" }
+ctrlgit-ui = { path = "crates/ctrlgit-ui" }
 
 # GUI and rendering
 egui = "0.37.0"

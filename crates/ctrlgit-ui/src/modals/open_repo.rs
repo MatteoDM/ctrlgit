@@ -104,7 +104,7 @@ mod tests {
         fn new() -> Self {
             let id = NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed);
             let path =
-                std::env::temp_dir().join(format!("gitardo-open-repo-{}-{id}", std::process::id()));
+                std::env::temp_dir().join(format!("ctrlgit-open-repo-{}-{id}", std::process::id()));
             fs::create_dir_all(&path).expect("create test directory");
             Self(path)
         }

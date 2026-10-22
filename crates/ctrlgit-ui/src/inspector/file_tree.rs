@@ -2,7 +2,7 @@ use crate::icons::*;
 use crate::inspector::InspectorAction;
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
-use gitardo_core::types::FileChange;
+use ctrlgit_core::types::FileChange;
 use std::collections::{BTreeMap, HashSet};
 
 pub enum TreeNode {
@@ -280,7 +280,7 @@ pub fn render_repo_tree_node(
 
             let f_path = file.path.clone();
             resp.context_menu(|ui| {
-                if ui.button("Open in Gitardo").clicked() {
+                if ui.button("Open in CtrlGit").clicked() {
                     selected = Some(f_path.clone());
                     ui.close();
                 }

@@ -9,7 +9,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod theme;
 
-pub use app::GitardoApp;
+pub use app::CtrlGitApp;
 pub use console::*;
 pub use dialog::*;
 pub use icons::*;

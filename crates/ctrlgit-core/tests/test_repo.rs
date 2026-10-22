@@ -1,5 +1,5 @@
-use gitardo_core::config::AppConfig;
-use gitardo_core::repo::assemble_repo_state;
+use ctrlgit_core::config::AppConfig;
+use ctrlgit_core::repo::assemble_repo_state;
 use std::process::Command;
 
 fn run_git(root: &std::path::Path, args: &[&str]) {
@@ -19,13 +19,13 @@ fn run_git(root: &std::path::Path, args: &[&str]) {
 #[test]
 fn stash_internal_commits_are_hidden_but_user_commits_remain() {
     let root =
-        std::env::temp_dir().join(format!("gitardo_stash_graph_test_{}", std::process::id()));
+        std::env::temp_dir().join(format!("ctrlgit_stash_graph_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create temp repo");
 
     run_git(&root, &["init", "-b", "main"]);
-    run_git(&root, &["config", "user.name", "Gitardo Test"]);
-    run_git(&root, &["config", "user.email", "gitardo@example.invalid"]);
+    run_git(&root, &["config", "user.name", "CtrlGit Test"]);
+    run_git(&root, &["config", "user.email", "ctrlgit@example.invalid"]);
     std::fs::write(root.join("tracked.txt"), "base\n").expect("write tracked file");
     run_git(&root, &["add", "tracked.txt"]);
     run_git(&root, &["commit", "-m", "base"]);
@@ -79,7 +79,7 @@ fn stash_internal_commits_are_hidden_but_user_commits_remain() {
 }
 
 #[test]
-fn test_assemble_gitardo_app_repo() {
+fn test_assemble_ctrlgit_app_repo() {
     let cwd = std::env::current_dir().expect("valid current dir");
     let config = AppConfig::default();
     let state = assemble_repo_state(cwd.to_str().unwrap(), 10, None, None, &config)
@@ -96,7 +96,7 @@ fn test_search_filter_branch_and_message() {
     let config = AppConfig::default();
 
     // Search for branch "main"
-    let filter = gitardo_core::types::Filter::Message {
+    let filter = ctrlgit_core::types::Filter::Message {
         query: "main".to_string(),
     };
     let state = assemble_repo_state(cwd.to_str().unwrap(), 10, Some(&filter), None, &config)
@@ -109,7 +109,7 @@ fn test_search_filter_branch_and_message() {
     // Search by commit SHA prefix of first commit
     let first_sha = &state.rows[0].hash;
     let sha_prefix = &first_sha[..6];
-    let filter_sha = gitardo_core::types::Filter::Message {
+    let filter_sha = ctrlgit_core::types::Filter::Message {
         query: sha_prefix.to_string(),
     };
     let state_sha =
@@ -125,7 +125,7 @@ fn test_search_filter_branch_and_message() {
 
     // Search by author
     let author = &state.rows[0].author;
-    let filter_author = gitardo_core::types::Filter::Message {
+    let filter_author = ctrlgit_core::types::Filter::Message {
         query: author.clone(),
     };
     let state_author = assemble_repo_state(
@@ -222,7 +222,7 @@ fn test_repo_groups_management() {
 #[test]
 fn test_parse_worktrees_with_locked() {
     let output = "worktree /home/user/repo\nHEAD abc1234567890\nbranch refs/heads/main\n\nworktree /home/user/repo-feature\nHEAD def9876543210\nbranch refs/heads/feature\nlocked locked for maintenance\n\n";
-    let wts = gitardo_core::git::parse::parse_worktrees(output, "/home/user/repo");
+    let wts = ctrlgit_core::git::parse::parse_worktrees(output, "/home/user/repo");
     assert_eq!(wts.len(), 2);
 
     assert_eq!(wts[0].path, "/home/user/repo");
@@ -240,7 +240,7 @@ fn test_parse_worktrees_with_locked() {
 
 #[test]
 fn test_get_git_command_log_summary() {
-    let (total, errs) = gitardo_core::get_git_command_log_summary();
+    let (total, errs) = ctrlgit_core::get_git_command_log_summary();
     // Verify it runs without panic
     assert!(total >= errs);
 }

@@ -1,6 +1,6 @@
-use gitardo_core::config::AppConfig;
-use gitardo_core::ops::push;
-use gitardo_core::repo::assemble_repo_state;
+use ctrlgit_core::config::AppConfig;
+use ctrlgit_core::ops::push;
+use ctrlgit_core::repo::assemble_repo_state;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,7 +14,7 @@ impl TestRepo {
             .expect("system clock is after Unix epoch")
             .as_nanos();
         let root =
-            std::env::temp_dir().join(format!("gitardo_{}_{}_{}", name, std::process::id(), nonce));
+            std::env::temp_dir().join(format!("ctrlgit_{}_{}_{}", name, std::process::id(), nonce));
         std::fs::create_dir_all(&root).expect("create temporary repository");
         Self(root)
     }
@@ -47,10 +47,10 @@ fn git(root: &Path, args: &[&str]) -> String {
 fn initialized_repo(name: &str) -> TestRepo {
     let repo = TestRepo::new(name);
     git(repo.path(), &["init", "-q", "-b", "main"]);
-    git(repo.path(), &["config", "user.name", "Gitardo Test"]);
+    git(repo.path(), &["config", "user.name", "CtrlGit Test"]);
     git(
         repo.path(),
-        &["config", "user.email", "gitardo@example.invalid"],
+        &["config", "user.email", "ctrlgit@example.invalid"],
     );
     std::fs::write(repo.path().join("tracked.txt"), "base\n").expect("write tracked file");
     git(repo.path(), &["add", "tracked.txt"]);

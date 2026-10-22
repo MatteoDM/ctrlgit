@@ -1,6 +1,6 @@
-# Gitardo User Guide
+# CtrlGit User Guide
 
-This guide provides an exhaustive walkthrough of all features, interactions, and workflows in **Gitardo**.
+This guide provides an exhaustive walkthrough of all features, interactions, and workflows in **CtrlGit**.
 
 ---
 
@@ -21,7 +21,7 @@ This guide provides an exhaustive walkthrough of all features, interactions, and
 
 ## 1. Workbench Overview
 
-Gitardo's layout is structured for maximum productivity without clutter:
+CtrlGit's layout is structured for maximum productivity without clutter:
 
 - **Top Bar**:
   - **Menus**: `File` and `Repository` sit on the left, like in most desktop applications.
@@ -70,12 +70,12 @@ In the commit graph, branch badges appear directly alongside their commits:
 ### Auto-Tracking Remote Branches (`origin/XXX`)
 When clicking a remote branch chip (such as `origin/feature-auth`):
 1. **If local branch `feature-auth` does not exist**:
-   Gitardo automatically creates the local branch tracking `origin/feature-auth` and checks it out:
+   CtrlGit automatically creates the local branch tracking `origin/feature-auth` and checks it out:
    ```bash
    git checkout -b feature-auth --track origin/feature-auth
    ```
 2. **If local branch `feature-auth` already exists**:
-   Gitardo checks out `feature-auth` and immediately runs a clean fast-forward:
+   CtrlGit checks out `feature-auth` and immediately runs a clean fast-forward:
    ```bash
    git merge --ff-only origin/feature-auth
    ```
@@ -117,7 +117,7 @@ With lines selected:
   - **"🗑 Discard Selected Lines"**
 - **Right-Click Context Menu**: Right-click anywhere in the selected range to trigger the same actions.
 - **How it works under the hood**:
-  Gitardo constructs an in-memory unified patch preserving the exact line offset headers and executes:
+  CtrlGit constructs an in-memory unified patch preserving the exact line offset headers and executes:
   - `git apply --cached` (for staging selected lines without affecting unselected lines)
   - `git apply --reverse` (for discarding selected lines in the working copy safely)
 
@@ -142,10 +142,10 @@ Stashes are rendered in the graph as distinct dashed purple branches off their b
   - **Stash Staged Only**: Stashes only files in the index (`git stash push --staged`).
   - **Stash with Options...**: Opens a prompt modal where you can enter a descriptive stash message and toggle flags.
 - **Pop Latest Stash**: Accessible via the top toolbar button or context menu on any graph row.
-- **Unresolved conflicts**: Git cannot stash unmerged index entries. Gitardo reports this directly and provides a conflict-resolution button instead of relying on Git's generic “needs merge” error.
+- **Unresolved conflicts**: Git cannot stash unmerged index entries. CtrlGit reports this directly and provides a conflict-resolution button instead of relying on Git's generic “needs merge” error.
 
 ### Merge and Stash Conflict Resolution
-Conflicted files appear in the Working Changes panel under **Conflicts**, with a cyan `C` badge. Selecting one replaces the ordinary diff with an in-place merge editor: current (A) and incoming (B) sides are shown side by side, with a line-level `+` action, a header checkbox per side that takes every conflict from that side, and a checkbox on each conflict block that takes that whole side for the conflict. An empty side can be selected too, which removes the block. The conflict counter navigates between sections, and the editable output is shown below. Review each section, then use **Save and mark resolved** to write and stage the result. Manual edits are protected from accidental replacement by later source selections; use **Restore from A/B selections** to explicitly regenerate the output. If one side deletes the file, choosing that side stages the deletion. **Abort merge** requires confirmation and is shown only during a merge; **Open externally** and **Stage external resolution** are available for binary, unusual, or externally edited files. Gitardo refuses to stage a text file while conflict markers remain. Once all files are staged, **Finish merge** completes an in-progress merge. A stash-apply conflict uses the same editor but has no merge commit to continue.
+Conflicted files appear in the Working Changes panel under **Conflicts**, with a cyan `C` badge. Selecting one replaces the ordinary diff with an in-place merge editor: current (A) and incoming (B) sides are shown side by side, with a line-level `+` action, a header checkbox per side that takes every conflict from that side, and a checkbox on each conflict block that takes that whole side for the conflict. An empty side can be selected too, which removes the block. The conflict counter navigates between sections, and the editable output is shown below. Review each section, then use **Save and mark resolved** to write and stage the result. Manual edits are protected from accidental replacement by later source selections; use **Restore from A/B selections** to explicitly regenerate the output. If one side deletes the file, choosing that side stages the deletion. **Abort merge** requires confirmation and is shown only during a merge; **Open externally** and **Stage external resolution** are available for binary, unusual, or externally edited files. CtrlGit refuses to stage a text file while conflict markers remain. Once all files are staged, **Finish merge** completes an in-progress merge. A stash-apply conflict uses the same editor but has no merge commit to continue.
 
 ---
 
@@ -164,9 +164,9 @@ When cherry-picking one or more commits (`Ctrl + Click` commits in graph → Rig
 
 ## 7. Safe Force Push with Lease
 
-Gitardo strictly enforces **explicit confirmation** before any destructive push:
+CtrlGit strictly enforces **explicit confirmation** before any destructive push:
 
-- If a push is rejected by the remote (e.g. non-fast-forward after rebase or amend), Gitardo will **NEVER** silently force push.
+- If a push is rejected by the remote (e.g. non-fast-forward after rebase or amend), CtrlGit will **NEVER** silently force push.
 - An explicit **Confirm Force Push** modal opens:
   - **Force with Lease (Safe) (`--force-with-lease`)**: Verifies that the remote branch has not been updated by someone else since your last fetch. Recommended for safety.
   - **Force (`--force`)**: Unconditional overwrite.
@@ -176,7 +176,7 @@ Gitardo strictly enforces **explicit confirmation** before any destructive push:
 
 ## 8. Worktrees & Multi-Directory Development
 
-Gitardo provides first-class support for Git linked worktrees:
+CtrlGit provides first-class support for Git linked worktrees:
 - **Sidebar Worktrees Section**:
   - Displays all active worktrees with path, checked-out branch, and lock status.
   - **"+ Add Worktree"**: Opens modal to specify directory path and branch (with optional `-b` creation).
@@ -192,7 +192,7 @@ Gitardo provides first-class support for Git linked worktrees:
   - **Green**: Submodule is synchronized and clean.
   - **Yellow**: Submodule has uncommitted changes or has diverged from parent pointer.
 - **Recursive Updates**: Right-click any submodule to update recursively (`git submodule update --init --recursive`).
-- **Open Submodule**: Opens the submodule directory directly in a new Gitardo window.
+- **Open Submodule**: Opens the submodule directory directly in a new CtrlGit window.
 
 ---
 
@@ -215,4 +215,4 @@ Press **`Ctrl + ,`** or navigate to the **Settings** tab:
 - **Graph & Columns**: Toggle Author, Date, and SHA column visibility.
 - **Interface Zoom**: Set the default UI scale at startup (default `1.2x`, equivalent to two `Ctrl +` presses).
 - **Repository Refresh**: Refresh repository status and the selected working-tree diff automatically (default every 5 seconds; configurable from 1 to 60 seconds).
-- Settings are saved to `~/.config/gitardo/config.json`.
+- Settings are saved to `~/.config/ctrlgit/config.json`.

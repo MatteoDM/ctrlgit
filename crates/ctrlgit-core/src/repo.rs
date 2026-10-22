@@ -1,4 +1,4 @@
-use crate::config::GitardoConfig;
+use crate::config::CtrlGitConfig;
 use crate::error::{AppError, AppResult};
 use crate::git::exec::git_exec;
 use crate::git::parse::*;
@@ -12,7 +12,7 @@ pub fn assemble_repo_state(
     limit: usize,
     filter: Option<&Filter>,
     scope: Option<&Scope>,
-    config: &GitardoConfig,
+    config: &CtrlGitConfig,
 ) -> AppResult<RepoState> {
     let repo_path = Path::new(root);
     if !repo_path.exists() {

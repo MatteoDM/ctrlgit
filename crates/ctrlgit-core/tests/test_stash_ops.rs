@@ -1,4 +1,4 @@
-use gitardo_core::ops::{stash_pop, stash_push};
+use ctrlgit_core::ops::{stash_pop, stash_push};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,7 +12,7 @@ impl TestRepo {
             .expect("system clock is after Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "gitardo_stash_ops_{}_{}",
+            "ctrlgit_stash_ops_{}_{}",
             std::process::id(),
             nonce
         ));
@@ -48,10 +48,10 @@ fn git(root: &Path, args: &[&str]) -> String {
 fn initialized_repo() -> TestRepo {
     let repo = TestRepo::new();
     git(repo.path(), &["init", "-q"]);
-    git(repo.path(), &["config", "user.name", "Gitardo Test"]);
+    git(repo.path(), &["config", "user.name", "CtrlGit Test"]);
     git(
         repo.path(),
-        &["config", "user.email", "gitardo@example.invalid"],
+        &["config", "user.email", "ctrlgit@example.invalid"],
     );
     std::fs::write(repo.path().join("tracked.txt"), "base\n").expect("write tracked file");
     git(repo.path(), &["add", "tracked.txt"]);

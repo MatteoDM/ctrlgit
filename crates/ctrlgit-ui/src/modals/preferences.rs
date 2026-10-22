@@ -1,6 +1,6 @@
 use crate::theme::*;
 use egui::{Window, vec2};
-use gitardo_core::config::{GitardoConfig, save_config};
+use ctrlgit_core::config::{CtrlGitConfig, save_config};
 
 pub struct PreferencesModalState {
     pub is_open: bool,
@@ -15,7 +15,7 @@ impl Default for PreferencesModalState {
 pub fn render_preferences_modal(
     ctx: &egui::Context,
     state: &mut PreferencesModalState,
-    config: &mut GitardoConfig,
+    config: &mut CtrlGitConfig,
 ) -> bool {
     if !state.is_open {
         return false;
@@ -23,7 +23,7 @@ pub fn render_preferences_modal(
 
     let mut changed = false;
 
-    Window::new("Gitardo Preferences")
+    Window::new("CtrlGit Preferences")
         .collapsible(false)
         .resizable(false)
         .default_size(vec2(450.0, 360.0))

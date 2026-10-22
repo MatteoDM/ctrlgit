@@ -8,9 +8,9 @@ label=$2
 version=$3
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-bin="$root/target/${target:+$target/}release/gitardo"
+bin="$root/target/${target:+$target/}release/ctrlgit"
 dist="$root/dist"
-name="gitardo-v${version}-${label}"
+name="ctrlgit-v${version}-${label}"
 
 if [[ ! -x "$bin" ]]; then
   echo "missing release binary: $bin" >&2
@@ -23,19 +23,19 @@ trap 'rm -rf "$stage"' EXIT
 
 case "$(uname -s)" in
   Darwin)
-    app="$stage/Gitardo.app"
+    app="$stage/CtrlGit.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-    cp "$bin" "$app/Contents/MacOS/gitardo"
-    cp "$root/apps/gitardo/assets/icon.icns" "$app/Contents/Resources/icon.icns"
+    cp "$bin" "$app/Contents/MacOS/ctrlgit"
+    cp "$root/apps/ctrlgit/assets/icon.icns" "$app/Contents/Resources/icon.icns"
     cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Gitardo</string>
-  <key>CFBundleDisplayName</key><string>Gitardo</string>
-  <key>CFBundleIdentifier</key><string>com.gitardo.app</string>
-  <key>CFBundleExecutable</key><string>gitardo</string>
+  <key>CFBundleName</key><string>CtrlGit</string>
+  <key>CFBundleDisplayName</key><string>CtrlGit</string>
+  <key>CFBundleIdentifier</key><string>com.ctrlgit.app</string>
+  <key>CFBundleExecutable</key><string>ctrlgit</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>${version}</string>
@@ -47,12 +47,12 @@ case "$(uname -s)" in
 PLIST
     # Ad-hoc signature: the app runs on Apple Silicon and is not quarantined as a broken bundle.
     codesign --force --sign - "$app"
-    tar -C "$stage" -czf "$dist/$name.tar.gz" Gitardo.app
+    tar -C "$stage" -czf "$dist/$name.tar.gz" CtrlGit.app
     ;;
   *)
-    cp "$bin" "$stage/gitardo"
+    cp "$bin" "$stage/ctrlgit"
     cp "$root/README.md" "$stage/README.md"
-    tar -C "$stage" -czf "$dist/$name.tar.gz" gitardo README.md
+    tar -C "$stage" -czf "$dist/$name.tar.gz" ctrlgit README.md
     ;;
 esac
 

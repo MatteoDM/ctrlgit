@@ -1,4 +1,4 @@
-//! End-to-end tests that drive a whole `GitardoApp` with synthetic pointer and keyboard input
+//! End-to-end tests that drive a whole `CtrlGitApp` with synthetic pointer and keyboard input
 //! against a real git repository. Widgets are located by their visible text, the same way a
 //! user finds them, so a broken flow fails here even when every unit still passes.
 
@@ -14,8 +14,8 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const VIEWPORT: Vec2 = vec2(1440.0, 900.0);
-const CHILD_TEST_ENV: &str = "GITARDO_E2E_CHILD_TEST";
-const CHILD_AREA_ENV: &str = "GITARDO_E2E_AREA";
+const CHILD_TEST_ENV: &str = "CTRLGIT_E2E_CHILD_TEST";
+const CHILD_AREA_ENV: &str = "CTRLGIT_E2E_AREA";
 const TOOLBAR_HEIGHT: f32 = 40.0;
 
 /// Runs `body` in a child process whose config directory is a throwaway folder. The app writes
@@ -32,7 +32,7 @@ fn run_isolated(test_name: &str, body: impl FnOnce(&Path)) {
         .expect("system clock is after Unix epoch")
         .as_nanos();
     let area = std::env::temp_dir().join(format!(
-        "gitardo_app_e2e_{}_{}_{}",
+        "ctrlgit_app_e2e_{}_{}_{}",
         std::process::id(),
         test_name,
         nonce
@@ -79,7 +79,7 @@ fn fixture_repo(area: &Path) -> PathBuf {
     let repo = area.join("repo");
     fs::create_dir_all(repo.join("dir")).expect("create fixture repository");
     git(&repo, &["init", "-q", "-b", "main"]);
-    git(&repo, &["config", "user.name", "Gitardo UI E2E"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
     git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
     fs::write(repo.join("a.txt"), "one\n").expect("write a.txt");
     fs::write(repo.join("dir/b.txt"), "bee\n").expect("write dir/b.txt");
@@ -133,7 +133,7 @@ struct Widget {
 struct Driver {
     ctx: egui::Context,
     frame: eframe::Frame,
-    app: GitardoApp,
+    app: CtrlGitApp,
     widgets: Vec<Widget>,
     texts: Vec<TextHit>,
 }
@@ -145,11 +145,11 @@ impl Driver {
 
     /// Opens the repository after `setup` has changed the app's initial state, for panels that
     /// start collapsed.
-    fn open_with(repo: &Path, setup: impl FnOnce(&mut GitardoApp)) -> Self {
+    fn open_with(repo: &Path, setup: impl FnOnce(&mut CtrlGitApp)) -> Self {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app =
-            GitardoApp::from_context(&ctx, Some(repo.to_path_buf()), GitardoConfig::default());
+            CtrlGitApp::from_context(&ctx, Some(repo.to_path_buf()), CtrlGitConfig::default());
         setup(&mut app);
         let mut driver = Self {
             ctx,
@@ -214,7 +214,7 @@ impl Driver {
         self.step(Vec::new());
     }
 
-    fn run_until(&mut self, what: &str, done: impl Fn(&GitardoApp) -> bool) {
+    fn run_until(&mut self, what: &str, done: impl Fn(&CtrlGitApp) -> bool) {
         for _ in 0..400 {
             self.step(Vec::new());
             if done(&self.app) {

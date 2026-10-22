@@ -2,7 +2,7 @@ use crate::app::render_tab_item;
 use crate::icons::*;
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
-use gitardo_core::types::FileBlameResult;
+use ctrlgit_core::types::FileBlameResult;
 
 const COLOR_BLAME_BG_GUTTER: Color32 = Color32::from_rgb(17, 19, 23);
 const COLOR_BLAME_GUTTER_SEP: Color32 = Color32::from_rgb(44, 49, 58);

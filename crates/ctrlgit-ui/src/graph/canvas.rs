@@ -2,7 +2,7 @@ use crate::graph::lanes::{GraphRowLayout, compute_graph_lanes, max_lane_count};
 use crate::icons::*;
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
-use gitardo_core::types::{Branch, NamedRef, RepoState, Stash, Worktree};
+use ctrlgit_core::types::{Branch, NamedRef, RepoState, Stash, Worktree};
 use std::collections::{HashMap, HashSet};
 
 pub const ROW_HEIGHT: f32 = 28.0;
@@ -2137,7 +2137,7 @@ pub fn render_graph_canvas(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gitardo_core::types::{Branch, GraphRow, RepoState, Row};
+    use ctrlgit_core::types::{Branch, GraphRow, RepoState, Row};
 
     #[test]
     fn current_local_branch_chip_is_filled_and_other_local_chips_are_outlined() {

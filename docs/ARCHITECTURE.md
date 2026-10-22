@@ -1,15 +1,15 @@
-# Gitardo Architecture
+# CtrlGit Architecture
 
-This document provides a technical deep-dive into the architectural design, internal data structures, and algorithms powering **Gitardo**.
+This document provides a technical deep-dive into the architectural design, internal data structures, and algorithms powering **CtrlGit**.
 
 ---
 
 ## 1. Core Design Philosophy
 
-Gitardo was designed from first principles to be:
+CtrlGit was designed from first principles to be:
 1. **100% Pure Rust**: No Node.js runtime, no WebKit/Chromium webview, no Tauri IPC overhead, no Electron memory footprint.
 2. **Native GPU Acceleration**: Immediate-mode GUI rendering via [`egui 0.37`](https://github.com/emilk/egui) backed by [`wgpu`](https://wgpu.rs/) for consistent 60+ FPS performance and sub-second startup.
-3. **Strict Separation of Concerns**: Headless domain logic and Git parsing (`gitardo-core`) are completely decoupled from UI controls and rendering (`gitardo-ui`).
+3. **Strict Separation of Concerns**: Headless domain logic and Git parsing (`ctrlgit-core`) are completely decoupled from UI controls and rendering (`ctrlgit-ui`).
 4. **Zero-Crash Safety Invariants**: Multibyte UTF-8 boundary safety, detached background process groups for external terminals, and non-blocking crossbeam channel event propagation.
 
 ---
@@ -17,14 +17,14 @@ Gitardo was designed from first principles to be:
 ## 2. Workspace Layout & Crates
 
 ```
-gitardo-app/
+ctrlgit-app/
 ├── Cargo.toml                    # Root workspace manifest
 ├── apps/
-│   └── gitardo/                  # Desktop executable runner
+│   └── ctrlgit/                  # Desktop executable runner
 │       ├── assets/               # Application icons
 │       └── src/main.rs           # Native window init and event loop
 └── crates/
-    ├── gitardo-core/             # Headless domain engine
+    ├── ctrlgit-core/             # Headless domain engine
     │   ├── src/
     │   │   ├── config.rs         # Persistent settings & JSON serialization
     │   │   ├── error.rs          # AppError & AppResult error types
@@ -36,7 +36,7 @@ gitardo-app/
     │   │   ├── types.rs          # Domain data models
     │   │   └── watcher.rs        # Crossbeam filesystem event listener
     │   └── tests/                # Automated integration tests
-    └── gitardo-ui/               # Immediate-mode desktop UI
+    └── ctrlgit-ui/               # Immediate-mode desktop UI
         └── src/
             ├── app.rs            # Main eframe::App workbench lifecycle & modal router
             ├── console.rs        # Live Git diagnostic command log drawer
@@ -59,12 +59,12 @@ gitardo-app/
 
 ---
 
-## 3. `gitardo-core`: The Headless Engine
+## 3. `ctrlgit-core`: The Headless Engine
 
 ### 3.1 Command Runner & Safe UTF-8 Truncation (`git/exec.rs`)
-`gitardo-core` communicates directly with the system Git binary via `std::process::Command`. To prevent UI freezes and memory spikes:
+`ctrlgit-core` communicates directly with the system Git binary via `std::process::Command`. To prevent UI freezes and memory spikes:
 - Output is captured via `Stdio::piped()`.
-- Multibyte Boundary Slicing: CLI logging limits long output strings to 100,000 characters. Instead of raw byte indexing (which panics if split inside a multi-byte UTF-8 character), Gitardo uses `safe_truncate_str`:
+- Multibyte Boundary Slicing: CLI logging limits long output strings to 100,000 characters. Instead of raw byte indexing (which panics if split inside a multi-byte UTF-8 character), CtrlGit uses `safe_truncate_str`:
   ```rust
   pub fn safe_truncate_str(s: &str, max_bytes: usize) -> &str {
       if s.len() <= max_bytes {
@@ -81,7 +81,7 @@ gitardo-app/
 - Command Diagnostic Log: Every execution is logged to a thread-safe ring buffer recording command line, timestamp, execution latency in milliseconds, exit status, and truncated stdout/stderr.
 
 ### 3.2 High-Performance Streaming Parsers (`git/parse.rs`)
-Gitardo uses custom parsing pipelines designed for minimal allocation:
+CtrlGit uses custom parsing pipelines designed for minimal allocation:
 - **`parse_log`**: Uses null-byte delimiter (`%x00`) to parse raw commit logs into `Row` structs without string mangling.
 - **`parse_diff_stat`**: Parses `--name-status -z` outputs into `FileChange` structs.
 - **`parse_status`**: Parses `git status --porcelain=v1 -z` into unstaged, staged, untracked, and conflicting sets.
@@ -103,7 +103,7 @@ When a user selects specific lines in the diff viewer to stage or discard:
 
 ---
 
-## 4. `gitardo-ui`: Immediate-Mode UI Architecture
+## 4. `ctrlgit-ui`: Immediate-Mode UI Architecture
 
 ### 4.1 Topology & Graph Lane Routing Engine (`graph/lanes.rs`)
 The commit graph uses a multi-lane routing algorithm:

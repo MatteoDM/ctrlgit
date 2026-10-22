@@ -1,4 +1,4 @@
-# Gitardo
+# CtrlGit
 
 <div align="center">
 
@@ -16,9 +16,9 @@
 
 ## 📖 Overview
 
-**Gitardo** is a native, keyboard-friendly desktop Git workbench written entirely in pure Rust. Built with [`eframe`](https://github.com/emilk/egui/tree/master/crates/eframe) and [`wgpu`](https://wgpu.rs/), Gitardo bypasses the heavy web stacks (Electron, WebKit, Chromium) to achieve instantaneous startup, negligible memory overhead (< 60 MB RAM), and consistent 60+ FPS immediate-mode GPU rendering.
+**CtrlGit** is a native, keyboard-friendly desktop Git workbench written entirely in pure Rust. Built with [`eframe`](https://github.com/emilk/egui/tree/master/crates/eframe) and [`wgpu`](https://wgpu.rs/), CtrlGit bypasses the heavy web stacks (Electron, WebKit, Chromium) to achieve instantaneous startup, negligible memory overhead (< 60 MB RAM), and consistent 60+ FPS immediate-mode GPU rendering.
 
-Inspired by the polished visual organization of modern tools like GitKraken and VS Code, Gitardo delivers an intuitive commit graph, interactive visual diffs with line-level partial staging, deep stash and worktree integration, and bulletproof safety guardrails.
+Inspired by the polished visual organization of modern tools like GitKraken and VS Code, CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-level partial staging, deep stash and worktree integration, and bulletproof safety guardrails.
 
 ---
 
@@ -71,7 +71,7 @@ Inspired by the polished visual organization of modern tools like GitKraken and 
 - **Sidebar Stashes Section**: Always-visible collapsible section showing the stash count (including `0`), an empty-state hint, a `+` quick-stash action, and a clear-all control when stashes exist.
 
 ### 🛡️ Safety & Guardrails
-- **Never-Automatic Force Push**: When Git rejects a push due to divergence or rebasing, Gitardo prompts an explicit confirmation modal with:
+- **Never-Automatic Force Push**: When Git rejects a push due to divergence or rebasing, CtrlGit prompts an explicit confirmation modal with:
   - **Force with Lease (Safe)** (`--force-with-lease`): Overwrites remote only if no collaborator has pushed since your last fetch.
   - **Force (--force)**: Explicit override.
   - **Cancel (Esc)**: Abort without touching the remote.
@@ -101,21 +101,21 @@ Inspired by the polished visual organization of modern tools like GitKraken and 
   - **File Explorer Tab**: Complete filesystem tree of the repository with whole-row clicking and double-click to reveal.
 - **Settings & Preferences View**:
   - Dedicated full-workbench settings interface with categorized navigation (General, Git, Appearance, Keybindings, Graph, Terminal).
-  - Persisted to standard OS configuration paths (`~/.config/gitardo/config.json`).
+  - Persisted to standard OS configuration paths (`~/.config/ctrlgit/config.json`).
 
 ---
 
 ## 📁 Workspace Architecture
 
 ```
-gitardo-app/
+ctrlgit-app/
 ├── Cargo.toml                    # Root workspace configuration (Rust 2024 edition)
 ├── apps/
-│   └── gitardo/                  # Main desktop entry point
+│   └── ctrlgit/                  # Main desktop entry point
 │       ├── assets/               # Application icons and desktop assets
 │       └── src/main.rs           # eframe native window configuration & runner
 ├── crates/
-│   ├── gitardo-core/             # Headless domain logic, parsers, and Git CLI execution
+│   ├── ctrlgit-core/             # Headless domain logic, parsers, and Git CLI execution
 │   │   ├── src/
 │   │   │   ├── config.rs         # Configuration loader & persistent JSON model
 │   │   │   ├── error.rs          # Unified AppError and AppResult types
@@ -127,9 +127,9 @@ gitardo-app/
 │   │   │   ├── types.rs          # Data transfer objects (Row, Branch, Stash, Diff, FileChange)
 │   │   │   └── watcher.rs        # Multi-threaded filesystem watcher (crossbeam + notify)
 │   │   └── tests/                # Core unit and integration test suite (27 tests)
-│   └── gitardo-ui/               # Immediate-mode desktop interface (egui 0.37 + wgpu)
+│   └── ctrlgit-ui/               # Immediate-mode desktop interface (egui 0.37 + wgpu)
 │       └── src/
-│           ├── app.rs            # Top-level GitardoApp, workbench layout, modals, routing
+│           ├── app.rs            # Top-level CtrlGitApp, workbench layout, modals, routing
 │           ├── console.rs        # Diagnostic Git command log drawer
 │           ├── dialog.rs         # Safe native folder dialog launcher
 │           ├── graph/
@@ -190,17 +190,17 @@ gitardo-app/
 
 ### Development (Debug Build)
 ```bash
-cargo run -p gitardo -- /path/to/git/repository
+cargo run -p ctrlgit -- /path/to/git/repository
 ```
-*If no path is specified, Gitardo opens the current working directory.*
+*If no path is specified, CtrlGit opens the current working directory.*
 
 ### Production (Optimized Release Build)
 ```bash
-cargo build --release -p gitardo
+cargo build --release -p ctrlgit
 ```
 The compiled, standalone native binary is created at:
 ```bash
-./target/release/gitardo
+./target/release/ctrlgit
 ```
 
 ### Running Tests
@@ -220,15 +220,15 @@ git push origin v0.2.0
 ```
 The tag must match the Cargo version, otherwise the release stops before building. The workflow publishes
 a GitHub release with these archives and a `SHA256SUMS.txt`:
-- `gitardo-vX.Y.Z-linux-x86_64.tar.gz` and `gitardo-vX.Y.Z-linux-aarch64.tar.gz`
-- `gitardo-vX.Y.Z-windows-x86_64.zip`
-- `gitardo-vX.Y.Z-macos-arm64.tar.gz` and `gitardo-vX.Y.Z-macos-x86_64.tar.gz` (each contains `Gitardo.app`)
+- `ctrlgit-vX.Y.Z-linux-x86_64.tar.gz` and `ctrlgit-vX.Y.Z-linux-aarch64.tar.gz`
+- `ctrlgit-vX.Y.Z-windows-x86_64.zip`
+- `ctrlgit-vX.Y.Z-macos-arm64.tar.gz` and `ctrlgit-vX.Y.Z-macos-x86_64.tar.gz` (each contains `CtrlGit.app`)
 
 The macOS app is ad-hoc signed, not notarized. On first launch macOS may block it: right-click the app and choose *Open*.
 
 The UI suite includes a headless end-to-end conflict-resolution test. It creates an isolated temporary Git repository, drives real pointer events through the egui editor, checks that both merge sides and the output are visible in the viewport, saves the selected result, and verifies the Git index and working tree. Run only this scenario with:
 ```bash
-cargo test -p gitardo-ui --test conflict_editor_e2e
+cargo test -p ctrlgit-ui --test conflict_editor_e2e
 ```
 All Git fixtures use temporary repositories and are removed after each test; no user repository is changed.
 
@@ -236,10 +236,10 @@ All Git fixtures use temporary repositories and are removed after each test; no 
 
 ## ⚙️ Configuration
 
-Gitardo stores user settings in standard operating system directories:
-- **Linux**: `~/.config/gitardo/config.json`
-- **macOS**: `~/Library/Application Support/gitardo/config.json`
-- **Windows**: `%APPDATA%\gitardo\config.json`
+CtrlGit stores user settings in standard operating system directories:
+- **Linux**: `~/.config/ctrlgit/config.json`
+- **macOS**: `~/Library/Application Support/ctrlgit/config.json`
+- **Windows**: `%APPDATA%\ctrlgit\config.json`
 
 Example configuration snippet:
 ```json
@@ -263,5 +263,5 @@ Example configuration snippet:
 
 ## 📄 License
 
-Gitardo is distributed under the [MIT License](LICENSE).
+CtrlGit is distributed under the [MIT License](LICENSE).
 Copyright © 2024-2026 Matteo Dal Molin and Contributors.

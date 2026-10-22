@@ -1,7 +1,7 @@
 use crate::icons::{Codicon, paint_codicon};
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
-use gitardo_core::{GitCommandLogEntry, clear_git_command_log, get_git_command_log};
+use ctrlgit_core::{GitCommandLogEntry, clear_git_command_log, get_git_command_log};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsoleTab {
@@ -696,7 +696,7 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gitardo_core::log_git_command;
+    use ctrlgit_core::log_git_command;
     use std::path::Path;
 
     #[test]

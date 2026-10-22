@@ -1,13 +1,13 @@
 [package]
-name = "gitardo-ui"
+name = "ctrlgit-ui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Pure Rust egui desktop interface for Gitardo"
+description = "Pure Rust egui desktop interface for CtrlGit"
 
 [dependencies]
-gitardo-core = { workspace = true }
+ctrlgit-core = { workspace = true }
 egui = { workspace = true }
 eframe = { workspace = true }
 egui_extras = { workspace = true }

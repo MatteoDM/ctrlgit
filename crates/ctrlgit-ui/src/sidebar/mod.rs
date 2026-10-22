@@ -2,8 +2,8 @@ use crate::icons::*;
 use crate::inspector::file_tree::{TreeNode, render_repo_tree_node};
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
-use gitardo_core::config::GitardoConfig;
-use gitardo_core::types::RepoState;
+use ctrlgit_core::config::CtrlGitConfig;
+use ctrlgit_core::types::RepoState;
 use std::collections::HashSet;
 
 pub enum SidebarAction {
@@ -229,7 +229,7 @@ pub fn render_sidebar(
     ui: &mut Ui,
     state: &mut SidebarState,
     repo: &RepoState,
-    config: &mut GitardoConfig,
+    config: &mut CtrlGitConfig,
 ) -> Option<SidebarAction> {
     let mut requested_action = None;
     let repo_changed = prepare_sidebar_for_repo(state, &repo.root);
@@ -399,7 +399,7 @@ pub fn render_sidebar(
                     {
                         if !state.new_group_buffer.trim().is_empty() {
                             config.add_group(state.new_group_buffer.trim());
-                            let _ = gitardo_core::config::save_config(config);
+                            let _ = ctrlgit_core::config::save_config(config);
                             state.show_new_group_row = false;
                         }
                     }
@@ -437,7 +437,7 @@ pub fn render_sidebar(
             let mut repo_to_move = None;
 
             if config.repo_groups.is_empty() {
-                config.repo_groups.push(gitardo_core::config::RepoGroup {
+                config.repo_groups.push(ctrlgit_core::config::RepoGroup {
                     name: "Repositories".to_string(),
                     repos: config.recent_repos.clone(),
                 });
@@ -739,7 +739,7 @@ pub fn render_sidebar(
                                 Some(SidebarAction::TerminalPath(path_owned.clone()));
                             ui.close();
                         }
-                        if gitardo_core::is_editor_available(&config.editor_command) {
+                        if ctrlgit_core::is_editor_available(&config.editor_command) {
                             let ed_name = if config.editor_command.trim().is_empty() {
                                 "Editor"
                             } else {
@@ -756,7 +756,7 @@ pub fn render_sidebar(
                             ui.close();
                         }
                         ui.separator();
-                        if ui.button("✕ Remove from Gitardo").clicked() {
+                        if ui.button("✕ Remove from CtrlGit").clicked() {
                             repo_to_remove = Some(path_owned.clone());
                             ui.close();
                         }
@@ -766,19 +766,19 @@ pub fn render_sidebar(
 
             if let Some(r) = repo_to_remove {
                 config.remove_repo(&r);
-                let _ = gitardo_core::config::save_config(config);
+                let _ = ctrlgit_core::config::save_config(config);
             }
             if let Some((r, target)) = repo_to_move {
                 config.move_repo_to_group(&r, &target);
-                let _ = gitardo_core::config::save_config(config);
+                let _ = ctrlgit_core::config::save_config(config);
             }
             if let Some((old, new)) = group_rename {
                 config.rename_group(&old, &new);
-                let _ = gitardo_core::config::save_config(config);
+                let _ = ctrlgit_core::config::save_config(config);
             }
             if let Some(del) = group_to_delete {
                 config.remove_group(&del);
-                let _ = gitardo_core::config::save_config(config);
+                let _ = ctrlgit_core::config::save_config(config);
             }
         });
 
@@ -814,7 +814,7 @@ pub fn render_sidebar(
     // Mode switcher: Git Refs vs Files (VS Code style)
     ui.add_space(2.0);
     if state.last_repo_root != repo.root {
-        state.repo_files = gitardo_core::get_repo_files(&repo.root).unwrap_or_default();
+        state.repo_files = ctrlgit_core::get_repo_files(&repo.root).unwrap_or_default();
         state.last_repo_root = repo.root.clone();
         state.expanded_folders.clear();
         state.explorer_initialized = false;
@@ -1028,7 +1028,7 @@ pub fn render_sidebar(
             }
         }
         if reload_clicked {
-            state.repo_files = gitardo_core::get_repo_files(&repo.root).unwrap_or_default();
+            state.repo_files = ctrlgit_core::get_repo_files(&repo.root).unwrap_or_default();
             state.last_repo_root = repo.root.clone();
             state.expanded_folders.clear();
             state.explorer_initialized = false;
@@ -1628,7 +1628,7 @@ pub fn render_sidebar(
                     let sub_path = sub.path.clone();
                     resp.context_menu(|ui| {
                         ui.set_min_width(220.0);
-                        if ui.button("Open Submodule in Gitardo").clicked() {
+                        if ui.button("Open Submodule in CtrlGit").clicked() {
                             requested_action = Some(SidebarAction::OpenSubmodule(sub_full_path.clone()));
                             ui.close();
                         }
@@ -1645,7 +1645,7 @@ pub fn render_sidebar(
                             requested_action = Some(SidebarAction::TerminalPath(sub_full_path.clone()));
                             ui.close();
                         }
-                        if gitardo_core::is_editor_available(&config.editor_command) {
+                        if ctrlgit_core::is_editor_available(&config.editor_command) {
                             let ed_name = if config.editor_command.trim().is_empty() { "Editor" } else { config.editor_command.trim() };
                             if ui.button(format!("Open in {}", ed_name)).clicked() {
                                 requested_action = Some(SidebarAction::EditorPath(sub_full_path.clone()));
@@ -1857,7 +1857,7 @@ pub fn render_sidebar(
                     let is_locked = wt.locked.is_some();
                     resp.context_menu(|ui| {
                         ui.set_min_width(200.0);
-                        if ui.button("📂 Open Worktree in Gitardo").clicked() {
+                        if ui.button("📂 Open Worktree in CtrlGit").clicked() {
                             requested_action = Some(SidebarAction::OpenWorktree(wt_path.clone()));
                             ui.close();
                         }
@@ -1898,7 +1898,7 @@ pub fn render_sidebar(
                             requested_action = Some(SidebarAction::TerminalPath(wt_path.clone()));
                             ui.close();
                         }
-                        if gitardo_core::is_editor_available(&config.editor_command) {
+                        if ctrlgit_core::is_editor_available(&config.editor_command) {
                             let ed_name = if config.editor_command.trim().is_empty() { "Editor" } else { config.editor_command.trim() };
                             if ui.button(format!("📝 Open in {}", ed_name)).clicked() {
                                 requested_action = Some(SidebarAction::EditorPath(wt_path.clone()));

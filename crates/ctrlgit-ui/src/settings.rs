@@ -1,9 +1,9 @@
 use crate::icons::*;
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
-use gitardo_core::config::{GitardoConfig, get_config_path, save_config};
-use gitardo_core::git_exec;
-use gitardo_core::types::RepoState;
+use ctrlgit_core::config::{CtrlGitConfig, get_config_path, save_config};
+use ctrlgit_core::git_exec;
+use ctrlgit_core::types::RepoState;
 use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,7 +117,7 @@ impl Default for SettingsState {
 }
 
 /// Renders the left sidebar navigation for the Settings workbench
-pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &mut GitardoConfig) {
+pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &mut CtrlGitConfig) {
     ui.vertical(|ui| {
         // Sidebar Header
         ui.add_space(8.0);
@@ -241,7 +241,7 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
                     ui.label(
-                        egui::RichText::new("Gitardo v0.2.0")
+                        egui::RichText::new("CtrlGit v0.2.0")
                             .font(font_small())
                             .color(COLOR_TEXT_MUTED),
                     );
@@ -270,7 +270,7 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
                         .on_hover_text("Reset all application settings to factory defaults")
                         .clicked()
                     {
-                        *config = GitardoConfig::default();
+                        *config = CtrlGitConfig::default();
                         let _ = save_config(config);
                         state.last_saved_time = Some(Instant::now());
                         state.feedback_message =
@@ -284,7 +284,7 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
 /// Renders the central settings content area. Returns true if exit was requested.
 pub fn render_settings_content(
     ui: &mut Ui,
-    config: &mut GitardoConfig,
+    config: &mut CtrlGitConfig,
     state: &mut SettingsState,
     repo_state: Option<&RepoState>,
     repo_root: &str,
@@ -698,7 +698,7 @@ fn matches_filter(filter: Option<&str>, texts: &[&str]) -> bool {
 
 fn render_confirmations_section(
     ui: &mut Ui,
-    config: &mut GitardoConfig,
+    config: &mut CtrlGitConfig,
     filter: Option<&str>,
 ) -> bool {
     let mut changed = false;
@@ -757,7 +757,7 @@ fn render_confirmations_section(
 
 fn render_general_section(
     ui: &mut Ui,
-    config: &mut GitardoConfig,
+    config: &mut CtrlGitConfig,
     state: &mut SettingsState,
     filter: Option<&str>,
 ) -> bool {
@@ -874,7 +874,7 @@ fn render_general_section(
                     ];
                     for (name, cmd) in presets {
                         let is_active = state.editor_command_input.trim() == cmd;
-                        let is_avail = gitardo_core::is_editor_available(cmd);
+                        let is_avail = ctrlgit_core::is_editor_available(cmd);
                         let label = if is_avail {
                             format!("{} ✓", name)
                         } else {
@@ -923,7 +923,7 @@ fn render_general_section(
                 }
 
                 // Detection status feedback
-                let detected = gitardo_core::get_editor_detected_path(&state.editor_command_input);
+                let detected = ctrlgit_core::get_editor_detected_path(&state.editor_command_input);
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
                     if let Some(ref path) = detected {
@@ -951,7 +951,7 @@ fn render_general_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Auto-open in editor when opening repository",
-                    "Automatically launch the configured editor whenever a repository is opened in Gitardo",
+                    "Automatically launch the configured editor whenever a repository is opened in CtrlGit",
                     &mut config.auto_open_in_editor,
                 );
             },
@@ -1055,7 +1055,7 @@ fn render_general_section(
 
 fn render_appearance_section(
     ui: &mut Ui,
-    config: &mut GitardoConfig,
+    config: &mut CtrlGitConfig,
     filter: Option<&str>,
 ) -> bool {
     let mut changed = false;
@@ -1200,7 +1200,7 @@ fn render_appearance_section(
 
 fn render_git_identity_section(
     ui: &mut Ui,
-    _config: &mut GitardoConfig,
+    _config: &mut CtrlGitConfig,
     state: &mut SettingsState,
     repo_root: &str,
     filter: Option<&str>,
@@ -1298,7 +1298,7 @@ fn render_git_identity_section(
 
 fn render_graph_view_section(
     ui: &mut Ui,
-    config: &mut GitardoConfig,
+    config: &mut CtrlGitConfig,
     filter: Option<&str>,
 ) -> bool {
     let mut changed = false;
@@ -1418,7 +1418,7 @@ fn render_graph_view_section(
 
 fn render_submodules_worktrees_section(
     ui: &mut Ui,
-    config: &mut GitardoConfig,
+    config: &mut CtrlGitConfig,
     filter: Option<&str>,
 ) -> bool {
     let mut changed = false;
@@ -1491,7 +1491,7 @@ fn render_submodules_worktrees_section(
 
 fn render_diff_blame_section(
     ui: &mut Ui,
-    config: &mut GitardoConfig,
+    config: &mut CtrlGitConfig,
     filter: Option<&str>,
 ) -> bool {
     let mut changed = false;
@@ -1861,7 +1861,7 @@ mod tests {
             Some("editor"),
             &["editor", "vscode", "code"]
         ));
-        let config = GitardoConfig::default();
+        let config = CtrlGitConfig::default();
         assert_eq!(config.editor_command, "code");
         assert!(!config.auto_open_in_editor);
     }

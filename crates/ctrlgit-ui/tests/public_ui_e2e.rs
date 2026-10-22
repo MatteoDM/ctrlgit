@@ -1,39 +1,39 @@
 use egui::{Context, RawInput, Rect, Stroke, pos2, vec2};
-use gitardo_core::config::GitardoConfig;
-use gitardo_core::types::{BlameLine, FileBlameResult, FileChange, RepoState, Submodule};
-use gitardo_ui::console::{ConsoleDrawerState, render_console_drawer};
-use gitardo_ui::graph::canvas::{
+use ctrlgit_core::config::CtrlGitConfig;
+use ctrlgit_core::types::{BlameLine, FileBlameResult, FileChange, RepoState, Submodule};
+use ctrlgit_ui::console::{ConsoleDrawerState, render_console_drawer};
+use ctrlgit_ui::graph::canvas::{
     GraphCanvasState, paint_dashed_bezier, paint_dashed_rect, paint_dashed_vertical_line,
     render_graph_canvas,
 };
-use gitardo_ui::graph::lanes::{GraphLayout, compute_graph_lanes, max_lane_count};
-use gitardo_ui::icons::{
+use ctrlgit_ui::graph::lanes::{GraphLayout, compute_graph_lanes, max_lane_count};
+use ctrlgit_ui::icons::{
     Codicon, codicon_button, codicon_icon_button, codicon_icon_toggle_button, paint_codicon,
     ui_codicon,
 };
-use gitardo_ui::inspector::blame_view::{
+use ctrlgit_ui::inspector::blame_view::{
     render_clean_code, render_file_editor_view, render_interactive_blame,
 };
-use gitardo_ui::inspector::conflict_merge::{ConflictEditorState, render_conflict_merge};
-use gitardo_ui::inspector::diff_view::{
+use ctrlgit_ui::inspector::conflict_merge::{ConflictEditorState, render_conflict_merge};
+use ctrlgit_ui::inspector::diff_view::{
     DiffMode, DiffSelectionState, build_split_rows, parse_diff, render_diff_content,
     render_diff_viewer, render_unified,
 };
-use gitardo_ui::inspector::file_tree::{
+use ctrlgit_ui::inspector::file_tree::{
     TreeNode, render_repo_tree_node, render_tree_node, render_working_tree_node,
 };
-use gitardo_ui::inspector::{InspectorState, MultiCommitDetail, render_inspector};
-use gitardo_ui::modals::cherry_pick::{
+use ctrlgit_ui::inspector::{InspectorState, MultiCommitDetail, render_inspector};
+use ctrlgit_ui::modals::cherry_pick::{
     CherryPickModalItem, CherryPickModalState, render_cherry_pick_modal,
 };
-use gitardo_ui::modals::clone_repo::CloneRepoModal;
-use gitardo_ui::modals::open_repo::OpenRepoModal;
-use gitardo_ui::modals::preferences::{PreferencesModalState, render_preferences_modal};
-use gitardo_ui::settings::{
+use ctrlgit_ui::modals::clone_repo::CloneRepoModal;
+use ctrlgit_ui::modals::open_repo::OpenRepoModal;
+use ctrlgit_ui::modals::preferences::{PreferencesModalState, render_preferences_modal};
+use ctrlgit_ui::settings::{
     SettingsCategory, SettingsState, render_settings_content, render_settings_sidebar,
 };
-use gitardo_ui::sidebar::{SidebarState, render_sidebar};
-use gitardo_ui::theme::{
+use ctrlgit_ui::sidebar::{SidebarState, render_sidebar};
+use ctrlgit_ui::theme::{
     COLOR_ACCENT, configure_theme, font_body, font_code, font_heading, font_small, lane_color,
     paint_azzurrino_selection,
 };
@@ -57,7 +57,7 @@ fn test_directory() -> PathBuf {
         .expect("system clock is after Unix epoch")
         .as_nanos();
     let path = std::env::temp_dir().join(format!(
-        "gitardo_ui_public_e2e_{}_{}",
+        "ctrlgit_ui_public_e2e_{}_{}",
         std::process::id(),
         nonce
     ));
@@ -163,7 +163,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
     let mut selected_commit = None;
     let mut conflict = ConflictEditorState::new(
         "conflict.rs".into(),
-        gitardo_core::ops::ConflictVersions {
+        ctrlgit_core::ops::ConflictVersions {
             base: Some("base\n".into()),
             current: Some("ours\n".into()),
             incoming: Some("theirs\n".into()),
@@ -242,7 +242,7 @@ fn app_panels_settings_and_modals_render_headlessly() {
         name: "repo".into(),
         ..Default::default()
     };
-    let mut config = GitardoConfig::default();
+    let mut config = CtrlGitConfig::default();
     let mut sidebar = SidebarState::default();
     let mut inspector = InspectorState::default();
     let multi_detail = MultiCommitDetail {
@@ -347,7 +347,7 @@ fn submodule_sidebar_badges_show_conflicts_and_commit_direction() {
             }],
             ..Default::default()
         };
-        let mut config = GitardoConfig::default();
+        let mut config = CtrlGitConfig::default();
         let mut sidebar = SidebarState::default();
         sidebar.submodules_open = true;
         let mut output = ctx.run_ui(

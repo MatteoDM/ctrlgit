@@ -1,5 +1,5 @@
 use eframe::egui::{ViewportBuilder, vec2};
-use gitardo_ui::GitardoApp;
+use ctrlgit_ui::CtrlGitApp;
 use std::path::PathBuf;
 
 #[global_allocator]
@@ -15,7 +15,7 @@ fn main() -> eframe::Result {
         let backtrace = std::backtrace::Backtrace::capture();
         let msg = format!("PANIC: {}\nBacktrace:\n{:?}", info, backtrace);
         eprintln!("{}", msg);
-        let _ = std::fs::write("/tmp/gitardo_crash.log", msg);
+        let _ = std::fs::write("/tmp/ctrlgit_crash.log", msg);
     }));
 
     env_logger::init();
@@ -23,7 +23,7 @@ fn main() -> eframe::Result {
     let repo_arg = std::env::args().nth(1).map(PathBuf::from);
 
     let mut viewport = ViewportBuilder::default()
-        .with_title("Gitardo")
+        .with_title("CtrlGit")
         .with_inner_size(vec2(1280.0, 820.0))
         .with_min_inner_size(vec2(800.0, 500.0));
 
@@ -37,9 +37,9 @@ fn main() -> eframe::Result {
     };
 
     eframe::run_native(
-        "Gitardo",
+        "CtrlGit",
         native_options,
-        Box::new(move |cc| Ok(Box::new(GitardoApp::new(cc, repo_arg)))),
+        Box::new(move |cc| Ok(Box::new(CtrlGitApp::new(cc, repo_arg)))),
     )
 }
 

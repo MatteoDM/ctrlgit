@@ -1924,7 +1924,7 @@ index 84275f9..1913d68 100644
     #[test]
     fn test_live_selected_patch_operations() {
         let tmp = std::env::temp_dir().join(format!(
-            "gitardo_selected_patch_test_{}",
+            "ctrlgit_selected_patch_test_{}",
             std::process::id()
         ));
         if tmp.exists() {
@@ -1996,7 +1996,7 @@ index 84275f9..1913d68 100644
 
     #[test]
     fn test_live_checkout_and_fast_forward() {
-        let tmp = std::env::temp_dir().join(format!("gitardo_ff_test_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("ctrlgit_ff_test_{}", std::process::id()));
         if tmp.exists() {
             let _ = std::fs::remove_dir_all(&tmp);
         }
@@ -2060,7 +2060,7 @@ index 84275f9..1913d68 100644
 
     #[test]
     fn test_live_stash_operations() {
-        let tmp = std::env::temp_dir().join(format!("gitardo_stash_test_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("ctrlgit_stash_test_{}", std::process::id()));
         if tmp.exists() {
             let _ = std::fs::remove_dir_all(&tmp);
         }
@@ -2123,7 +2123,7 @@ index 84275f9..1913d68 100644
     #[test]
     fn test_stash_push_options_include_untracked_flag() {
         let tmp =
-            std::env::temp_dir().join(format!("gitardo_stash_options_{}", std::process::id()));
+            std::env::temp_dir().join(format!("ctrlgit_stash_options_{}", std::process::id()));
         if tmp.exists() {
             let _ = std::fs::remove_dir_all(&tmp);
         }
@@ -2231,7 +2231,7 @@ index 84275f9..1913d68 100644
     #[test]
     fn test_tag_lifecycle() {
         let tmp = std::env::temp_dir().join(format!(
-            "gitardo_tag_test_{}",
+            "ctrlgit_tag_test_{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()

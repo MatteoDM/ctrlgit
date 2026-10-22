@@ -1,5 +1,5 @@
-use gitardo_core::config::GitardoConfig;
-use gitardo_core::ops::{
+use ctrlgit_core::config::CtrlGitConfig;
+use ctrlgit_core::ops::{
     InteractiveCherryPickItem, bisect_bad, bisect_good, bisect_reset, bisect_start, checkout,
     cherry_pick, cherry_pick_multiple, clone_repository, commit_changes, create_branch, create_tag,
     delete_branch, delete_remote_branch, delete_remote_tag, delete_tag, discard_all, discard_files,
@@ -13,8 +13,8 @@ use gitardo_core::ops::{
     unstage_files, unstage_hunk, unstage_selected_patch, update_submodules, worktree_add,
     worktree_lock, worktree_prune, worktree_remove, worktree_unlock,
 };
-use gitardo_core::repo::assemble_repo_state;
-use gitardo_core::{DiffSource, git_exec};
+use ctrlgit_core::repo::assemble_repo_state;
+use ctrlgit_core::{DiffSource, git_exec};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,7 @@ impl TestArea {
             .expect("system clock is after Unix epoch")
             .as_nanos();
         let root =
-            std::env::temp_dir().join(format!("gitardo_{name}_{}_{}", std::process::id(), nonce));
+            std::env::temp_dir().join(format!("ctrlgit_{name}_{}_{}", std::process::id(), nonce));
         fs::create_dir_all(&root).expect("create test area");
         Self(root)
     }
@@ -43,10 +43,10 @@ impl TestArea {
         let path = self.0.join(name);
         fs::create_dir_all(&path).expect("create repository directory");
         git(&path, &["init", "-q", "-b", "main"]);
-        git(&path, &["config", "user.name", "Gitardo E2E"]);
+        git(&path, &["config", "user.name", "CtrlGit E2E"]);
         git(
             &path,
-            &["config", "user.email", "gitardo-e2e@example.invalid"],
+            &["config", "user.email", "ctrlgit-e2e@example.invalid"],
         );
         git(&path, &["config", "commit.gpgsign", "false"]);
         git(&path, &["config", "core.editor", "true"]);
@@ -141,7 +141,7 @@ fn branch_tag_remote_and_pull_workflows_use_local_remotes() {
     checkout(root(&local), "main", false, false).expect("return to main");
     fast_forward(root(&local), &feature).expect("fast-forward to feature");
     assert_eq!(git(&local, &["rev-parse", "HEAD"]), feature);
-    gitardo_core::ops::push(root(&local), None).expect("publish fast-forwarded main");
+    ctrlgit_core::ops::push(root(&local), None).expect("publish fast-forwarded main");
 
     create_branch(root(&local), "rename-me", "HEAD", false).expect("create branch to rename");
     rename_branch(root(&local), "rename-me", "renamed").expect("rename branch");
@@ -193,16 +193,16 @@ fn branch_tag_remote_and_pull_workflows_use_local_remotes() {
         Some("pullRebaseAutostash"),
         Some("pullFfOnly"),
     ] {
-        gitardo_core::ops::pull(root(&local), action).expect("pull without additional changes");
+        ctrlgit_core::ops::pull(root(&local), action).expect("pull without additional changes");
     }
     assert_eq!(
         fs::read_to_string(local.join("remote.txt")).expect("read pulled file"),
         "remote change\n"
     );
     commit_file(&local, "local.txt", "local update\n", "local update");
-    gitardo_core::ops::push(root(&local), Some("forceWithLease"))
+    ctrlgit_core::ops::push(root(&local), Some("forceWithLease"))
         .expect("push with force-with-lease");
-    gitardo_core::ops::push(root(&local), Some("force")).expect("force push current branch");
+    ctrlgit_core::ops::push(root(&local), Some("force")).expect("force push current branch");
 }
 
 #[test]
@@ -390,7 +390,7 @@ fn working_tree_diff_patch_and_commit_workflows() {
             .contains(&head)
     );
     assert!(
-        search_commits(root, "Gitardo E2E", "author")
+        search_commits(root, "CtrlGit E2E", "author")
             .expect("search by author")
             .contains(&head)
     );
@@ -514,9 +514,9 @@ fn configured_editor_launches_with_repository_as_argument() {
 #[cfg(target_os = "linux")]
 #[test]
 fn terminal_launcher_receives_the_requested_repository_directory() {
-    const CHILD_MARKER: &str = "GITARDO_TERMINAL_API_E2E_CHILD";
-    const TEST_ROOT: &str = "GITARDO_TERMINAL_API_E2E_ROOT";
-    const MARKER_PATH: &str = "GITARDO_TERMINAL_API_E2E_MARKER";
+    const CHILD_MARKER: &str = "CTRLGIT_TERMINAL_API_E2E_CHILD";
+    const TEST_ROOT: &str = "CTRLGIT_TERMINAL_API_E2E_ROOT";
+    const MARKER_PATH: &str = "CTRLGIT_TERMINAL_API_E2E_MARKER";
     if std::env::var_os(CHILD_MARKER).is_none() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -526,7 +526,7 @@ fn terminal_launcher_receives_the_requested_repository_directory() {
         let launcher = area.path().join("test-terminal");
         fs::write(
             &launcher,
-            "#!/bin/sh\npwd > \"$GITARDO_TERMINAL_API_E2E_MARKER\"\n",
+            "#!/bin/sh\npwd > \"$CTRLGIT_TERMINAL_API_E2E_MARKER\"\n",
         )
         .expect("write terminal launcher");
         let mut permissions = fs::metadata(&launcher)
@@ -758,7 +758,7 @@ fn rebase_abort_continue_and_worktree_lifecycle_are_end_to_end() {
 
     assert!(rebase(root(&repo), "main", None).is_err());
     assert_eq!(
-        assemble_repo_state(root(&repo), 1, None, None, &GitardoConfig::default())
+        assemble_repo_state(root(&repo), 1, None, None, &CtrlGitConfig::default())
             .expect("read paused rebase state")
             .operation
             .as_deref(),
@@ -768,7 +768,7 @@ fn rebase_abort_continue_and_worktree_lifecycle_are_end_to_end() {
     rebase_abort(root(&repo)).expect("abort conflicted rebase");
     assert_eq!(git(&repo, &["branch", "--show-current"]), "topic");
     assert_eq!(
-        assemble_repo_state(root(&repo), 1, None, None, &GitardoConfig::default())
+        assemble_repo_state(root(&repo), 1, None, None, &CtrlGitConfig::default())
             .expect("read post-abort repository state")
             .operation,
         None
@@ -776,7 +776,7 @@ fn rebase_abort_continue_and_worktree_lifecycle_are_end_to_end() {
 
     assert!(rebase(root(&repo), "main", None).is_err());
     assert_eq!(
-        assemble_repo_state(root(&repo), 1, None, None, &GitardoConfig::default())
+        assemble_repo_state(root(&repo), 1, None, None, &CtrlGitConfig::default())
             .expect("read second paused rebase state")
             .operation
             .as_deref(),
@@ -786,7 +786,7 @@ fn rebase_abort_continue_and_worktree_lifecycle_are_end_to_end() {
     stage_all(root(&repo)).expect("stage rebase resolution");
     rebase_continue(root(&repo)).expect("continue rebase");
     assert_eq!(
-        assemble_repo_state(root(&repo), 1, None, None, &GitardoConfig::default())
+        assemble_repo_state(root(&repo), 1, None, None, &CtrlGitConfig::default())
             .expect("read post-continue repository state")
             .operation,
         None
@@ -833,7 +833,7 @@ fn rebase_toolbar_operation_remains_active_across_conflicted_commits() {
     checkout(root(&repo), "topic", false, false).expect("checkout topic");
 
     assert!(rebase(root(&repo), "main", None).is_err());
-    let config = GitardoConfig::default();
+    let config = CtrlGitConfig::default();
     let state = assemble_repo_state(root(&repo), 1, None, None, &config)
         .expect("inspect first paused rebase");
     assert_eq!(state.operation.as_deref(), Some("rebase"));
@@ -908,7 +908,7 @@ fn paused_rebase_is_detected_in_a_linked_worktree() {
 
     assert!(rebase(root(&worktree), "main", None).is_err());
     assert_eq!(
-        assemble_repo_state(root(&worktree), 1, None, None, &GitardoConfig::default())
+        assemble_repo_state(root(&worktree), 1, None, None, &CtrlGitConfig::default())
             .expect("inspect linked worktree rebase state")
             .operation
             .as_deref(),
@@ -940,11 +940,11 @@ fn bisect_optional_arguments_and_checkout_undo_are_supported() {
     let mut selected = HashSet::new();
     selected.insert((0, 0));
     assert!(
-        gitardo_core::ops::build_selected_patch(
+        ctrlgit_core::ops::build_selected_patch(
             "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-old\n+new\n",
             "file.txt",
             &selected,
-            gitardo_core::ops::SelectedPatchMode::Stage,
+            ctrlgit_core::ops::SelectedPatchMode::Stage,
         )
         .is_some()
     );

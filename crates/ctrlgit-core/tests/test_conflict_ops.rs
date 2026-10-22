@@ -1,5 +1,5 @@
-use gitardo_core::git::parse::detect_submodules;
-use gitardo_core::ops::{
+use ctrlgit_core::git::parse::detect_submodules;
+use ctrlgit_core::ops::{
     get_conflict_versions, get_merge_side_labels, get_unresolved_conflict_paths,
     mark_conflict_resolved, merge_abort, merge_continue, resolve_conflict_with_side,
     save_conflict_resolution, stash_push,
@@ -17,7 +17,7 @@ impl TestRepo {
             .expect("system clock is after Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "gitardo_conflict_ops_{}_{}",
+            "ctrlgit_conflict_ops_{}_{}",
             std::process::id(),
             nonce
         ));
@@ -54,10 +54,10 @@ fn git(root: &Path, args: &[&str]) -> String {
 fn repo_with_merge_conflict() -> TestRepo {
     let repo = TestRepo::new();
     git(repo.path(), &["init", "-q", "-b", "main"]);
-    git(repo.path(), &["config", "user.name", "Gitardo Test"]);
+    git(repo.path(), &["config", "user.name", "CtrlGit Test"]);
     git(
         repo.path(),
-        &["config", "user.email", "gitardo@example.invalid"],
+        &["config", "user.email", "ctrlgit@example.invalid"],
     );
     std::fs::write(repo.path().join("conflict.txt"), "base\n").expect("write base");
     git(repo.path(), &["add", "conflict.txt"]);
@@ -81,10 +81,10 @@ fn repo_with_merge_conflict() -> TestRepo {
 fn repo_with_delete_modify_conflict() -> TestRepo {
     let repo = TestRepo::new();
     git(repo.path(), &["init", "-q", "-b", "main"]);
-    git(repo.path(), &["config", "user.name", "Gitardo Test"]);
+    git(repo.path(), &["config", "user.name", "CtrlGit Test"]);
     git(
         repo.path(),
-        &["config", "user.email", "gitardo@example.invalid"],
+        &["config", "user.email", "ctrlgit@example.invalid"],
     );
     std::fs::write(repo.path().join("conflict.txt"), "base\n").expect("write base");
     git(repo.path(), &["add", "conflict.txt"]);
@@ -112,10 +112,10 @@ fn repo_with_submodule_conflict() -> (TestRepo, PathBuf, String, String) {
     let submodule = area.path().join("submodule-source");
     std::fs::create_dir_all(&submodule).expect("create submodule source");
     git(&submodule, &["init", "-q", "-b", "main"]);
-    git(&submodule, &["config", "user.name", "Gitardo Test"]);
+    git(&submodule, &["config", "user.name", "CtrlGit Test"]);
     git(
         &submodule,
-        &["config", "user.email", "gitardo@example.invalid"],
+        &["config", "user.email", "ctrlgit@example.invalid"],
     );
     std::fs::write(submodule.join("file.txt"), "base\n").expect("write submodule base");
     git(&submodule, &["add", "file.txt"]);
@@ -133,8 +133,8 @@ fn repo_with_submodule_conflict() -> (TestRepo, PathBuf, String, String) {
     let current = git(&submodule, &["rev-parse", "HEAD"]).trim().to_string();
 
     git(&repo, &["init", "-q", "-b", "main"]);
-    git(&repo, &["config", "user.name", "Gitardo Test"]);
-    git(&repo, &["config", "user.email", "gitardo@example.invalid"]);
+    git(&repo, &["config", "user.name", "CtrlGit Test"]);
+    git(&repo, &["config", "user.email", "ctrlgit@example.invalid"]);
     git(
         &repo,
         &[

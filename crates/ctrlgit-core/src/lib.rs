@@ -6,7 +6,7 @@ pub mod repo;
 pub mod types;
 pub mod watcher;
 
-pub use config::GitardoConfig;
+pub use config::CtrlGitConfig;
 pub use error::{AppError, AppResult};
 pub use git::exec::{
     GitCommandLogEntry, clear_git_command_log, get_git_command_log, get_git_command_log_summary,

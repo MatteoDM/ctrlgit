@@ -9,7 +9,7 @@ use crate::inspector::diff_view::{DiffMode, DiffSelectionState};
 use crate::inspector::file_tree::{TreeNode, render_tree_node, render_working_tree_node};
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
-use gitardo_core::types::{CommitDetail, FileChange, RepoState};
+use ctrlgit_core::types::{CommitDetail, FileChange, RepoState};
 use std::collections::HashSet;
 
 pub enum InspectorAction {
@@ -340,7 +340,7 @@ pub fn render_inspector(
 
                             let f_path = file.path.clone();
                             resp.context_menu(|ui| {
-                                if ui.button("Open in Gitardo").clicked() {
+                                if ui.button("Open in CtrlGit").clicked() {
                                     requested_action =
                                         Some(InspectorAction::SelectFile(file.clone()));
                                     ui.close();

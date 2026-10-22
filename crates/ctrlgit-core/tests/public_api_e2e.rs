@@ -1,20 +1,20 @@
 use crossbeam_channel::bounded;
-use gitardo_core::config::{
+use ctrlgit_core::config::{
     AppConfig, ConfigIdentity, RepoGroup, get_config_path, load_config, save_config,
 };
-use gitardo_core::git::discover::{discover_repos, find_repo_root, is_git_repo};
-use gitardo_core::git::exec::{
+use ctrlgit_core::git::discover::{discover_repos, find_repo_root, is_git_repo};
+use ctrlgit_core::git::exec::{
     get_git_command_log, get_git_command_log_summary, git_exec, git_exec_stdin, log_git_command,
 };
-use gitardo_core::git::parse::{
+use ctrlgit_core::git::parse::{
     DETAIL_FORMAT, FIELD_SEP, LOG_FORMAT, STASH_FORMAT, detect_submodules, parse_bisect_refs,
     parse_blame, parse_branches, parse_commit_detail, parse_diff_stat, parse_hunks, parse_identity,
     parse_log, parse_patch, parse_refs, parse_remotes, parse_stashes, parse_status, parse_tags,
     parse_worktrees,
 };
-use gitardo_core::repo::{assemble_repo_state, get_commit_detail, get_commits};
-use gitardo_core::types::{FileChange, Filter, Scope};
-use gitardo_core::watcher::start_watcher;
+use ctrlgit_core::repo::{assemble_repo_state, get_commit_detail, get_commits};
+use ctrlgit_core::types::{FileChange, Filter, Scope};
+use ctrlgit_core::watcher::start_watcher;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,7 +29,7 @@ impl TestArea {
             .expect("system clock is after Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "gitardo_public_api_{name}_{}_{}",
+            "ctrlgit_public_api_{name}_{}_{}",
             std::process::id(),
             nonce
         ));
@@ -390,7 +390,7 @@ fn repository_groups_keep_recent_and_group_membership_consistent() {
 
 #[test]
 fn config_load_save_round_trips_in_an_isolated_process() {
-    const CHILD_MARKER: &str = "GITARDO_CONFIG_API_E2E_CHILD";
+    const CHILD_MARKER: &str = "CTRLGIT_CONFIG_API_E2E_CHILD";
     if std::env::var_os(CHILD_MARKER).is_some() {
         let config_dir = std::env::var_os("XDG_CONFIG_HOME").expect("isolated XDG config dir");
         assert!(get_config_path().starts_with(config_dir));

@@ -1,4 +1,4 @@
-use gitardo_core::types::Row;
+use ctrlgit_core::types::Row;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,7 +268,7 @@ mod tests {
                 email: "".into(),
                 date: 0,
                 subject: "".into(),
-                graph: gitardo_core::types::GraphRow {
+                graph: ctrlgit_core::types::GraphRow {
                     col: 0,
                     color: 0,
                     top: Vec::new(),
@@ -282,7 +282,7 @@ mod tests {
                 email: "".into(),
                 date: 0,
                 subject: "".into(),
-                graph: gitardo_core::types::GraphRow {
+                graph: ctrlgit_core::types::GraphRow {
                     col: 0,
                     color: 0,
                     top: Vec::new(),

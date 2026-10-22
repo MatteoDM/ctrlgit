@@ -1,9 +1,9 @@
 use egui::{Event, FullOutput, PointerButton, Pos2, RawInput, Rect, Shape, Vec2, vec2};
-use gitardo_core::ops::{
+use ctrlgit_core::ops::{
     get_conflict_versions, get_unresolved_conflict_paths, resolve_conflict_with_side,
     save_conflict_resolution,
 };
-use gitardo_ui::inspector::conflict_merge::{
+use ctrlgit_ui::inspector::conflict_merge::{
     ConflictEditorState, ConflictMergeAction, Side, render_conflict_merge,
 };
 use std::path::{Path, PathBuf};
@@ -21,16 +21,16 @@ impl TestRepo {
             .expect("system clock is after Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "gitardo_conflict_e2e_{}_{}",
+            "ctrlgit_conflict_e2e_{}_{}",
             std::process::id(),
             nonce
         ));
         std::fs::create_dir_all(&root).expect("create temporary repository");
         git(&root, &["init", "-q", "-b", "main"]);
-        git(&root, &["config", "user.name", "Gitardo E2E"]);
+        git(&root, &["config", "user.name", "CtrlGit E2E"]);
         git(
             &root,
-            &["config", "user.email", "gitardo-e2e@example.invalid"],
+            &["config", "user.email", "ctrlgit-e2e@example.invalid"],
         );
         std::fs::write(root.join("conflict.txt"), "before\nbase\nafter\n")
             .expect("write base version");
@@ -59,16 +59,16 @@ impl TestRepo {
             .expect("system clock is after Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "gitardo_binary_conflict_e2e_{}_{}",
+            "ctrlgit_binary_conflict_e2e_{}_{}",
             std::process::id(),
             nonce
         ));
         std::fs::create_dir_all(&root).expect("create temporary repository");
         git(&root, &["init", "-q", "-b", "main"]);
-        git(&root, &["config", "user.name", "Gitardo E2E"]);
+        git(&root, &["config", "user.name", "CtrlGit E2E"]);
         git(
             &root,
-            &["config", "user.email", "gitardo-e2e@example.invalid"],
+            &["config", "user.email", "ctrlgit-e2e@example.invalid"],
         );
         std::fs::write(root.join("keep-current.bin"), b"\0base-current")
             .expect("write current-side base");
@@ -104,16 +104,16 @@ impl TestRepo {
             .expect("system clock is after Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "gitardo_mixed_conflict_e2e_{}_{}",
+            "ctrlgit_mixed_conflict_e2e_{}_{}",
             std::process::id(),
             nonce
         ));
         std::fs::create_dir_all(&root).expect("create temporary repository");
         git(&root, &["init", "-q", "-b", "main"]);
-        git(&root, &["config", "user.name", "Gitardo E2E"]);
+        git(&root, &["config", "user.name", "CtrlGit E2E"]);
         git(
             &root,
-            &["config", "user.email", "gitardo-e2e@example.invalid"],
+            &["config", "user.email", "ctrlgit-e2e@example.invalid"],
         );
         std::fs::write(
             root.join("conflict.txt"),
@@ -150,16 +150,16 @@ impl TestRepo {
             .expect("system clock is after Unix epoch")
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "gitardo_four_conflicts_e2e_{}_{}",
+            "ctrlgit_four_conflicts_e2e_{}_{}",
             std::process::id(),
             nonce
         ));
         std::fs::create_dir_all(&root).expect("create temporary repository");
         git(&root, &["init", "-q", "-b", "main"]);
-        git(&root, &["config", "user.name", "Gitardo E2E"]);
+        git(&root, &["config", "user.name", "CtrlGit E2E"]);
         git(
             &root,
-            &["config", "user.email", "gitardo-e2e@example.invalid"],
+            &["config", "user.email", "ctrlgit-e2e@example.invalid"],
         );
 
         let content = |side: &str| {

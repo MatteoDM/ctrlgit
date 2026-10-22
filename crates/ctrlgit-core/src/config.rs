@@ -21,217 +21,217 @@ pub struct ConfigIdentity {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
-    #[serde(rename = "gitardo.commandPreview", default = "default_command_preview")]
+    #[serde(rename = "ctrlgit.commandPreview", default = "default_command_preview")]
     pub command_preview: String,
 
-    #[serde(rename = "gitardo.identities", default)]
+    #[serde(rename = "ctrlgit.identities", default)]
     pub identities: Vec<ConfigIdentity>,
 
-    #[serde(rename = "gitardo.blame.enabled", default = "default_true")]
+    #[serde(rename = "ctrlgit.blame.enabled", default = "default_true")]
     pub blame_enabled: bool,
 
     #[serde(
-        rename = "gitardo.blame.ignoreWhitespaceAndMoves",
+        rename = "ctrlgit.blame.ignoreWhitespaceAndMoves",
         default = "default_false"
     )]
     pub blame_ignore_whitespace_and_moves: bool,
 
-    #[serde(rename = "gitardo.fileBlame.everyFile", default = "default_false")]
+    #[serde(rename = "ctrlgit.fileBlame.everyFile", default = "default_false")]
     pub file_blame_every_file: bool,
 
-    #[serde(rename = "gitardo.fileBlame.format", default = "default_blame_format")]
+    #[serde(rename = "ctrlgit.fileBlame.format", default = "default_blame_format")]
     pub file_blame_format: String,
 
-    #[serde(rename = "gitardo.fileBlame.groupLines", default = "default_true")]
+    #[serde(rename = "ctrlgit.fileBlame.groupLines", default = "default_true")]
     pub file_blame_group_lines: bool,
 
-    #[serde(rename = "gitardo.fileBlame.age.enabled", default = "default_true")]
+    #[serde(rename = "ctrlgit.fileBlame.age.enabled", default = "default_true")]
     pub file_blame_age_enabled: bool,
 
     #[serde(
-        rename = "gitardo.fileBlame.age.recentColor",
+        rename = "ctrlgit.fileBlame.age.recentColor",
         default = "default_age_recent_color"
     )]
     pub file_blame_age_recent_color: String,
 
     #[serde(
-        rename = "gitardo.fileBlame.age.oldColor",
+        rename = "ctrlgit.fileBlame.age.oldColor",
         default = "default_age_old_color"
     )]
     pub file_blame_age_old_color: String,
 
     #[serde(
-        rename = "gitardo.fileBlame.age.oldAfterDays",
+        rename = "ctrlgit.fileBlame.age.oldAfterDays",
         default = "default_age_old_after_days"
     )]
     pub file_blame_age_old_after_days: u32,
 
-    #[serde(rename = "gitardo.scm.stashButtons", default = "default_true")]
+    #[serde(rename = "ctrlgit.scm.stashButtons", default = "default_true")]
     pub scm_stash_buttons: bool,
 
-    #[serde(rename = "gitardo.confirm.discardAll", default = "default_true")]
+    #[serde(rename = "ctrlgit.confirm.discardAll", default = "default_true")]
     pub confirm_discard_all: bool,
 
-    #[serde(rename = "gitardo.confirm.discardFiles", default = "default_true")]
+    #[serde(rename = "ctrlgit.confirm.discardFiles", default = "default_true")]
     pub confirm_discard_files: bool,
 
-    #[serde(rename = "gitardo.confirm.discardSelectedLines", default = "default_true")]
+    #[serde(rename = "ctrlgit.confirm.discardSelectedLines", default = "default_true")]
     pub confirm_discard_selected_lines: bool,
 
-    #[serde(rename = "gitardo.confirm.hardReset", default = "default_true")]
+    #[serde(rename = "ctrlgit.confirm.hardReset", default = "default_true")]
     pub confirm_hard_reset: bool,
 
-    #[serde(rename = "gitardo.confirm.dropStash", default = "default_true")]
+    #[serde(rename = "ctrlgit.confirm.dropStash", default = "default_true")]
     pub confirm_drop_stash: bool,
 
-    #[serde(rename = "gitardo.confirm.clearStashes", default = "default_true")]
+    #[serde(rename = "ctrlgit.confirm.clearStashes", default = "default_true")]
     pub confirm_clear_stashes: bool,
 
-    #[serde(rename = "gitardo.pull.autostash", default = "default_true")]
+    #[serde(rename = "ctrlgit.pull.autostash", default = "default_true")]
     pub pull_autostash: bool,
 
-    #[serde(rename = "gitardo.pull.rebase", default = "default_true")]
+    #[serde(rename = "ctrlgit.pull.rebase", default = "default_true")]
     pub pull_rebase: bool,
 
     #[serde(
-        rename = "gitardo.submodules.updateOnCheckout",
+        rename = "ctrlgit.submodules.updateOnCheckout",
         default = "default_true"
     )]
     pub submodules_update_on_checkout: bool,
 
     #[serde(
-        rename = "gitardo.submodules.updateInBackground",
+        rename = "ctrlgit.submodules.updateInBackground",
         default = "default_true"
     )]
     pub submodules_update_in_background: bool,
 
-    #[serde(rename = "gitardo.submodules.recurse", default = "default_true")]
+    #[serde(rename = "ctrlgit.submodules.recurse", default = "default_true")]
     pub submodules_recurse: bool,
 
     #[serde(
-        rename = "gitardo.submodules.showStatusBadges",
+        rename = "ctrlgit.submodules.showStatusBadges",
         default = "default_true"
     )]
     pub submodules_show_status_badges: bool,
 
-    #[serde(rename = "gitardo.clone.recurseSubmodules", default = "default_true")]
+    #[serde(rename = "ctrlgit.clone.recurseSubmodules", default = "default_true")]
     pub clone_recurse_submodules: bool,
 
-    #[serde(rename = "gitardo.clone.inBackground", default = "default_true")]
+    #[serde(rename = "ctrlgit.clone.inBackground", default = "default_true")]
     pub clone_in_background: bool,
 
-    #[serde(rename = "gitardo.clone.defaultFolder", default)]
+    #[serde(rename = "ctrlgit.clone.defaultFolder", default)]
     pub clone_default_folder: String,
 
-    #[serde(rename = "gitardo.editor.command", default = "default_editor_command")]
+    #[serde(rename = "ctrlgit.editor.command", default = "default_editor_command")]
     pub editor_command: String,
 
-    #[serde(rename = "gitardo.editor.autoOpen", default = "default_false")]
+    #[serde(rename = "ctrlgit.editor.autoOpen", default = "default_false")]
     pub auto_open_in_editor: bool,
 
-    #[serde(rename = "gitardo.graph.branchLabelColors", default = "default_true")]
+    #[serde(rename = "ctrlgit.graph.branchLabelColors", default = "default_true")]
     pub graph_branch_label_colors: bool,
 
     #[serde(
-        rename = "gitardo.branches.openIn",
+        rename = "ctrlgit.branches.openIn",
         default = "default_branches_open_in"
     )]
     pub branches_open_in: String,
 
-    #[serde(rename = "gitardo.branches.format", default)]
+    #[serde(rename = "ctrlgit.branches.format", default)]
     pub branches_format: String,
 
-    #[serde(rename = "gitardo.branches.inputs", default)]
+    #[serde(rename = "ctrlgit.branches.inputs", default)]
     pub branches_inputs: Vec<serde_json::Value>,
 
     #[serde(
-        rename = "gitardo.worktrees.openIn",
+        rename = "ctrlgit.worktrees.openIn",
         default = "default_worktrees_open_in"
     )]
     pub worktrees_open_in: String,
 
     #[serde(
-        rename = "gitardo.worktrees.folder",
+        rename = "ctrlgit.worktrees.folder",
         default = "default_worktrees_folder"
     )]
     pub worktrees_folder: String,
 
-    #[serde(rename = "gitardo.worktrees.linkFolders", default)]
+    #[serde(rename = "ctrlgit.worktrees.linkFolders", default)]
     pub worktrees_link_folders: Vec<String>,
 
-    #[serde(rename = "gitardo.worktrees.copyFiles", default)]
+    #[serde(rename = "ctrlgit.worktrees.copyFiles", default)]
     pub worktrees_copy_files: Vec<String>,
 
-    #[serde(rename = "gitardo.conflicts.autoResolve", default = "default_false")]
+    #[serde(rename = "ctrlgit.conflicts.autoResolve", default = "default_false")]
     pub conflicts_auto_resolve: bool,
 
     #[serde(
-        rename = "gitardo.flowDiff.collapseUnchanged",
+        rename = "ctrlgit.flowDiff.collapseUnchanged",
         default = "default_true"
     )]
     pub flow_diff_collapse_unchanged: bool,
 
-    #[serde(rename = "gitardo.diff.style", default = "default_diff_style")]
+    #[serde(rename = "ctrlgit.diff.style", default = "default_diff_style")]
     pub diff_style: String,
 
     #[serde(
-        rename = "gitardo.cherryPick.promptConfirmation",
+        rename = "ctrlgit.cherryPick.promptConfirmation",
         default = "default_true"
     )]
     pub cherry_pick_prompt_confirmation: bool,
 
     #[serde(
-        rename = "gitardo.graph.initialLoadCommits",
+        rename = "ctrlgit.graph.initialLoadCommits",
         default = "default_load_commits"
     )]
     pub initial_load_commits: u32,
 
     #[serde(
-        rename = "gitardo.repository.refreshIntervalSeconds",
+        rename = "ctrlgit.repository.refreshIntervalSeconds",
         default = "default_repository_refresh_interval_seconds"
     )]
     pub repository_refresh_interval_seconds: u32,
 
-    #[serde(rename = "gitardo.sidebarWidth", default = "default_sidebar_width")]
+    #[serde(rename = "ctrlgit.sidebarWidth", default = "default_sidebar_width")]
     pub sidebar_width: f32,
 
-    #[serde(rename = "gitardo.ui.zoomFactor", default = "default_ui_zoom_factor")]
+    #[serde(rename = "ctrlgit.ui.zoomFactor", default = "default_ui_zoom_factor")]
     pub ui_zoom_factor: f32,
 
-    #[serde(rename = "gitardo.showSidebar", default = "default_true")]
+    #[serde(rename = "ctrlgit.showSidebar", default = "default_true")]
     pub show_sidebar: bool,
 
-    #[serde(rename = "gitardo.inspectorWidth", default = "default_inspector_width")]
+    #[serde(rename = "ctrlgit.inspectorWidth", default = "default_inspector_width")]
     pub inspector_width: f32,
 
-    #[serde(rename = "gitardo.showInspector", default = "default_true")]
+    #[serde(rename = "ctrlgit.showInspector", default = "default_true")]
     pub show_inspector: bool,
 
-    #[serde(rename = "gitardo.graph.graphWidth", default)]
+    #[serde(rename = "ctrlgit.graph.graphWidth", default)]
     pub graph_width: Option<f32>,
 
-    #[serde(rename = "gitardo.graph.authorWidth", default = "default_author_width")]
+    #[serde(rename = "ctrlgit.graph.authorWidth", default = "default_author_width")]
     pub author_width: f32,
 
-    #[serde(rename = "gitardo.graph.dateWidth", default = "default_date_width")]
+    #[serde(rename = "ctrlgit.graph.dateWidth", default = "default_date_width")]
     pub date_width: f32,
 
-    #[serde(rename = "gitardo.graph.shaWidth", default = "default_sha_width")]
+    #[serde(rename = "ctrlgit.graph.shaWidth", default = "default_sha_width")]
     pub sha_width: f32,
 
-    #[serde(rename = "gitardo.graph.showAuthor", default = "default_true")]
+    #[serde(rename = "ctrlgit.graph.showAuthor", default = "default_true")]
     pub show_author: bool,
 
-    #[serde(rename = "gitardo.graph.showDate", default = "default_true")]
+    #[serde(rename = "ctrlgit.graph.showDate", default = "default_true")]
     pub show_date: bool,
 
-    #[serde(rename = "gitardo.graph.showSha", default = "default_true")]
+    #[serde(rename = "ctrlgit.graph.showSha", default = "default_true")]
     pub show_sha: bool,
 
-    #[serde(rename = "gitardo.recentRepos", default)]
+    #[serde(rename = "ctrlgit.recentRepos", default)]
     pub recent_repos: Vec<String>,
 
-    #[serde(rename = "gitardo.repoGroups", default)]
+    #[serde(rename = "ctrlgit.repoGroups", default)]
     pub repo_groups: Vec<RepoGroup>,
 }
 
@@ -447,9 +447,9 @@ impl Default for AppConfig {
 
 pub fn get_config_path() -> PathBuf {
     if let Some(base_dirs) = BaseDirs::new() {
-        base_dirs.config_dir().join("gitardo").join("config.json")
+        base_dirs.config_dir().join("ctrlgit").join("config.json")
     } else {
-        PathBuf::from(".config/gitardo/config.json")
+        PathBuf::from(".config/ctrlgit/config.json")
     }
 }
 
@@ -486,7 +486,7 @@ pub fn save_config(config: &AppConfig) -> AppResult<()> {
     fs::write(&path, json)?;
     Ok(())
 }
-pub type GitardoConfig = AppConfig;
+pub type CtrlGitConfig = AppConfig;
 
 #[cfg(test)]
 mod tests {
@@ -494,7 +494,7 @@ mod tests {
 
     #[test]
     fn older_config_files_get_the_readable_default_zoom() {
-        let config: AppConfig = serde_json::from_str(r#"{"gitardo.sidebarWidth":240.0}"#).unwrap();
+        let config: AppConfig = serde_json::from_str(r#"{"ctrlgit.sidebarWidth":240.0}"#).unwrap();
 
         assert_eq!(config.ui_zoom_factor, 1.2);
         assert_eq!(config.repository_refresh_interval_seconds, 5);

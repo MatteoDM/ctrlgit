@@ -1,6 +1,6 @@
 use crate::theme::*;
 use egui::{Window, vec2};
-use gitardo_core::ops::InteractiveCherryPickItem;
+use ctrlgit_core::ops::InteractiveCherryPickItem;
 
 #[derive(Debug, Clone)]
 pub struct CherryPickModalItem {

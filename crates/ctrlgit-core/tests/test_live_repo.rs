@@ -1,8 +1,8 @@
-use gitardo_core::config::AppConfig;
-use gitardo_core::ops::*;
-use gitardo_core::repo::{assemble_repo_state, get_commit_detail};
-use gitardo_core::types::DiffSource;
-use gitardo_core::{clear_git_command_log, get_git_command_log};
+use ctrlgit_core::config::AppConfig;
+use ctrlgit_core::ops::*;
+use ctrlgit_core::repo::{assemble_repo_state, get_commit_detail};
+use ctrlgit_core::types::DiffSource;
+use ctrlgit_core::{clear_git_command_log, get_git_command_log};
 use std::fs;
 use std::process::Command;
 
@@ -17,7 +17,7 @@ fn run_cmd(dir: &str, cmd: &str, args: &[&str]) {
 
 #[test]
 fn test_live_git_operations_and_diagnostics() {
-    let temp_root = std::env::temp_dir().join(format!("gitardo_live_test_{}", std::process::id()));
+    let temp_root = std::env::temp_dir().join(format!("ctrlgit_live_test_{}", std::process::id()));
     if temp_root.exists() {
         let _ = fs::remove_dir_all(&temp_root);
     }
@@ -28,18 +28,18 @@ fn test_live_git_operations_and_diagnostics() {
 
     // 1. Initialize git repo
     run_cmd(repo_dir, "git", &["init", "-b", "main"]);
-    run_cmd(repo_dir, "git", &["config", "user.name", "Gitardo Tester"]);
+    run_cmd(repo_dir, "git", &["config", "user.name", "CtrlGit Tester"]);
     run_cmd(
         repo_dir,
         "git",
-        &["config", "user.email", "tester@gitardo.app"],
+        &["config", "user.email", "tester@ctrlgit.app"],
     );
     run_cmd(repo_dir, "git", &["config", "commit.gpgsign", "false"]);
 
     // 2. Commit 1: Initial commit
     fs::write(
         temp_root.join("README.md"),
-        "# Gitardo Test Repo\nInitial line\n",
+        "# CtrlGit Test Repo\nInitial line\n",
     )
     .unwrap();
     run_cmd(repo_dir, "git", &["add", "README.md"]);
@@ -49,7 +49,7 @@ fn test_live_git_operations_and_diagnostics() {
     fs::create_dir_all(temp_root.join("src")).unwrap();
     fs::write(
         temp_root.join("src/main.rs"),
-        "fn main() {\n    println!(\"Hello Gitardo!\");\n}\n",
+        "fn main() {\n    println!(\"Hello CtrlGit!\");\n}\n",
     )
     .unwrap();
     run_cmd(repo_dir, "git", &["add", "src/main.rs"]);
@@ -79,7 +79,7 @@ fn test_live_git_operations_and_diagnostics() {
     run_cmd(repo_dir, "git", &["checkout", "main"]);
     fs::write(
         temp_root.join("README.md"),
-        "# Gitardo Test Repo\nUpdated on main\n",
+        "# CtrlGit Test Repo\nUpdated on main\n",
     )
     .unwrap();
     run_cmd(repo_dir, "git", &["add", "README.md"]);
@@ -123,7 +123,7 @@ fn test_live_git_operations_and_diagnostics() {
     // 8. Working changes: staged file, unstaged modified file, untracked file
     fs::write(
         temp_root.join("README.md"),
-        "# Gitardo Test Repo\nStaged changes ready to commit\n",
+        "# CtrlGit Test Repo\nStaged changes ready to commit\n",
     )
     .unwrap();
     run_cmd(repo_dir, "git", &["add", "README.md"]);
@@ -140,7 +140,7 @@ fn test_live_git_operations_and_diagnostics() {
     .unwrap();
 
     // ==========================================================
-    // NOW RUN GITARDO-CORE OPERATIONS & VERIFY COMMAND LOG
+    // NOW RUN CTRLGIT-CORE OPERATIONS & VERIFY COMMAND LOG
     // ==========================================================
     clear_git_command_log();
 
@@ -223,7 +223,7 @@ fn test_live_git_operations_and_diagnostics() {
         "Unstaged diff should have content"
     );
 
-    // Test staging, unstaging, and committing through Gitardo
+    // Test staging, unstaging, and committing through CtrlGit
     unstage_files(repo_dir, &[staged_file.path.clone()]).expect("unstage should succeed");
     let after_unstage = assemble_repo_state(repo_dir, 50, None, None, &config).unwrap();
     assert_eq!(after_unstage.working.staged.len(), 0);
@@ -232,7 +232,7 @@ fn test_live_git_operations_and_diagnostics() {
     let after_stage = assemble_repo_state(repo_dir, 50, None, None, &config).unwrap();
     assert_eq!(after_stage.working.staged.len(), 1);
 
-    commit_changes(repo_dir, "feat: commit new_file.txt via gitardo", false)
+    commit_changes(repo_dir, "feat: commit new_file.txt via ctrlgit", false)
         .expect("commit should succeed");
     let after_commit = assemble_repo_state(repo_dir, 50, None, None, &config).unwrap();
     assert_eq!(after_commit.working.staged.len(), 0);
@@ -250,7 +250,7 @@ fn test_live_git_operations_and_diagnostics() {
     // ==========================================================
     let command_logs = get_git_command_log();
     println!(
-        "\n=== Gitardo Command Log (Total {} executed) ===",
+        "\n=== CtrlGit Command Log (Total {} executed) ===",
         command_logs.len()
     );
     let mut failures = Vec::new();
@@ -276,6 +276,6 @@ fn test_live_git_operations_and_diagnostics() {
         failures
     );
     println!(
-        "✅ All Gitardo operations completed with 100% success and 0 errors in Git console log!"
+        "✅ All CtrlGit operations completed with 100% success and 0 errors in Git console log!"
     );
 }

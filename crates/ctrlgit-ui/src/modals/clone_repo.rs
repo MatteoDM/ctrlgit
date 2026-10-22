@@ -1,7 +1,7 @@
 use crate::icons::*;
 use crate::theme::*;
 use egui::{Align2, Key, Sense, vec2};
-use gitardo_core::extract_repo_name_from_url;
+use ctrlgit_core::extract_repo_name_from_url;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
@@ -67,7 +67,7 @@ mod tests {
         fn new() -> Self {
             let id = NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir()
-                .join(format!("gitardo-clone-repo-{}-{id}", std::process::id()));
+                .join(format!("ctrlgit-clone-repo-{}-{id}", std::process::id()));
             std::fs::create_dir_all(&path).expect("create test directory");
             Self(path)
         }
