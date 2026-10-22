@@ -1,6 +1,7 @@
 pub mod config;
 pub mod error;
 pub mod git;
+pub mod mergetool;
 pub mod ops;
 pub mod remote_tags;
 pub mod repo;

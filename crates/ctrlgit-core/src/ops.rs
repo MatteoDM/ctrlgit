@@ -855,7 +855,7 @@ pub fn save_conflict_resolution(root: &str, path: &str, content: &str) -> AppRes
     mark_conflict_resolved(root, path)
 }
 
-fn conflict_stage_entries(
+pub(crate) fn conflict_stage_entries(
     root: &str,
     path: &str,
 ) -> AppResult<std::collections::HashMap<u8, (String, String)>> {

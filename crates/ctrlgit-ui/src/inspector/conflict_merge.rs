@@ -57,6 +57,10 @@ pub struct ConflictEditorState {
     pub delete_on_resolution: Option<bool>,
     pub current_label: String,
     pub incoming_label: String,
+    /// The external merge tool's name, if one is configured or installed.
+    pub external_tool: Option<String>,
+    /// Set while the external merge tool is open on this file.
+    pub external_running: bool,
     pending_pane_y: Option<f32>,
     /// Output lines `(first, count, frames left)` to centre. The request is repeated for a few
     /// frames: on the first one the scroll area does not know the content height yet and would
@@ -124,6 +128,8 @@ impl ConflictEditorState {
             delete_on_resolution: None,
             current_label: "Current (ours)".to_string(),
             incoming_label: "Incoming (theirs)".to_string(),
+            external_tool: None,
+            external_running: false,
             pending_pane_y: None,
             pending_output_lines: None,
             needs_pane_sync: None,
@@ -799,9 +805,23 @@ fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<C
                     *action = Some(ConflictMergeAction::Save);
                 }
             }
+            let (label, hover) = match (&state.external_tool, state.external_running) {
+                (Some(tool), true) => (
+                    format!("Waiting for {tool}…"),
+                    format!("Save and close {tool} to come back here"),
+                ),
+                (Some(tool), false) => (
+                    format!("Open in {tool}"),
+                    format!("Resolve this file in {tool}; when it closes, the file is marked resolved if no conflict markers are left"),
+                ),
+                (None, _) => (
+                    "Open in merge tool".to_string(),
+                    "No merge tool found: choose one in Settings → General → Merge Tool".to_string(),
+                ),
+            };
             if ui
-                .button("Open in merge tool")
-                .on_hover_text("Open the file in your editor; mark it resolved from the conflicts panel afterwards")
+                .add_enabled(!state.external_running, egui::Button::new(label))
+                .on_hover_text(hover)
                 .clicked()
             {
                 *action = Some(ConflictMergeAction::OpenExternal);

@@ -1782,3 +1782,57 @@ fn e2e_conflicts_panel_buttons_stay_above_the_status_bar() {
         }
     });
 }
+
+#[test]
+fn e2e_settings_choose_a_merge_tool_preset() {
+    run_isolated("e2e_settings_choose_a_merge_tool_preset", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.click_label("🔍 Filter settings...");
+        d.type_text("merge tool");
+        assert!(d.has("Merge Tool"), "{:?}", d.visible_labels());
+        // The label gains a ✓ when the tool is installed, so match its start.
+        let preset = d
+            .texts
+            .iter()
+            .find(|hit| hit.text.starts_with("P4Merge") && hit.clip.contains(hit.center))
+            .map(|hit| hit.center)
+            .expect("P4Merge preset");
+        d.click(preset);
+        assert_eq!(
+            d.app.config.merge_tool_command,
+            "p4merge $BASE $LOCAL $REMOTE $MERGED"
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn e2e_external_merge_tool_resolves_the_file_when_it_closes() {
+    run_isolated(
+        "e2e_external_merge_tool_resolves_the_file_when_it_closes",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open_with(&repo, |app| {
+                // A "tool" that keeps the incoming version, like picking B in a real merge tool.
+                app.config.merge_tool_command = r#"sh -c 'cp "$1" "$2"' tool $REMOTE $MERGED"#.into();
+            });
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            assert!(d.has("Open in sh"), "the button names the tool: {:?}", d.visible_labels());
+            d.click_label("Open in sh");
+            d.run_until("the tool to close and the file to be resolved", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.working.conflicts.is_empty())
+                    && app.inspector_state.conflict_editor.is_none()
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).expect("read file"),
+                "before\nincoming\nafter\n"
+            );
+            let status = d.app.status_message.as_ref().map(|m| m.0.clone()).unwrap_or_default();
+            assert!(status.contains("Resolved 'conflict.txt' in sh"), "{status}");
+        },
+    );
+}

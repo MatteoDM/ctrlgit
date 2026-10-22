@@ -455,3 +455,44 @@ fn rebase_conflict_is_described_labelled_and_can_be_continued_or_aborted() {
     assert_eq!(std::fs::read_to_string(path.join("f.txt")).unwrap(), "main and feature\n");
     assert_eq!(git(path, &["log", "-1", "--format=%s"]).trim(), "feature change");
 }
+
+#[cfg(unix)]
+#[test]
+fn merge_tool_gets_base_ours_and_theirs_and_is_waited_for() {
+    let repo = repo_with_merge_conflict();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+    // A "merge tool" that writes base, ours and theirs into the merged file.
+    let command = r#"sh -c 'cat "$1" "$2" "$3" > "$4"' tool $BASE $LOCAL $REMOTE $MERGED"#;
+    let outcome = ctrlgit_core::mergetool::run_merge_tool(root, "conflict.txt", command)
+        .expect("run the merge tool");
+    assert!(outcome.exit_success);
+    assert!(!outcome.markers_remain);
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("conflict.txt")).unwrap(),
+        "base\ncurrent\nincoming\n"
+    );
+    // The temporary copies are removed once the tool has closed.
+    let leftovers = std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&format!("ctrlgit-merge-{}-", std::process::id())))
+        .count();
+    assert_eq!(leftovers, 0);
+}
+
+#[test]
+fn a_missing_merge_tool_is_reported_with_where_to_choose_another() {
+    let repo = repo_with_merge_conflict();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+    let error = ctrlgit_core::mergetool::run_merge_tool(
+        root,
+        "conflict.txt",
+        "ctrlgit-no-such-merge-tool $MERGED",
+    )
+    .expect_err("tool is not installed");
+    assert!(error.to_string().contains("Settings"), "{error}");
+    assert!(
+        std::fs::read_to_string(repo.path().join("conflict.txt")).unwrap().contains("<<<<<<<"),
+        "the conflict is left untouched"
+    );
+}

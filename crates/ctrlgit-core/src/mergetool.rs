@@ -1,0 +1,296 @@
+//! External 3-way merge tools: the popular presets, the command template with `$BASE`, `$LOCAL`,
+//! `$REMOTE` and `$MERGED` placeholders (as in `git mergetool`), and running one on a conflict.
+
+use crate::error::{AppError, AppResult};
+use std::path::{Path, PathBuf};
+
+/// A known merge tool and the command that opens a 3-way merge in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergeToolPreset {
+    pub name: &'static str,
+    pub command: &'static str,
+}
+
+/// Presets in the order they are offered and auto-detected.
+pub const MERGE_TOOL_PRESETS: &[MergeToolPreset] = &[
+    MergeToolPreset {
+        name: "VS Code",
+        command: "code --wait --merge $LOCAL $REMOTE $BASE $MERGED",
+    },
+    MergeToolPreset {
+        name: "VSCodium",
+        command: "codium --wait --merge $LOCAL $REMOTE $BASE $MERGED",
+    },
+    MergeToolPreset {
+        name: "Meld",
+        command: "meld $LOCAL $BASE $REMOTE --output $MERGED",
+    },
+    MergeToolPreset {
+        name: "KDiff3",
+        command: "kdiff3 $BASE $LOCAL $REMOTE -o $MERGED",
+    },
+    MergeToolPreset {
+        name: "Beyond Compare",
+        command: "bcompare $LOCAL $REMOTE $BASE $MERGED",
+    },
+    MergeToolPreset {
+        name: "P4Merge",
+        command: "p4merge $BASE $LOCAL $REMOTE $MERGED",
+    },
+    MergeToolPreset {
+        name: "Sublime Merge",
+        command: "smerge mergetool $BASE $LOCAL $REMOTE -o $MERGED",
+    },
+    MergeToolPreset {
+        name: "IntelliJ IDEA",
+        command: "idea merge $LOCAL $REMOTE $BASE $MERGED",
+    },
+    MergeToolPreset {
+        name: "TortoiseGitMerge",
+        command: "TortoiseGitMerge -base:$BASE -mine:$LOCAL -theirs:$REMOTE -merged:$MERGED",
+    },
+];
+
+/// Splits a command line into words, honouring single and double quotes, without a shell.
+pub fn split_command(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    let mut in_word = false;
+    for ch in command.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => current.push(ch),
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+                in_word = true;
+            }
+            None if ch.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut current));
+                    in_word = false;
+                }
+            }
+            None => {
+                current.push(ch);
+                in_word = true;
+            }
+        }
+    }
+    if in_word {
+        words.push(current);
+    }
+    words
+}
+
+/// The program of a command template, resolved on this system, or `None` if it is not installed.
+pub fn merge_tool_program(command: &str) -> Option<PathBuf> {
+    let program = split_command(command).into_iter().next()?;
+    let path = Path::new(&program);
+    if path.is_file() {
+        return Some(path.to_path_buf());
+    }
+    if let Ok(found) = which::which(&program) {
+        return Some(found);
+    }
+    #[cfg(target_os = "windows")]
+    for ext in [".cmd", ".exe", ".bat"] {
+        if let Ok(found) = which::which(format!("{program}{ext}")) {
+            return Some(found);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let bundled = match program.as_str() {
+            "code" => Some("/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"),
+            "codium" => Some("/Applications/VSCodium.app/Contents/Resources/app/bin/codium"),
+            "smerge" => Some("/Applications/Sublime Merge.app/Contents/SharedSupport/bin/smerge"),
+            "p4merge" => Some("/Applications/p4merge.app/Contents/MacOS/p4merge"),
+            "meld" => Some("/Applications/Meld.app/Contents/MacOS/Meld"),
+            _ => None,
+        };
+        if let Some(bundled) = bundled.filter(|path| Path::new(path).is_file()) {
+            return Some(PathBuf::from(bundled));
+        }
+    }
+    None
+}
+
+/// The command to use: the configured one, or else the first preset installed on this system.
+pub fn effective_merge_tool(configured: &str) -> Option<String> {
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        return Some(configured.to_string());
+    }
+    MERGE_TOOL_PRESETS
+        .iter()
+        .find(|preset| merge_tool_program(preset.command).is_some())
+        .map(|preset| preset.command.to_string())
+}
+
+/// A readable name for a command: the preset's name, or the program.
+pub fn merge_tool_name(command: &str) -> String {
+    MERGE_TOOL_PRESETS
+        .iter()
+        .find(|preset| preset.command == command.trim())
+        .map(|preset| preset.name.to_string())
+        .or_else(|| split_command(command).into_iter().next())
+        .unwrap_or_else(|| "merge tool".to_string())
+}
+
+/// The files a merge tool works on: the three versions and the working file it writes.
+#[derive(Debug, Clone)]
+pub struct MergeFiles {
+    pub base: PathBuf,
+    pub local: PathBuf,
+    pub remote: PathBuf,
+    pub merged: PathBuf,
+    dir: PathBuf,
+}
+
+impl MergeFiles {
+    /// The command's words with the placeholders replaced by these files.
+    pub fn arguments(&self, command: &str) -> Vec<String> {
+        let replace = |word: &str| {
+            word.replace("$BASE", &self.base.to_string_lossy())
+                .replace("$LOCAL", &self.local.to_string_lossy())
+                .replace("$REMOTE", &self.remote.to_string_lossy())
+                .replace("$MERGED", &self.merged.to_string_lossy())
+        };
+        split_command(command).iter().map(|word| replace(word)).collect()
+    }
+}
+
+impl Drop for MergeFiles {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Writes the base, ours and theirs versions of a conflicted file to a temporary folder, named
+/// after the file so tools show the right syntax highlighting. A missing stage is an empty file.
+pub fn prepare_merge_files(root: &str, path: &str) -> AppResult<MergeFiles> {
+    let stages = crate::ops::conflict_stage_entries(root, path)?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let dir = std::env::temp_dir().join(format!("ctrlgit-merge-{}-{nonce}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let file_name = Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    let (stem, ext) = match file_name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{ext}")),
+        _ => (file_name.clone(), String::new()),
+    };
+    let write_stage = |stage: u8, label: &str| -> AppResult<PathBuf> {
+        let target = dir.join(format!("{stem}.{label}{ext}"));
+        let content = match stages.get(&stage) {
+            Some((_, object_id)) => {
+                let output = std::process::Command::new("git")
+                    .args(["cat-file", "blob", object_id])
+                    .current_dir(root)
+                    .output()?;
+                if !output.status.success() {
+                    return Err(AppError::GitError(format!(
+                        "Could not read the {label} version of '{path}'"
+                    )));
+                }
+                output.stdout
+            }
+            None => Vec::new(),
+        };
+        std::fs::write(&target, content)?;
+        Ok(target)
+    };
+    let files = MergeFiles {
+        base: write_stage(1, "BASE")?,
+        local: write_stage(2, "LOCAL")?,
+        remote: write_stage(3, "REMOTE")?,
+        merged: Path::new(root).join(path),
+        dir: dir.clone(),
+    };
+    Ok(files)
+}
+
+/// What happened after the merge tool closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeToolOutcome {
+    pub tool: String,
+    pub exit_success: bool,
+    /// Whether the working file still has conflict markers.
+    pub markers_remain: bool,
+}
+
+pub fn has_conflict_markers(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("<<<<<<<") || line.starts_with(">>>>>>>") || line == "======="
+    })
+}
+
+/// Opens `path`'s conflict in the merge tool `command` and waits until the tool is closed.
+pub fn run_merge_tool(root: &str, path: &str, command: &str) -> AppResult<MergeToolOutcome> {
+    let program = merge_tool_program(command).ok_or_else(|| {
+        AppError::General(format!(
+            "The merge tool '{}' is not installed or not in PATH. Choose another one in Settings → General → Merge Tool.",
+            merge_tool_name(command)
+        ))
+    })?;
+    let files = prepare_merge_files(root, path)?;
+    let arguments = files.arguments(command);
+    let status = std::process::Command::new(&program)
+        .args(&arguments[1..])
+        .current_dir(root)
+        .status()
+        .map_err(|error| AppError::General(format!("Could not start {}: {error}", program.display())))?;
+    let merged = std::fs::read_to_string(&files.merged).unwrap_or_default();
+    Ok(MergeToolOutcome {
+        tool: merge_tool_name(command),
+        exit_success: status.success(),
+        markers_remain: has_conflict_markers(&merged),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_split_like_a_shell_without_running_one() {
+        assert_eq!(
+            split_command(r#""C:\Program Files\Tool\tool.exe" -o "$MERGED" 'two words'"#),
+            vec![r"C:\Program Files\Tool\tool.exe", "-o", "$MERGED", "two words"]
+        );
+        assert_eq!(split_command("  code   --wait  "), vec!["code", "--wait"]);
+        assert_eq!(split_command(r#"tool """#), vec!["tool", ""]);
+    }
+
+    #[test]
+    fn placeholders_become_whole_arguments_even_with_spaces() {
+        let files = MergeFiles {
+            base: PathBuf::from("/tmp/a dir/f.BASE.c"),
+            local: PathBuf::from("/tmp/a dir/f.LOCAL.c"),
+            remote: PathBuf::from("/tmp/a dir/f.REMOTE.c"),
+            merged: PathBuf::from("/repo/f.c"),
+            dir: PathBuf::from("/nonexistent-ctrlgit-test-dir"),
+        };
+        assert_eq!(
+            files.arguments("kdiff3 $BASE $LOCAL $REMOTE -o $MERGED"),
+            vec!["kdiff3", "/tmp/a dir/f.BASE.c", "/tmp/a dir/f.LOCAL.c", "/tmp/a dir/f.REMOTE.c", "-o", "/repo/f.c"]
+        );
+        assert_eq!(
+            files.arguments("TortoiseGitMerge -merged:$MERGED"),
+            vec!["TortoiseGitMerge", "-merged:/repo/f.c"]
+        );
+    }
+
+    #[test]
+    fn names_come_from_presets_or_the_program() {
+        assert_eq!(merge_tool_name(MERGE_TOOL_PRESETS[0].command), "VS Code");
+        assert_eq!(merge_tool_name("/opt/mytool/bin/mt $MERGED"), "/opt/mytool/bin/mt");
+        assert_eq!(effective_merge_tool("  custom $MERGED "), Some("custom $MERGED".into()));
+    }
+}

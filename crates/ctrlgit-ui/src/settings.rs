@@ -3,6 +3,9 @@ use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 use ctrlgit_core::config::{CtrlGitConfig, get_config_path, save_config};
 use ctrlgit_core::git_exec;
+use ctrlgit_core::mergetool::{
+    MERGE_TOOL_PRESETS, effective_merge_tool, merge_tool_name, merge_tool_program,
+};
 use ctrlgit_core::types::RepoState;
 use std::time::Instant;
 
@@ -97,6 +100,11 @@ pub struct SettingsState {
     pub git_email_input: String,
     pub clone_folder_input: String,
     pub editor_command_input: String,
+    pub merge_tool_input: String,
+    /// Which merge tool presets are installed, checked once when Settings opens (it scans PATH).
+    pub merge_tools_installed: Vec<bool>,
+    /// The configured merge tool's resolved program, for the command being edited.
+    pub merge_tool_detected: Option<(String, Option<String>)>,
     pub initialized: bool,
 }
 
@@ -111,6 +119,9 @@ impl Default for SettingsState {
             git_email_input: String::new(),
             clone_folder_input: String::new(),
             editor_command_input: String::new(),
+            merge_tool_input: String::new(),
+            merge_tools_installed: Vec::new(),
+            merge_tool_detected: None,
             initialized: false,
         }
     }
@@ -300,6 +311,11 @@ pub fn render_settings_content(
         }
         state.clone_folder_input = config.clone_default_folder.clone();
         state.editor_command_input = config.editor_command.clone();
+        state.merge_tool_input = config.merge_tool_command.clone();
+        state.merge_tools_installed = MERGE_TOOL_PRESETS
+            .iter()
+            .map(|preset| merge_tool_program(preset.command).is_some())
+            .collect();
         state.initialized = true;
     }
 
@@ -979,6 +995,17 @@ fn render_general_section(
         );
     }
 
+    // External merge tool card
+    if matches_filter(
+        filter,
+        &[
+            "merge", "tool", "merge tool", "mergetool", "conflict", "3-way", "meld", "kdiff3", "beyond", "p4merge", "vscode",
+            "external",
+        ],
+    ) {
+        changed |= render_merge_tool_card(ui, config, state);
+    }
+
     // Safety and Prompts
     if matches_filter(
         filter,
@@ -1071,6 +1098,99 @@ fn render_general_section(
         );
     }
 
+    changed
+}
+
+/// Presets with their install status, the editable command, and what it resolves to.
+fn render_merge_tool_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) -> bool {
+    let mut changed = false;
+    card_frame(
+        ui,
+        "Merge Tool",
+        "External 3-way merge tool used by \"Open in merge tool\" in the conflict editor",
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Presets:").font(font_small()).color(COLOR_TEXT_MUTED));
+                for (index, preset) in MERGE_TOOL_PRESETS.iter().enumerate() {
+                    let installed = state.merge_tools_installed.get(index).copied().unwrap_or(false);
+                    let active = state.merge_tool_input.trim() == preset.command;
+                    let label = if installed { format!("{} ✓", preset.name) } else { preset.name.to_string() };
+                    let color = if active {
+                        COLOR_ACCENT_CYAN
+                    } else if installed {
+                        COLOR_TEXT_PRIMARY
+                    } else {
+                        COLOR_TEXT_MUTED
+                    };
+                    let button = egui::Button::new(egui::RichText::new(label).font(font_small()).color(color))
+                        .fill(if active { COLOR_BG_SELECTED } else { Color32::TRANSPARENT });
+                    let hover = if installed {
+                        format!("Use {} (installed)\n{}", preset.name, preset.command)
+                    } else {
+                        format!("Use {} (not found on this system)\n{}", preset.name, preset.command)
+                    };
+                    if ui.add(button).on_hover_text(hover).clicked() {
+                        state.merge_tool_input = preset.command.to_string();
+                        config.merge_tool_command = preset.command.to_string();
+                        state.merge_tool_detected = None;
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            if setting_text_row(
+                ui,
+                "Merge tool command",
+                "Program and arguments; $BASE, $LOCAL (A, checked out), $REMOTE (B, incoming) and $MERGED (the file to write) are replaced by the files. Leave empty to use the first installed preset.",
+                &mut state.merge_tool_input,
+                "code --wait --merge $LOCAL $REMOTE $BASE $MERGED",
+            ) {
+                config.merge_tool_command = state.merge_tool_input.trim().to_string();
+                state.merge_tool_detected = None;
+                changed = true;
+            }
+
+            // What will actually run, resolved once per change of the command.
+            let input = state.merge_tool_input.trim().to_string();
+            if state.merge_tool_detected.as_ref().map(|(command, _)| command) != Some(&input) {
+                let resolved = effective_merge_tool(&input)
+                    .and_then(|command| merge_tool_program(&command).map(|path| (command, path)))
+                    .map(|(command, path)| format!("{} → {}", merge_tool_name(&command), path.display()));
+                state.merge_tool_detected = Some((input.clone(), resolved));
+            }
+            let resolved = state.merge_tool_detected.as_ref().and_then(|(_, resolved)| resolved.clone());
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                match &resolved {
+                    Some(resolved) => {
+                        paint_codicon(ui.painter(), icon_rect, Codicon::Check, COLOR_SUCCESS);
+                        let prefix = if input.is_empty() { "Using the first installed preset: " } else { "Will run " };
+                        ui.label(egui::RichText::new(format!("{prefix}{resolved}")).font(font_small()).color(COLOR_SUCCESS));
+                    }
+                    None => {
+                        paint_codicon(ui.painter(), icon_rect, Codicon::Warning, COLOR_WARNING);
+                        ui.label(
+                            egui::RichText::new(if input.is_empty() {
+                                "No preset is installed: pick one above or type a command"
+                            } else {
+                                "This program was not found in PATH"
+                            })
+                            .font(font_small())
+                            .color(COLOR_WARNING),
+                        );
+                    }
+                }
+            });
+            if !input.is_empty() && !["$MERGED"].iter().all(|p| input.contains(p)) {
+                ui.label(
+                    egui::RichText::new("The command has no $MERGED: the tool will not know which file to write.")
+                        .font(font_small())
+                        .color(COLOR_WARNING),
+                );
+            }
+        },
+    );
     changed
 }
 

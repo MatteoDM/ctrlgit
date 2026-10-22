@@ -2,6 +2,7 @@ use crossbeam_channel::{Receiver, unbounded};
 use ctrlgit_core::config::{CtrlGitConfig, load_config};
 use ctrlgit_core::git::discover::canonical_path;
 use ctrlgit_core::git_exec;
+use ctrlgit_core::mergetool::{MergeToolOutcome, effective_merge_tool, merge_tool_name, run_merge_tool};
 use ctrlgit_core::ops::*;
 use ctrlgit_core::repo::{RefreshCursor, RefreshOutcome, get_commit_detail, refresh_repo_state};
 use ctrlgit_core::types::{CommitDetail, DiffSource, FileChange, Filter, RepoState, Row, Scope};
@@ -326,6 +327,9 @@ pub struct CtrlGitApp {
     pub open_first_file_on_detail: bool,
     pub window_focused: bool,
 
+    /// Results of the external merge tool: the file and what happened once the tool closed.
+    pub merge_tool_tx: crossbeam_channel::Sender<(String, Result<MergeToolOutcome, String>)>,
+    pub merge_tool_rx: crossbeam_channel::Receiver<(String, Result<MergeToolOutcome, String>)>,
     pub auto_fetch_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
     pub auto_fetch_rx: crossbeam_channel::Receiver<(String, Result<(), String>)>,
     pub auto_fetch_running: bool,
@@ -383,6 +387,7 @@ impl CtrlGitApp {
 
         let (refresh_tx, refresh_rx) = unbounded();
         let (auto_fetch_tx, auto_fetch_rx) = unbounded();
+        let (merge_tool_tx, merge_tool_rx) = unbounded();
         let (diff_tx, diff_rx) = unbounded();
         let (commit_detail_tx, commit_detail_rx) = unbounded();
         let (local_job_tx, local_job_rx) =
@@ -507,6 +512,8 @@ impl CtrlGitApp {
             window_focused: true,
             auto_fetch_tx,
             auto_fetch_rx,
+            merge_tool_tx,
+            merge_tool_rx,
             auto_fetch_running: false,
             next_auto_fetch: Instant::now() + FIRST_AUTO_FETCH_DELAY,
             auto_fetch_failing: false,
@@ -1050,6 +1057,94 @@ impl CtrlGitApp {
         });
     }
 
+    /// Opens `path`'s conflict in the external merge tool on a worker thread; the result comes
+    /// back through `merge_tool_rx` when the tool is closed.
+    fn launch_merge_tool(&mut self, ctx: &egui::Context, path: String) {
+        let Some(command) = effective_merge_tool(&self.config.merge_tool_command) else {
+            self.set_status("No merge tool found: choose one in Settings → General → Merge Tool");
+            self.settings_state.active_category = crate::settings::SettingsCategory::General;
+            self.settings_state.search_query = "merge tool".to_string();
+            self.active_tab = AppTab::Settings;
+            return;
+        };
+        let tool = merge_tool_name(&command);
+        if let Some(editor) = self.inspector_state.conflict_editor.as_mut() {
+            editor.external_running = true;
+        }
+        self.set_status(format!("Waiting for {tool} to close…"));
+        let root = self.repo_root.clone();
+        let tx = self.merge_tool_tx.clone();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-merge-tool".into())
+            .spawn(move || {
+                let result = run_merge_tool(&root, &path, &command).map_err(|error| error.to_string());
+                let _ = tx.send((path, result));
+                ctx.request_repaint();
+            });
+        if spawned.is_err() {
+            self.set_status(format!("Could not start {tool}"));
+            if let Some(editor) = self.inspector_state.conflict_editor.as_mut() {
+                editor.external_running = false;
+            }
+        }
+    }
+
+    /// After the merge tool closed: a file without conflict markers is staged as resolved and the
+    /// next conflict opens; otherwise the editor reloads what the tool saved.
+    fn finish_merge_tool(&mut self, path: String, result: Result<MergeToolOutcome, String>) {
+        let editing_this = self
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .is_some_and(|editor| editor.path == path);
+        if let Some(editor) = self.inspector_state.conflict_editor.as_mut() {
+            editor.external_running = false;
+        }
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.set_status(error);
+                return;
+            }
+        };
+        if !outcome.markers_remain {
+            match mark_conflict_resolved(&self.repo_root, &path) {
+                Ok(()) => {
+                    // Shown once the refresh lands, instead of "Repository refreshed".
+                    self.status_after_refresh = Some(format!("Resolved '{path}' in {}", outcome.tool));
+                    self.refresh_state();
+                    if editing_this {
+                        match get_unresolved_conflict_paths(&self.repo_root) {
+                            Ok(paths) if !paths.is_empty() => self.open_conflict_file(FileChange {
+                                status: "C".to_string(),
+                                path: paths[0].clone(),
+                                old_path: None,
+                            }),
+                            _ => {
+                                self.inspector_state.conflict_editor = None;
+                                self.inspector_state.selected_file = None;
+                                self.inspector_state.diff_content = None;
+                            }
+                        }
+                    }
+                }
+                Err(error) => self.set_status(format!("Could not mark '{path}' as resolved: {error}")),
+            }
+            return;
+        }
+        self.set_status(format!(
+            "{} closed; '{path}' still has conflict markers",
+            outcome.tool
+        ));
+        if editing_this {
+            if let Ok(mut editor) = new_conflict_editor(&self.repo_root, &path) {
+                editor.external_tool = Some(outcome.tool);
+                self.inspector_state.conflict_editor = Some(editor);
+            }
+        }
+    }
+
     /// Brings the conflicts panel into view (the inspector, on the working changes) and opens the
     /// next conflicted file in the merge tool.
     fn show_operation_panel(&mut self) {
@@ -1073,7 +1168,9 @@ impl CtrlGitApp {
 
     fn open_conflict_file(&mut self, mut file: FileChange) {
         match new_conflict_editor(&self.repo_root, &file.path) {
-            Ok(editor) => {
+            Ok(mut editor) => {
+                editor.external_tool =
+                    effective_merge_tool(&self.config.merge_tool_command).map(|command| merge_tool_name(&command));
                 file.status = "C".to_string();
                 self.inspector_state.selected_file = Some(file.clone());
                 self.inspector_state.is_working_tree = true;
@@ -1847,6 +1944,9 @@ impl eframe::App for CtrlGitApp {
         }
 
         self.maybe_start_auto_fetch(ctx);
+        while let Ok((path, result)) = self.merge_tool_rx.try_recv() {
+            self.finish_merge_tool(path, result);
+        }
         while let Ok((root, result)) = self.auto_fetch_rx.try_recv() {
             self.auto_fetch_running = false;
             if root != self.repo_root {
@@ -3462,15 +3562,7 @@ impl eframe::App for CtrlGitApp {
                         }
                         match conflict_action {
                             Some(ConflictMergeAction::OpenExternal) => {
-                                let full_path = std::path::Path::new(&self.repo_root).join(&file.path);
-                                let full_path = full_path.to_string_lossy();
-                                match ctrlgit_core::open_in_editor(
-                                    &full_path,
-                                    &self.config.editor_command,
-                                ) {
-                                    Ok(()) => self.set_status(format!("Opened '{}' in editor", file.path)),
-                                    Err(error) => self.set_status(format!("Could not open conflict in editor: {}", error)),
-                                }
+                                self.launch_merge_tool(ui.ctx(), file.path.clone());
                             }
                             Some(ConflictMergeAction::Close) => close_conflict = true,
                             Some(ConflictMergeAction::UseSide(side)) => {

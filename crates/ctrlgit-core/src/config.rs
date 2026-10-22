@@ -138,6 +138,11 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.editor.command", default = "default_editor_command")]
     pub editor_command: String,
 
+    /// External 3-way merge tool, with `$BASE`, `$LOCAL`, `$REMOTE` and `$MERGED` placeholders.
+    /// Empty uses the first installed preset (see `mergetool::MERGE_TOOL_PRESETS`).
+    #[serde(rename = "ctrlgit.mergeTool.command", default)]
+    pub merge_tool_command: String,
+
     #[serde(rename = "ctrlgit.editor.autoOpen", default = "default_false")]
     pub auto_open_in_editor: bool,
 
@@ -453,6 +458,7 @@ impl Default for AppConfig {
             clone_in_background: default_true(),
             clone_default_folder: String::new(),
             editor_command: default_editor_command(),
+            merge_tool_command: String::new(),
             auto_open_in_editor: default_false(),
             graph_branch_label_colors: default_true(),
             branches_open_in: default_branches_open_in(),
@@ -550,6 +556,7 @@ mod tests {
         assert_eq!(config.repository_refresh_interval_seconds, 5);
         assert_eq!(config.auto_fetch_interval_minutes, 5);
         assert_eq!(config.toolbar_fetch_action, "fetchAll");
+        assert_eq!(config.merge_tool_command, "");
     }
 
     #[test]
