@@ -181,6 +181,9 @@ When cherry-picking one or more commits (`Ctrl + Click` commits in graph → Rig
 ### Editing any commit message
 Right-click a commit of the checked-out branch → **Edit commit message...** (or **Reword** in the commit details) opens its full message, body included. The last commit is amended. An older commit is rewritten with a rebase: it is recreated with the new message (same content, author and date) and the commits after it are replayed on top — merges are kept and uncommitted changes are stashed and restored meanwhile. The dialog says how many commits are replayed and warns when they were already pushed, since the branch will then need a force push.
 
+### Messages while a rebase, cherry-pick or revert is stopped
+When one of these stops at a conflict, the conflicts panel shows **Message of commit abc1234** with that commit's own message in the Summary / Description boxes. Edit it before **Continue** to change it; at the next stop the panel loads the next commit's message.
+
 ---
 
 ## 7. Safe Force Push with Lease

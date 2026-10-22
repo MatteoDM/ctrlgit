@@ -1865,3 +1865,59 @@ fn e2e_graph_rewords_an_older_commit_through_a_rebase() {
         );
     });
 }
+
+#[test]
+fn e2e_rebase_stop_lets_the_replayed_commit_message_be_edited() {
+    run_isolated("e2e_rebase_stop_lets_the_replayed_commit_message_be_edited", |area| {
+        let repo = area.join("rebase");
+        fs::create_dir_all(&repo).expect("create repository");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        fs::write(repo.join("f.txt"), "base\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "base"]);
+        git(&repo, &["checkout", "-q", "-b", "feature"]);
+        fs::write(repo.join("f.txt"), "feature\n").unwrap();
+        git(&repo, &["commit", "-qam", "feature change"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        fs::write(repo.join("f.txt"), "main\n").unwrap();
+        git(&repo, &["commit", "-qam", "main change"]);
+        git(&repo, &["checkout", "-q", "feature"]);
+        let rebase = Command::new("git").args(["rebase", "main"]).current_dir(&repo).output().unwrap();
+        assert!(!rebase.status.success(), "the rebase stops at a conflict");
+        let repo = canonical_path(&repo).expect("canonicalize");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("the rebase to be detected", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.operation.as_deref() == Some("rebase") && r.operation_detail.is_some()
+            })
+        });
+        d.settle();
+        assert!(d.has("Rebase Conflicts") && d.has("Rebasing feature onto main"), "{:?}", d.visible_labels());
+        assert!(
+            d.visible_labels().iter().any(|label| label.starts_with("Message of commit ")),
+            "the panel names the commit being replayed"
+        );
+        assert_eq!(d.app.inspector_state.operation_summary, "feature change");
+
+        d.click_label("C f.txt");
+        d.click_label("B only");
+        d.click_label("Save and mark resolved");
+        d.run_until("the conflict to be resolved", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.working.conflicts.is_empty()) && !app.is_refreshing
+        });
+        d.app.inspector_state.operation_summary = "feature change, rebased on main".into();
+        d.click_label("Continue Rebase");
+        d.run_until("the rebase to finish", |app| {
+            !app.git_action_running && app.repo_state.as_ref().is_some_and(|r| r.operation.is_none())
+        });
+        assert_eq!(
+            git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+            "feature change, rebased on main"
+        );
+        assert_eq!(git_stdout(&repo, &["branch", "--show-current"]).trim(), "feature");
+    });
+}

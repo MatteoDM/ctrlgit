@@ -521,7 +521,13 @@ fn current_branch_name(root: &str) -> Option<String> {
 pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
     let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
     let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
-    let message = read("MERGE_MSG")
+    // A rebase commits the replayed commit with `rebase-merge/message`; the others use MERGE_MSG.
+    let message_file = if kind == "rebase" && git_dir.join("rebase-merge/message").is_file() {
+        "rebase-merge/message"
+    } else {
+        "MERGE_MSG"
+    };
+    let message = read(message_file)
         .map(|text| {
             text.lines()
                 .filter(|line| !line.starts_with('#'))
@@ -563,11 +569,18 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
         }
         _ => return None,
     };
+    let stopped_at = match kind {
+        "rebase" => "REBASE_HEAD",
+        "revert" => "REVERT_HEAD",
+        "cherry-pick" => "CHERRY_PICK_HEAD",
+        _ => "MERGE_HEAD",
+    };
     Some(OperationDetail {
         kind: kind.to_string(),
         source,
         target,
         message,
+        commit: short_hash(root, stopped_at),
     })
 }
 
@@ -615,10 +628,28 @@ pub fn get_merge_side_labels(root: &str) -> (String, String) {
     (current, incoming)
 }
 
-/// Finishes the in-progress operation once its conflicts are resolved. A merge commits with
-/// `message` (or git's prepared one); rebase, cherry-pick and revert continue without an editor.
+/// Finishes the in-progress operation once its conflicts are resolved, without an editor. A
+/// merge commits with `message` (or git's prepared one). For a rebase, cherry-pick or revert,
+/// `message` replaces the message of the commit being replayed: git reads it from
+/// `rebase-merge/message` (rebase) or `MERGE_MSG` (cherry-pick, revert) when continuing.
 pub fn continue_operation(root: &str, kind: &str, message: Option<&str>) -> AppResult<()> {
     let no_editor = [("GIT_EDITOR", "true")];
+    if let (Some(message), true) = (
+        message.map(str::trim).filter(|message| !message.is_empty()),
+        matches!(kind, "rebase" | "cherry-pick" | "revert"),
+    ) {
+        let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+            .ok_or_else(|| AppError::GitError("Could not find the .git directory".to_string()))?
+            .git_dir;
+        let file = if kind == "rebase" {
+            git_dir.join("rebase-merge/message")
+        } else {
+            git_dir.join("MERGE_MSG")
+        };
+        if kind != "rebase" || file.is_file() {
+            std::fs::write(&file, format!("{message}\n"))?;
+        }
+    }
     match kind {
         "merge" => match message.map(str::trim).filter(|message| !message.is_empty()) {
             Some(message) => {

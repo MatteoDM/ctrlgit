@@ -496,3 +496,51 @@ fn a_missing_merge_tool_is_reported_with_where_to_choose_another() {
         "the conflict is left untouched"
     );
 }
+
+#[test]
+fn the_message_can_be_edited_at_each_rebase_and_cherry_pick_stop() {
+    let repo = TestRepo::new();
+    let path = repo.path();
+    git(path, &["init", "-q", "-b", "main"]);
+    git(path, &["config", "user.name", "CtrlGit Test"]);
+    git(path, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(path, &["config", "core.autocrlf", "false"]);
+    std::fs::write(path.join("f.txt"), "base\n").unwrap();
+    git(path, &["add", "f.txt"]);
+    git(path, &["commit", "-qm", "base"]);
+    git(path, &["checkout", "-qb", "feature"]);
+    std::fs::write(path.join("f.txt"), "feature\n").unwrap();
+    git(path, &["-c", "user.name=Ada", "commit", "-qam", "feature change\n\nwhy it changed"]);
+    std::fs::write(path.join("g.txt"), "g\n").unwrap();
+    git(path, &["add", "g.txt"]);
+    git(path, &["commit", "-qm", "second feature commit"]);
+    git(path, &["checkout", "-q", "main"]);
+    std::fs::write(path.join("f.txt"), "main\n").unwrap();
+    git(path, &["commit", "-qam", "main change"]);
+    let root = path.to_str().unwrap();
+
+    git(path, &["checkout", "-q", "feature"]);
+    let rebase = Command::new("git").args(["rebase", "main"]).current_dir(path).output().unwrap();
+    assert!(!rebase.status.success());
+    let detail = ctrlgit_core::ops::operation_detail(root, "rebase").expect("rebase detail");
+    assert_eq!(detail.message.as_deref(), Some("feature change\n\nwhy it changed"), "the stopped commit's own message");
+    assert!(detail.commit.is_some(), "which commit the rebase stopped at");
+    save_conflict_resolution(root, "f.txt", "main and feature\n").unwrap();
+    ctrlgit_core::ops::continue_operation(root, "rebase", Some("feature change, rebased\n\nnew body"))
+        .expect("continue with an edited message");
+    assert_eq!(git(path, &["log", "-1", "--format=%B", "HEAD~1"]).trim(), "feature change, rebased\n\nnew body");
+    assert_eq!(git(path, &["log", "-1", "--format=%an", "HEAD~1"]).trim(), "Ada", "author kept");
+    assert_eq!(git(path, &["log", "-1", "--format=%s"]).trim(), "second feature commit", "later commits untouched");
+
+    // Cherry-pick: MERGE_MSG carries the message.
+    git(path, &["checkout", "-q", "-b", "other", "main~1"]);
+    std::fs::write(path.join("f.txt"), "other\n").unwrap();
+    git(path, &["commit", "-qam", "other change"]);
+    git(path, &["checkout", "-q", "-b", "pick", "main"]);
+    let pick = Command::new("git").args(["cherry-pick", "other"]).current_dir(path).output().unwrap();
+    assert!(!pick.status.success());
+    save_conflict_resolution(root, "f.txt", "picked\n").unwrap();
+    ctrlgit_core::ops::continue_operation(root, "cherry-pick", Some("picked with a new message"))
+        .expect("continue the cherry-pick");
+    assert_eq!(git(path, &["log", "-1", "--format=%s"]).trim(), "picked with a new message");
+}

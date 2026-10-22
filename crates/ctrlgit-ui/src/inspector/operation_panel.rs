@@ -84,7 +84,7 @@ pub fn render_operation_panel(
     let message_key = repo
         .operation_detail
         .as_ref()
-        .map(|d| format!("{}:{}:{}", d.kind, d.source, d.target))
+        .map(|d| format!("{}:{}:{}:{}", d.kind, d.source, d.target, d.commit.as_deref().unwrap_or("")))
         .unwrap_or_else(|| kind.to_string());
     if state.operation_message_key.as_deref() != Some(message_key.as_str()) {
         state.operation_message_key = Some(message_key);
@@ -118,29 +118,32 @@ pub fn render_operation_panel(
         .frame(egui::Frame::NONE.inner_margin(egui::Margin { top: 6, bottom: 4, ..Default::default() }))
         .show_separator_line(true)
         .show(ui, |ui| {
-            if kind == "merge" {
-                ui.label(egui::RichText::new("Commit Message").font(font_body()).strong().color(COLOR_TEXT_PRIMARY));
-                ui.add_space(2.0);
-                message_editor(
-                    ui,
-                    "operation_commit_message",
-                    &mut state.operation_summary,
-                    &mut state.operation_description,
-                    "Merge commit summary",
-                );
-            } else {
-                ui.label(
-                    egui::RichText::new("Each replayed commit keeps its own message.")
-                        .font(font_small())
-                        .color(COLOR_TEXT_DIM),
-                );
-            }
+            // Merges get a new commit; a rebase, cherry-pick or revert stop replays a commit whose
+            // message can be edited here before continuing.
+            let replayed = repo.operation_detail.as_ref().and_then(|d| d.commit.clone());
+            let heading = match (kind, &replayed) {
+                ("merge", _) | (_, None) => "Commit Message".to_string(),
+                (_, Some(commit)) => format!("Message of commit {commit}"),
+            };
+            ui.label(egui::RichText::new(heading).font(font_body()).strong().color(COLOR_TEXT_PRIMARY))
+                .on_hover_text(if kind == "merge" {
+                    "Message of the merge commit"
+                } else {
+                    "Message of the commit being replayed; edit it before continuing"
+                });
+            ui.add_space(2.0);
+            message_editor(
+                ui,
+                "operation_commit_message",
+                &mut state.operation_summary,
+                &mut state.operation_description,
+                if kind == "merge" { "Merge commit summary" } else { "Commit summary" },
+            );
             ui.add_space(6.0);
             let spacing = ui.spacing().item_spacing.x;
             let half = ((ui.available_width() - spacing) / 2.0).max(60.0);
             ui.horizontal(|ui| {
-                let can_finish = conflicts.is_empty()
-                    && (kind != "merge" || !state.operation_summary.trim().is_empty());
+                let can_finish = conflicts.is_empty() && !state.operation_summary.trim().is_empty();
                 let finish = primary_button(ui, &finish_label, can_finish, half).on_disabled_hover_text(
                     if conflicts.is_empty() {
                         "Write a commit summary first"
@@ -149,8 +152,7 @@ pub fn render_operation_panel(
                     },
                 );
                 if finish.clicked() {
-                    let message = (kind == "merge")
-                        .then(|| full_message(&state.operation_summary, &state.operation_description));
+                    let message = Some(full_message(&state.operation_summary, &state.operation_description));
                     action = Some(InspectorAction::ContinueOperation {
                         kind: kind.to_string(),
                         message,

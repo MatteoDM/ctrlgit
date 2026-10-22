@@ -236,8 +236,12 @@ pub struct OperationDetail {
     pub source: String,
     /// Where it goes: the checked-out branch, or the branch a rebase replays onto.
     pub target: String,
-    /// The commit message git prepared (`MERGE_MSG`), without comment lines.
+    /// The message git will use: the merge message, or the message of the commit a rebase,
+    /// cherry-pick or revert stopped at. Comment lines are removed.
     pub message: Option<String>,
+    /// The commit a rebase, cherry-pick or revert stopped at (short hash).
+    #[serde(default)]
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
