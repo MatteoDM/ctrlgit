@@ -59,6 +59,7 @@ fn repo_with_merge_conflict() -> TestRepo {
         repo.path(),
         &["config", "user.email", "ctrlgit@example.invalid"],
     );
+    git(repo.path(), &["config", "core.autocrlf", "false"]);
     std::fs::write(repo.path().join("conflict.txt"), "base\n").expect("write base");
     git(repo.path(), &["add", "conflict.txt"]);
     git(repo.path(), &["commit", "-qm", "base"]);
@@ -145,6 +146,14 @@ fn repo_with_submodule_conflict() -> (TestRepo, PathBuf, String, String) {
             submodule.to_str().expect("UTF-8 submodule path"),
             "deps/example",
         ],
+    );
+    git(
+        &repo.join("deps/example"),
+        &["config", "user.name", "CtrlGit Test"],
+    );
+    git(
+        &repo.join("deps/example"),
+        &["config", "user.email", "ctrlgit@example.invalid"],
     );
     git(&repo, &["-C", "deps/example", "checkout", "-q", &base]);
     git(&repo, &["add", "deps/example"]);

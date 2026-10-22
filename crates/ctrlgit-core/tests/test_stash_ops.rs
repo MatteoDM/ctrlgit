@@ -53,6 +53,7 @@ fn initialized_repo() -> TestRepo {
         repo.path(),
         &["config", "user.email", "ctrlgit@example.invalid"],
     );
+    git(repo.path(), &["config", "core.autocrlf", "false"]);
     std::fs::write(repo.path().join("tracked.txt"), "base\n").expect("write tracked file");
     git(repo.path(), &["add", "tracked.txt"]);
     git(repo.path(), &["commit", "-qm", "base"]);

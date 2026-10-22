@@ -50,6 +50,7 @@ impl TestArea {
         );
         git(&path, &["config", "commit.gpgsign", "false"]);
         git(&path, &["config", "core.editor", "true"]);
+        git(&path, &["config", "core.autocrlf", "false"]);
         path
     }
 }
@@ -422,8 +423,11 @@ fn clone_and_selected_submodule_updates_use_local_repositories() {
         false,
     )
     .expect("clone local repository");
+    // Windows runners check out with autocrlf=true, so the clone may contain CRLF.
     assert_eq!(
-        fs::read_to_string(clone_path.join("source.txt")).expect("read cloned file"),
+        fs::read_to_string(clone_path.join("source.txt"))
+            .expect("read cloned file")
+            .replace("\r\n", "\n"),
         "source\n"
     );
 
@@ -452,7 +456,8 @@ fn clone_and_selected_submodule_updates_use_local_repositories() {
         .expect("initialize selected submodule recursively");
     assert_eq!(
         fs::read_to_string(superproject.join("vendor/dependency/source.txt"))
-            .expect("read restored submodule file"),
+            .expect("read restored submodule file")
+            .replace("\r\n", "\n"),
         "source\n"
     );
 }

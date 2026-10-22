@@ -2133,6 +2133,8 @@ index 84275f9..1913d68 100644
         git_exec(root, &["init"]).expect("git init");
         git_exec(root, &["config", "user.name", "test"]).expect("git config name");
         git_exec(root, &["config", "user.email", "test@test.com"]).expect("git config email");
+        // Keep LF checkouts so content assertions also hold on Windows runners.
+        git_exec(root, &["config", "core.autocrlf", "false"]).expect("git config autocrlf");
         std::fs::write(tmp.join("tracked.txt"), "base\n").expect("write tracked file");
         git_exec(root, &["add", "tracked.txt"]).expect("git add");
         git_exec(root, &["commit", "-m", "initial"]).expect("git commit");

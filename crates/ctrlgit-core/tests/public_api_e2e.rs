@@ -1,7 +1,5 @@
 use crossbeam_channel::bounded;
-use ctrlgit_core::config::{
-    AppConfig, ConfigIdentity, RepoGroup, get_config_path, load_config, save_config,
-};
+use ctrlgit_core::config::{AppConfig, ConfigIdentity, RepoGroup};
 use ctrlgit_core::git::discover::{discover_repos, find_repo_root, is_git_repo};
 use ctrlgit_core::git::exec::{
     get_git_command_log, get_git_command_log_summary, git_exec, git_exec_stdin, log_git_command,
@@ -75,6 +73,12 @@ fn git(root: &Path, args: &[&str]) -> String {
 
 fn root(path: &Path) -> &str {
     path.to_str().expect("UTF-8 temporary repository path")
+}
+
+fn canonical<P: AsRef<Path>>(path: P) -> PathBuf {
+    path.as_ref()
+        .canonicalize()
+        .expect("canonicalize temporary repository path")
 }
 
 fn commit_file(repo: &Path, path: &str, content: &str, message: &str) -> String {
@@ -229,8 +233,8 @@ fn repository_discovery_and_state_queries_use_real_git_data() {
 
     assert!(is_git_repo(&parent));
     assert_eq!(
-        find_repo_root(&parent.join("nested")).expect("find containing repository"),
-        parent
+        canonical(find_repo_root(&parent.join("nested")).expect("find containing repository")),
+        canonical(&parent)
     );
     let found = discover_repos(vec![
         area.path().to_string_lossy().into_owned(),
@@ -240,12 +244,16 @@ fn repository_discovery_and_state_queries_use_real_git_data() {
     assert_eq!(
         found
             .iter()
-            .filter(|repo| repo.root == root(&parent))
+            .filter(|repo| canonical(&repo.root) == canonical(&parent))
             .count(),
         1,
         "discovery should canonicalize and deduplicate repositories"
     );
-    assert!(found.iter().any(|repo| repo.root == root(&child)));
+    assert!(
+        found
+            .iter()
+            .any(|repo| canonical(&repo.root) == canonical(&child))
+    );
 
     let rows = get_commits(root(&parent), 0, 1).expect("read first page of commits");
     assert_eq!(rows.len(), 1);
@@ -388,8 +396,13 @@ fn repository_groups_keep_recent_and_group_membership_consistent() {
     );
 }
 
+// Only Linux honors XDG_CONFIG_HOME, so the isolated child process can't be
+// confined to a temp dir elsewhere without writing the developer's real config.
+#[cfg(target_os = "linux")]
 #[test]
 fn config_load_save_round_trips_in_an_isolated_process() {
+    use ctrlgit_core::config::{get_config_path, load_config, save_config};
+
     const CHILD_MARKER: &str = "CTRLGIT_CONFIG_API_E2E_CHILD";
     if std::env::var_os(CHILD_MARKER).is_some() {
         let config_dir = std::env::var_os("XDG_CONFIG_HOME").expect("isolated XDG config dir");
