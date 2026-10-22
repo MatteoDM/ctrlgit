@@ -1203,7 +1203,10 @@ pub fn render_sidebar(
                     let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                     paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, COLOR_ACCENT_GREEN);
                     ui.label(egui::RichText::new("Active:").font(font_small()).color(COLOR_TEXT_DIM));
-                    ui.label(egui::RichText::new(active).font(font_body()).color(COLOR_ACCENT_GREEN).strong());
+                    // Truncated: a long name would widen the scroll content and push every row's
+                    // badges past the sidebar's right edge.
+                    ui.add(egui::Label::new(egui::RichText::new(active).font(font_body()).color(COLOR_ACCENT_GREEN).strong()).truncate())
+                        .on_hover_text(active);
                 });
             });
             ui.add_space(4.0);

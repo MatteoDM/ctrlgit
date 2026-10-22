@@ -1289,3 +1289,38 @@ fn e2e_sidebar_sections_stay_collapsed_across_repositories_and_restarts() {
         },
     );
 }
+
+#[test]
+fn e2e_long_active_branch_keeps_sidebar_badges_inside_a_narrow_sidebar() {
+    run_isolated(
+        "e2e_long_active_branch_keeps_sidebar_badges_inside_a_narrow_sidebar",
+        |area| {
+            let repo = fixture_repo(area);
+            let long = "feature/a-very-long-branch-name-that-does-not-fit-the-sidebar";
+            git(&repo, &["checkout", "-q", "-b", long]);
+            let mut d = Driver::open_with(&repo, |app| app.config.sidebar_width = 160.0);
+            d.settle();
+
+            let sidebar_right = d.app.config.sidebar_width;
+            let badges: Vec<&TextHit> = d
+                .texts
+                .iter()
+                .filter(|hit| matches!(hit.text.as_str(), "LOCAL" | "L"))
+                .filter(|hit| hit.clip.contains(hit.center))
+                .collect();
+            assert_eq!(
+                badges.len(),
+                2,
+                "one badge per local branch: {:?}",
+                d.visible_labels()
+            );
+            for badge in badges {
+                assert!(
+                    badge.center.x < sidebar_right,
+                    "badge at x={} is past the sidebar edge {sidebar_right}",
+                    badge.center.x
+                );
+            }
+        },
+    );
+}
