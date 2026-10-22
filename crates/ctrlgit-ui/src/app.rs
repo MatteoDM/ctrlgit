@@ -992,6 +992,50 @@ impl CtrlGitApp {
         self.refresh_state();
     }
 
+    /// Finishes the in-progress merge, rebase, cherry-pick or revert from the conflicts panel.
+    fn continue_operation(&mut self, kind: String, message: Option<String>) {
+        let label = match kind.as_str() {
+            "merge" => "Commit merge",
+            "rebase" => "Continue rebase",
+            "revert" => "Continue revert",
+            _ => "Continue cherry-pick",
+        };
+        self.inspector_state.conflict_editor = None;
+        self.inspector_state.selected_file = None;
+        self.inspector_state.diff_content = None;
+        self.inspector_state.operation_message_key = None;
+        self.run_git_action_async(label, move |root| {
+            continue_operation(&root, &kind, message.as_deref()).map_err(|error| error.to_string())
+        });
+    }
+
+    /// Stages conflicted files as they are on disk, then opens the next unresolved one, if any.
+    fn mark_conflicts_resolved(&mut self, paths: Vec<String>) {
+        let mut failures = Vec::new();
+        for path in &paths {
+            if let Err(error) = mark_conflict_resolved(&self.repo_root, path) {
+                failures.push(format!("{path}: {error}"));
+            }
+        }
+        let resolved = paths.len() - failures.len();
+        if failures.is_empty() {
+            self.set_status(format!("Marked {resolved} file(s) as resolved"));
+        } else {
+            self.set_status(format!("Could not mark as resolved: {}", failures.join("; ")));
+        }
+        let open_resolved = self
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .is_some_and(|editor| paths.contains(&editor.path));
+        if open_resolved && failures.is_empty() {
+            self.inspector_state.conflict_editor = None;
+            self.inspector_state.selected_file = None;
+            self.inspector_state.diff_content = None;
+        }
+        self.refresh_state();
+    }
+
     /// Runs what the toolbar's Fetch button is set to.
     fn run_toolbar_fetch(&mut self, mode: ToolbarFetchMode) {
         let autostash = self.config.pull_autostash;
@@ -2836,65 +2880,6 @@ impl eframe::App for CtrlGitApp {
                 ui.allocate_ui_with_layout(vec2(right_alloc_w, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
 
-                    if let Some(operation) = active_operation.as_deref() {
-                        let abort = ui.add_enabled(
-                            !self.git_action_running,
-                            egui::Button::new(
-                                egui::RichText::new(format!("Abort {operation}"))
-                                    .font(font_small())
-                                    .color(egui::Color32::WHITE)
-                                    .strong(),
-                            )
-                            .fill(COLOR_DANGER.linear_multiply(0.85))
-                            .corner_radius(CornerRadius::same(4)),
-                        );
-                        if abort
-                            .on_hover_text(format!("Abort the in-progress {operation}"))
-                            .clicked()
-                        {
-                            self.prompt_modal = Some(PromptModal::AbortOperationConfirm {
-                                operation: operation.to_string(),
-                            });
-                        }
-
-                        let can_continue = !self.git_action_running
-                            && self.repo_state.as_ref().is_some_and(|repo| {
-                                repo.working.conflicts.is_empty()
-                            });
-                        let continue_button = ui.add_enabled(
-                            can_continue,
-                            egui::Button::new(
-                                egui::RichText::new(format!("Continue {operation}"))
-                                    .font(font_small())
-                                    .color(egui::Color32::WHITE)
-                                    .strong(),
-                            )
-                            .fill(COLOR_SUCCESS.linear_multiply(0.85))
-                            .corner_radius(CornerRadius::same(4)),
-                        );
-                        if continue_button
-                            .on_hover_text(format!("Continue the in-progress {operation}"))
-                            .clicked()
-                        {
-                            let operation = operation.to_string();
-                            self.run_git_action_async(
-                                if operation == "rebase" {
-                                    "Continue rebase"
-                                } else {
-                                    "Continue merge"
-                                },
-                                move |root| {
-                                    if operation == "rebase" {
-                                        rebase_continue(&root).map_err(|error| error.to_string())
-                                    } else {
-                                        merge_continue(&root).map_err(|error| error.to_string())
-                                    }
-                                },
-                            );
-                        }
-                        ui.separator();
-                    }
-
                     // Console Drawer Toggle Button in Status Bar
                     let console_btn = ui.add(
                         egui::Button::new(
@@ -3372,6 +3357,15 @@ impl eframe::App for CtrlGitApp {
                                         InspectorAction::SelectConflictFile(file) => {
                                             self.open_conflict_file(file);
                                         }
+                                        InspectorAction::ContinueOperation { kind, message } => {
+                                            self.continue_operation(kind, message);
+                                        }
+                                        InspectorAction::AbortOperation(operation) => {
+                                            self.prompt_modal = Some(PromptModal::AbortOperationConfirm { operation });
+                                        }
+                                        InspectorAction::MarkResolved(paths) => {
+                                            self.mark_conflicts_resolved(paths);
+                                        }
                                         InspectorAction::StageFiles(paths) => {
                                             self.queue_local_job("Staging", None, move |root| {
                                                 stage_files(root, &paths)
@@ -3462,59 +3456,7 @@ impl eframe::App for CtrlGitApp {
                         self.inspector_state.conflict_editor.as_mut(),
                     ) {
                         let mut close_conflict = false;
-                        let mut conflict_action = None;
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                if render_tab_item(ui, false, Codicon::GitCommit, "Graph (Esc)", None) {
-                                    close_conflict = true;
-                                }
-                                let badge_color = egui::Color32::from_rgb(100, 230, 222);
-                                let (badge, _) =
-                                    ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                                ui.painter().rect_filled(
-                                    badge,
-                                    CornerRadius::same(3),
-                                    badge_color.linear_multiply(0.18),
-                                );
-                                ui.painter().text(
-                                    badge.center(),
-                                    Align2::CENTER_CENTER,
-                                    "C",
-                                    font_small(),
-                                    badge_color,
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&file.path)
-                                            .font(font_heading())
-                                            .strong(),
-                                    )
-                                    .truncate(),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if codicon_icon_button(
-                                            ui,
-                                            Codicon::Close,
-                                            14.0,
-                                            "Close conflict editor (Esc)",
-                                        )
-                                        .clicked()
-                                        {
-                                            close_conflict = true;
-                                        }
-                                    },
-                                );
-                            });
-                            ui.separator();
-                            let merge_in_progress = self
-                                .repo_state
-                                .as_ref()
-                                .is_some_and(|repo| repo.operation.as_deref() == Some("merge"));
-                            conflict_action =
-                                render_conflict_merge(ui, editor, merge_in_progress);
-                        });
+                        let conflict_action = render_conflict_merge(ui, editor);
 
                         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
                             close_conflict = true;
@@ -3531,40 +3473,7 @@ impl eframe::App for CtrlGitApp {
                                     Err(error) => self.set_status(format!("Could not open conflict in editor: {}", error)),
                                 }
                             }
-                            Some(ConflictMergeAction::MarkResolved) => {
-                                match mark_conflict_resolved(&self.repo_root, &file.path) {
-                                    Ok(()) => {
-                                        self.refresh_state();
-                                        match get_unresolved_conflict_paths(&self.repo_root) {
-                                        Ok(paths) => {
-                                            if let Some(next_path) = paths.first() {
-                                                self.open_conflict_file(FileChange {
-                                                    status: "C".to_string(),
-                                                    path: next_path.clone(),
-                                                    old_path: None,
-                                                });
-                                            } else {
-                                                self.set_status(format!(
-                                                    "Resolved '{}'",
-                                                    file.path
-                                                ));
-                                                self.inspector_state.conflict_editor = None;
-                                                self.inspector_state.selected_file = None;
-                                                self.inspector_state.diff_content = None;
-                                            }
-                                        }
-                                        Err(error) => self.set_status(format!(
-                                            "File staged as resolved, but could not load remaining conflicts: {}",
-                                            error
-                                        )),
-                                    }
-                                    }
-                                    Err(error) => self.set_status(format!(
-                                        "Could not stage external resolution: {}",
-                                        error
-                                    )),
-                                }
-                            }
+                            Some(ConflictMergeAction::Close) => close_conflict = true,
                             Some(ConflictMergeAction::UseSide(side)) => {
                                 let use_current = side == Side::Current;
                                 match resolve_conflict_with_side(
@@ -3601,21 +3510,6 @@ impl eframe::App for CtrlGitApp {
                                     }
                                     Err(error) => self.set_status(format!(
                                         "Could not use selected conflict version: {}",
-                                        error
-                                    )),
-                                }
-                            }
-                            Some(ConflictMergeAction::AbortMerge) => {
-                                match merge_abort(&self.repo_root) {
-                                    Ok(()) => {
-                                        self.inspector_state.conflict_editor = None;
-                                        self.inspector_state.selected_file = None;
-                                        self.inspector_state.diff_content = None;
-                                        self.set_status("Merge aborted");
-                                        self.refresh_state();
-                                    }
-                                    Err(error) => self.set_status(format!(
-                                        "Could not abort merge: {}",
                                         error
                                     )),
                                 }
@@ -5460,16 +5354,7 @@ fn render_prompt_modal(
                                         .corner_radius(CornerRadius::same(4)),
                                     );
                                     if abort.clicked() {
-                                        let result = match operation.as_str() {
-                                            "merge" => merge_abort(repo_root),
-                                            "rebase" => rebase_abort(repo_root),
-                                            other => {
-                                                status_update = Some(format!(
-                                                    "Cannot abort unsupported operation '{other}'"
-                                                ));
-                                                return;
-                                            }
-                                        };
+                                        let result = abort_operation(repo_root, operation);
                                         match result {
                                             Ok(()) => {
                                                 status_update =

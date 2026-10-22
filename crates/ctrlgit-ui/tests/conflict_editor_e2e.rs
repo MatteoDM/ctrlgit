@@ -237,7 +237,7 @@ fn render(
     };
     let mut action = None;
     let mut output = ctx.run_ui(input, |ui| {
-        action = render_conflict_merge(ui, state, true);
+        action = render_conflict_merge(ui, state);
     });
     output.textures_delta.clear();
     (action, output)
@@ -372,21 +372,50 @@ fn binary_conflict_ui_can_choose_current_and_incoming_versions() {
     );
 }
 
-fn plus_center_for_line(output: &FullOutput, side: Side, line: &str) -> Pos2 {
-    let source = text_center(output, line);
+/// Top-left of the rendered text equal to `searched_text` in one source pane (above the output).
+fn pane_line_pos(output: &FullOutput, side: Side, searched_text: &str) -> Pos2 {
+    let output_heading_y = text_top(output, "Output");
     let midpoint = VIEWPORT.x / 2.0;
-    text_centers(output, "＋")
-        .into_iter()
-        .filter(|center| match side {
-            Side::Current => center.x < midpoint,
-            Side::Incoming => center.x > midpoint,
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            Shape::Text(text)
+                if text.galley.job.text == searched_text
+                    && text.pos.y < output_heading_y
+                    && match side {
+                        Side::Current => text.pos.x < midpoint,
+                        Side::Incoming => text.pos.x > midpoint,
+                    } =>
+            {
+                Some(text.pos + egui::vec2(0.0, text.galley.rect.height() / 2.0))
+            }
+            _ => None,
         })
-        .min_by(|left, right| {
-            (left.y - source.y)
-                .abs()
-                .total_cmp(&(right.y - source.y).abs())
+        .unwrap_or_else(|| panic!("source line not rendered: {searched_text}"))
+}
+
+/// The checkbox that adds a source line to the output sits just left of the line's text.
+fn check_center_for_line(output: &FullOutput, side: Side, line: &str) -> Pos2 {
+    pane_line_pos(output, side, line) - egui::vec2(15.0, 0.0)
+}
+
+fn output_line_center(output: &FullOutput, line: &str) -> Pos2 {
+    let output_heading_y = text_top(output, "Output");
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            Shape::Text(text) if text.pos.y > output_heading_y && text.galley.job.text.contains(line) => {
+                // The output editor lays out the whole text as one galley: find the row.
+                text.galley.rows.iter().find_map(|row| {
+                    let row_text: String = row.row.glyphs.iter().map(|glyph| glyph.chr).collect();
+                    (row_text == line).then(|| text.pos + row.rect().center().to_vec2())
+                })
+            }
+            _ => None,
         })
-        .unwrap_or_else(|| panic!("line selection control not found for {line}"))
+        .unwrap_or_else(|| panic!("output line not rendered: {line}"))
 }
 
 #[test]
@@ -397,26 +426,21 @@ fn mixed_side_line_selection_can_be_saved_and_clears_the_conflict() {
     let mut editor = ConflictEditorState::new("conflict.txt".into(), versions);
     let ctx = egui::Context::default();
 
+    assert_eq!(click(&ctx, &mut editor, "Save and mark resolved"), None, "nothing picked yet");
     let (_, frame) = render(&ctx, &mut editor, Vec::new());
-    let current_one = plus_center_for_line(&frame, Side::Current, "current-one");
+    let current_one = check_center_for_line(&frame, Side::Current, "current-one");
     assert_eq!(click_at(&ctx, &mut editor, current_one), None);
     let (_, frame) = render(&ctx, &mut editor, Vec::new());
-    let incoming_two = plus_center_for_line(&frame, Side::Incoming, "incoming-two");
+    let incoming_two = check_center_for_line(&frame, Side::Incoming, "incoming-two");
     assert_eq!(click_at(&ctx, &mut editor, incoming_two), None);
 
     assert_eq!(
         editor.proposal,
         "before\ncurrent-one\nincoming-two\nafter\n"
     );
-    assert!(
-        !editor.can_save(),
-        "the conflict must be explicitly marked resolved before Save is enabled"
-    );
-    assert_eq!(click(&ctx, &mut editor, "Save"), None);
-    assert_eq!(click(&ctx, &mut editor, "Mark conflict resolved"), None);
-    assert!(editor.can_save());
+    assert!(editor.can_save(), "picking lines resolves the conflict");
     assert_eq!(
-        click(&ctx, &mut editor, "Save"),
+        click(&ctx, &mut editor, "Save and mark resolved"),
         Some(ConflictMergeAction::Save)
     );
     save_conflict_resolution(root, "conflict.txt", &editor.proposal)
@@ -439,7 +463,7 @@ fn mixed_side_line_selection_can_be_saved_and_clears_the_conflict() {
 }
 
 #[test]
-fn save_stays_disabled_until_every_conflict_section_is_reviewed() {
+fn save_stays_disabled_until_every_conflict_section_is_resolved() {
     let repo = TestRepo::conflicting_four_sections_merge();
     let root = repo.root().to_str().expect("UTF-8 temp path");
     let versions = get_conflict_versions(root, "conflict.txt").expect("read conflict stages");
@@ -448,14 +472,14 @@ fn save_stays_disabled_until_every_conflict_section_is_reviewed() {
     assert_eq!(editor.conflict_count(), 4);
 
     let (_, frame) = render(&ctx, &mut editor, Vec::new());
-    let current_line = plus_center_for_line(&frame, Side::Current, "current-1-one");
+    let current_line = check_center_for_line(&frame, Side::Current, "current-1-one");
     assert_eq!(click_at(&ctx, &mut editor, current_line), None);
     let (_, frame) = render(&ctx, &mut editor, Vec::new());
-    let incoming_line = plus_center_for_line(&frame, Side::Incoming, "incoming-1-two");
+    let incoming_line = check_center_for_line(&frame, Side::Incoming, "incoming-1-two");
     assert_eq!(click_at(&ctx, &mut editor, incoming_line), None);
-    assert_eq!(click(&ctx, &mut editor, "Mark conflict resolved"), None);
+    assert_eq!(editor.resolved_count(), 1);
     assert!(!editor.can_save());
-    assert_eq!(click(&ctx, &mut editor, "Save"), None);
+    assert_eq!(click(&ctx, &mut editor, "Save and mark resolved"), None);
     assert_eq!(
         get_unresolved_conflict_paths(root).expect("list unresolved conflicts"),
         ["conflict.txt"]
@@ -466,6 +490,11 @@ fn save_stays_disabled_until_every_conflict_section_is_reviewed() {
             .success(),
         "incomplete resolutions must not create a stage-0 index entry"
     );
+
+    // "Take all" resolves every remaining conflict from one side.
+    assert_eq!(click(&ctx, &mut editor, "Take all"), None);
+    assert_eq!(editor.resolved_count(), 4);
+    assert!(editor.can_save());
 }
 
 #[test]
@@ -480,95 +509,70 @@ fn conflict_editor_selects_side_and_stages_resolution_from_real_git_conflict() {
     let (_, frame) = render(&ctx, &mut editor, Vec::new());
     let current_y = text_center(&frame, "Current (ours)").y;
     let incoming_y = text_center(&frame, "Incoming (theirs)").y;
-    let output_y = text_center(&frame, "Output ·").y;
+    let output_y = text_center(&frame, "Output").y;
     assert!(
         current_y < output_y && incoming_y < output_y,
         "both source panels should appear above the output editor: A={current_y}, B={incoming_y}, output={output_y}"
     );
+    for (letter, label) in [("A", "A only"), ("B", "B only")] {
+        assert!(!text_centers(&frame, letter).is_empty(), "side letter {letter}");
+        assert!(!text_centers(&frame, label).is_empty(), "{label} button");
+    }
+    assert!(!text_centers(&frame, "conflict 1 of 1").is_empty());
+    let current = pane_line_pos(&frame, Side::Current, "current");
+    let incoming = pane_line_pos(&frame, Side::Incoming, "incoming");
     assert!(
-        frame.shapes.iter().any(|shape| match &shape.shape {
-            Shape::Text(text) => text.galley.job.text.contains("current"),
-            _ => false,
-        }),
-        "current-side content must be rendered"
+        (current.y - incoming.y).abs() < 1.0,
+        "both sides of a conflict start on the same row"
     );
-    assert!(
-        frame.shapes.iter().any(|shape| match &shape.shape {
-            Shape::Text(text) => text.galley.job.text.contains("incoming"),
-            _ => false,
-        }),
-        "incoming-side content must be rendered"
-    );
-    let before_y = text_centers(&frame, "before")
-        .iter()
-        .map(|center| center.y)
-        .fold(f32::MAX, f32::min);
-    let row_gap = (current_y - before_y).abs();
+    let before_y = pane_line_pos(&frame, Side::Current, "before").y;
+    let row_gap = (current.y - before_y).abs();
     assert!(
         row_gap < 40.0,
         "consecutive source rows must be one line apart, not a full pane apart: gap={row_gap}"
     );
-    let output_heading_y = text_top(&frame, "Output ·");
-    let output_text_y = text_centers(&frame, "before")
-        .into_iter()
-        .map(|center| center.y)
-        .find(|y| *y > output_heading_y)
-        .expect("editable output content must be rendered below its heading");
-    assert!(
-        output_text_y < VIEWPORT.y,
-        "the editable output content must be visible below its heading: output text y={}, heading y={}",
-        output_text_y,
-        output_heading_y
-    );
+    let output_before = output_line_center(&frame, "before");
+    assert!(output_before.y < VIEWPORT.y, "the output is visible below its heading");
 
-    let plus_buttons = text_centers(&frame, "＋");
-    assert_eq!(plus_buttons.len(), 2, "one line control per merge side");
-    assert!(
-        plus_buttons[0].x < VIEWPORT.x / 2.0 && plus_buttons[1].x > VIEWPORT.x / 2.0,
-        "both source controls must remain visible in their own columns: {plus_buttons:?}"
-    );
-    assert_eq!(click_at(&ctx, &mut editor, plus_buttons[1]), None);
-    assert_eq!(
-        editor.proposal, "before\nincoming\nafter\n",
-        "the incoming line-level plus should contribute the selected line"
-    );
-    assert!(!editor.completed[0], "a line selection still needs review");
+    // A line checkbox adds the line; clicking it again (now a ✓) removes it.
+    let incoming_check = check_center_for_line(&frame, Side::Incoming, "incoming");
+    assert_eq!(click_at(&ctx, &mut editor, incoming_check), None);
+    assert_eq!(editor.proposal, "before\nincoming\nafter\n");
+    assert!(editor.can_save(), "a picked line resolves the conflict");
     let (_, selected_frame) = render(&ctx, &mut editor, Vec::new());
-    assert_eq!(
-        text_centers(&selected_frame, "✓").len(),
-        1,
-        "a selected source line should be visibly checked"
+    let checks: Vec<Pos2> = selected_frame
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Text(text) if text.galley.job.text == "✓" => {
+                Some(text.pos + text.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(checks.len(), 1, "a selected source line should be visibly checked");
+    assert!(
+        !text_centers(&selected_frame, "✓ Taken").is_empty(),
+        "with its only line picked, B's Take all shows it is taken"
     );
-    let selected_line = text_center(&selected_frame, "✓");
+    let selected_line = checks[0];
     assert_eq!(click_at(&ctx, &mut editor, selected_line), None);
     assert_eq!(
         editor.proposal, "before\nafter\n",
         "clicking the selected line again should remove it from the output"
     );
-    let (_, deselected_frame) = render(&ctx, &mut editor, Vec::new());
-    let plus_buttons = text_centers(&deselected_frame, "＋");
-    assert_eq!(plus_buttons.len(), 2);
-    assert_eq!(click_at(&ctx, &mut editor, plus_buttons[1]), None);
-    assert_eq!(editor.proposal, "before\nincoming\nafter\n");
-    assert_eq!(click(&ctx, &mut editor, "Clear selections"), None);
-    assert_eq!(editor.proposal, "before\nafter\n");
-    let (_, cleared_frame) = render(&ctx, &mut editor, Vec::new());
-    let plus_buttons = text_centers(&cleared_frame, "＋");
-    assert_eq!(click_at(&ctx, &mut editor, plus_buttons[0]), None);
-    assert_eq!(editor.proposal, "before\ncurrent\nafter\n");
-    assert_eq!(click(&ctx, &mut editor, "Mark conflict resolved"), None);
-    assert!(editor.completed[0], "marking the conflict reviews it");
+    assert!(!editor.can_save());
 
-    assert_eq!(click(&ctx, &mut editor, "Clear selections"), None);
-    let (_, cleared_frame) = render(&ctx, &mut editor, Vec::new());
-    let plus_buttons = text_centers(&cleared_frame, "＋");
-    assert_eq!(click_at(&ctx, &mut editor, plus_buttons[1]), None);
+    // A only / B only / Clear Selections act on the active conflict.
+    assert_eq!(click(&ctx, &mut editor, "A only"), None);
+    assert_eq!(editor.proposal, "before\ncurrent\nafter\n");
+    assert_eq!(click(&ctx, &mut editor, "Clear Selections"), None);
+    assert_eq!(editor.proposal, "before\nafter\n");
+    assert_eq!(click(&ctx, &mut editor, "B only"), None);
     assert_eq!(editor.proposal, "before\nincoming\nafter\n");
-    assert_eq!(click(&ctx, &mut editor, "Mark conflict resolved"), None);
-    assert!(editor.completed[0]);
 
     assert_eq!(
-        click(&ctx, &mut editor, "Save"),
+        click(&ctx, &mut editor, "Save and mark resolved"),
         Some(ConflictMergeAction::Save)
     );
     save_conflict_resolution(root, "conflict.txt", &editor.proposal)
@@ -587,4 +591,131 @@ fn conflict_editor_selects_side_and_stages_resolution_from_real_git_conflict() {
         git(repo.root(), &["show", ":0:conflict.txt"]),
         "before\nincoming\nafter\n"
     );
+}
+
+#[test]
+fn the_output_can_be_edited_by_hand_and_saved() {
+    let repo = TestRepo::conflicting_merge();
+    let root = repo.root().to_str().expect("UTF-8 temp path");
+    let versions = get_conflict_versions(root, "conflict.txt").expect("read conflict stages");
+    let mut editor = ConflictEditorState::new("conflict.txt".into(), versions);
+    let ctx = egui::Context::default();
+
+    assert_eq!(click(&ctx, &mut editor, "B only"), None);
+    let (_, frame) = render(&ctx, &mut editor, Vec::new());
+    // Click at the end of the "incoming" output line and type.
+    let line = output_line_center(&frame, "incoming");
+    assert_eq!(click_at(&ctx, &mut editor, line + egui::vec2(200.0, 0.0)), None);
+    render(&ctx, &mut editor, vec![Event::Text(" and current, merged by hand".into())]);
+    assert_eq!(
+        editor.proposal,
+        "before\nincoming and current, merged by hand\nafter\n"
+    );
+    assert!(editor.has_manual_edits());
+    let (_, frame) = render(&ctx, &mut editor, Vec::new());
+    assert!(
+        !text_centers(&frame, "Output edited by hand").is_empty(),
+        "the editor says that A/B selections are paused"
+    );
+    assert!(editor.can_save(), "a hand-written resolution without markers can be saved");
+
+    // A conflict marker left in the text blocks saving.
+    editor.proposal.push_str("=======\n");
+    assert!(!editor.can_save());
+    editor.proposal.truncate(editor.proposal.len() - "=======\n".len());
+
+    assert_eq!(
+        click(&ctx, &mut editor, "Save and mark resolved"),
+        Some(ConflictMergeAction::Save)
+    );
+    save_conflict_resolution(root, "conflict.txt", &editor.proposal).expect("save hand edit");
+    assert_eq!(
+        std::fs::read_to_string(repo.root().join("conflict.txt")).expect("read resolved file"),
+        "before\nincoming and current, merged by hand\nafter\n"
+    );
+
+    // "Discard edits" goes back to the A/B selections.
+    let versions = get_conflict_versions(root, "conflict.txt");
+    drop(versions);
+    let mut fresh = ConflictEditorState::new(
+        "conflict.txt".into(),
+        ctrlgit_core::ops::ConflictVersions {
+            base: None,
+            current: None,
+            incoming: None,
+            working: Some("a\n<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\nb\n".into()),
+            working_error: None,
+        },
+    );
+    fresh.proposal = "typed\n".into();
+    assert_eq!(click(&ctx, &mut fresh, "Discard edits"), None);
+    assert!(!fresh.has_manual_edits());
+    assert_eq!(fresh.proposal, "a\nb\n");
+}
+
+/// Where `line` sits in the output editor, and the visible area it is clipped to.
+fn output_row(output: &FullOutput, line: &str) -> Option<(f32, Rect)> {
+    let output_heading_y = text_top(output, "Output");
+    output.shapes.iter().find_map(|clipped| match &clipped.shape {
+        Shape::Text(text) if text.pos.y > output_heading_y || clipped.clip_rect.min.y > output_heading_y => {
+            text.galley.rows.iter().find_map(|row| {
+                let row_text: String = row.row.glyphs.iter().map(|glyph| glyph.chr).collect();
+                (row_text == line).then(|| ((text.pos + row.rect().center().to_vec2()).y, clipped.clip_rect))
+            })
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn the_output_centres_the_active_conflict_even_far_down_a_long_file() {
+    let mut text = String::new();
+    for index in 0..150 {
+        text += &format!("context line {index}\n");
+    }
+    text += "<<<<<<< ours\nfirst ours\n=======\nfirst theirs\n>>>>>>> theirs\n";
+    for index in 150..300 {
+        text += &format!("context line {index}\n");
+    }
+    text += "<<<<<<< ours\nsecond ours\n=======\nsecond theirs\n>>>>>>> theirs\n";
+    for index in 300..400 {
+        text += &format!("context line {index}\n");
+    }
+    let mut editor = ConflictEditorState::new(
+        "long.c".into(),
+        ctrlgit_core::ops::ConflictVersions {
+            base: None,
+            current: None,
+            incoming: None,
+            working: Some(text),
+            working_error: None,
+        },
+    );
+    let ctx = egui::Context::default();
+    let assert_centred = |frame: &FullOutput, line: &str| {
+        let (y, clip) = output_row(frame, line).unwrap_or_else(|| panic!("{line} not in the output"));
+        assert!(clip.y_range().contains(y), "{line} at y={y} is outside the output view {clip:?}");
+        let off_centre = (y - clip.center().y).abs();
+        assert!(
+            off_centre < clip.height() * 0.2,
+            "{line} at y={y} should be near the middle of the output view {clip:?}"
+        );
+    };
+
+    // The editor scrolls once it has laid the rows out, with egui's scroll animation: let a
+    // second of frames go by.
+    assert_eq!(click(&ctx, &mut editor, "A only"), None);
+    let mut frame = render(&ctx, &mut editor, Vec::new()).1;
+    for _ in 0..60 {
+        frame = render(&ctx, &mut editor, Vec::new()).1;
+    }
+    assert_centred(&frame, "first ours");
+
+    assert_eq!(click(&ctx, &mut editor, "▼"), None);
+    assert_eq!(click(&ctx, &mut editor, "B only"), None);
+    for _ in 0..60 {
+        frame = render(&ctx, &mut editor, Vec::new()).1;
+    }
+    assert_eq!(editor.active_conflict, 1);
+    assert_centred(&frame, "second theirs");
 }

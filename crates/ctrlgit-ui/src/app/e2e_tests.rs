@@ -1640,3 +1640,145 @@ fn e2e_toolbar_undo_then_redo_restores_the_commit() {
         assert!(!d.app.redo_available);
     });
 }
+
+/// `main` and `incoming` both changed `conflict.txt`; `git merge incoming` stopped at the conflict.
+fn merge_conflict_repo(area: &Path) -> PathBuf {
+    let repo = area.join("merge");
+    fs::create_dir_all(&repo).expect("create merge repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("conflict.txt"), "before\nbase\nafter\n").expect("write base");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "incoming"]);
+    fs::write(repo.join("conflict.txt"), "before\nincoming\nafter\n").expect("write incoming");
+    git(&repo, &["commit", "-qam", "incoming change"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("conflict.txt"), "before\ncurrent\nafter\n").expect("write current");
+    git(&repo, &["commit", "-qam", "current change"]);
+    let merge = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(&repo)
+        .output()
+        .expect("start the merge");
+    assert!(!merge.status.success(), "the merge stops at a conflict");
+    canonical_path(&repo).expect("canonicalize merge repository")
+}
+
+fn in_merge_with_conflicts(app: &CtrlGitApp) -> bool {
+    app.repo_state.as_ref().is_some_and(|repo| {
+        repo.operation.as_deref() == Some("merge")
+            && !repo.working.conflicts.is_empty()
+            && repo.operation_detail.is_some()
+    })
+}
+
+#[test]
+fn e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel() {
+    run_isolated(
+        "e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+
+            // The right panel replaces the working-tree view while the merge is in progress.
+            for label in ["Merge Conflicts", "Merging incoming into main", "▼ Conflicted Files (1)", "Commit and Merge", "Abort Merge"] {
+                assert!(d.has(label), "missing `{label}`: {:?}", d.visible_labels());
+            }
+            assert!(!d.has("Continue merge"), "the status bar no longer carries the operation buttons");
+            assert_eq!(
+                d.app.inspector_state.operation_summary, "Merge branch 'incoming'",
+                "the summary starts from git's prepared message"
+            );
+
+            // Open the file in the merge tool, take B and save.
+            d.click_label("C conflict.txt");
+            assert!(d.app.inspector_state.conflict_editor.is_some());
+            let labels = d.visible_labels();
+            assert!(
+                labels.iter().filter(|label| label.starts_with("Commit ")).count() >= 2
+                    && d.has("main")
+                    && d.has("incoming")
+                    && d.widget_matches("Take all").len() == 2,
+                "each pane names its commit and branch: {labels:?}"
+            );
+            d.click_label("B only");
+            d.click_label("Save and mark resolved");
+            d.run_until("the conflict to be resolved", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            d.settle();
+            assert!(d.has("▼ Resolved Files (1)"), "{:?}", d.visible_labels());
+
+            d.app.inspector_state.operation_summary = "Merge incoming, keeping its line".into();
+            d.app.inspector_state.operation_description = "B's line was kept.".into();
+            d.click_label("Commit and Merge");
+            d.run_until("the merge commit", |app| {
+                !app.git_action_running
+                    && app.repo_state.as_ref().is_some_and(|r| r.operation.is_none())
+            });
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%B"]).trim(),
+                "Merge incoming, keeping its line\n\nB's line was kept."
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).expect("read merged file"),
+                "before\nincoming\nafter\n"
+            );
+            d.settle();
+            assert!(!d.has("Merge Conflicts"), "the panel goes away once the merge is done");
+        },
+    );
+}
+
+#[test]
+fn e2e_merge_can_be_aborted_from_the_conflicts_panel() {
+    run_isolated("e2e_merge_can_be_aborted_from_the_conflicts_panel", |area| {
+        let repo = merge_conflict_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+
+        d.click_label("Abort Merge");
+        assert!(matches!(d.app.prompt_modal, Some(PromptModal::AbortOperationConfirm { .. })));
+        d.click_label("Abort merge");
+        d.run_until("the merge to be aborted", |app| {
+            app.prompt_modal.is_none()
+                && app.repo_state.as_ref().is_some_and(|r| r.operation.is_none())
+        });
+        assert_eq!(
+            fs::read_to_string(repo.join("conflict.txt")).expect("read file"),
+            "before\ncurrent\nafter\n"
+        );
+    });
+}
+
+#[test]
+fn e2e_conflicts_panel_buttons_stay_above_the_status_bar() {
+    run_isolated("e2e_conflicts_panel_buttons_stay_above_the_status_bar", |area| {
+        let repo = merge_conflict_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+        let status_bar_top = d
+            .texts
+            .iter()
+            .find(|hit| hit.text.starts_with("Git Console"))
+            .map(|hit| hit.clip.min.y)
+            .expect("status bar rendered");
+        for label in ["Commit and Merge", "Abort Merge"] {
+            let center = d.target(label).unwrap_or_else(|| panic!("no {label}"));
+            // Action buttons are 32px tall.
+            assert!(
+                center.y + 16.0 <= status_bar_top,
+                "{label} ends at {} but the status bar starts at {status_bar_top}",
+                center.y + 16.0
+            );
+        }
+    });
+}

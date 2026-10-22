@@ -230,7 +230,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                 false,
             );
         }
-        let _ = render_conflict_merge(ui, &mut conflict, true);
+        let _ = render_conflict_merge(ui, &mut conflict);
     });
 }
 

@@ -8,12 +8,13 @@ const UNRESOLVED_COLOR: Color32 = Color32::from_rgb(214, 84, 140);
 const TEXT_COLOR: Color32 = Color32::from_rgb(220, 226, 232);
 const PANE_FILL: Color32 = Color32::from_rgb(18, 20, 24);
 const FRAME_STROKE: Color32 = Color32::from_rgb(64, 70, 80);
-const BLOCK_WIDTH: f32 = 24.0;
+const SELECTED_COLOR: Color32 = Color32::from_rgb(76, 194, 92);
+const ACCENT_BAR_WIDTH: f32 = 3.0;
 const LINE_NUMBER_WIDTH: f32 = 46.0;
-const SELECT_WIDTH: f32 = 26.0;
+const SELECT_WIDTH: f32 = 22.0;
 const ORIGIN_WIDTH: f32 = 22.0;
 const CELL_GAP: f32 = 8.0;
-const HEADER_HEIGHT: f32 = 24.0;
+const HEADER_HEIGHT: f32 = 30.0;
 const FRAME_MARGIN: i8 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,9 +57,11 @@ pub struct ConflictEditorState {
     pub delete_on_resolution: Option<bool>,
     pub current_label: String,
     pub incoming_label: String,
-    pub edit_output: bool,
     pending_pane_y: Option<f32>,
-    pending_output_y: Option<f32>,
+    /// Output lines `(first, count, frames left)` to centre. The request is repeated for a few
+    /// frames: on the first one the scroll area does not know the content height yet and would
+    /// clamp the scroll to the top.
+    pending_output_lines: Option<(usize, usize, u8)>,
     needs_pane_sync: Option<f32>,
     pane_scroll_y: f32,
 }
@@ -67,8 +70,7 @@ pub struct ConflictEditorState {
 pub enum ConflictMergeAction {
     Save,
     OpenExternal,
-    MarkResolved,
-    AbortMerge,
+    Close,
     UseSide(Side),
 }
 
@@ -122,9 +124,8 @@ impl ConflictEditorState {
             delete_on_resolution: None,
             current_label: "Current (ours)".to_string(),
             incoming_label: "Incoming (theirs)".to_string(),
-            edit_output: false,
             pending_pane_y: None,
-            pending_output_y: None,
+            pending_output_lines: None,
             needs_pane_sync: None,
             pane_scroll_y: 0.0,
         };
@@ -136,8 +137,31 @@ impl ConflictEditorState {
         self.choices.len()
     }
 
+    /// Whether the output was typed into, rather than built from A/B selections.
+    pub fn has_manual_edits(&self) -> bool {
+        self.proposal != self.generated_proposal
+    }
+
+    /// A conflict is resolved once lines were picked for it (an empty side counts as a pick) or
+    /// it was marked as reviewed.
+    pub fn is_resolved(&self, conflict: usize) -> bool {
+        self.completed.get(conflict).copied().unwrap_or(false)
+            || self.choices.get(conflict).is_some_and(|choices| !choices.is_empty())
+    }
+
+    pub fn resolved_count(&self) -> usize {
+        (0..self.conflict_count()).filter(|conflict| self.is_resolved(*conflict)).count()
+    }
+
+    /// Saving needs every conflict resolved, or a hand-edited output with no conflict markers left.
     pub fn can_save(&self) -> bool {
-        self.conflict_count() > 0 && self.completed.iter().all(|completed| *completed)
+        if self.conflict_count() == 0 {
+            return false;
+        }
+        if self.has_manual_edits() {
+            return !has_conflict_markers(&self.proposal);
+        }
+        self.resolved_count() == self.conflict_count()
     }
 
     fn conflict_sides(&self, conflict: usize) -> Option<(&[String], &[String])> {
@@ -233,15 +257,6 @@ impl ConflictEditorState {
         self.rebuild_proposal();
     }
 
-    fn clear_all(&mut self) {
-        for conflict in 0..self.conflict_count() {
-            self.choices[conflict].clear();
-            self.completed[conflict] = false;
-        }
-        self.delete_on_resolution = None;
-        self.rebuild_proposal();
-    }
-
     pub fn rebuild_proposal(&mut self) {
         let mut output = String::new();
         let mut conflict_idx = 0;
@@ -263,6 +278,13 @@ impl ConflictEditorState {
         self.proposal = output;
         self.generated_proposal.clone_from(&self.proposal);
     }
+}
+
+fn has_conflict_markers(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("<<<<<<<") || line.starts_with(">>>>>>>") || line == "======="
+    })
 }
 
 pub fn parse_conflict_pieces(text: &str) -> Vec<ConflictPiece> {
@@ -464,18 +486,9 @@ struct OutputRow {
     text: String,
 }
 
-/// Output rows plus the first output row of every conflict, used for focus.
+/// Output rows built from the A/B selections, plus the first output row of every conflict.
+/// An unresolved conflict is one `Unresolved` row without text.
 fn output_rows(state: &ConflictEditorState) -> (Vec<OutputRow>, Vec<usize>) {
-    if state.proposal != state.generated_proposal {
-        let rows = split_lines(Some(&state.proposal))
-            .into_iter()
-            .map(|text| OutputRow {
-                origin: Origin::Manual,
-                text,
-            })
-            .collect();
-        return (rows, Vec::new());
-    }
     let mut rows = Vec::new();
     let mut starts = Vec::new();
     let mut conflict_index = 0;
@@ -517,11 +530,80 @@ fn output_rows(state: &ConflictEditorState) -> (Vec<OutputRow>, Vec<usize>) {
     (rows, starts)
 }
 
+/// How the editable output lines map back to A, B or the common text.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct OutputLayout {
+    /// The origin of every line of `proposal`.
+    origins: Vec<Origin>,
+    /// `(line, conflict)`: an unresolved conflict sits right before `line`.
+    unresolved: Vec<(usize, usize)>,
+    /// The line each conflict starts at, for navigation.
+    conflict_lines: Vec<usize>,
+}
+
+/// Matches the edited output against the one built from the selections: lines kept at the start
+/// and the end keep their origin, the changed middle is marked as typed by hand.
+fn output_layout(state: &ConflictEditorState) -> OutputLayout {
+    let (rows, starts) = output_rows(state);
+    let mut generated = Vec::new();
+    let mut unresolved = Vec::new();
+    let mut real_index = Vec::with_capacity(rows.len());
+    for row in &rows {
+        real_index.push(generated.len());
+        match row.origin {
+            Origin::Unresolved(conflict) => unresolved.push((generated.len(), conflict)),
+            origin => generated.push((origin, row.text.as_str())),
+        }
+    }
+    let conflict_lines: Vec<usize> = starts.iter().map(|row| real_index[*row]).collect();
+    let lines = split_lines(Some(&state.proposal));
+    let prefix = generated
+        .iter()
+        .zip(&lines)
+        .take_while(|((_, generated), line)| *generated == line.as_str())
+        .count();
+    let max_suffix = generated.len().min(lines.len()) - prefix;
+    let suffix = generated
+        .iter()
+        .rev()
+        .zip(lines.iter().rev())
+        .take(max_suffix)
+        .take_while(|((_, generated), line)| *generated == line.as_str())
+        .count();
+    let mut origins = vec![Origin::Manual; lines.len()];
+    for index in 0..prefix {
+        origins[index] = generated[index].0;
+    }
+    for offset in 1..=suffix {
+        origins[lines.len() - offset] = generated[generated.len() - offset].0;
+    }
+    // Positions after the edited middle move by the number of lines added or removed.
+    let shift = |line: usize| -> Option<usize> {
+        if line <= prefix {
+            Some(line)
+        } else if line >= generated.len() - suffix {
+            Some(line + lines.len() - generated.len())
+        } else {
+            None
+        }
+    };
+    OutputLayout {
+        origins,
+        unresolved: unresolved
+            .into_iter()
+            .filter_map(|(line, conflict)| shift(line).map(|line| (line, conflict)))
+            .collect(),
+        conflict_lines: conflict_lines
+            .into_iter()
+            .map(|line| shift(line).unwrap_or(prefix))
+            .collect(),
+    }
+}
+
 #[derive(Default)]
 struct PaneEvents {
     toggle_line: Option<(usize, LineRef)>,
-    block: Option<(usize, Side, bool)>,
-    take_all: Option<(Side, bool)>,
+    take_all: Option<Side>,
 }
 
 struct PaneSpec<'a> {
@@ -537,66 +619,46 @@ struct PaneSpec<'a> {
     apply_y: Option<f32>,
 }
 
+/// A filled button in the style of the merge tool's toolbar ("Take all", "A only", ...).
+fn tool_button(ui: &mut Ui, text: &str, fill: Color32, enabled: bool) -> egui::Response {
+    let text_color = if fill.r() as u16 + fill.g() as u16 + fill.b() as u16 > 400 {
+        Color32::from_rgb(20, 22, 26)
+    } else {
+        Color32::WHITE
+    };
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(egui::RichText::new(text).strong().color(text_color))
+            .fill(fill)
+            .corner_radius(CornerRadius::same(3)),
+    )
+}
+
+/// The boxed side letter of the pane headers and the output gutter.
+fn side_letter(ui: &mut Ui, letter: &str, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(3),
+        Stroke::new(1.5, color),
+        egui::epaint::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        letter,
+        FontId::proportional(15.0),
+        color,
+    );
+}
+
 pub fn render_conflict_merge(
     ui: &mut Ui,
     state: &mut ConflictEditorState,
-    merge_in_progress: bool,
 ) -> Option<ConflictMergeAction> {
     let mut action = None;
     ui.vertical(|ui| {
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new("Merge conflict")
-                    .strong()
-                    .color(CONFLICT_ACCENT),
-            );
-            let count = state.conflict_count();
-            if count == 0 {
-                ui.label(if state.versions.working_error.is_some() {
-                    "Non-text conflict"
-                } else {
-                    "No conflict markers detected in this file."
-                });
-            } else {
-                ui.label(format!(
-                    "{} conflict{}",
-                    count,
-                    if count == 1 { "" } else { "s" }
-                ));
-            }
-        });
-        ui.horizontal(|ui| {
-            if ui.button("Open externally").clicked() {
-                action = Some(ConflictMergeAction::OpenExternal);
-            }
-            if ui.button("Stage external resolution").clicked() {
-                action = Some(ConflictMergeAction::MarkResolved);
-            }
-            if ui
-                .add_enabled(state.can_save(), egui::Button::new("Save"))
-                .clicked()
-            {
-                action = Some(ConflictMergeAction::Save);
-            }
-            if merge_in_progress && ui.button("Abort merge…").clicked() {
-                state.confirm_abort = true;
-            }
-        });
-        if state.confirm_abort {
-            ui.horizontal(|ui| {
-                ui.colored_label(
-                    Color32::YELLOW,
-                    "Abort this merge and discard its conflict-resolution state?",
-                );
-                if ui.button("Confirm abort").clicked() {
-                    state.confirm_abort = false;
-                    action = Some(ConflictMergeAction::AbortMerge);
-                }
-                if ui.button("Keep merge").clicked() {
-                    state.confirm_abort = false;
-                }
-            });
-        }
+        render_header(ui, state, &mut action);
         ui.separator();
         if state.conflict_count() == 0 {
             if let Some(error) = state.versions.working_error.as_deref() {
@@ -616,132 +678,74 @@ pub fn render_conflict_merge(
                         action = Some(ConflictMergeAction::UseSide(Side::Incoming));
                     }
                 });
+            } else {
+                ui.label("No conflict markers detected in this file.");
             }
             return;
         }
 
-        let manual_override = state.proposal != state.generated_proposal;
+        let manual_override = state.has_manual_edits();
         if manual_override {
             state.delete_on_resolution = None;
-            ui.horizontal(|ui| {
-                ui.colored_label(
-                    Color32::YELLOW,
-                    "Output edited manually. Source selections are paused to protect those edits.",
-                );
-                if ui.button("Restore from A/B selections").clicked() {
-                    state.rebuild_proposal();
-                }
-            });
         }
         let selections_enabled = !manual_override;
 
         let rows = aligned_rows(state);
-        let (output, output_starts) = output_rows(state);
-        // `show_rows` spaces rows by height + item spacing, so offsets must use that pitch.
-        // Rows are stacked with no vertical gap so that conflict fills stay contiguous.
+        let layout = output_layout(state);
         let pane_pitch = pane_row_height(ui);
-        let output_pitch = monospace_row_height(ui);
-        let panes_height = (ui.available_height() * 0.5).clamp(160.0, 560.0);
+        let panes_height = ((ui.available_height() - 40.0) * 0.5).clamp(160.0, 560.0);
         let active = state.active_conflict;
         if state.focus_request || state.last_scrolled_conflict != Some(active) {
             state.focus_request = false;
             state.last_scrolled_conflict = Some(active);
+            // Centre the conflict block in the panes' visible rows.
+            let block_rows = rows.iter().filter(|row| row.conflict == Some(active)).count() as f32;
+            let visible = (panes_height - HEADER_HEIGHT - 2.0 * f32::from(FRAME_MARGIN) - 8.0).max(60.0);
             state.pending_pane_y = rows
                 .iter()
                 .position(|row| row.conflict == Some(active))
-                .map(|row| (row as f32 * pane_pitch - panes_height * 0.3).max(0.0));
-            state.pending_output_y = output_starts
+                .map(|row| (row as f32 * pane_pitch - ((visible - block_rows * pane_pitch) / 2.0).max(0.0)).max(0.0));
+            // The output is centred on its real rows once the editor has laid them out.
+            let picked = state.choices.get(active).map(Vec::len).unwrap_or(0);
+            state.pending_output_lines = layout
+                .conflict_lines
                 .get(active)
-                .map(|row| (*row as f32 * output_pitch - panes_height * 0.3).max(0.0));
+                .map(|line| (*line, if state.has_manual_edits() { 1 } else { picked.max(1) }, 3));
         }
 
         let mut events = PaneEvents::default();
-        render_panes(
-            ui,
-            state,
-            &rows,
-            panes_height,
-            selections_enabled,
-            &mut events,
-        );
+        render_panes(ui, state, &rows, panes_height, selections_enabled, &mut events);
         if let Some((conflict, line)) = events.toggle_line {
             state.active_conflict = conflict;
             state.last_scrolled_conflict = Some(conflict);
             state.toggle_line(conflict, line);
         }
-        if let Some((conflict, side, on)) = events.block {
-            state.active_conflict = conflict;
-            state.last_scrolled_conflict = Some(conflict);
-            if on {
-                state.choose_side(conflict, side);
-            } else {
-                state.clear_conflict(conflict);
-            }
-        }
-        if let Some((side, on)) = events.take_all {
-            if on {
-                state.choose_side_everywhere(side);
-            } else {
-                state.clear_all();
-            }
+        if let Some(side) = events.take_all {
+            state.choose_side_everywhere(side);
         }
 
-        let active = state.active_conflict;
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(selections_enabled, egui::Button::new("Clear selections"))
-                .clicked()
-            {
-                state.clear_conflict(active);
-            }
-            let done = state.completed[active];
-            if ui
-                .button(if done {
-                    "Mark as needing review"
-                } else {
-                    "Mark conflict resolved"
-                })
-                .clicked()
-            {
-                state.completed[active] = !done;
-            }
-        });
-
-        ui.separator();
-        let total = state.conflict_count();
-        ui.horizontal(|ui| {
-            let reviewed = state.completed.iter().filter(|done| **done).count();
-            ui.label(
-                egui::RichText::new(format!("Output · {reviewed} of {total} conflicts reviewed"))
-                    .strong(),
-            );
-            if ui
-                .add_enabled(total > 0, egui::Button::new("▲"))
-                .on_hover_text("Previous conflict")
-                .clicked()
-            {
-                state.active_conflict = state.active_conflict.saturating_sub(1);
-                state.focus_request = true;
-                ui.ctx().request_repaint();
-            }
-            ui.label(format!("conflict {} of {}", active + 1, total));
-            if ui
-                .add_enabled(total > 0, egui::Button::new("▼"))
-                .on_hover_text("Next conflict")
-                .clicked()
-            {
-                state.active_conflict = (state.active_conflict + 1).min(total.saturating_sub(1));
-                state.focus_request = true;
-                ui.ctx().request_repaint();
-            }
-            ui.toggle_value(&mut state.edit_output, "Edit output");
-            if ui.button("Reset").clicked() {
-                state.clear_all();
-            }
-        });
-
+        ui.add_space(6.0);
+        render_output_toolbar(ui, state, selections_enabled);
+        if state.has_manual_edits() {
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    INCOMING_COLOR,
+                    "✎ Output edited by hand: A/B selections are paused so they do not overwrite your edits.",
+                );
+                if ui.small_button("Discard edits").clicked() {
+                    state.rebuild_proposal();
+                }
+            });
+        }
+        let layout = output_layout(state);
         let output_height = ui.available_height().max(140.0);
-        let scroll_y = state.pending_output_y.take();
+        let focus_lines = state.pending_output_lines.take();
+        if let Some((first, count, frames)) = focus_lines {
+            if frames > 1 {
+                state.pending_output_lines = Some((first, count, frames - 1));
+                ui.ctx().request_repaint();
+            }
+        }
         Frame::new()
             .fill(PANE_FILL)
             .stroke(Stroke::new(1.0, FRAME_STROKE))
@@ -749,27 +753,134 @@ pub fn render_conflict_merge(
             .inner_margin(Margin::same(FRAME_MARGIN))
             .show(ui, |ui| {
                 let inner_height = (output_height - 2.0 * f32::from(FRAME_MARGIN) - 2.0).max(100.0);
-                if state.edit_output {
-                    let output_width = ui.available_width();
-                    egui::ScrollArea::vertical()
-                        .id_salt("merge-output-edit")
-                        .auto_shrink([false, false])
-                        .max_height(inner_height)
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::multiline(&mut state.proposal)
-                                    .code_editor()
-                                    .min_size(vec2(output_width, inner_height))
-                                    .desired_width(f32::INFINITY),
-                            );
-                        });
-                } else {
-                    render_output_rows(ui, &output, inner_height, scroll_y);
-                }
+                render_output_editor(ui, state, &layout, inner_height, focus_lines);
             });
     });
 
     action
+}
+
+/// File name, conflict count and the file-level actions, like the merge tool's title bar.
+fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<ConflictMergeAction>) {
+    ui.horizontal(|ui| {
+        let (badge, _) = ui.allocate_exact_size(vec2(18.0, 16.0), egui::Sense::hover());
+        ui.painter().rect_filled(badge, CornerRadius::same(3), CONFLICT_ACCENT.linear_multiply(0.18));
+        ui.painter().rect_stroke(
+            badge,
+            CornerRadius::same(3),
+            Stroke::new(1.0, CONFLICT_ACCENT),
+            egui::epaint::StrokeKind::Inside,
+        );
+        ui.painter().text(
+            badge.center(),
+            egui::Align2::CENTER_CENTER,
+            "C",
+            FontId::proportional(11.0),
+            CONFLICT_ACCENT,
+        );
+        let count = state.conflict_count();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(egui::Button::new("✕").frame(false))
+                .on_hover_text("Close the merge tool (Esc)")
+                .clicked()
+            {
+                *action = Some(ConflictMergeAction::Close);
+            }
+            if count > 0 {
+                let save = tool_button(ui, "Save and mark resolved", SELECTED_COLOR, state.can_save())
+                    .on_hover_text("Write the output to the file and stage it as resolved")
+                    .on_disabled_hover_text(if state.has_manual_edits() {
+                        "Remove the remaining conflict markers from the output first"
+                    } else {
+                        "Pick lines from A or B (or edit the output) for every conflict first"
+                    });
+                if save.clicked() {
+                    *action = Some(ConflictMergeAction::Save);
+                }
+            }
+            if ui
+                .button("Open in merge tool")
+                .on_hover_text("Open the file in your editor; mark it resolved from the conflicts panel afterwards")
+                .clicked()
+            {
+                *action = Some(ConflictMergeAction::OpenExternal);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&state.path).strong().size(15.0))
+                        .truncate(),
+                );
+                if count > 0 {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "({} conflict{})",
+                            count,
+                            if count == 1 { "" } else { "s" }
+                        ))
+                        .color(CONFLICT_ACCENT),
+                    );
+                }
+            });
+        });
+    });
+}
+
+/// "Output", the conflict navigator and the per-conflict shortcuts.
+fn render_output_toolbar(ui: &mut Ui, state: &mut ConflictEditorState, selections_enabled: bool) {
+    let total = state.conflict_count();
+    let active = state.active_conflict;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Output").size(17.0).color(TEXT_COLOR));
+        ui.label(
+            egui::RichText::new(format!("{} of {} resolved", state.resolved_count(), total))
+                .color(Color32::GRAY),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(selections_enabled, egui::Button::new("Clear Selections"))
+                .on_hover_text("Remove the lines picked for this conflict")
+                .clicked()
+            {
+                state.clear_conflict(active);
+            }
+            if tool_button(ui, "B only", INCOMING_COLOR, selections_enabled)
+                .on_hover_text("Resolve this conflict with B's lines")
+                .clicked()
+            {
+                state.choose_side(active, Side::Incoming);
+            }
+            if tool_button(ui, "A only", CURRENT_COLOR, selections_enabled)
+                .on_hover_text("Resolve this conflict with A's lines")
+                .clicked()
+            {
+                state.choose_side(active, Side::Current);
+            }
+            ui.add_space(24.0);
+            if ui
+                .add_enabled(active + 1 < total, egui::Button::new("▼"))
+                .on_hover_text("Next conflict")
+                .clicked()
+            {
+                state.active_conflict = (active + 1).min(total.saturating_sub(1));
+                state.focus_request = true;
+                ui.ctx().request_repaint();
+            }
+            if ui
+                .add_enabled(active > 0, egui::Button::new("▲"))
+                .on_hover_text("Previous conflict")
+                .clicked()
+            {
+                state.active_conflict = active.saturating_sub(1);
+                state.focus_request = true;
+                ui.ctx().request_repaint();
+            }
+            ui.label(
+                egui::RichText::new(format!("conflict {} of {}", active + 1, total))
+                    .color(CONFLICT_ACCENT),
+            );
+        });
+    });
 }
 
 fn monospace_char_width(ui: &Ui) -> f32 {
@@ -784,9 +895,9 @@ fn monospace_row_height(ui: &Ui) -> f32 {
     ui.text_style_height(&egui::TextStyle::Monospace) + 4.0
 }
 
-/// Pane rows must be at least as tall as the block checkbox, or the rows below it drift out of line.
+/// Pane rows are tall enough for the line checkbox, so all rows keep the same pitch.
 fn pane_row_height(ui: &Ui) -> f32 {
-    monospace_row_height(ui).max(ui.spacing().interact_size.y)
+    monospace_row_height(ui).max(SELECT_WIDTH - 4.0)
 }
 
 /// Allocates a cell of exactly `width` x `height`. `allocate_ui_with_layout` alone
@@ -822,7 +933,7 @@ fn render_panes(
         .map(|line| line.text.trim_end().chars().count())
         .max()
         .unwrap_or(0) as f32;
-    let fixed_width = BLOCK_WIDTH + LINE_NUMBER_WIDTH + SELECT_WIDTH + 12.0;
+    let fixed_width = ACCENT_BAR_WIDTH + LINE_NUMBER_WIDTH + SELECT_WIDTH + 16.0;
     let width = ((ui.available_width() - CELL_GAP) / 2.0).max(0.0);
     let inner_width = (width - 2.0 * f32::from(FRAME_MARGIN) - 2.0).max(0.0);
     let content_width = inner_width.max(longest * char_width + fixed_width);
@@ -883,7 +994,7 @@ fn render_pane(
     let mut offset = Vec2::ZERO;
     let frame = Frame::new()
         .fill(PANE_FILL)
-        .stroke(Stroke::new(1.0, spec.color.linear_multiply(0.8)))
+        .stroke(Stroke::new(1.0, FRAME_STROKE))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::same(FRAME_MARGIN));
     ui.allocate_ui_with_layout(
@@ -894,8 +1005,9 @@ fn render_pane(
                 ui.set_width(spec.width - 2.0 * f32::from(FRAME_MARGIN) - 2.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 render_pane_header(ui, state, spec, events);
+                ui.add_space(4.0);
                 let scroll_height =
-                    (spec.height - HEADER_HEIGHT - 2.0 * f32::from(FRAME_MARGIN) - 4.0).max(60.0);
+                    (spec.height - HEADER_HEIGHT - 2.0 * f32::from(FRAME_MARGIN) - 8.0).max(60.0);
                 let mut scroll = egui::ScrollArea::both()
                     .id_salt(("merge-pane", spec.label))
                     .auto_shrink([false, false])
@@ -927,33 +1039,67 @@ fn render_pane(
     offset
 }
 
+/// "[A] Commit abc on main ........ Take all"
 fn render_pane_header(
     ui: &mut Ui,
     state: &ConflictEditorState,
     spec: &PaneSpec<'_>,
     events: &mut PaneEvents,
 ) {
-    ui.horizontal(|ui| {
-        let mut on = state.side_all_chosen(spec.side);
-        if ui
-            .add_enabled(spec.enabled, egui::Checkbox::without_text(&mut on))
-            .on_hover_text("Take every conflict from this side")
-            .changed()
-        {
-            events.take_all = Some((spec.side, on));
-        }
-        let letter = match spec.side {
-            Side::Current => "A",
-            Side::Incoming => "B",
-        };
-        ui.label(
-            egui::RichText::new(letter)
-                .strong()
-                .monospace()
-                .color(spec.color),
-        );
-        ui.label(egui::RichText::new(spec.label).strong().color(spec.color));
-    });
+    let (letter, name) = match spec.side {
+        Side::Current => ("A", "A"),
+        Side::Incoming => ("B", "B"),
+    };
+    fixed_cell(
+        ui,
+        ui.available_width(),
+        HEADER_HEIGHT,
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            // "Take all" first, so the commit and branch get what is left and truncate.
+            let taken = state.side_all_chosen(spec.side);
+            let button = tool_button(
+                ui,
+                if taken { "✓ Taken" } else { "Take all" },
+                SELECTED_COLOR,
+                spec.enabled && !taken,
+            )
+            .on_hover_text(format!("Resolve every conflict with {name}'s lines"));
+            if button.clicked() {
+                events.take_all = Some(spec.side);
+            }
+            ui.add_space(6.0);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                side_letter(ui, letter, spec.color);
+                ui.add_space(6.0);
+                // "Commit abc on main": the branch gets the side's colour, like a ref label.
+                let (commit, joiner, place) = match spec.label.rsplit_once(" on ") {
+                    Some((commit, place)) => (commit, "on", Some(place)),
+                    None => match spec.label.rsplit_once(" from ") {
+                        Some((commit, place)) => (commit, "from", Some(place)),
+                        None => (spec.label, "", None),
+                    },
+                };
+                ui.label(egui::RichText::new(commit).color(TEXT_COLOR));
+                if let Some(place) = place {
+                    ui.label(egui::RichText::new(joiner).color(Color32::GRAY));
+                    egui::Frame::new()
+                        .fill(spec.color.linear_multiply(0.18))
+                        .stroke(Stroke::new(1.0, spec.color.linear_multiply(0.7)))
+                        .corner_radius(CornerRadius::same(3))
+                        .inner_margin(Margin::symmetric(5, 1))
+                        .show(ui, |ui| {
+                            ui.set_max_width((ui.available_width() - 12.0).max(24.0));
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(place).color(spec.color))
+                                    .truncate(),
+                            )
+                            .on_hover_text(place);
+                        });
+                }
+            });
+        },
+    );
 }
 
 fn pane_cell(
@@ -964,16 +1110,17 @@ fn pane_cell(
     line: Option<&PaneLine>,
     events: &mut PaneEvents,
 ) {
-    // Every column has an exact width, so the default gap would shift text on rows that show a checkbox.
+    // Every column has an exact width, so the default gap would shift text sideways.
     ui.spacing_mut().item_spacing.x = 0.0;
+    let row_rect = ui.max_rect();
     if let Some(conflict) = conflict {
-        let strength = if conflict == spec.active { 0.16 } else { 0.07 };
-        ui.painter().rect_filled(
-            ui.max_rect(),
-            CornerRadius::same(0),
-            spec.color.linear_multiply(strength),
-        );
+        let strength = if conflict == spec.active { 0.20 } else { 0.09 };
+        ui.painter()
+            .rect_filled(row_rect, CornerRadius::same(0), spec.color.linear_multiply(strength));
+        let bar = egui::Rect::from_min_size(row_rect.min, vec2(ACCENT_BAR_WIDTH, row_rect.height()));
+        ui.painter().rect_filled(bar, CornerRadius::same(0), spec.color);
     }
+    ui.add_space(ACCENT_BAR_WIDTH + 2.0);
     let Some(line) = line else {
         return;
     };
@@ -983,30 +1130,6 @@ fn pane_cell(
         index: line.index_in_conflict,
     };
     let selected = conflict.is_some_and(|conflict| state.is_selected(conflict, line_ref));
-    if selected {
-        ui.painter().rect_filled(
-            ui.max_rect(),
-            CornerRadius::same(0),
-            spec.color.linear_multiply(0.28),
-        );
-    }
-
-    match (line.block_start, conflict) {
-        (true, Some(conflict)) => {
-            let mut on = state.side_fully_chosen(conflict, spec.side);
-            let response = fixed_cell(
-                ui,
-                BLOCK_WIDTH,
-                spec.row_height,
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| ui.add_enabled(spec.enabled, egui::Checkbox::without_text(&mut on)),
-            );
-            if response.changed() {
-                events.block = Some((conflict, spec.side, on));
-            }
-        }
-        _ => ui.add_space(BLOCK_WIDTH),
-    }
 
     fixed_cell(
         ui,
@@ -1017,41 +1140,65 @@ fn pane_cell(
             let number = if line.placeholder {
                 String::new()
             } else {
-                format!("{:>4} ", line.number)
+                format!("{:>4}", line.number)
             };
             ui.label(egui::RichText::new(number).monospace().color(Color32::GRAY));
         },
     );
 
-    match conflict {
-        Some(conflict) => {
-            let (label, hover) = if selected {
-                ("✓", "Remove this line from the resolution")
-            } else {
-                ("＋", "Add this line to the resolution")
-            };
-            let fill = if selected {
-                spec.color.linear_multiply(0.45)
-            } else {
-                spec.color.linear_multiply(0.12)
-            };
-            let response = ui
-                .add_enabled(
-                    spec.enabled,
-                    egui::Button::new(label)
-                        .min_size(vec2(SELECT_WIDTH, spec.row_height))
-                        .fill(fill)
-                        .stroke(Stroke::new(1.0, spec.color)),
-                )
-                .on_hover_text(hover);
-            if response.clicked() {
-                events.toggle_line = Some((conflict, line_ref));
-            }
+    // The line's checkbox: an outline, filled green with a tick once picked.
+    let (cell, response) = ui.allocate_exact_size(
+        vec2(SELECT_WIDTH, spec.row_height),
+        if conflict.is_some() && spec.enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    if let Some(conflict) = conflict {
+        let check = egui::Rect::from_center_size(cell.center(), vec2(14.0, 14.0));
+        let hovered = response.hovered();
+        if selected {
+            ui.painter().rect_filled(check, CornerRadius::same(3), SELECTED_COLOR);
+            ui.painter().text(
+                check.center(),
+                egui::Align2::CENTER_CENTER,
+                "✓",
+                FontId::proportional(12.0),
+                Color32::WHITE,
+            );
+        } else {
+            let stroke_color = if hovered { Color32::WHITE } else { spec.color.linear_multiply(0.9) };
+            ui.painter().rect_stroke(
+                check,
+                CornerRadius::same(3),
+                Stroke::new(1.2, stroke_color),
+                egui::epaint::StrokeKind::Inside,
+            );
         }
-        None => {
-            ui.add_space(SELECT_WIDTH);
+        let response = crate::icons::accessible(
+            response,
+            egui::Role::CheckBox,
+            Some(selected),
+            &format!(
+                "{} line {}",
+                match spec.side {
+                    Side::Current => "A",
+                    Side::Incoming => "B",
+                },
+                if line.placeholder { "(empty)".to_string() } else { line.number.to_string() }
+            ),
+        )
+        .on_hover_text(if selected {
+            "Remove this line from the output"
+        } else {
+            "Add this line to the output"
+        });
+        if response.clicked() {
+            events.toggle_line = Some((conflict, line_ref));
         }
     }
+    ui.add_space(4.0);
 
     if line.placeholder {
         ui.label(
@@ -1067,107 +1214,142 @@ fn pane_cell(
     ui.add(egui::Label::new(egui::RichText::new(text).monospace().color(color)).extend());
 }
 
-fn render_output_rows(ui: &mut Ui, rows: &[OutputRow], height: f32, scroll_y: Option<f32>) {
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let row_height = monospace_row_height(ui);
-    let char_width = monospace_char_width(ui);
-    let longest = rows
-        .iter()
-        .map(|row| row.text.trim_end().chars().count())
-        .max()
-        .unwrap_or(0) as f32;
-    let content_width =
-        (longest * char_width + ORIGIN_WIDTH + LINE_NUMBER_WIDTH + 24.0).max(ui.available_width());
-
-    let mut scroll = egui::ScrollArea::both()
-        .id_salt("merge-output-rows")
+/// The output as an editable code editor. Each line keeps the colour and letter of where it came
+/// from (A, B, common, or typed by hand) and unresolved conflicts are marked in the gutter.
+fn render_output_editor(
+    ui: &mut Ui,
+    state: &mut ConflictEditorState,
+    layout: &OutputLayout,
+    height: f32,
+    focus_lines: Option<(usize, usize, u8)>,
+) {
+    let gutter_width = ORIGIN_WIDTH + LINE_NUMBER_WIDTH + 8.0;
+    let font: FontId = egui::TextStyle::Monospace.resolve(ui.style());
+    let scroll = egui::ScrollArea::both()
+        .id_salt("merge-output-editor")
         .auto_shrink([false, false])
         .max_height(height);
-    if let Some(y) = scroll_y {
-        scroll = scroll.vertical_scroll_offset(y);
-    }
-    scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
-        ui.set_min_width(content_width);
-        for index in range {
-            let row = &rows[index];
-            let (fill, marker, marker_color, text, text_color) = match row.origin {
-                Origin::Common | Origin::Manual => (
-                    None,
-                    "",
-                    Color32::GRAY,
-                    row.text.trim_end_matches(['\r', '\n']).to_string(),
-                    TEXT_COLOR,
-                ),
-                Origin::Side(Side::Current) => (
-                    Some(CURRENT_COLOR.linear_multiply(0.14)),
-                    "A",
-                    CURRENT_COLOR,
-                    row.text.trim_end_matches(['\r', '\n']).to_string(),
-                    TEXT_COLOR,
-                ),
-                Origin::Side(Side::Incoming) => (
-                    Some(INCOMING_COLOR.linear_multiply(0.14)),
-                    "B",
-                    INCOMING_COLOR,
-                    row.text.trim_end_matches(['\r', '\n']).to_string(),
-                    TEXT_COLOR,
-                ),
-                Origin::Unresolved(conflict) => (
-                    Some(UNRESOLVED_COLOR.linear_multiply(0.18)),
-                    "!",
-                    UNRESOLVED_COLOR,
-                    format!(
-                        "Conflict {} is unresolved: choose lines from A or B",
-                        conflict + 1
-                    ),
-                    UNRESOLVED_COLOR,
-                ),
-            };
-            fixed_cell(
-                ui,
-                content_width,
-                row_height,
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    if let Some(fill) = fill {
-                        ui.painter()
-                            .rect_filled(ui.max_rect(), CornerRadius::same(0), fill);
-                    }
-                    fixed_cell(
-                        ui,
-                        ORIGIN_WIDTH,
-                        row_height,
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.label(
-                                egui::RichText::new(marker)
-                                    .strong()
-                                    .monospace()
-                                    .color(marker_color),
-                            );
-                        },
-                    );
-                    fixed_cell(
-                        ui,
-                        LINE_NUMBER_WIDTH,
-                        row_height,
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            let number = if matches!(row.origin, Origin::Unresolved(_)) {
-                                String::new()
-                            } else {
-                                format!("{:>4} ", index + 1)
-                            };
-                            ui.label(egui::RichText::new(number).monospace().color(Color32::GRAY));
-                        },
-                    );
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(text).monospace().color(text_color))
-                            .extend(),
-                    );
-                },
+    scroll.show(ui, |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        let backgrounds = ui.painter().add(egui::Shape::Noop);
+        let available = ui.available_width();
+        ui.horizontal_top(|ui| {
+            let line_count = state.proposal.lines().count().max(1);
+            let (gutter, _) = ui.allocate_exact_size(
+                vec2(gutter_width, line_count as f32 * monospace_row_height(ui)),
+                egui::Sense::hover(),
             );
-        }
+            let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
+                let job = egui::text::LayoutJob::simple(
+                    text.as_str().to_owned(),
+                    font.clone(),
+                    TEXT_COLOR,
+                    f32::INFINITY,
+                );
+                ui.fonts_mut(|fonts| fonts.layout_job(job))
+            };
+            let before = state.proposal.clone();
+            let output = egui::TextEdit::multiline(&mut state.proposal)
+                .id_salt("merge-output-text")
+                .code_editor()
+                .frame(Frame::NONE)
+                .desired_width(f32::INFINITY)
+                .min_size(vec2((available - gutter_width).max(100.0), height - 4.0))
+                .layouter(&mut layouter)
+                .show(ui);
+            let _ = crate::icons::accessible(
+                output.response.response.clone(),
+                egui::Role::MultilineTextInput,
+                None,
+                "Merge output",
+            );
+            if state.proposal != before {
+                // Typing invalidates where unresolved conflicts sat; the layout is rebuilt next frame.
+                ui.ctx().request_repaint();
+            }
+
+            // Gutter and per-line tint from the rows the editor laid out.
+            let galley = &output.galley;
+            let mut shapes = Vec::new();
+            let full_right = output.text_clip_rect.right().max(ui.max_rect().right());
+            let row_y = |index: usize| -> Option<(f32, f32)> {
+                galley.rows.get(index).map(|row| {
+                    let rect = row.rect();
+                    (output.galley_pos.y + rect.min.y, output.galley_pos.y + rect.max.y)
+                })
+            };
+            for (index, origin) in layout.origins.iter().enumerate() {
+                let Some((top, bottom)) = row_y(index) else { break };
+                let (fill, letter, color) = match origin {
+                    Origin::Side(Side::Current) => (Some(CURRENT_COLOR), "A", CURRENT_COLOR),
+                    Origin::Side(Side::Incoming) => (Some(INCOMING_COLOR), "B", INCOMING_COLOR),
+                    Origin::Manual => (None, "✎", Color32::GRAY),
+                    _ => (None, "", Color32::GRAY),
+                };
+                if let Some(fill) = fill {
+                    shapes.push(egui::Shape::rect_filled(
+                        egui::Rect::from_min_max(egui::pos2(gutter.left(), top), egui::pos2(full_right, bottom)),
+                        CornerRadius::same(0),
+                        fill.linear_multiply(0.16),
+                    ));
+                }
+                let mid = (top + bottom) / 2.0;
+                if !letter.is_empty() {
+                    ui.painter().text(
+                        egui::pos2(gutter.left() + ORIGIN_WIDTH / 2.0, mid),
+                        egui::Align2::CENTER_CENTER,
+                        letter,
+                        FontId::monospace(12.0),
+                        color,
+                    );
+                }
+                ui.painter().text(
+                    egui::pos2(gutter.left() + ORIGIN_WIDTH + LINE_NUMBER_WIDTH, mid),
+                    egui::Align2::RIGHT_CENTER,
+                    format!("{}", index + 1),
+                    font.clone(),
+                    Color32::GRAY,
+                );
+            }
+            for (line, conflict) in &layout.unresolved {
+                let top = row_y(*line)
+                    .map(|(top, _)| top)
+                    .or_else(|| galley.rows.last().map(|row| output.galley_pos.y + row.rect().max.y))
+                    .unwrap_or(output.galley_pos.y);
+                let marker = egui::Rect::from_min_max(
+                    egui::pos2(gutter.left(), top - 1.0),
+                    egui::pos2(full_right, top + 1.0),
+                );
+                shapes.push(egui::Shape::rect_filled(marker, CornerRadius::same(0), UNRESOLVED_COLOR));
+                let badge = ui.painter().text(
+                    egui::pos2(gutter.left() + 2.0, top + 1.0),
+                    egui::Align2::LEFT_TOP,
+                    "!",
+                    FontId::monospace(12.0),
+                    UNRESOLVED_COLOR,
+                );
+                let hint = egui::Rect::from_min_size(badge.min, vec2(gutter_width, monospace_row_height(ui)));
+                ui.interact(hint, ui.scope_id().with(("unresolved", conflict)), egui::Sense::hover())
+                    .on_hover_text(format!(
+                        "Conflict {} is unresolved: pick lines from A or B, or type the result here",
+                        conflict + 1
+                    ));
+            }
+            ui.painter().set(backgrounds, egui::Shape::Vec(shapes));
+
+            // Centre the active conflict's lines (or where an unresolved one would go).
+            if let Some((first, count, _)) = focus_lines {
+                let last_row = galley.rows.len().saturating_sub(1);
+                let row_rect = |index: usize| {
+                    galley.rows[index.min(last_row)].rect().translate(output.galley_pos.to_vec2())
+                };
+                if !galley.rows.is_empty() {
+                    let block = row_rect(first).union(row_rect(first + count.saturating_sub(1)));
+                    let block = egui::Rect::from_x_y_ranges(gutter.left()..=gutter.right(), block.y_range());
+                    ui.scroll_to_rect(block, Some(egui::Align::Center));
+                }
+            }
+        });
     });
 }
 
@@ -1214,13 +1396,11 @@ mod tests {
             "file.txt".into(),
             versions("keep\n<<<<<<< ours\nleft\n=======\nright\n>>>>>>> theirs\ntail\n"),
         );
-        assert!(!state.can_save());
+        assert!(!state.can_save(), "nothing picked yet");
         state.toggle_line(0, line(Side::Incoming, 0));
         state.toggle_line(0, line(Side::Current, 0));
         assert_eq!(state.proposal, "keep\nright\nleft\ntail\n");
-        assert!(!state.can_save());
-        state.completed[0] = true;
-        assert!(state.can_save());
+        assert!(state.can_save(), "picking lines resolves the conflict");
     }
 
     #[test]
@@ -1381,7 +1561,7 @@ mod tests {
             };
             let mut rendered = ctx.run_ui(input, |ui| {
                 row_height = pane_row_height(ui);
-                render_conflict_merge(ui, &mut state, false);
+                render_conflict_merge(ui, &mut state);
             });
             rendered.textures_delta.clear();
             output = Some(rendered);
@@ -1467,6 +1647,37 @@ mod tests {
     }
 
     #[test]
+    fn hand_edits_keep_the_origin_of_untouched_lines() {
+        let mut state = ConflictEditorState::new(
+            "file.txt".into(),
+            versions("a\n<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\nb\n<<<<<<< ours\nz\n=======\nw\n>>>>>>> theirs\nc\n"),
+        );
+        state.choose_side(0, Side::Current);
+        let layout = output_layout(&state);
+        assert_eq!(
+            layout.origins,
+            vec![Origin::Common, Origin::Side(Side::Current), Origin::Common, Origin::Common]
+        );
+        // The second conflict is unresolved: it sits before "c" (line 3).
+        assert_eq!(layout.unresolved, vec![(3, 1)]);
+        assert_eq!(layout.conflict_lines, vec![1, 3]);
+
+        // Typing two lines in place of "x": only they become hand-written, "b" and "c" keep
+        // their origin and the unresolved marker moves down by one line.
+        state.proposal = "a\nx1\nx2\nb\nc\n".into();
+        assert!(state.has_manual_edits());
+        let layout = output_layout(&state);
+        assert_eq!(
+            layout.origins,
+            vec![Origin::Common, Origin::Manual, Origin::Manual, Origin::Common, Origin::Common]
+        );
+        assert_eq!(layout.unresolved, vec![(4, 1)]);
+        assert!(state.can_save(), "no markers left in a hand-written output");
+        state.proposal.push_str(">>>>>>> theirs\n");
+        assert!(!state.can_save());
+    }
+
+    #[test]
     fn take_all_and_clear_update_every_conflict() {
         let mut state = ConflictEditorState::new(
             "file.txt".into(),
@@ -1479,7 +1690,8 @@ mod tests {
         assert!(state.completed.iter().all(|done| *done));
         assert!(state.side_all_chosen(Side::Current));
 
-        state.clear_all();
+        state.clear_conflict(0);
+        state.clear_conflict(1);
         assert_eq!(state.proposal, "mid\n");
         assert!(state.completed.iter().all(|done| !*done));
     }
@@ -1518,19 +1730,22 @@ mod tests {
         );
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(Default::default(), |ui| {
-            render_conflict_merge(ui, &mut state, false);
+            render_conflict_merge(ui, &mut state);
         });
         output.textures_delta.clear();
         assert_eq!(state.last_scrolled_conflict, Some(0));
 
         state.active_conflict = 1;
         let mut output = ctx.run_ui(Default::default(), |ui| {
-            render_conflict_merge(ui, &mut state, false);
+            render_conflict_merge(ui, &mut state);
         });
         output.textures_delta.clear();
         assert_eq!(state.last_scrolled_conflict, Some(1));
         assert!(state.pending_pane_y.is_none());
-        assert!(state.pending_output_y.is_none());
+        assert!(
+            state.pending_output_lines.is_some_and(|(first, _, _)| first == 2),
+            "the output keeps centring the second conflict for a few frames"
+        );
     }
 
     #[test]
@@ -1541,7 +1756,7 @@ mod tests {
         );
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(Default::default(), |ui| {
-            render_conflict_merge(ui, &mut state, false);
+            render_conflict_merge(ui, &mut state);
         });
         output.textures_delta.clear();
 
@@ -1549,7 +1764,7 @@ mod tests {
         state.pane_scroll_y = 400.0;
         state.needs_pane_sync = Some(120.0);
         let mut output = ctx.run_ui(Default::default(), |ui| {
-            render_conflict_merge(ui, &mut state, false);
+            render_conflict_merge(ui, &mut state);
         });
         output.textures_delta.clear();
         assert!(!state.focus_request);
@@ -1569,7 +1784,7 @@ mod tests {
         let mut state = ConflictEditorState::new("image.png".into(), versions);
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(Default::default(), |ui| {
-            assert!(render_conflict_merge(ui, &mut state, false).is_none());
+            assert!(render_conflict_merge(ui, &mut state).is_none());
         });
         output.textures_delta.clear();
     }

@@ -2,6 +2,8 @@ pub mod blame_view;
 pub mod conflict_merge;
 pub mod diff_view;
 pub mod file_tree;
+pub mod operation_panel;
+pub mod panel_kit;
 
 use crate::icons::*;
 use crate::inspector::conflict_merge::ConflictEditorState;
@@ -23,6 +25,11 @@ pub enum InspectorAction {
     Commit { message: String, amend: bool },
     RewordCommitPrompt { hash: String, current_msg: String },
     CopyHash(String),
+    /// Finish the in-progress operation; `message` is the merge commit message.
+    ContinueOperation { kind: String, message: Option<String> },
+    AbortOperation(String),
+    /// Stage these conflicted files as they are on disk.
+    MarkResolved(Vec<String>),
 }
 
 pub struct InspectorState {
@@ -47,6 +54,11 @@ pub struct InspectorState {
     pub cached_unstaged_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
     pub cached_staged_len: usize,
     pub cached_staged_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
+    /// The merge commit message edited in the conflicts panel.
+    pub operation_summary: String,
+    pub operation_description: String,
+    /// Which operation `operation_message` belongs to.
+    pub operation_message_key: Option<String>,
 }
 
 impl Default for InspectorState {
@@ -73,6 +85,9 @@ impl Default for InspectorState {
             cached_unstaged_tree: None,
             cached_staged_len: usize::MAX,
             cached_staged_tree: None,
+            operation_summary: String::new(),
+            operation_description: String::new(),
+            operation_message_key: None,
         }
     }
 }
@@ -680,6 +695,9 @@ pub fn render_inspector(
                     }
                 });
         });
+    } else if let Some(kind) = repo.operation.clone() {
+        // A merge, rebase, cherry-pick or revert is in progress: its conflicts and how to finish it.
+        requested_action = operation_panel::render_operation_panel(ui, state, repo, &kind);
     } else {
         // Working Directory / WIP changes mode (GitKraken-Style Right Toolbar)
         ui.vertical(|ui| {
