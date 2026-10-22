@@ -42,6 +42,7 @@ CtrlGit's layout is structured for maximum productivity without clutter:
     - **Console Toggle (`>_`)**: Opens the bottom diagnostic command log drawer.
 - **Left Sidebar**:
   - Dual tabs: **Refs** (Git branches, remotes, tags, worktrees, stashes, submodules) and **File Explorer** (repo file tree).
+  - Click a section title to expand or collapse it; the state is remembered across repositories, submodules and restarts.
 - **Center Canvas**: Hardware-accelerated commit graph with interactive column dividers.
 - **Right Inspector**: Commit metadata, changed files tree/list, and integrated diff viewer.
 

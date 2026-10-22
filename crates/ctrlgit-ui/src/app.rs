@@ -366,6 +366,7 @@ impl CtrlGitApp {
             ..Default::default()
         };
 
+        let sidebar_state = SidebarState::with_saved_sections(&config);
         let initial_refresh_interval = config.repository_refresh_interval_seconds;
         let mut app = Self {
             repo_root: root_str.clone(),
@@ -409,7 +410,7 @@ impl CtrlGitApp {
             blame_jump_commit: None,
 
             graph_state,
-            sidebar_state: SidebarState::default(),
+            sidebar_state,
             inspector_state: InspectorState::default(),
             cherry_pick_modal: CherryPickModalState::default(),
             preferences_modal: PreferencesModalState::default(),

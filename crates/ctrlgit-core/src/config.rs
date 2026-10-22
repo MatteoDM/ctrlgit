@@ -208,6 +208,11 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.showSidebar", default = "default_true")]
     pub show_sidebar: bool,
 
+    /// Expanded (`true`) or collapsed sidebar sections by key (`local`, `remote`, `submodules`,
+    /// `tags`, `worktrees`, `stashes`). Missing keys use each section's default.
+    #[serde(rename = "ctrlgit.sidebar.openSections", default)]
+    pub sidebar_open_sections: std::collections::BTreeMap<String, bool>,
+
     #[serde(rename = "ctrlgit.inspectorWidth", default = "default_inspector_width")]
     pub inspector_width: f32,
 
@@ -457,6 +462,7 @@ impl Default for AppConfig {
             sidebar_width: default_sidebar_width(),
             ui_zoom_factor: default_ui_zoom_factor(),
             show_sidebar: default_true(),
+            sidebar_open_sections: std::collections::BTreeMap::new(),
             inspector_width: default_inspector_width(),
             show_inspector: default_true(),
             graph_width: None,

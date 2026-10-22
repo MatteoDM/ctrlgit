@@ -1249,3 +1249,43 @@ fn e2e_local_git_jobs_run_in_click_order() {
         );
     });
 }
+
+#[test]
+fn e2e_sidebar_sections_stay_collapsed_across_repositories_and_restarts() {
+    run_isolated(
+        "e2e_sidebar_sections_stay_collapsed_across_repositories_and_restarts",
+        |area| {
+            let repo = fixture_repo(area);
+            let other = area.join("other");
+            fs::create_dir_all(&other).expect("create second repository");
+            git(&other, &["init", "-q", "-b", "main"]);
+            git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&other, &["commit", "-q", "--allow-empty", "-m", "other base"]);
+
+            let mut d = Driver::open(&repo);
+            d.settle();
+            assert!(d.has("Local branch main"), "LOCAL starts expanded");
+            d.click_label("LOCAL section");
+            d.run_until("the collapse animation to finish", |app| {
+                !app.sidebar_state.branches_open
+            });
+            assert!(!d.has("Local branch main"));
+
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the second repository to load", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 1)
+            });
+            d.settle();
+            assert!(!d.app.sidebar_state.branches_open, "still collapsed in another repository");
+            assert!(!d.has("Local branch main"));
+
+            // A restart reads the saved config.
+            let saved = ctrlgit_core::config::load_config();
+            assert_eq!(saved.sidebar_open_sections.get("local"), Some(&false));
+            let restarted = crate::sidebar::SidebarState::with_saved_sections(&saved);
+            assert!(!restarted.branches_open);
+            assert!(restarted.remotes_open, "untouched sections keep their state");
+        },
+    );
+}

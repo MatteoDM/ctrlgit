@@ -20,6 +20,9 @@ as the GitHub release notes, so add a `## [X.Y.Z]` section before tagging `vX.Y.
   just before it, and several quick clicks are queued instead of rejected.
 
 ### Fixed
+- Sidebar sections (LOCAL, REMOTE, SUBMODULES, TAGS, WORKTREES, STASHES) remember whether they
+  are expanded or collapsed when switching repositories or submodules and across restarts;
+  LOCAL and SUBMODULES are no longer forced open on every repository switch.
 - Sidebar rows keep their status badges (`SYNC`, `GONE`, `synced`, `current`, ...) pinned to the
   right when the sidebar is narrow: names are shortened with "…" first, then badges switch to a
   compact form, instead of overlapping the icon and the name.

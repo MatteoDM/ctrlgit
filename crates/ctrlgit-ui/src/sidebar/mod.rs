@@ -81,7 +81,6 @@ pub struct SidebarState {
     pub stashes_open: bool,
     pub show_repo_manager: bool,
     pub collapsed_repo_groups: HashSet<String>,
-    pub last_sections_repo_root: String,
     pub editing_group: Option<String>,
     pub edit_group_buffer: String,
     pub new_group_buffer: String,
@@ -116,7 +115,6 @@ impl Default for SidebarState {
             stashes_open: false,
             show_repo_manager: false,
             collapsed_repo_groups: HashSet::new(),
-            last_sections_repo_root: String::new(),
             editing_group: None,
             edit_group_buffer: String::new(),
             new_group_buffer: String::new(),
@@ -137,15 +135,59 @@ impl Default for SidebarState {
     }
 }
 
-fn prepare_sidebar_for_repo(state: &mut SidebarState, repo_root: &str) -> bool {
-    if state.last_sections_repo_root == repo_root {
-        return false;
+/// Config keys of the collapsible sections, in display order.
+const SECTION_KEYS: [&str; 6] = ["local", "remote", "submodules", "tags", "worktrees", "stashes"];
+
+impl SidebarState {
+    /// The default state with the sections expanded or collapsed as saved in the config.
+    pub fn with_saved_sections(config: &CtrlGitConfig) -> Self {
+        let mut state = Self::default();
+        state.apply_saved_sections(config);
+        state
     }
 
-    state.last_sections_repo_root = repo_root.to_string();
-    state.branches_open = true;
-    state.submodules_open = true;
-    true
+    fn apply_saved_sections(&mut self, config: &CtrlGitConfig) {
+        for (key, open) in SECTION_KEYS.into_iter().zip(self.sections_mut()) {
+            if let Some(saved) = config.sidebar_open_sections.get(key) {
+                *open = *saved;
+            }
+        }
+    }
+
+    fn sections_mut(&mut self) -> [&mut bool; 6] {
+        [
+            &mut self.branches_open,
+            &mut self.remotes_open,
+            &mut self.submodules_open,
+            &mut self.tags_open,
+            &mut self.worktrees_open,
+            &mut self.stashes_open,
+        ]
+    }
+
+    fn sections(&self) -> [bool; 6] {
+        [
+            self.branches_open,
+            self.remotes_open,
+            self.submodules_open,
+            self.tags_open,
+            self.worktrees_open,
+            self.stashes_open,
+        ]
+    }
+}
+
+/// Stores the sections' expanded state in the config when the user changed it, so it survives
+/// switching repositories and restarting the app. Returns whether the config changed.
+fn remember_sections(state: &SidebarState, config: &mut CtrlGitConfig) -> bool {
+    let mut changed = false;
+    for (key, open) in SECTION_KEYS.into_iter().zip(state.sections()) {
+        if config.sidebar_open_sections.get(key) != Some(&open) {
+            config.sidebar_open_sections.insert(key.to_string(), open);
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn toggle_repo_group(state: &mut SidebarState, group_name: &str) {
@@ -202,10 +244,15 @@ fn render_collapsing_section_header(
         },
     );
 
-    let title_resp = ui.interact(
-        left.response.rect,
-        ui.make_persistent_id(("sidebar_section_title", title)),
-        Sense::click(),
+    let title_resp = crate::icons::accessible(
+        ui.interact(
+            left.response.rect,
+            ui.make_persistent_id(("sidebar_section_title", title)),
+            Sense::click(),
+        ),
+        egui::Role::Button,
+        None,
+        &format!("{title} section"),
     );
     if title_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -241,7 +288,7 @@ pub fn render_sidebar(
     config: &mut CtrlGitConfig,
 ) -> Option<SidebarAction> {
     let mut requested_action = None;
-    let repo_changed = prepare_sidebar_for_repo(state, &repo.root);
+    let sections_before = state.sections();
 
     ui.add_space(4.0);
 
@@ -1189,9 +1236,7 @@ pub fn render_sidebar(
         let mut add_branch_clicked = false;
         let branches_id = ui.make_persistent_id("sidebar_branches_section");
         let mut branches_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), branches_id, state.branches_open);
-        if repo_changed {
-            branches_collapsing.set_open(true);
-        } else if let Some(open) = toggle_all {
+        if let Some(open) = toggle_all {
             branches_collapsing.set_open(open);
         }
         let mut branches_title_clicked = false;
@@ -1523,9 +1568,7 @@ pub fn render_sidebar(
         if !repo.submodules.is_empty() {
             let submodules_id = ui.make_persistent_id("sidebar_submodules_section");
             let mut submodules_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), submodules_id, state.submodules_open);
-            if repo_changed {
-                submodules_collapsing.set_open(true);
-            } else if let Some(open) = toggle_all {
+            if let Some(open) = toggle_all {
                 submodules_collapsing.set_open(open);
             }
             let mut submodules_title_clicked = false;
@@ -2059,6 +2102,11 @@ pub fn render_sidebar(
         state.stashes_open = body_opt.is_some();
     });
 
+
+    if state.sections() != sections_before && remember_sections(state, config) {
+        let _ = ctrlgit_core::config::save_config(config);
+    }
+
     requested_action
 }
 
@@ -2267,24 +2315,22 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_different_repository_expands_local_branches_and_submodules() {
+    fn section_state_round_trips_through_the_config() {
+        let mut config = CtrlGitConfig::default();
+        let defaults = SidebarState::with_saved_sections(&config);
+        assert!(defaults.branches_open && !defaults.tags_open && !defaults.stashes_open);
+
         let mut state = SidebarState::default();
         state.branches_open = false;
         state.submodules_open = false;
+        state.stashes_open = true;
+        assert!(remember_sections(&state, &mut config));
+        assert!(!remember_sections(&state, &mut config), "nothing to save the second time");
+        assert_eq!(config.sidebar_open_sections.get("local"), Some(&false));
+        assert_eq!(config.sidebar_open_sections.get("stashes"), Some(&true));
 
-        assert!(prepare_sidebar_for_repo(&mut state, "/repo/one"));
-        assert!(state.branches_open);
-        assert!(state.submodules_open);
-
-        state.branches_open = false;
-        state.submodules_open = false;
-        assert!(!prepare_sidebar_for_repo(&mut state, "/repo/one"));
-        assert!(!state.branches_open);
-        assert!(!state.submodules_open);
-
-        assert!(prepare_sidebar_for_repo(&mut state, "/repo/two"));
-        assert!(state.branches_open);
-        assert!(state.submodules_open);
+        let restored = SidebarState::with_saved_sections(&config);
+        assert_eq!(restored.sections(), state.sections());
     }
 
     #[test]

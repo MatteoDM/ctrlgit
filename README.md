@@ -270,6 +270,7 @@ The file is written by the Settings view; every key is optional and falls back t
   "ctrlgit.ui.zoomFactor": 1.2,
   "ctrlgit.repository.refreshIntervalSeconds": 5,
   "ctrlgit.fetch.autoIntervalMinutes": 5,
+  "ctrlgit.sidebar.openSections": { "local": true, "tags": false, "stashes": false },
   "ctrlgit.graph.initialLoadCommits": 1000,
   "ctrlgit.graph.showAuthor": true,
   "ctrlgit.graph.showDate": true,
