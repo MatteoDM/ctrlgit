@@ -2373,23 +2373,47 @@ impl eframe::App for CtrlGitApp {
         if self.active_tab != AppTab::Settings {
             if let Some(ref solo) = self.solo_branch {
                 let solo_name = solo.clone();
-                egui::Panel::top("solo_banner").show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("🎯 Solo Mode:")
-                                .strong()
-                                .color(COLOR_ACCENT_CYAN),
-                        );
-                        ui.label(
-                            egui::RichText::new(format!("Only history of '{}'", solo_name))
-                                .color(COLOR_TEXT_PRIMARY),
-                        );
-                        if ui.small_button("✕ Exit Solo Mode").clicked() {
-                            self.solo_branch = None;
-                            self.refresh_state();
-                        }
+                egui::Panel::top("solo_banner")
+                    .frame(
+                        egui::Frame::new()
+                            .fill(COLOR_ACCENT_CYAN.linear_multiply(0.14))
+                            .stroke(Stroke::new(1.0, COLOR_ACCENT_CYAN.linear_multiply(0.6)))
+                            .inner_margin(egui::Margin::symmetric(10, 6)),
+                    )
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("🎯 Solo Mode")
+                                    .strong()
+                                    .color(COLOR_ACCENT_CYAN),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("Showing only the history of '{}'", solo_name))
+                                        .color(COLOR_TEXT_PRIMARY),
+                                )
+                                .truncate(),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let exit = ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new("✕ Show All Branches")
+                                                .strong()
+                                                .color(egui::Color32::BLACK),
+                                        )
+                                        .fill(COLOR_ACCENT_CYAN)
+                                        .corner_radius(CornerRadius::same(4))
+                                        .min_size(vec2(0.0, 24.0)),
+                                    )
+                                    .on_hover_text("Exit solo mode and show every branch in the graph");
+                                if exit.clicked() {
+                                    self.solo_branch = None;
+                                    self.refresh_state();
+                                }
+                            });
+                        });
                     });
-                });
             }
         }
 
@@ -5232,6 +5256,12 @@ fn render_prompt_modal(
                 vec2(420.0, 320.0)
             })
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            // Long branch or path names wrap instead of widening the dialog past its buttons.
+            .max_width(if matches!(m, PromptModal::ConflictResolver { .. }) {
+                f32::INFINITY
+            } else {
+                480.0
+            })
             .show(ctx, |ui| {
                 ui.set_min_width(if matches!(m, PromptModal::ConflictResolver { .. }) {
                     820.0
@@ -5673,11 +5703,14 @@ fn render_prompt_modal(
                             ui.horizontal(|ui| {
                                 let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                                 paint_codicon(ui.painter(), ic_rect, Codicon::Warning, COLOR_WARNING);
-                                ui.label(
-                                    egui::RichText::new(format!("Branch '{}' is not fully merged", name))
-                                        .font(font_body())
-                                        .strong()
-                                        .color(COLOR_WARNING),
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("Branch '{}' is not fully merged", name))
+                                            .font(font_body())
+                                            .strong()
+                                            .color(COLOR_WARNING),
+                                    )
+                                    .wrap(),
                                 );
                             });
                             ui.add_space(8.0);
@@ -5706,7 +5739,7 @@ fn render_prompt_modal(
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let btn_force = egui::Button::new(
-                                        egui::RichText::new(format!("Force Delete '{}' (-D)", name))
+                                        egui::RichText::new("Force Delete (-D)")
                                             .font(font_body())
                                             .strong()
                                             .color(egui::Color32::WHITE),

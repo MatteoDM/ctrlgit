@@ -1360,3 +1360,45 @@ fn e2e_graph_is_drawn_after_reopening_a_repository() {
         d.run_until("the graph after returning to a cached repository", graph_drawn);
     });
 }
+
+/// Adds a commit on a new branch `name` without touching the fixture's uncommitted change, and
+/// returns to `main`.
+fn commit_on_branch(repo: &Path, name: &str, file: &str) -> String {
+    git(repo, &["stash", "-q"]);
+    git(repo, &["checkout", "-q", "-b", name]);
+    fs::write(repo.join(file), format!("{name}\n")).expect("write branch file");
+    git(repo, &["add", "--", file]);
+    git(repo, &["commit", "-qm", &format!("{name} work")]);
+    git(repo, &["checkout", "-q", "main"]);
+    git(repo, &["stash", "pop", "-q"]);
+    git_stdout(repo, &["rev-parse", name]).trim().to_string()
+}
+
+#[test]
+fn e2e_force_delete_dialog_keeps_its_buttons_apart_for_long_names() {
+    run_isolated(
+        "e2e_force_delete_dialog_keeps_its_buttons_apart_for_long_names",
+        |area| {
+            let repo = fixture_repo(area);
+            let long = "feature/GEN-4066_CDD_r42205_integration_with_a_much_longer_suffix";
+            commit_on_branch(&repo, long, "long.txt");
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label(&format!("Local branch {long}"));
+            d.click_label("🗑 Delete Branch");
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::DeleteBranchConfirm { unmerged: true, .. })
+            ));
+            let cancel = d.target("Cancel (Esc)").expect("cancel button");
+            let force = d.target("Force Delete (-D)").expect("force delete button");
+            assert!((force.y - cancel.y).abs() < 4.0, "buttons share a row");
+            assert!(force.x - cancel.x > 120.0, "buttons do not overlap: {cancel:?} {force:?}");
+            assert!(force.x < VIEWPORT.x, "button stays on screen");
+
+            d.click_label("Force Delete (-D)");
+            d.run_until("the branch to be deleted", |app| app.prompt_modal.is_none());
+            assert!(git_stdout(&repo, &["branch", "--list", long]).trim().is_empty());
+        },
+    );
+}

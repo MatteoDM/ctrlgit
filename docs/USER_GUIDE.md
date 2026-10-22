@@ -27,7 +27,7 @@ CtrlGit's layout is structured for maximum productivity without clutter:
   - **Menus**: `File` and `Repository` sit on the left, like in most desktop applications.
   - **Tabs**: Switch between `Graph`, `Compare` (diff two commits), and `Changes` (staged/unstaged staging area). The tabs are centred on the graph area, between the sidebar and the inspector. `Settings` is reached from the gear button.
   - **Search Input**: Live interactive commit search. Type message keywords, commit SHAs, or author names.
-  - **Solo View Dropdown**: Filter graph visibility to show only commits reachable from a specific branch.
+  - **Solo View**: *Solo this Branch in Graph* (in any branch's right-click menu) shows only the commits reachable from that branch. While it is on, a coloured banner above the graph has a **Show All Branches** button to leave it; the branch's menu offers the same.
   - **Git Action Bar** (anchored directly below the main toolbar and kept visible at all window widths):
     - **Undo**: Reverts the last supported Git operation.
     - **Fetch**: Fetches updates from remotes (`git fetch --all --prune`). CtrlGit also fetches every remote in the background every 5 minutes (configurable in *Settings → General → Remote Updates*), so remote branches and ahead/behind counts stay current. Remotes that need a password or passphrase are skipped instead of prompting; the first failure is shown in the status bar.
