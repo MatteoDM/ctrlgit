@@ -6,16 +6,20 @@ use ctrlgit_core::ops::{
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 struct TestRepo(PathBuf);
 
 impl TestRepo {
     fn new() -> Self {
-        let nonce = SystemTime::now()
+        let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system clock is after Unix epoch")
             .as_nanos();
+        let nonce = format!("{nanos}_{}", NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed));
         let root = std::env::temp_dir().join(format!(
             "ctrlgit_conflict_ops_{}_{}",
             std::process::id(),

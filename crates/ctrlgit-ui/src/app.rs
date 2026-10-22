@@ -6967,6 +6967,7 @@ mod tests {
                     "--nocapture",
                 ])
                 .env("XDG_CONFIG_HOME", &area)
+                .env("HOME", &area)
                 .env(TEST_ROOT, &area)
                 .env(CHILD_MARKER, "1")
                 .output()
@@ -6989,6 +6990,7 @@ mod tests {
             .expect("configure repository user");
         git_exec(&repo, &["config", "user.email", "ui-e2e@example.invalid"])
             .expect("configure repository email");
+        git_exec(&repo, &["config", "core.autocrlf", "false"]).expect("disable autocrlf");
         fs::write(repo.join("file.txt"), "main contents\n").expect("write main file");
         git_exec(&repo, &["add", "file.txt"]).expect("stage main file");
         git_exec(&repo, &["commit", "-qm", "main commit"]).expect("commit main file");

@@ -1,4 +1,3 @@
-use egui::{Event, FullOutput, PointerButton, Pos2, RawInput, Rect, Shape, Vec2, vec2};
 use ctrlgit_core::ops::{
     get_conflict_versions, get_unresolved_conflict_paths, resolve_conflict_with_side,
     save_conflict_resolution,
@@ -6,6 +5,7 @@ use ctrlgit_core::ops::{
 use ctrlgit_ui::inspector::conflict_merge::{
     ConflictEditorState, ConflictMergeAction, Side, render_conflict_merge,
 };
+use egui::{Event, FullOutput, PointerButton, Pos2, RawInput, Rect, Shape, Vec2, vec2};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -28,6 +28,7 @@ impl TestRepo {
         std::fs::create_dir_all(&root).expect("create temporary repository");
         git(&root, &["init", "-q", "-b", "main"]);
         git(&root, &["config", "user.name", "CtrlGit E2E"]);
+        git(&root, &["config", "core.autocrlf", "false"]);
         git(
             &root,
             &["config", "user.email", "ctrlgit-e2e@example.invalid"],
@@ -66,6 +67,7 @@ impl TestRepo {
         std::fs::create_dir_all(&root).expect("create temporary repository");
         git(&root, &["init", "-q", "-b", "main"]);
         git(&root, &["config", "user.name", "CtrlGit E2E"]);
+        git(&root, &["config", "core.autocrlf", "false"]);
         git(
             &root,
             &["config", "user.email", "ctrlgit-e2e@example.invalid"],
@@ -111,6 +113,7 @@ impl TestRepo {
         std::fs::create_dir_all(&root).expect("create temporary repository");
         git(&root, &["init", "-q", "-b", "main"]);
         git(&root, &["config", "user.name", "CtrlGit E2E"]);
+        git(&root, &["config", "core.autocrlf", "false"]);
         git(
             &root,
             &["config", "user.email", "ctrlgit-e2e@example.invalid"],
@@ -157,6 +160,7 @@ impl TestRepo {
         std::fs::create_dir_all(&root).expect("create temporary repository");
         git(&root, &["init", "-q", "-b", "main"]);
         git(&root, &["config", "user.name", "CtrlGit E2E"]);
+        git(&root, &["config", "core.autocrlf", "false"]);
         git(
             &root,
             &["config", "user.email", "ctrlgit-e2e@example.invalid"],

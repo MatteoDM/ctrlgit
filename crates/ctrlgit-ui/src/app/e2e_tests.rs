@@ -45,6 +45,7 @@ fn run_isolated(test_name: &str, body: impl FnOnce(&Path)) {
             "--nocapture",
         ])
         .env("XDG_CONFIG_HOME", &area)
+        .env("HOME", &area)
         .env(CHILD_AREA_ENV, &area)
         .env(CHILD_TEST_ENV, test_name)
         .output()
@@ -81,6 +82,7 @@ fn fixture_repo(area: &Path) -> PathBuf {
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
     git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
     fs::write(repo.join("a.txt"), "one\n").expect("write a.txt");
     fs::write(repo.join("dir/b.txt"), "bee\n").expect("write dir/b.txt");
     git(&repo, &["add", "-A"]);

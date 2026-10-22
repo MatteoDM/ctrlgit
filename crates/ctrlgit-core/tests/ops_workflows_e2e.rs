@@ -19,16 +19,20 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 struct TestArea(PathBuf);
 
 impl TestArea {
     fn new(name: &str) -> Self {
-        let nonce = SystemTime::now()
+        let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system clock is after Unix epoch")
             .as_nanos();
+        let nonce = format!("{nanos}_{}", NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed));
         let root =
             std::env::temp_dir().join(format!("ctrlgit_{name}_{}_{}", std::process::id(), nonce));
         fs::create_dir_all(&root).expect("create test area");
@@ -557,10 +561,14 @@ fn terminal_launcher_receives_the_requested_repository_directory() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(
-            fs::read_to_string(marker)
-                .expect("read terminal working-directory marker")
-                .trim(),
-            root(&repo)
+            PathBuf::from(
+                fs::read_to_string(marker)
+                    .expect("read terminal working-directory marker")
+                    .trim()
+            )
+            .canonicalize()
+            .expect("canonicalize launched directory"),
+            repo.canonicalize().expect("canonicalize repository")
         );
         return;
     }
