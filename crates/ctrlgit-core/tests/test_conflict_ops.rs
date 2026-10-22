@@ -388,3 +388,70 @@ fn submodule_status_counts_commits_ahead_and_behind_the_parent_gitlink() {
     assert_eq!(behind.behind, Some(2));
     assert!(!behind.conflicted);
 }
+
+#[test]
+fn merge_detail_names_both_branches_and_continue_commits_the_given_message() {
+    let repo = repo_with_merge_conflict();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+    let detail = ctrlgit_core::ops::operation_detail(root, "merge").expect("merge detail");
+    assert_eq!((detail.source.as_str(), detail.target.as_str()), ("incoming", "main"));
+    assert!(
+        detail.message.as_deref().is_some_and(|m| m.contains("Merge branch 'incoming'") && !m.contains('#')),
+        "{detail:?}"
+    );
+    // The refreshed state carries it too, for the conflict panel.
+    let state = ctrlgit_core::repo::assemble_repo_state(root, 50, None, None, &Default::default())
+        .expect("assemble state");
+    assert_eq!(state.operation_detail.as_ref(), Some(&detail));
+
+    ctrlgit_core::ops::continue_operation(root, "merge", Some("Merged by hand"))
+        .expect_err("conflicts still unresolved");
+    resolve_conflict_with_side(root, "conflict.txt", false).expect("take incoming");
+    ctrlgit_core::ops::continue_operation(root, "merge", Some("Merged by hand\n\nwith details"))
+        .expect("commit the merge");
+    assert_eq!(git(repo.path(), &["log", "-1", "--format=%B"]).trim(), "Merged by hand\n\nwith details");
+    assert_eq!(git(repo.path(), &["rev-list", "--parents", "-1", "HEAD"]).split_whitespace().count(), 3);
+}
+
+#[test]
+fn rebase_conflict_is_described_labelled_and_can_be_continued_or_aborted() {
+    let repo = TestRepo::new();
+    let path = repo.path();
+    git(path, &["init", "-q", "-b", "main"]);
+    git(path, &["config", "user.name", "CtrlGit Test"]);
+    git(path, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(path, &["config", "core.autocrlf", "false"]);
+    std::fs::write(path.join("f.txt"), "base\n").unwrap();
+    git(path, &["add", "f.txt"]);
+    git(path, &["commit", "-qm", "base"]);
+    git(path, &["checkout", "-qb", "feature"]);
+    std::fs::write(path.join("f.txt"), "feature\n").unwrap();
+    git(path, &["commit", "-qam", "feature change"]);
+    git(path, &["checkout", "-q", "main"]);
+    std::fs::write(path.join("f.txt"), "main\n").unwrap();
+    git(path, &["commit", "-qam", "main change"]);
+    git(path, &["checkout", "-q", "feature"]);
+    let before = git(path, &["rev-parse", "feature"]);
+    let rebase = Command::new("git").args(["rebase", "main"]).current_dir(path).output().unwrap();
+    assert!(!rebase.status.success(), "rebase should stop at a conflict");
+    let root = path.to_str().unwrap();
+
+    let detail = ctrlgit_core::ops::operation_detail(root, "rebase").expect("rebase detail");
+    assert_eq!((detail.source.as_str(), detail.target.as_str()), ("feature", "main"));
+    let (current, incoming) = get_merge_side_labels(root);
+    assert!(current.ends_with("on main"), "{current}");
+    assert!(incoming.ends_with("from feature"), "{incoming}");
+
+    ctrlgit_core::ops::abort_operation(root, "rebase").expect("abort the rebase");
+    assert_eq!(git(path, &["rev-parse", "feature"]), before);
+    assert_eq!(git(path, &["branch", "--show-current"]).trim(), "feature");
+
+    // Again, resolving and continuing without an editor.
+    let rebase = Command::new("git").args(["rebase", "main"]).current_dir(path).output().unwrap();
+    assert!(!rebase.status.success());
+    save_conflict_resolution(root, "f.txt", "main and feature\n").expect("resolve");
+    ctrlgit_core::ops::continue_operation(root, "rebase", None).expect("continue the rebase");
+    assert_eq!(git(path, &["branch", "--show-current"]).trim(), "feature");
+    assert_eq!(std::fs::read_to_string(path.join("f.txt")).unwrap(), "main and feature\n");
+    assert_eq!(git(path, &["log", "-1", "--format=%s"]).trim(), "feature change");
+}

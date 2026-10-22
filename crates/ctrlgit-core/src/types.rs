@@ -227,6 +227,19 @@ pub struct GitHubInfo {
     pub repo: String,
 }
 
+/// What an in-progress merge, rebase, cherry-pick or revert is doing, for the conflict panel.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct OperationDetail {
+    /// "merge", "rebase", "cherry-pick" or "revert".
+    pub kind: String,
+    /// What is brought in: the merged branch, the branch being rebased, the picked commit.
+    pub source: String,
+    /// Where it goes: the checked-out branch, or the branch a rebase replays onto.
+    pub target: String,
+    /// The commit message git prepared (`MERGE_MSG`), without comment lines.
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RepoState {
     pub root: String,
@@ -252,6 +265,8 @@ pub struct RepoState {
     #[serde(rename = "conflictFiles")]
     pub conflict_files: Vec<ConflictFile>,
     pub operation: Option<String>,
+    #[serde(rename = "operationDetail", default)]
+    pub operation_detail: Option<OperationDetail>,
     pub bisect: Option<Bisect>,
     pub identity: Identity,
     pub filter: Option<Filter>,

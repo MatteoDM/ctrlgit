@@ -23,6 +23,7 @@ pub struct WorkingSnapshot {
     pub changes: usize,
     pub conflict_files: Vec<ConflictFile>,
     pub operation: Option<String>,
+    pub operation_detail: Option<OperationDetail>,
     /// `None` when no submodule moved, so the previous list is still valid.
     pub submodules: Option<Vec<Submodule>>,
 }
@@ -45,6 +46,7 @@ impl RepoState {
         self.changes = snapshot.changes;
         self.conflict_files = snapshot.conflict_files;
         self.operation = snapshot.operation;
+        self.operation_detail = snapshot.operation_detail;
         if let Some(submodules) = snapshot.submodules {
             self.submodules = submodules;
         }
@@ -103,11 +105,15 @@ pub fn refresh_repo_state(
         next.submodules = submodule_digest(root_path, &next.submodule_paths, &working);
         submodules
     });
+    let operation_detail = operation
+        .as_deref()
+        .and_then(|kind| crate::ops::operation_detail(root, kind));
     let snapshot = WorkingSnapshot {
         changes: change_count(&working),
         conflict_files: conflict_files_from(&working),
         working,
         operation,
+        operation_detail,
         submodules,
     };
     Ok((RefreshOutcome::Working(snapshot), next))
@@ -428,6 +434,7 @@ fn assemble_repo_state_with_status(
         changes: changes_count,
         working,
         conflict_files,
+        operation_detail: op.as_deref().and_then(|kind| crate::ops::operation_detail(root, kind)),
         operation: op,
         bisect,
         identity,

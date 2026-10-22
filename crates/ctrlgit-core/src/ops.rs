@@ -475,47 +475,178 @@ pub struct ConflictVersions {
 
 /// Labels for the two merge sides, e.g. `Commit 9b67bc on dev`.
 /// Falls back to the generic names when the repository has no merge state.
-pub fn get_merge_side_labels(root: &str) -> (String, String) {
-    let short_hash = |rev: &str| {
-        git_exec(root, &["rev-parse", "--short", rev])
-            .ok()
-            .map(|hash| hash.trim().to_string())
-            .filter(|hash| !hash.is_empty())
-    };
-    let current_branch = git_exec(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+fn short_hash(root: &str, rev: &str) -> Option<String> {
+    git_exec(root, &["rev-parse", "--verify", "--quiet", "--short", rev])
         .ok()
-        .map(|branch| branch.trim().to_string())
-        .filter(|branch| !branch.is_empty() && branch != "HEAD");
-    let mut incoming_refs: Vec<String> = git_exec(
+        .map(|hash| hash.trim().to_string())
+        .filter(|hash| !hash.is_empty())
+}
+
+/// A branch pointing at `rev`, local ones first, or `None`.
+fn branch_at(root: &str, rev: &str) -> Option<String> {
+    let mut names: Vec<String> = git_exec(
         root,
         &[
             "for-each-ref",
             "--points-at",
-            "MERGE_HEAD",
-            "--format=%(refname:short)",
+            rev,
+            "--format=%(refname)",
             "refs/heads",
             "refs/remotes",
         ],
     )
     .unwrap_or_default()
     .lines()
-    .map(|line| line.trim().to_string())
+    .map(str::trim)
     .filter(|line| !line.is_empty())
+    .map(str::to_string)
     .collect();
-    incoming_refs.sort_by_key(|name| !name.contains('/'));
-    let incoming_branch = incoming_refs.into_iter().next();
+    names.sort_by_key(|name| !name.starts_with("refs/heads/"));
+    names.into_iter().next().map(|name| {
+        name.strip_prefix("refs/heads/")
+            .or_else(|| name.strip_prefix("refs/remotes/"))
+            .unwrap_or(&name)
+            .to_string()
+    })
+}
 
-    let current = match (short_hash("HEAD"), current_branch) {
-        (Some(hash), Some(branch)) => format!("Commit {hash} on {branch}"),
-        (Some(hash), None) => format!("Commit {hash}"),
-        _ => "Current (ours)".to_string(),
+fn current_branch_name(root: &str) -> Option<String> {
+    git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .ok()
+        .map(|branch| branch.trim().to_string())
+        .filter(|branch| !branch.is_empty())
+}
+
+/// Describes the in-progress `kind` operation ("merge", "rebase", "cherry-pick", "revert").
+pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
+    let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    let message = read("MERGE_MSG")
+        .map(|text| {
+            text.lines()
+                .filter(|line| !line.starts_with('#'))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim()
+                .to_string()
+        })
+        .filter(|text| !text.is_empty());
+    let current = || current_branch_name(root).unwrap_or_else(|| "HEAD".to_string());
+    let (source, target) = match kind {
+        "merge" => (
+            branch_at(root, "MERGE_HEAD")
+                .or_else(|| short_hash(root, "MERGE_HEAD"))
+                .unwrap_or_else(|| "MERGE_HEAD".to_string()),
+            current(),
+        ),
+        "rebase" => {
+            let state = read("rebase-merge/head-name").or_else(|| read("rebase-apply/head-name"));
+            let source = state
+                .map(|name| name.trim().trim_start_matches("refs/heads/").to_string())
+                .filter(|name| !name.is_empty() && name != "detached HEAD")
+                .unwrap_or_else(|| "HEAD".to_string());
+            let onto = read("rebase-merge/onto").or_else(|| read("rebase-apply/onto"));
+            let target = onto
+                .map(|hash| hash.trim().to_string())
+                .and_then(|hash| branch_at(root, &hash).or_else(|| short_hash(root, &hash)))
+                .unwrap_or_else(|| "upstream".to_string());
+            (source, target)
+        }
+        "cherry-pick" | "revert" => {
+            let head = if kind == "revert" { "REVERT_HEAD" } else { "CHERRY_PICK_HEAD" };
+            (
+                short_hash(root, head)
+                    .map(|hash| format!("commit {hash}"))
+                    .unwrap_or_else(|| "a commit".to_string()),
+                current(),
+            )
+        }
+        _ => return None,
     };
-    let incoming = match (short_hash("MERGE_HEAD"), incoming_branch) {
-        (Some(hash), Some(branch)) => format!("Commit {hash} on {branch}"),
+    Some(OperationDetail {
+        kind: kind.to_string(),
+        source,
+        target,
+        message,
+    })
+}
+
+/// Labels for the two sides of a conflict: "Commit <hash> on <branch>" for what is checked out
+/// (A) and for what is coming in (B), for merges, rebases, cherry-picks and reverts.
+pub fn get_merge_side_labels(root: &str) -> (String, String) {
+    let kind = crate::git::gitdir::detect_operation(Path::new(root));
+    let detail = kind.as_deref().and_then(|kind| operation_detail(root, kind));
+    let incoming_rev = ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
+        .into_iter()
+        .find(|rev| short_hash(root, rev).is_some());
+
+    let label = |hash: Option<String>, joiner: &str, place: Option<&str>, fallback: &str| match (
+        hash, place,
+    ) {
+        (Some(hash), Some(place)) => format!("Commit {hash} {joiner} {place}"),
         (Some(hash), None) => format!("Commit {hash}"),
-        _ => "Incoming (theirs)".to_string(),
+        _ => fallback.to_string(),
     };
+    let (current_place, incoming_place, incoming_joiner) = match &detail {
+        Some(detail) if detail.kind == "rebase" => {
+            (Some(detail.target.as_str()), Some(detail.source.as_str()), "from")
+        }
+        Some(detail) if detail.kind == "merge" => {
+            (Some(detail.target.as_str()), Some(detail.source.as_str()), "on")
+        }
+        Some(detail) => (Some(detail.target.as_str()), None, "on"),
+        None => (None, None, "on"),
+    };
+    let current_place = current_place
+        .map(str::to_string)
+        .or_else(|| current_branch_name(root));
+    let current = label(
+        short_hash(root, "HEAD"),
+        "on",
+        current_place.as_deref().filter(|place| *place != "HEAD"),
+        "Current (ours)",
+    );
+    let incoming = label(
+        incoming_rev.and_then(|rev| short_hash(root, rev)),
+        incoming_joiner,
+        incoming_place,
+        "Incoming (theirs)",
+    );
     (current, incoming)
+}
+
+/// Finishes the in-progress operation once its conflicts are resolved. A merge commits with
+/// `message` (or git's prepared one); rebase, cherry-pick and revert continue without an editor.
+pub fn continue_operation(root: &str, kind: &str, message: Option<&str>) -> AppResult<()> {
+    let no_editor = [("GIT_EDITOR", "true")];
+    match kind {
+        "merge" => match message.map(str::trim).filter(|message| !message.is_empty()) {
+            Some(message) => {
+                git_exec_stdin(root, &["commit", "--cleanup=strip", "-F", "-"], message)?;
+            }
+            None => {
+                git_exec_env(root, &["commit", "--no-edit"], &no_editor)?;
+            }
+        },
+        "rebase" | "cherry-pick" | "revert" => {
+            git_exec_env(root, &[kind, "--continue"], &no_editor)?;
+        }
+        other => {
+            return Err(AppError::GitError(format!("No {other} in progress to continue.")));
+        }
+    }
+    Ok(())
+}
+
+/// Aborts the in-progress operation, restoring the state from before it started.
+pub fn abort_operation(root: &str, kind: &str) -> AppResult<()> {
+    match kind {
+        "merge" | "rebase" | "cherry-pick" | "revert" => {
+            git_exec(root, &[kind, "--abort"])?;
+            Ok(())
+        }
+        other => Err(AppError::GitError(format!("No {other} in progress to abort."))),
+    }
 }
 
 pub fn get_unresolved_conflict_paths(root: &str) -> AppResult<Vec<String>> {
