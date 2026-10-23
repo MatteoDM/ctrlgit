@@ -30,9 +30,14 @@ publishing.
    they didn't say (patch/minor/major per semver).
 2. Bump `version` under `[workspace.package]` in the root `Cargo.toml`. All crates inherit it;
    the About text in Settings uses `CARGO_PKG_VERSION`, so nothing else holds the number.
-   Add a `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md` (Added / Changed / Fixed, written
-   for users). The `release` job publishes that section as the release notes and fails if it is
-   missing. Draft it from `git log --oneline v<previous>..HEAD`.
+   In `CHANGELOG.md` ([Keep a Changelog](https://keepachangelog.com/en/1.1.0/)), rename
+   `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, add a new empty `## [Unreleased]` above it,
+   and update the links at the bottom (`[Unreleased]` compares `vX.Y.Z...HEAD`, `[X.Y.Z]`
+   compares the previous tag with `vX.Y.Z`). Check it against
+   `git log --oneline v<previous>..HEAD`: every user-facing change belongs under *Added*,
+   *Changed*, *Removed* or *Fixed*, written for users; fixes to something unreleased are not
+   listed. The `release` job publishes that section as the release notes and fails if it is
+   missing.
 3. Refresh the lockfile and verify (see the `verify` skill):
    ```bash
    cargo build --workspace

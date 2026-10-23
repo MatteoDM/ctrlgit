@@ -51,7 +51,10 @@ Tests run on Windows and macOS too, so check your diff for:
 ## 5. Docs
 
 If behaviour, shortcuts, settings keys or layout changed, update `README.md`,
-`docs/USER_GUIDE.md` and/or `docs/ARCHITECTURE.md` in the same change. A new or changed shortcut
+`docs/USER_GUIDE.md` and/or `docs/ARCHITECTURE.md` in the same change. A user-facing change
+(feature, behaviour change, fix of something already released) also gets a line under
+`## [Unreleased]` in `CHANGELOG.md`, in the right *Added* / *Changed* / *Removed* / *Fixed*
+group. A new or changed shortcut
 goes in three places: the handler at the top of `CtrlGitApp::ui`, the `SHORTCUTS` cheat sheet in
 `crates/ctrlgit-ui/src/settings.rs`, and the shortcut table in `README.md`.
 

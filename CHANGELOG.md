@@ -1,7 +1,14 @@
 # Changelog
 
-All notable changes to CtrlGit. The release workflow publishes the section matching the tag
-as the GitHub release notes, so add a `## [X.Y.Z]` section before tagging `vX.Y.Z`.
+All notable changes to CtrlGit are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Add every user-facing change under `[Unreleased]` in the same commit that makes it, in one of
+*Added*, *Changed*, *Deprecated*, *Removed*, *Fixed* or *Security*. When releasing, rename that
+section to `## [X.Y.Z] - YYYY-MM-DD` and update the links at the bottom: the release workflow
+publishes the section matching the tag as the GitHub release notes and stops if it is missing.
 
 ## [Unreleased]
 
@@ -10,45 +17,28 @@ as the GitHub release notes, so add a `## [X.Y.Z]` section before tagging `vX.Y.
   default, with no administrator rights (or for all users, with them), plus a portable zip.
   macOS: a `.dmg` to drag CtrlGit into Applications. Linux: `.deb`, `.rpm`, Arch `.pkg.tar.zst`
   and `.AppImage`, for x86_64 and aarch64.
-- `ctrlgit.exe` carries the CtrlGit icon, and on Linux the window is matched to its menu entry
-  and icon.
-- Long commit messages scroll in an area you resize by dragging the grip below them.
+- `ctrlgit.exe` carries the CtrlGit icon and version, and on Linux the window is matched to its
+  menu entry and icon.
 - An interactive rebase editor, shown in place of the graph: reorder commits by dragging or
   with `Ctrl+↑/↓`, and pick, reword, squash or drop each one (`P`/`R`/`S`/`D`). It opens for a
   cherry-pick of the selected commits onto HEAD, for *Interactive rebase from here...* on a
   commit of the current branch, and for *Edit messages of N commits...* to reword several
-  commits at once. It runs as one `git rebase -i`, so a conflict stops it like any rebase.
+  commits at once. It runs as one `git rebase -i --autostash`, so a conflict stops it like any
+  rebase and the remaining rewords still apply after *Continue*.
+- Started without a path, CtrlGit reopens the repository that was open last, if it still exists.
+- `ctrlgit --version` and `ctrlgit --help` print the version or the usage instead of opening
+  the window.
 
 ### Changed
-- Large diffs open and scroll smoothly: the unified diff view draws only the rows on screen
-  (a 12,000-line diff went from ~230 ms for the first frame and ~25 ms per frame to ~9 ms and
-  under 1 ms), and drag-selecting lines no longer slows down with the diff length.
-- Clicking a file loads its diff in the background with a spinner instead of freezing the
-  window while git runs; the open diff also refreshes in the background while you edit.
-- Opening or switching repositories no longer lists every tracked file up front; the *Files*
-  tab loads the list in the background when it is shown.
-- The `git` executable is located once instead of searching `PATH` on every command.
-- Selecting a commit, staging and unstaging (files, all changes, selected lines), committing,
-  checking out and confirmed discards/resets no longer freeze the window while git runs. They
-  go through one background queue in click order, so a commit always includes what was staged
-  just before it, and several quick clicks are queued instead of rejected.
+- Cherry-picking the selected commits opens the interactive rebase editor instead of a dialog,
+  so they can be reordered, reworded, squashed or dropped on the way.
 
 ### Fixed
-- Rebase, reword, cherry-pick and revert no longer stop on every commit in repositories whose
-  hooks read the branch name or check an issue id in the message; Continue no longer fails the
-  same way. Normal commits still run the hooks.
-- Commits already replayed by a rebase or cherry-pick in progress appear in the graph after
-  each Continue.
-- Opening a repository that was deleted or moved removes it from the list and falls back to
-  one that exists.
-- Sidebar sections (LOCAL, REMOTE, SUBMODULES, TAGS, WORKTREES, STASHES) remember whether they
-  are expanded or collapsed when switching repositories or submodules and across restarts;
-  LOCAL and SUBMODULES are no longer forced open on every repository switch.
-- Sidebar rows keep their status badges (`SYNC`, `GONE`, `synced`, `current`, ...) pinned to the
-  right when the sidebar is narrow: names are shortened with "…" first, then badges switch to a
-  compact form, instead of overlapping the icon and the name.
+- CtrlGit no longer aborts when its output is a pipe that was closed early (`ctrlgit | head`, or
+  a launcher that stops reading it), and the crash log is now written even if the error
+  message cannot be printed.
 
-## [0.3.0] - 2026-10-22
+## [0.3.0] - 2026-10-23
 
 First published release with downloadable builds for Linux (x86_64, aarch64), Windows (x86_64)
 and macOS (Apple Silicon, Intel).
@@ -61,6 +51,32 @@ and macOS (Apple Silicon, Intel).
 - Remote tags: a tag that exists on a remote but not locally (for example deleted only locally)
   is shown as a dashed badge with a cloud icon in the graph and under *TAGS* in the sidebar, and
   can be restored or deleted from the remote. The list is updated on every fetch.
+- One branch menu for graph labels and sidebar rows, offering only the actions that apply:
+  checkout, pull/push, merge, fast-forward, rebase, create branch or tag, solo, rename, copy
+  and delete. Branches can be renamed.
+- Drag a branch from the graph or the sidebar onto a local branch to fast-forward (without
+  checking it out), merge or rebase. Double-clicking a branch or tag label checks it out.
+- The action bar reads Undo, Redo, Fetch, Push, Branch, Stash, Pop, Terminal, Editor, Folder and
+  Search. The arrow next to Fetch picks what it runs: *Fetch All*, *Pull (fast-forward if
+  possible)*, *Pull (fast-forward only)* or *Pull (rebase)*.
+- Redo (`Ctrl+Shift+Z` or `Ctrl+Y`) restores what the last Undo reverted.
+- A 3-way merge tool for conflicts: A/B panes with *Take all* and a checkbox per line, a
+  conflict navigator, and an editable output where every line keeps the colour of its origin.
+- A conflicts panel in the inspector while a merge, rebase, cherry-pick or revert is in
+  progress: what is being merged, conflicted and resolved files, the commit message, and
+  *Commit and Merge* / *Continue* / *Abort*. Continuing never opens a text editor.
+- *Open in merge tool* runs a real external 3-way merge tool: presets for VS Code, VSCodium,
+  Meld, KDiff3, Beyond Compare, P4Merge, Sublime Merge, IntelliJ IDEA and TortoiseGitMerge, or
+  any command using `$BASE`, `$LOCAL`, `$REMOTE` and `$MERGED`
+  (*Settings → General → Merge Tool*). A file saved without conflict markers is marked resolved.
+- At each rebase, cherry-pick or revert stop, the message of the commit being replayed can be
+  edited before continuing.
+- Reword any commit of the current branch, not only the last one. The commits after it are
+  replayed with the same content, and you are warned when they are already pushed.
+- The inspector shows the selected commit as a card with its message, author, committer, refs,
+  clickable parents and a summary of the changed files.
+- Long commit messages scroll in an area you resize by dragging the grip below them.
+- During an operation the branch badge reads MERGING, REBASING, CHERRY-PICKING or REVERTING.
 
 ### Changed
 - Much cheaper live refresh: history is rebuilt only when refs actually move, detected from the
@@ -70,6 +86,29 @@ and macOS (Apple Silicon, Intel).
 - A full refresh requested while another refresh is running is queued instead of dropped.
 - Switching to a submodule and back, or between recent repositories, shows the last graph at
   once and revalidates it in the background instead of reloading from scratch.
+- Large diffs open and scroll smoothly: the unified diff view draws only the rows on screen
+  (a 12,000-line diff went from ~230 ms for the first frame and ~25 ms per frame to ~9 ms and
+  under 1 ms), and drag-selecting lines no longer slows down with the diff length.
+- Clicking a file loads its diff in the background with a spinner instead of freezing the
+  window while git runs; the open diff also refreshes in the background while you edit.
+- Opening or switching repositories no longer lists every tracked file up front; the *Files*
+  tab loads the list in the background when it is shown.
+- The `git` executable is located once instead of searching `PATH` on every command.
+- Selecting a commit, staging and unstaging (files, all changes, selected lines), committing,
+  checking out and confirmed discards/resets no longer freeze the window while git runs. They
+  go through one background queue in click order, so a commit always includes what was staged
+  just before it, and several quick clicks are queued instead of rejected.
+- Sidebar sections (LOCAL, REMOTE, SUBMODULES, TAGS, WORKTREES, STASHES) remember whether they
+  are expanded or collapsed when switching repositories or submodules and across restarts.
+- The toolbar's *Resolve* button brings the conflicts panel into view and opens the next
+  conflicted file; it no longer commits a merge by itself.
+- Solo mode shows a prominent *Show All Branches* button.
+
+### Removed
+- The separate Pull button: pick a pull variant from the arrow next to Fetch instead.
+- The Refresh and Settings toolbar buttons: the repository refreshes itself (or press `F5`),
+  and Settings opens from *File → Settings* or `Ctrl+,`.
+- The sidebar's *Resolve conflicts* / *Finish merge* banner, replaced by the conflicts panel.
 
 ### Fixed
 - Windows: no console window opens next to the app, and git commands no longer flash `cmd`
@@ -83,3 +122,50 @@ and macOS (Apple Silicon, Intel).
 - The crash log is written to the system temp directory on every platform.
 - Opening a submodule no longer keeps the parent's *solo branch* filter, which could leave the
   graph empty.
+- Rebase, reword, cherry-pick and revert no longer stop on every commit in repositories whose
+  hooks read the branch name or check an issue id in the message; *Continue* no longer fails the
+  same way. Normal commits still run the hooks.
+- Commits already replayed by a rebase or cherry-pick in progress appear in the graph after
+  each *Continue*.
+- Opening a repository that was deleted or moved removes it from the list and falls back to
+  one that exists.
+- Rewording a commit keeps its full message; it used to keep only the subject line.
+- Commit messages no longer end with a stray NUL character.
+- Sidebar rows keep their status badges (`SYNC`, `GONE`, `synced`, `current`, ...) pinned to the
+  right when the sidebar is narrow: names are shortened with "…" first, then badges switch to a
+  compact form, instead of overlapping the icon and the name. A long active branch name is
+  shortened too.
+- The graph is drawn again after reopening the repository that is already open.
+- The Graph/Compare tabs stay in place when switching to Compare.
+- Dialogs with long branch names wrap their text instead of overlapping their buttons.
+
+## [0.2.0] - 2026-10-22
+
+First tagged version: a native desktop Git client written in Rust (egui + wgpu). No builds were
+published for it.
+
+### Added
+- Commit graph with coloured lanes, branch, tag and stash labels, infinite scroll, solo mode
+  for a single branch, and multi-commit selection with shift-click ranges.
+- Tabbed workspace of repositories, grouped in collapsible categories that you reorder by
+  dragging, with a clone dialog.
+- Working changes with staging, unstaging and discarding of files or selected lines, side-by-side
+  and unified diffs, and commit, amend and work-in-progress diffs.
+- Compare view for commits and branches, with a file tree.
+- Branches: checkout, create, delete with a guard for unmerged branches, upstream tracking
+  badges, push with upstream setup, force push with confirmation, configurable pull.
+- Stashes: create, apply, pop, drop and browse them from the graph and the sidebar.
+- Worktrees, submodules (including submodule conflicts), tags and bisect.
+- Merge conflict resolution in place with side-by-side panes and line-level choices, plus
+  *Continue* and *Abort* for merges and rebases.
+- Undo of the last operation.
+- Sidebar with branches, remotes, tags, stashes, worktrees, submodules and a file explorer;
+  blame view; universal search; Git console drawer showing every command run.
+- Open the repository in the system file manager, a terminal or an external editor.
+- Settings view with interface zoom, periodic refresh, confirmation of destructive actions and
+  more; resizable and toggleable panels that are remembered.
+- Live refresh from a filesystem watcher, and a crash log on panic.
+
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/MatteoDM/ctrlgit/compare/ce1f4b1...v0.3.0
+[0.2.0]: https://github.com/MatteoDM/ctrlgit/tree/ce1f4b1

@@ -260,7 +260,7 @@ The `CI and Release` workflow (`.github/workflows/release.yml`) runs on every pu
 Binaries are built only when the tests pass on Linux, Windows and macOS.
 
 To publish a release:
-1. Bump `version` in the workspace `Cargo.toml` (the version shown in Settings follows it) and add a `## [X.Y.Z]` section to [`CHANGELOG.md`](CHANGELOG.md); that section becomes the release notes, and the release stops if it is missing.
+1. Bump `version` in the workspace `Cargo.toml` (the version shown in Settings follows it) and rename the `[Unreleased]` section of [`CHANGELOG.md`](CHANGELOG.md) to `## [X.Y.Z] - YYYY-MM-DD`; that section becomes the release notes, and the release stops if it is missing.
 2. Commit with `Cargo.lock` and push `main`.
 3. Dry run: in *Actions → CI and Release → Run workflow* start the workflow on `main`. It runs the tests and builds all five archives without publishing anything; they are kept as run artifacts for 14 days.
 4. When the dry run is green, tag and push:

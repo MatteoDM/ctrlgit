@@ -152,11 +152,12 @@ release workflow (next section).
 ## 4. From a change to a release
 
 1. Work on a branch; try the change with **Run on demo repository (safe)**.
-2. Run **Verify before commit**, then commit.
+2. Run **Verify before commit**, then commit. A user-facing change also adds a line under
+   `## [Unreleased]` in `CHANGELOG.md`, in the same commit.
 3. Push and open a pull request: the *CI and Release* workflow runs the tests on Linux, Windows and
    macOS and builds every package without publishing it.
 4. To publish, follow [Releases in the README](../README.md#releases): bump the version in
-   `Cargo.toml`, add the `CHANGELOG.md` section, push a `vX.Y.Z` tag. The workflow builds,
+   `Cargo.toml`, rename `[Unreleased]` in `CHANGELOG.md` to the version, push a `vX.Y.Z` tag. The workflow builds,
    installs and checks every package, then attaches them to a GitHub release.
 
 ---
