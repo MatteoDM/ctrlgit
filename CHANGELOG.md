@@ -12,6 +12,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- *Settings → Editor & Line Endings*: font size (default 12) and tab size (default 4) of code in
+  the diff viewer, blame view and conflict editor; the line endings of files CtrlGit saves, such
+  as resolved conflicts (keep the file's, LF or CRLF); and Git's `core.autocrlf` for the current
+  repository or all repositories.
+- *Settings → General → Performance*: *Built-in fast reader* switches between reading commits
+  and diffs inside CtrlGit and running `git` for them.
+
 ### Changed
 - Selecting a commit, opening a file's diff in a commit and comparing two commits no longer
   start a `git` process: CtrlGit reads the repository itself, with the same result. On Windows

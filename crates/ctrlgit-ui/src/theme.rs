@@ -1,4 +1,5 @@
 use egui::{Color32, FontId, Stroke, Visuals};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 // VS Code Dark+ style dark theme palette
 pub const COLOR_BG_PRIMARY: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x1e); // #1e1e1e
@@ -128,6 +129,57 @@ pub fn font_code() -> FontId {
     FontId::monospace(12.5)
 }
 
+// Code shown in the diff viewer, blame view and conflict editor follows the
+// `ctrlgit.editor.fontSize` / `ctrlgit.editor.tabSize` settings, applied every frame.
+static EDITOR_FONT_SIZE_BITS: AtomicU32 = AtomicU32::new(0x4140_0000); // 12.0f32
+static EDITOR_TAB_SIZE: AtomicUsize = AtomicUsize::new(4);
+
+/// Applies the editor settings; values edited by hand in config.json are clamped.
+pub fn set_editor_settings(font_size: f32, tab_size: u32) {
+    let font_size = if font_size.is_finite() { font_size.clamp(9.0, 20.0) } else { 12.0 };
+    EDITOR_FONT_SIZE_BITS.store(font_size.to_bits(), Ordering::Relaxed);
+    EDITOR_TAB_SIZE.store(tab_size.clamp(1, 8) as usize, Ordering::Relaxed);
+}
+
+pub fn editor_font_size() -> f32 {
+    f32::from_bits(EDITOR_FONT_SIZE_BITS.load(Ordering::Relaxed))
+}
+
+pub fn font_editor() -> FontId {
+    FontId::monospace(editor_font_size())
+}
+
+/// Height of one code row: 22 px at the default size, growing with larger fonts.
+pub fn editor_row_height() -> f32 {
+    (editor_font_size() * 1.8).round().max(22.0)
+}
+
+/// Approximate advance of one monospace character, for scroll extents.
+pub fn editor_char_width() -> f32 {
+    editor_font_size() * 0.624
+}
+
+/// `text` with each tab replaced by spaces up to the next tab stop.
+pub fn expand_tabs(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\t') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let tab = EDITOR_TAB_SIZE.load(Ordering::Relaxed);
+    let mut out = String::with_capacity(text.len() + tab * 4);
+    let mut column = 0;
+    for c in text.chars() {
+        if c == '\t' {
+            let spaces = tab - column % tab;
+            out.extend(std::iter::repeat_n(' ', spaces));
+            column += spaces;
+        } else {
+            out.push(c);
+            column += 1;
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 pub fn font_heading() -> FontId {
     FontId::proportional(14.5)
 }
@@ -138,4 +190,18 @@ pub fn font_body() -> FontId {
 
 pub fn font_small() -> FontId {
     FontId::proportional(11.5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tabs_advance_to_the_next_stop() {
+        // Default tab size, 4.
+        assert_eq!(expand_tabs("\tx"), "    x");
+        assert_eq!(expand_tabs("ab\tx"), "ab  x");
+        assert_eq!(expand_tabs("abcd\tx"), "abcd    x");
+        assert_eq!(expand_tabs("no tabs"), "no tabs");
+    }
 }

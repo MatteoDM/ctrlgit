@@ -17,6 +17,7 @@ pub enum SettingsCategory {
     GraphView,
     SubmodulesWorktrees,
     DiffBlame,
+    Editor,
     Confirmations,
     Shortcuts,
 }
@@ -30,6 +31,7 @@ impl SettingsCategory {
             SettingsCategory::GraphView,
             SettingsCategory::SubmodulesWorktrees,
             SettingsCategory::DiffBlame,
+            SettingsCategory::Editor,
             SettingsCategory::Confirmations,
             SettingsCategory::Shortcuts,
         ]
@@ -43,6 +45,7 @@ impl SettingsCategory {
             SettingsCategory::GraphView => "Graph View",
             SettingsCategory::SubmodulesWorktrees => "Submodules & Worktrees",
             SettingsCategory::DiffBlame => "Diff & Blame",
+            SettingsCategory::Editor => "Editor & Line Endings",
             SettingsCategory::Confirmations => "Confirmations",
             SettingsCategory::Shortcuts => "Shortcuts (Cheat Sheet)",
         }
@@ -68,6 +71,9 @@ impl SettingsCategory {
             SettingsCategory::DiffBlame => {
                 "Comparison diff presentation style and inline git blame behavior"
             }
+            SettingsCategory::Editor => {
+                "Code font size, tab width, line endings and Git's CRLF conversion"
+            }
             SettingsCategory::Confirmations => {
                 "Ask before discarding changes, resetting, or deleting stashes"
             }
@@ -85,6 +91,7 @@ impl SettingsCategory {
             SettingsCategory::GraphView => Codicon::GitCommit,
             SettingsCategory::SubmodulesWorktrees => Codicon::GitBranch,
             SettingsCategory::DiffBlame => Codicon::DiffUnified,
+            SettingsCategory::Editor => Codicon::Code,
             SettingsCategory::Confirmations => Codicon::Warning,
             SettingsCategory::Shortcuts => Codicon::Keyboard,
         }
@@ -105,6 +112,9 @@ pub struct SettingsState {
     pub merge_tools_installed: Vec<bool>,
     /// The configured merge tool's resolved program, for the command being edited.
     pub merge_tool_detected: Option<(String, Option<String>)>,
+    /// `core.autocrlf` of the repository and the global config, read once per repository (git
+    /// runs a process per read) as `(repo_root, local, global)`.
+    pub autocrlf: Option<(String, Option<String>, Option<String>)>,
     pub initialized: bool,
 }
 
@@ -122,6 +132,7 @@ impl Default for SettingsState {
             merge_tool_input: String::new(),
             merge_tools_installed: Vec::new(),
             merge_tool_detected: None,
+            autocrlf: None,
             initialized: false,
         }
     }
@@ -436,6 +447,7 @@ pub fn render_settings_content(
                     changed |= render_graph_view_section(ui, config, Some(&filter_str));
                     changed |= render_submodules_worktrees_section(ui, config, Some(&filter_str));
                     changed |= render_diff_blame_section(ui, config, Some(&filter_str));
+                    changed |= render_editor_section(ui, config, state, repo_root, Some(&filter_str));
                     changed |= render_confirmations_section(ui, config, Some(&filter_str));
                     render_shortcuts_section(ui, Some(&filter_str));
                 } else {
@@ -459,6 +471,9 @@ pub fn render_settings_content(
                         }
                         SettingsCategory::DiffBlame => {
                             changed |= render_diff_blame_section(ui, config, None);
+                        }
+                        SettingsCategory::Editor => {
+                            changed |= render_editor_section(ui, config, state, repo_root, None);
                         }
                         SettingsCategory::Confirmations => {
                             changed |= render_confirmations_section(ui, config, None);
@@ -778,6 +793,27 @@ fn render_general_section(
     filter: Option<&str>,
 ) -> bool {
     let mut changed = false;
+
+    if matches_filter(
+        filter,
+        &["performance", "speed", "fast", "gix", "gitoxide", "in-process", "windows", "antivirus"],
+    ) {
+        card_frame(
+            ui,
+            "Performance",
+            "How CtrlGit reads your repository",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Built-in fast reader",
+                    "Read commit details and diffs between commits inside CtrlGit instead of starting git for each. \
+                     Same results, much faster where every git command is slow (e.g. Windows with antivirus). \
+                     Turn off to use git for everything.",
+                    &mut config.git_in_process_reads,
+                );
+            },
+        );
+    }
 
     // Pull defaults card
     if matches_filter(
@@ -1437,6 +1473,148 @@ fn render_git_identity_section(
     changed
 }
 
+fn render_editor_section(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+    repo_root: &str,
+    filter: Option<&str>,
+) -> bool {
+    let mut changed = false;
+
+    if matches_filter(
+        filter,
+        &["editor", "font", "size", "tab", "indent", "code", "monospace"],
+    ) {
+        card_frame(
+            ui,
+            "Code Display",
+            "Text of the diff viewer, blame view and conflict editor",
+            |ui| {
+                changed |= setting_slider_row(
+                    ui,
+                    "Font size",
+                    "Size of code text; rows grow with larger sizes",
+                    &mut config.editor_font_size,
+                    9.0..=20.0,
+                    " px",
+                );
+                changed |= setting_u32_slider_row(
+                    ui,
+                    "Tab size",
+                    "Columns a tab character advances to",
+                    &mut config.editor_tab_size,
+                    1..=8,
+                    "",
+                );
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &["line ending", "eol", "crlf", "lf", "newline", "conflict", "save"],
+    ) {
+        card_frame(
+            ui,
+            "Line Endings of Saved Files",
+            "Applied when CtrlGit writes a file, such as a resolved conflict",
+            |ui| {
+                ui.horizontal(|ui| {
+                    for (value, label, hover) in [
+                        ("auto", "Keep the file's", "Use the line endings the file already has"),
+                        ("lf", "LF", "Unix, macOS and most repositories"),
+                        ("crlf", "CRLF", "Windows"),
+                    ] {
+                        if ui
+                            .radio_value(&mut config.editor_line_ending, value.to_string(), label)
+                            .on_hover_text(hover)
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &["autocrlf", "core.autocrlf", "crlf", "line ending", "eol", "git config", "windows"],
+    ) {
+        if state.autocrlf.as_ref().is_none_or(|(root, ..)| root != repo_root) {
+            let local = (!repo_root.is_empty())
+                .then(|| ctrlgit_core::ops::get_autocrlf(repo_root, false))
+                .flatten();
+            let global = ctrlgit_core::ops::get_autocrlf(repo_root, true);
+            state.autocrlf = Some((repo_root.to_string(), local, global));
+        }
+        let (_, local, global) = state.autocrlf.clone().unwrap_or_default();
+        card_frame(
+            ui,
+            "Git Line Ending Conversion (core.autocrlf)",
+            "How Git converts line endings between the repository and your files",
+            |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "true: CRLF in your files, LF in the repository (usual on Windows).  \
+                         input: LF in the repository, files left as they are (usual on macOS and Linux).  \
+                         false: no conversion.",
+                    )
+                    .font(font_small())
+                    .color(COLOR_TEXT_MUTED),
+                );
+                ui.add_space(6.0);
+                let mut apply = |ui: &mut Ui, global_scope: bool, current: &Option<String>| {
+                    let mut selected = current.clone();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(if global_scope {
+                                "All repositories (--global):"
+                            } else {
+                                "This repository:"
+                            })
+                            .strong()
+                            .color(COLOR_TEXT_PRIMARY),
+                        );
+                        for (value, label) in [(None, "Not set"), (Some("true"), "true"), (Some("input"), "input"), (Some("false"), "false")] {
+                            ui.radio_value(&mut selected, value.map(str::to_string), label);
+                        }
+                    });
+                    if selected != *current {
+                        let root = if repo_root.is_empty() { "." } else { repo_root };
+                        let message = match ctrlgit_core::ops::set_autocrlf(root, global_scope, selected.as_deref()) {
+                            Ok(()) => format!(
+                                "core.autocrlf {} {}",
+                                if global_scope { "globally" } else { "in this repository" },
+                                selected.as_deref().map_or("removed".to_string(), |v| format!("set to {v}"))
+                            ),
+                            Err(e) => format!("Could not change core.autocrlf: {e}"),
+                        };
+                        state.feedback_message = Some((message, Instant::now()));
+                        state.autocrlf = None;
+                    }
+                };
+                if !repo_root.is_empty() {
+                    apply(ui, false, &local);
+                }
+                apply(ui, true, &global);
+                ui.label(
+                    egui::RichText::new(
+                        "The repository setting wins over the global one. It changes how files are checked out \
+                         and committed from now on; files already in your folder are not rewritten.",
+                    )
+                    .font(font_small())
+                    .color(COLOR_TEXT_MUTED),
+                );
+            },
+        );
+    }
+
+    changed
+}
+
 fn render_graph_view_section(
     ui: &mut Ui,
     config: &mut CtrlGitConfig,
@@ -1973,7 +2151,7 @@ mod tests {
     #[test]
     fn test_settings_categories_coverage() {
         let all = SettingsCategory::all();
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), 9);
         for cat in all {
             assert!(!cat.title().is_empty());
             assert!(!cat.description().is_empty());

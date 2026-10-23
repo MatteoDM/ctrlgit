@@ -826,7 +826,100 @@ pub fn mark_conflict_resolved(root: &str, path: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// `core.autocrlf` as set in this repository's config (`global` false) or the user's global
+/// config: `true`, `input`, `false`, or `None` when unset there.
+pub fn get_autocrlf(root: &str, global: bool) -> Option<String> {
+    let mut args = vec!["config"];
+    if global {
+        args.push("--global");
+    } else {
+        args.push("--local");
+    }
+    args.extend(["--get", "core.autocrlf"]);
+    let dir = if root.is_empty() { "." } else { root };
+    git_exec(dir, &args)
+        .ok()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+}
+
+/// Sets `core.autocrlf` in this repository's config or the global one; `None` removes it, so
+/// the other level (or git's default, `false`) applies.
+pub fn set_autocrlf(root: &str, global: bool, value: Option<&str>) -> AppResult<()> {
+    if let Some(value) = value
+        && !matches!(value, "true" | "input" | "false")
+    {
+        return Err(AppError::General(format!("Invalid core.autocrlf value: {value}")));
+    }
+    let scope = if global { "--global" } else { "--local" };
+    let dir = if root.is_empty() { "." } else { root };
+    match value {
+        Some(value) => git_exec(dir, &["config", scope, "core.autocrlf", value]).map(|_| ()),
+        None => {
+            if get_autocrlf(root, global).is_some() {
+                git_exec(dir, &["config", scope, "--unset", "core.autocrlf"])?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Line endings of a file CtrlGit writes (the `ctrlgit.editor.lineEnding` setting).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineEnding {
+    /// Keep the file's own: all LF or all CRLF, as the file on disk has them; a file that mixes
+    /// both is written as given.
+    Auto,
+    Lf,
+    Crlf,
+}
+
+impl LineEnding {
+    pub fn from_setting(value: &str) -> Self {
+        match value.to_ascii_lowercase().as_str() {
+            "lf" => LineEnding::Lf,
+            "crlf" => LineEnding::Crlf,
+            _ => LineEnding::Auto,
+        }
+    }
+
+    /// `content` with every line ending made `self`; `existing` is the file being replaced.
+    pub fn apply(self, content: &str, existing: Option<&str>) -> String {
+        let target = match self {
+            LineEnding::Lf => LineEnding::Lf,
+            LineEnding::Crlf => LineEnding::Crlf,
+            LineEnding::Auto => {
+                let Some(existing) = existing else {
+                    return content.to_string();
+                };
+                let crlf = existing.matches("\r\n").count();
+                let lf = existing.matches('\n').count() - crlf;
+                match (crlf, lf) {
+                    (0, _) => LineEnding::Lf,
+                    (_, 0) => LineEnding::Crlf,
+                    _ => return content.to_string(),
+                }
+            }
+        };
+        let lf_only = content.replace("\r\n", "\n");
+        match target {
+            LineEnding::Crlf => lf_only.replace('\n', "\r\n"),
+            _ => lf_only,
+        }
+    }
+}
+
 pub fn save_conflict_resolution(root: &str, path: &str, content: &str) -> AppResult<()> {
+    save_conflict_resolution_with(root, path, content, LineEnding::Auto)
+}
+
+/// Writes the resolved `content` of a conflicted file with the given line endings and stages it.
+pub fn save_conflict_resolution_with(
+    root: &str,
+    path: &str,
+    content: &str,
+    line_ending: LineEnding,
+) -> AppResult<()> {
     conflict_stage_numbers(root, path)?;
     let relative_path = std::path::Path::new(path);
     if relative_path
@@ -856,7 +949,10 @@ pub fn save_conflict_resolution(root: &str, path: &str, content: &str) -> AppRes
             ));
         }
     }
-    std::fs::write(&full_path, content)?;
+    let existing = std::fs::read(&full_path)
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    std::fs::write(&full_path, line_ending.apply(content, existing.as_deref()))?;
     mark_conflict_resolved(root, path)
 }
 
@@ -2179,6 +2275,38 @@ pub fn clone_repository(
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn autocrlf_is_set_and_removed_in_the_repository_config() {
+        let tmp = std::env::temp_dir().join(format!("ctrlgit_autocrlf_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+        let root = tmp.to_str().unwrap();
+        git_exec(root, &["init", "-q"]).expect("git init");
+
+        assert_eq!(get_autocrlf(root, false), None);
+        set_autocrlf(root, false, Some("input")).expect("set autocrlf");
+        assert_eq!(get_autocrlf(root, false).as_deref(), Some("input"));
+        set_autocrlf(root, false, None).expect("unset autocrlf");
+        assert_eq!(get_autocrlf(root, false), None);
+        set_autocrlf(root, false, None).expect("unsetting twice is fine");
+        assert!(set_autocrlf(root, false, Some("yes")).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn line_endings_follow_the_setting_or_the_existing_file() {
+        let mixed = "a\r\nb\nc\n";
+        assert_eq!(LineEnding::Lf.apply(mixed, None), "a\nb\nc\n");
+        assert_eq!(LineEnding::Crlf.apply(mixed, None), "a\r\nb\r\nc\r\n");
+        assert_eq!(LineEnding::Auto.apply(mixed, Some("x\r\ny\r\n")), "a\r\nb\r\nc\r\n");
+        assert_eq!(LineEnding::Auto.apply(mixed, Some("x\ny\n")), "a\nb\nc\n");
+        // A file that already mixes both, or a new one, is written as given.
+        assert_eq!(LineEnding::Auto.apply(mixed, Some("x\r\ny\n")), mixed);
+        assert_eq!(LineEnding::Auto.apply(mixed, None), mixed);
+        assert_eq!(LineEnding::from_setting("CRLF"), LineEnding::Crlf);
+        assert_eq!(LineEnding::from_setting("anything"), LineEnding::Auto);
+    }
 
     #[test]
     fn test_build_selected_patch_stage_partial() {

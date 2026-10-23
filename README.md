@@ -319,6 +319,10 @@ The file is written by the Settings view; every key is optional and falls back t
   "ctrlgit.pull.autostash": true,
   "ctrlgit.submodules.updateOnCheckout": true,
   "ctrlgit.editor.command": "code",
+  "ctrlgit.editor.fontSize": 12,
+  "ctrlgit.editor.tabSize": 4,
+  "ctrlgit.editor.lineEnding": "auto",
+  "ctrlgit.git.inProcessReads": true,
   "ctrlgit.mergeTool.command": "code --wait --merge $LOCAL $REMOTE $BASE $MERGED",
   "ctrlgit.confirm.hardReset": true,
   "ctrlgit.confirm.discardAll": true

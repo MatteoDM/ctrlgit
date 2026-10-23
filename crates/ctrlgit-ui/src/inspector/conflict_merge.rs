@@ -664,6 +664,10 @@ pub fn render_conflict_merge(
 ) -> Option<ConflictMergeAction> {
     let mut action = None;
     ui.vertical(|ui| {
+        // Panes, output and line numbers follow the editor font size setting.
+        ui.style_mut()
+            .text_styles
+            .insert(egui::TextStyle::Monospace, crate::theme::font_editor());
         render_header(ui, state, &mut action);
         ui.separator();
         if state.conflict_count() == 0 {
@@ -1580,6 +1584,10 @@ mod tests {
                 ..Default::default()
             };
             let mut rendered = ctx.run_ui(input, |ui| {
+                // The editor renders with the editor font size; measure with the same font.
+                ui.style_mut()
+                    .text_styles
+                    .insert(egui::TextStyle::Monospace, crate::theme::font_editor());
                 row_height = pane_row_height(ui);
                 render_conflict_merge(ui, &mut state);
             });

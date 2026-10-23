@@ -168,7 +168,7 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str) {
     let lines: Vec<&str> = content.lines().collect();
     let max_len = lines.iter().map(|l| l.len()).max().unwrap_or(40);
 
-    let row_height = 22.0;
+    let row_height = editor_row_height();
     let gutter_w = 54.0;
     let content_w = (max_len as f32 * 8.0 + gutter_w + 60.0).max(ui.available_width());
 
@@ -204,12 +204,12 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str) {
                     pos2(view_right, draw_bottom),
                 );
                 let text_painter = ui.painter().with_clip_rect(code_clip);
-                let clean_text = line.replace('\t', "    ");
+                let clean_text = expand_tabs(line);
                 text_painter.text(
                     pos2(code_start_x, row_rect.center().y),
                     Align2::LEFT_CENTER,
                     clean_text,
-                    font_code(),
+                    font_editor(),
                     COLOR_BLAME_TEXT,
                 );
 
@@ -225,7 +225,7 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str) {
                     pos2(view_left + 42.0, row_rect.center().y),
                     Align2::RIGHT_CENTER,
                     line_num.to_string(),
-                    font_code(),
+                    font_editor(),
                     COLOR_BLAME_LINENUM,
                 );
 
@@ -250,7 +250,7 @@ pub fn render_interactive_blame(
     let lines_count = blame.lines.len().max(blame.content.len());
     let max_len = blame.content.iter().map(|l| l.len()).max().unwrap_or(40);
 
-    let row_height = 22.0;
+    let row_height = editor_row_height();
     let line_num_w = 42.0;
     let hash_w = 64.0;
     let date_w = 78.0;
@@ -291,12 +291,12 @@ pub fn render_interactive_blame(
                 let code_start_x = row_rect.left() + blame_gutter_w + 14.0;
                 let code_clip = Rect::from_min_max(pos2(view_left + blame_gutter_w, row_rect.top()), pos2(view_right, draw_bottom));
                 let text_painter = ui.painter().with_clip_rect(code_clip);
-                let clean_text = code_text.replace('\t', "    ");
+                let clean_text = expand_tabs(code_text);
                 text_painter.text(
                     pos2(code_start_x, row_rect.center().y),
                     Align2::LEFT_CENTER,
                     clean_text,
-                    font_code(),
+                    font_editor(),
                     COLOR_BLAME_TEXT,
                 );
 
@@ -309,7 +309,7 @@ pub fn render_interactive_blame(
                     pos2(view_left + line_num_w - 6.0, row_rect.center().y),
                     Align2::RIGHT_CENTER,
                     line_num.to_string(),
-                    font_code(),
+                    font_editor(),
                     COLOR_BLAME_LINENUM,
                 );
 
@@ -349,7 +349,7 @@ pub fn render_interactive_blame(
                         pos2(hash_x, row_rect.center().y),
                         Align2::LEFT_CENTER,
                         short_hash,
-                        font_code(),
+                        font_editor(),
                         hash_color,
                     );
 

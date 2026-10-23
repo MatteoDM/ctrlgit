@@ -17,6 +17,7 @@ use gix::diff::blob::{Diff, UnifiedDiff, platform::prepare_diff::Operation};
 use gix::objs::tree::{EntryKind, EntryMode};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 type InprocResult<T> = Result<T, String>;
@@ -25,12 +26,21 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// `false` when `CTRLGIT_NO_INPROC` is set, so every read goes through `git` like before.
+static IN_PROCESS: AtomicBool = AtomicBool::new(true);
+
+/// Turns in-process reads on or off (the `ctrlgit.git.inProcessReads` setting).
+pub fn set_enabled(enabled: bool) {
+    IN_PROCESS.store(enabled, Ordering::Relaxed);
+}
+
+/// Whether reads run in process: the setting, unless `CTRLGIT_NO_INPROC` is set, which sends
+/// every read through `git` like before.
 pub fn enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("CTRLGIT_NO_INPROC").is_none_or(|v| v.is_empty() || v == "0")
-    })
+    static NO_INPROC_ENV: OnceLock<bool> = OnceLock::new();
+    let env_off = *NO_INPROC_ENV.get_or_init(|| {
+        std::env::var_os("CTRLGIT_NO_INPROC").is_some_and(|v| !v.is_empty() && v != "0")
+    });
+    !env_off && IN_PROCESS.load(Ordering::Relaxed)
 }
 
 /// Opens `root` once and reuses it: opening reads every configuration file. Objects written

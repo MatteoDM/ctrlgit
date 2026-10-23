@@ -146,6 +146,24 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.editor.autoOpen", default = "default_false")]
     pub auto_open_in_editor: bool,
 
+    /// Font size of code in the diff viewer, blame view and conflict editor.
+    #[serde(rename = "ctrlgit.editor.fontSize", default = "default_editor_font_size")]
+    pub editor_font_size: f32,
+
+    /// Columns a tab advances to in the diff viewer, blame view and conflict editor.
+    #[serde(rename = "ctrlgit.editor.tabSize", default = "default_editor_tab_size")]
+    pub editor_tab_size: u32,
+
+    /// Line endings of files CtrlGit writes (conflict resolutions): `auto` keeps the file's own,
+    /// `lf` or `crlf` forces one.
+    #[serde(rename = "ctrlgit.editor.lineEnding", default = "default_editor_line_ending")]
+    pub editor_line_ending: String,
+
+    /// Read commit details and diffs between commits inside CtrlGit (gitoxide) instead of
+    /// starting a `git` process for each; `CTRLGIT_NO_INPROC=1` overrides it.
+    #[serde(rename = "ctrlgit.git.inProcessReads", default = "default_true")]
+    pub git_in_process_reads: bool,
+
     #[serde(rename = "ctrlgit.graph.branchLabelColors", default = "default_true")]
     pub graph_branch_label_colors: bool,
 
@@ -421,6 +439,15 @@ fn default_command_preview() -> String {
 fn default_editor_command() -> String {
     "code".to_string()
 }
+fn default_editor_font_size() -> f32 {
+    12.0
+}
+fn default_editor_tab_size() -> u32 {
+    4
+}
+fn default_editor_line_ending() -> String {
+    "auto".to_string()
+}
 fn default_blame_format() -> String {
     "${date} ${author:20}".to_string()
 }
@@ -476,6 +503,10 @@ impl Default for AppConfig {
             clone_in_background: default_true(),
             clone_default_folder: String::new(),
             editor_command: default_editor_command(),
+            editor_font_size: default_editor_font_size(),
+            editor_tab_size: default_editor_tab_size(),
+            editor_line_ending: default_editor_line_ending(),
+            git_in_process_reads: true,
             merge_tool_command: String::new(),
             auto_open_in_editor: default_false(),
             graph_branch_label_colors: default_true(),
@@ -577,6 +608,10 @@ mod tests {
         assert_eq!(config.auto_fetch_interval_minutes, 5);
         assert_eq!(config.toolbar_fetch_action, "fetchAll");
         assert_eq!(config.merge_tool_command, "");
+        assert_eq!(config.editor_font_size, 12.0);
+        assert_eq!(config.editor_tab_size, 4);
+        assert_eq!(config.editor_line_ending, "auto");
+        assert!(config.git_in_process_reads);
     }
 
     #[test]

@@ -1071,6 +1071,52 @@ fn e2e_settings_can_disable_a_confirmation_and_the_action_runs_directly() {
 }
 
 #[test]
+fn e2e_settings_turn_off_the_built_in_reader() {
+    run_isolated("e2e_settings_turn_off_the_built_in_reader", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        assert!(ctrlgit_core::git::inproc::enabled());
+
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.click_label("Built-in fast reader");
+        assert!(!d.app.config.git_in_process_reads);
+        d.settle();
+        assert!(
+            !ctrlgit_core::git::inproc::enabled(),
+            "reads go through git once the setting is off"
+        );
+    });
+}
+
+#[test]
+fn e2e_settings_editor_sets_autocrlf_for_the_repository() {
+    run_isolated("e2e_settings_editor_sets_autocrlf_for_the_repository", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.click_label("Editor & Line Endings");
+        assert_eq!(d.app.config.editor_font_size, 12.0);
+        assert_eq!(d.app.config.editor_tab_size, 4);
+        // "input" is offered for this repository (first row) and globally (second row).
+        let this_repository = d
+            .widget_matches("input")
+            .into_iter()
+            .map(|w| w.center)
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("autocrlf choices are shown");
+        d.click(this_repository);
+        assert_eq!(
+            ctrlgit_core::ops::get_autocrlf(repo.to_str().unwrap(), false).as_deref().unwrap_or(""),
+            "input"
+        );
+        d.settle();
+        d.click_label("CRLF");
+        assert_eq!(d.app.config.editor_line_ending, "crlf");
+    });
+}
+
+#[test]
 fn e2e_clear_all_stashes_asks_before_removing_everything() {
     run_isolated(
         "e2e_clear_all_stashes_asks_before_removing_everything",

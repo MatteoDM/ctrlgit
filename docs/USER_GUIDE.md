@@ -246,12 +246,13 @@ Press **`Ctrl + \``** or click the **`>_`** button in the top toolbar to toggle 
 ## 11. Preferences & Settings
 
 Press **`Ctrl + ,`** or use *File → Settings* to open **Settings**. A search box filters every category; changes are saved immediately.
-- **General**: Pull defaults (rebase / autostash), repository refresh interval (default every 5 seconds; 1 to 60 seconds; at most every 30 seconds while the window is in the background), automatic fetch interval (default every 5 minutes, `0` turns it off), clone and workspace defaults, external code editor, prompts, recent repositories.
+- **General**: Performance (*Built-in fast reader*, on by default: commit details and diffs between commits are read inside CtrlGit instead of starting `git` for each, which matters where every `git` command is slow, as on Windows machines with antivirus scanning; turn it off to use `git` for everything), pull defaults (rebase / autostash), repository refresh interval (default every 5 seconds; 1 to 60 seconds; at most every 30 seconds while the window is in the background), automatic fetch interval (default every 5 minutes, `0` turns it off), clone and workspace defaults, external code editor, prompts, recent repositories.
 - **Appearance**: Panel sizes, interface zoom (default `1.2x`, equivalent to two `Ctrl +` presses), sidebar (`Ctrl + Shift + B`) and inspector (`Ctrl + B`) visibility, Git action bar, theme.
 - **Git & Identity**: Author name and e-mail attached to your commits.
 - **Graph View**: Number of commits loaded at start, Author / Date / SHA columns, branch and lane colours.
 - **Submodules & Worktrees**: Submodule updates on checkout and in the background, status badges, worktree folder.
 - **Diff & Blame**: Default diff style (unified or split) and blame annotations.
+- **Editor & Line Endings**: Font size (default 12) and tab size (default 4) of code in the diff viewer, blame view and conflict editor; line endings of files CtrlGit saves, such as resolved conflicts (*Keep the file's*, LF or CRLF); and Git's `core.autocrlf` for this repository or globally (*Not set*, `true`, `input`, `false`). `true` is the usual choice on Windows and `input` on macOS and Linux; changing it affects checkouts and commits from then on, not files already in your folder.
 - **Confirmations**: Choose which destructive actions (discard all, discard files, discard selected lines, hard reset, drop stash, clear stashes) ask before running. All are on by default.
 - **Shortcuts**: Keyboard and mouse cheat sheet.
 

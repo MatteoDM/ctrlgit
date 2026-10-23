@@ -253,7 +253,7 @@ pub fn render_unified(
     // Only rows inside the viewport get widgets and text; the rest is plain space.
     let visible = ui.clip_rect();
 
-    let row_height = 22.0;
+    let row_height = editor_row_height();
     let max_line_len = hunks
         .iter()
         .flat_map(|h| &h.lines)
@@ -294,7 +294,7 @@ pub fn render_unified(
             pos2(view_left + 10.0, h_rect.center().y),
             Align2::LEFT_CENTER,
             hunk.header,
-            font_code(),
+            font_editor(),
             COLOR_HUNK_TEXT,
         );
 
@@ -531,7 +531,7 @@ pub fn render_unified(
                 pos2(view_right, draw_bottom),
             );
             let text_painter = ui.painter().with_clip_rect(code_clip);
-            let clean_text = text.replace('\t', "    ");
+            let clean_text = expand_tabs(text);
             let effective_text_color = if is_selected {
                 Color32::WHITE
             } else {
@@ -541,7 +541,7 @@ pub fn render_unified(
                 pos2(code_start_x, row_rect.center().y),
                 Align2::LEFT_CENTER,
                 clean_text,
-                font_code(),
+                font_editor(),
                 effective_text_color,
             );
 
@@ -592,7 +592,7 @@ pub fn render_unified(
                     pos2(view_left + 38.0, row_rect.center().y),
                     Align2::RIGHT_CENTER,
                     &l_old,
-                    font_code(),
+                    font_editor(),
                     effective_linenum_color,
                 );
             }
@@ -601,7 +601,7 @@ pub fn render_unified(
                     pos2(view_left + 80.0, row_rect.center().y),
                     Align2::RIGHT_CENTER,
                     &l_new,
-                    font_code(),
+                    font_editor(),
                     effective_linenum_color,
                 );
             }
@@ -630,7 +630,7 @@ pub fn render_unified(
                     pos2(view_left + 88.0, row_rect.center().y),
                     Align2::CENTER_CENTER,
                     prefix,
-                    font_code(),
+                    font_editor(),
                     sign_color,
                 );
             }
@@ -773,20 +773,20 @@ fn render_side_by_side_viewer(
     let left_max_len = all_split_rows
         .iter()
         .flat_map(|rows| rows.iter())
-        .filter_map(|r| r.left.as_ref().map(|l| l.text.replace('\t', "    ").len()))
+        .filter_map(|r| r.left.as_ref().map(|l| expand_tabs(l.text).len()))
         .max()
         .unwrap_or(20);
     let right_max_len = all_split_rows
         .iter()
         .flat_map(|rows| rows.iter())
-        .filter_map(|r| r.right.as_ref().map(|l| l.text.replace('\t', "    ").len()))
+        .filter_map(|r| r.right.as_ref().map(|l| expand_tabs(l.text).len()))
         .max()
         .unwrap_or(20);
 
     let left_code_avail_w = (left_w - gutter_w - 16.0).max(10.0);
     let right_code_avail_w = (right_w - gutter_w - 16.0).max(10.0);
-    let left_max_code_w = left_max_len as f32 * 7.8 + 20.0;
-    let right_max_code_w = right_max_len as f32 * 7.8 + 20.0;
+    let left_max_code_w = left_max_len as f32 * editor_char_width() + 20.0;
+    let right_max_code_w = right_max_len as f32 * editor_char_width() + 20.0;
 
     let left_max_scroll = (left_max_code_w - left_code_avail_w).max(0.0);
     let right_max_scroll = (right_max_code_w - right_code_avail_w).max(0.0);
@@ -939,20 +939,20 @@ fn render_side_by_side_embedded(ui: &mut Ui, hunks: &[ParsedHunk], file_path: &s
     let left_max_len = all_split_rows
         .iter()
         .flat_map(|rows| rows.iter())
-        .filter_map(|r| r.left.as_ref().map(|l| l.text.replace('\t', "    ").len()))
+        .filter_map(|r| r.left.as_ref().map(|l| expand_tabs(l.text).len()))
         .max()
         .unwrap_or(20);
     let right_max_len = all_split_rows
         .iter()
         .flat_map(|rows| rows.iter())
-        .filter_map(|r| r.right.as_ref().map(|l| l.text.replace('\t', "    ").len()))
+        .filter_map(|r| r.right.as_ref().map(|l| expand_tabs(l.text).len()))
         .max()
         .unwrap_or(20);
 
     let left_code_avail_w = (left_w - gutter_w - 16.0).max(10.0);
     let right_code_avail_w = (right_w - gutter_w - 16.0).max(10.0);
-    let left_max_code_w = left_max_len as f32 * 7.8 + 20.0;
-    let right_max_code_w = right_max_len as f32 * 7.8 + 20.0;
+    let left_max_code_w = left_max_len as f32 * editor_char_width() + 20.0;
+    let right_max_code_w = right_max_len as f32 * editor_char_width() + 20.0;
 
     let left_max_scroll = (left_max_code_w - left_code_avail_w).max(0.0);
     let right_max_scroll = (right_max_code_w - right_code_avail_w).max(0.0);
@@ -1045,7 +1045,7 @@ fn render_split_diff_table(
     is_staged: bool,
 ) -> Option<DiffAction> {
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-    let row_height = 22.0;
+    let row_height = editor_row_height();
     let mut requested_action = None;
 
     let mut flat_map: Vec<(usize, usize)> = Vec::new();
@@ -1078,7 +1078,7 @@ fn render_split_diff_table(
                 pos2(h_rect.left() + 10.0, h_rect.center().y),
                 Align2::LEFT_CENTER,
                 hunk.header,
-                font_code(),
+                font_editor(),
                 COLOR_HUNK_TEXT,
             );
         }
@@ -1348,10 +1348,9 @@ fn render_split_diff_table(
 
                 if left_code_clip.is_positive() {
                     let text_x = left_rect.left() + gutter_w + 10.0 - left_scroll_x;
-                    let clean_text = left
-                        .text
-                        .trim_end_matches(['\r', '\n'])
-                        .replace('\t', "    ");
+                    let clean_text = expand_tabs(
+                        left.text.trim_end_matches(['\r', '\n']),
+                    );
                     let effective_text_color = if is_selected {
                         Color32::WHITE
                     } else {
@@ -1361,7 +1360,7 @@ fn render_split_diff_table(
                         pos2(text_x, left_rect.center().y),
                         Align2::LEFT_CENTER,
                         clean_text,
-                        font_code(),
+                        font_editor(),
                         effective_text_color,
                     );
                 }
@@ -1411,7 +1410,7 @@ fn render_split_diff_table(
                     pos2(left_rect.left() + 38.0, left_rect.center().y),
                     Align2::RIGHT_CENTER,
                     left.num.to_string(),
-                    font_code(),
+                    font_editor(),
                     effective_linenum_color,
                 );
 
@@ -1426,7 +1425,7 @@ fn render_split_diff_table(
                         pos2(left_rect.left() + 48.0, left_rect.center().y),
                         Align2::CENTER_CENTER,
                         sign,
-                        font_code(),
+                        font_editor(),
                         effective_sign_color,
                     );
                 }
@@ -1706,10 +1705,9 @@ fn render_split_diff_table(
 
                 if right_code_clip.is_positive() {
                     let text_x = right_rect.left() + gutter_w + 10.0 - right_scroll_x;
-                    let clean_text = right
-                        .text
-                        .trim_end_matches(['\r', '\n'])
-                        .replace('\t', "    ");
+                    let clean_text = expand_tabs(
+                        right.text.trim_end_matches(['\r', '\n']),
+                    );
                     let effective_text_color = if is_selected {
                         Color32::WHITE
                     } else {
@@ -1719,7 +1717,7 @@ fn render_split_diff_table(
                         pos2(text_x, right_rect.center().y),
                         Align2::LEFT_CENTER,
                         clean_text,
-                        font_code(),
+                        font_editor(),
                         effective_text_color,
                     );
                 }
@@ -1769,7 +1767,7 @@ fn render_split_diff_table(
                     pos2(right_rect.left() + 38.0, right_rect.center().y),
                     Align2::RIGHT_CENTER,
                     right.num.to_string(),
-                    font_code(),
+                    font_editor(),
                     effective_linenum_color,
                 );
 
@@ -1784,7 +1782,7 @@ fn render_split_diff_table(
                         pos2(right_rect.left() + 48.0, right_rect.center().y),
                         Align2::CENTER_CENTER,
                         sign,
-                        font_code(),
+                        font_editor(),
                         effective_sign_color,
                     );
                 }

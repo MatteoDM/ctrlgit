@@ -2124,6 +2124,8 @@ impl CtrlGitApp {
 
 impl eframe::App for CtrlGitApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        ctrlgit_core::git::inproc::set_enabled(self.config.git_in_process_reads);
+        crate::theme::set_editor_settings(self.config.editor_font_size, self.config.editor_tab_size);
         let refresh_interval_seconds = self.config.repository_refresh_interval_seconds.clamp(1, 60);
         if refresh_interval_seconds != self.last_refresh_interval_seconds {
             self.last_refresh_interval_seconds = refresh_interval_seconds;
@@ -3703,10 +3705,11 @@ impl eframe::App for CtrlGitApp {
                                                 &file.path,
                                                 use_current,
                                             ),
-                                            None => save_conflict_resolution(
+                                            None => save_conflict_resolution_with(
                                                 &self.repo_root,
                                                 &file.path,
                                                 &editor.proposal,
+                                                LineEnding::from_setting(&self.config.editor_line_ending),
                                             ),
                                         };
                                         match resolution_result {
@@ -5153,12 +5156,14 @@ impl eframe::App for CtrlGitApp {
             .as_ref()
             .and_then(|repo| repo.operation.clone());
         let editor_command = self.config.editor_command.clone();
+        let line_ending = LineEnding::from_setting(&self.config.editor_line_ending);
         let mut executed = None;
         if let Some(msg) = render_prompt_modal(
             &ctx,
             &mut self.prompt_modal,
             &self.repo_root,
             &editor_command,
+            line_ending,
             active_operation.as_deref(),
             &mut executed,
         ) {
@@ -5390,6 +5395,7 @@ fn render_prompt_modal(
     modal: &mut Option<PromptModal>,
     repo_root: &str,
     editor_command: &str,
+    line_ending: LineEnding,
     active_operation: Option<&str>,
     executed: &mut Option<DestructiveAction>,
 ) -> Option<String> {
@@ -6347,7 +6353,7 @@ fn render_prompt_modal(
                                     }
                                 }
                                 if ui.button("Save resolution & stage").clicked() {
-                                    match save_conflict_resolution(repo_root, &path, draft) {
+                                    match save_conflict_resolution_with(repo_root, &path, draft, line_ending) {
                                         Ok(()) => {
                                             status_update = Some(format!("Resolved '{}'", path));
                                             if let Err(e) = reload_conflict_resolver(
