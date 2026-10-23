@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-10-23
+
 ### Added
 - Installers for every platform. Windows: a setup that installs for the current user only by
   default, with no administrator rights (or for all users, with them), plus a portable zip.
@@ -166,6 +168,7 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/MatteoDM/ctrlgit/compare/ce1f4b1...v0.3.0
 [0.2.0]: https://github.com/MatteoDM/ctrlgit/tree/ce1f4b1
