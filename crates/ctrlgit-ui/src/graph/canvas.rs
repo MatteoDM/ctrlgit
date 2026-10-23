@@ -2,7 +2,7 @@ use crate::branch_menu::{BranchAction, branch_drag_and_drop, local_branch_menu};
 use crate::graph::lanes::{GraphRowLayout, compute_graph_lanes, max_lane_count};
 use crate::icons::*;
 use crate::theme::*;
-use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
 use ctrlgit_core::types::{Branch, NamedRef, RemoteTag, RepoState, Stash, Worktree};
 use std::collections::{HashMap, HashSet};
 
@@ -290,6 +290,8 @@ pub enum GraphAction {
 
 pub struct GraphCanvasState {
     pub layouts: Vec<GraphRowLayout>,
+    /// Row index of each commit, for keyboard navigation.
+    pub hash_to_idx: HashMap<String, usize>,
     pub last_repo_root: String,
     pub last_rows_len: usize,
     pub last_head: String,
@@ -324,6 +326,7 @@ impl Default for GraphCanvasState {
     fn default() -> Self {
         Self {
             layouts: Vec::new(),
+            hash_to_idx: HashMap::new(),
             last_repo_root: String::new(),
             last_rows_len: 0,
             last_head: String::new(),
@@ -391,6 +394,7 @@ impl GraphCanvasState {
             self.layouts =
                 compute_graph_lanes(&repo.rows, repo.head.as_deref(), has_wip, &stash_hashes);
             self.max_lanes = max_lane_count(&self.layouts);
+            self.hash_to_idx = repo.rows.iter().enumerate().map(|(i, r)| (r.hash.clone(), i)).collect();
             self.last_repo_root = repo.root.clone();
             self.last_rows_len = repo.rows.len();
             self.last_head = head_hash.to_string();
@@ -488,6 +492,7 @@ pub fn render_graph_canvas(
     repo: &RepoState,
     selected_hashes: &HashSet<String>,
     _branch_label_colors: bool,
+    keyboard: bool,
 ) -> Option<GraphAction> {
     let mut requested_action = None;
 
@@ -742,6 +747,64 @@ pub fn render_graph_canvas(
             // Cap at 100 FPS (10ms interval)
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(10));
+        }
+    }
+
+    // 4. Keyboard: ↑/↓, Page Up/Down, Home/End move the selection, scrolling only as far as
+    // needed to keep it in view, at once.
+    if keyboard && !ui.ctx().egui_wants_keyboard_input() && !ui.ctx().any_popup_open() {
+        let selectable = repo.rows.len() + extra_wip_rows;
+        let current = match selected_hashes.iter().next() {
+            Some(hash) if selected_hashes.len() == 1 && hash == "WORKTREE" && has_wip => Some(0),
+            Some(hash) if selected_hashes.len() == 1 => state
+                .hash_to_idx
+                .get(hash.as_str())
+                .map(|&idx| idx + extra_wip_rows),
+            _ => None,
+        };
+        let page = ((viewport_h / ROW_HEIGHT) as usize).saturating_sub(1).max(1);
+        let target = ui.input(|i| {
+            let none = |key| i.modifiers.is_none() && i.num_presses(key) > 0;
+            let down = i.num_presses(Key::ArrowDown) as isize - i.num_presses(Key::ArrowUp) as isize;
+            let from = current.unwrap_or(0) as isize;
+            if !i.modifiers.is_none() {
+                None
+            } else if down != 0 {
+                Some(if current.is_none() { 0 } else { from + down })
+            } else if none(Key::PageDown) {
+                Some(from + page as isize)
+            } else if none(Key::PageUp) {
+                Some(from - page as isize)
+            } else if none(Key::Home) {
+                Some(0)
+            } else if none(Key::End) {
+                Some(selectable as isize - 1)
+            } else {
+                None
+            }
+        });
+        if let Some(target) = target.filter(|_| selectable > 0) {
+            let target = target.clamp(0, selectable as isize - 1) as usize;
+            if Some(target) != current {
+                requested_action = Some(if target < extra_wip_rows {
+                    GraphAction::OpenWorkingChanges
+                } else {
+                    let row_idx = target - extra_wip_rows;
+                    state.last_clicked_index = Some(row_idx);
+                    GraphAction::SelectCommit(repo.rows[row_idx].hash.clone())
+                });
+            }
+            let top = target as f32 * ROW_HEIGHT;
+            let mut offset = scroll_offset_y.unwrap_or(state.current_scroll_y);
+            if top < offset {
+                offset = top;
+            } else if top + ROW_HEIGHT > offset + viewport_h {
+                offset = top + ROW_HEIGHT - viewport_h;
+            }
+            state.target_scroll_y = None;
+            state.scroll_anim_start_time = None;
+            state.current_scroll_y = offset;
+            scroll_offset_y = Some(offset);
         }
     }
 

@@ -184,6 +184,7 @@ ctrlgit-app/
 | **Toggle Inspector** | `Ctrl + B` | Global |
 | **Close Modal / Exit Settings** | `Esc` | Global |
 | **Back to Parent Repository** | `Alt + Left` / `Alt + Up` | Submodule |
+| **Move Through Commits** | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` | Commit Graph |
 | **Select Multiple Commits** | `Ctrl + Click` | Commit Graph |
 | **Select Commit Range** | `Shift + Click` | Commit Graph |
 | **Checkout Branch** | Left-Click Branch Chip | Commit Graph |

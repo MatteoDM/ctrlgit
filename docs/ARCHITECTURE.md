@@ -30,7 +30,8 @@ ctrlgit-app/
     │   │   ├── error.rs          # AppError & AppResult error types
     │   │   ├── git/
     │   │   │   ├── exec.rs       # Git CLI execution, logging, and safe UTF-8 boundaries
-    │   │   │   ├── inproc.rs     # In-process reads (gix): commit details and commit diffs
+    │   │   │   ├── inproc.rs     # In-process reads (gix): status, commit details, file diffs
+    │   │   │   ├── inproc_state.rs # In-process reads (gix) of a full refresh: log, refs, stashes
     │   │   │   └── parse.rs      # High-performance zero-copy parsers
     │   │   ├── interactive_rebase.rs # Interactive cherry-pick / rebase plans run as one `git rebase -i`
     │   │   ├── ops.rs            # Atomic Git operations & partial patch generator
@@ -91,18 +92,29 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
 - `get_commit_detail` (selecting a commit: message, people, dates, changed files, a stash's
   untracked files).
 - `get_file_diff` between two commits (`DiffSource::Commit` and `DiffSource::Compare`) and
-  `get_compare_file_diff`.
+  `get_compare_file_diff`, and of the working tree (`Staged`, `Unstaged`, `Worktree` and
+  untracked files), reading the working-tree side through git's conversions (`autocrlf`, `eol`,
+  clean filters).
+- `working_status`, the `git status --porcelain=v1 -z` of every refresh (`status_porcelain`).
+- Every read of a full refresh, in `git/inproc_state.rs`: the graph's `git log` (git's default
+  order: committer date, ties in arrival order), `for-each-ref` with upstreams and
+  ahead/behind, `stash list`, the HEAD reflog, remotes and their URLs, identity, bisect refs, and
+  `worktree list` when there are no linked worktrees. A refresh after an operation in an ordinary
+  repository starts no `git` process (`refresh_ops.rs` checks it).
 
 Their output matches the `git` commands they replace (`show -s`, `diff-tree -r --name-status`,
 `diff -U5 --submodule=short`), so parsers and the UI don't change. Diffs use git's algorithm
 from `diff.algorithm` (Myers by default) with its indent heuristic, git's hunk headers and
 function names, binary detection and `-diff` attributes. Whatever is not reproduced faithfully
 (`patience`, external diff drivers, textconv, non-UTF-8 commit encodings, type changes, mode-only
-changes) returns an error and the caller runs `git` as before. `CTRLGIT_NO_INPROC=1` forces
-`git` everywhere. Writes and anything involving the index or the working tree still use `git`.
+changes, staged renames, conflicts' combined diffs, sparse checkouts, shallow clones, replace
+refs, CRLF already in the index under `autocrlf`) returns an error and the caller runs `git` as
+before. `CTRLGIT_NO_INPROC=1` forces `git` everywhere. The repository is opened once and opened
+again when its or the user's configuration file changes. Writes still use `git`, always on the
+local Git worker thread, never on the UI thread.
 
 `tests/inproc_vs_cli.rs` checks both paths give the same result on every commit and changed file
-of fixture repositories. Run with `--ignored` and `CTRLGIT_COMPARE_REPO=<path>` it compares a
+of fixture repositories, and the same status, working-tree diffs, log order and refresh reads. Run with `--ignored` and `CTRLGIT_COMPARE_REPO=<path>` it compares a
 real history; on large rewrites the diff may align a few lines differently from git, and the test
 then checks that the diff still turns the old file into the new one.
 

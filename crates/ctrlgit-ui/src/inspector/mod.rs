@@ -303,6 +303,9 @@ pub fn render_inspector(
                                 _ => COLOR_TEXT_MUTED,
                             };
 
+                            if panel_kit::skip_offscreen_row(ui, 20.0) {
+                                continue;
+                            }
                             let (row_rect, resp) = ui.allocate_exact_size(
                                 vec2(ui.available_width(), 20.0),
                                 Sense::click(),
@@ -560,6 +563,9 @@ pub fn render_inspector(
                                 _ => COLOR_TEXT_MUTED,
                             };
 
+                            if panel_kit::skip_offscreen_row(ui, 20.0) {
+                                continue;
+                            }
                             let (row_rect, resp) = ui.allocate_exact_size(
                                 vec2(ui.available_width(), 20.0),
                                 Sense::click(),
@@ -789,6 +795,9 @@ pub fn render_inspector(
                         });
                         for file in &repo.working.conflicts {
                             let is_selected = selected_path == Some(file.path.as_str());
+                            if panel_kit::skip_offscreen_row(ui, 22.0) {
+                                continue;
+                            }
                             let (row_rect, response) = ui.allocate_exact_size(
                                 vec2(ui.available_width(), 22.0),
                                 Sense::click(),
@@ -1029,6 +1038,9 @@ pub fn render_inspector(
                         for file in &repo.working.unstaged {
                             let is_selected = state.selected_files.contains(&file.path)
                                 || selected_path == Some(&file.path);
+                            if panel_kit::skip_offscreen_row(ui, 20.0) {
+                                continue;
+                            }
                             let (row_rect, resp) = ui.allocate_exact_size(
                                 vec2(ui.available_width(), 20.0),
                                 Sense::click(),
@@ -1395,6 +1407,9 @@ pub fn render_inspector(
                         for file in &repo.working.staged {
                             let is_selected = state.selected_files.contains(&file.path)
                                 || selected_path == Some(&file.path);
+                            if panel_kit::skip_offscreen_row(ui, 20.0) {
+                                continue;
+                            }
                             let (row_rect, resp) = ui.allocate_exact_size(
                                 vec2(ui.available_width(), 20.0),
                                 Sense::click(),

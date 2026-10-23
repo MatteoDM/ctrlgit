@@ -123,7 +123,13 @@ pub fn configure_theme(ctx: &egui::Context) {
     visuals.selection.stroke = Stroke::new(1.0, COLOR_FOCUS_BORDER);
 
     ctx.set_visuals(visuals);
+    // One mouse-wheel notch moves 100 points, like Chromium (and so GitKraken or VS Code):
+    // egui's 40 is little more than one graph row. Trackpads report points and are unaffected.
+    ctx.options_mut(|options| options.input_options.line_scroll_speed = WHEEL_NOTCH_POINTS);
 }
+
+/// How far one mouse-wheel notch scrolls.
+pub const WHEEL_NOTCH_POINTS: f32 = 100.0;
 
 pub fn font_code() -> FontId {
     FontId::monospace(12.5)
@@ -195,6 +201,13 @@ pub fn font_small() -> FontId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wheel_notch_scrolls_like_a_browser() {
+        let ctx = egui::Context::default();
+        configure_theme(&ctx);
+        assert_eq!(ctx.options(|o| o.input_options.line_scroll_speed), WHEEL_NOTCH_POINTS);
+    }
 
     #[test]
     fn tabs_advance_to_the_next_stop() {

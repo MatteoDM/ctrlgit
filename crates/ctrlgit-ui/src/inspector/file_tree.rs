@@ -221,6 +221,9 @@ pub fn render_repo_tree_node(
         TreeNode::File { name, file } => {
             let is_selected = selected_file_path == Some(&file.path);
             let row_h = 22.0;
+            if super::panel_kit::skip_offscreen_row(ui, row_h) {
+                return None;
+            }
             let indent = depth as f32 * 14.0;
             let (row_rect, resp) =
                 ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
@@ -384,6 +387,9 @@ pub fn render_tree_node(
         TreeNode::File { name, file } => {
             let is_selected = selected_file_path == Some(&file.path);
             let row_h = 20.0;
+            if super::panel_kit::skip_offscreen_row(ui, row_h) {
+                return None;
+            }
             let (row_rect, resp) =
                 ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
 
@@ -555,6 +561,9 @@ pub fn render_working_tree_node(
             });
         }
         TreeNode::File { name, file } => {
+            if super::panel_kit::skip_offscreen_row(ui, 20.0) {
+                return (None, None);
+            }
             let is_selected =
                 selected_files.contains(&file.path) || selected_path == Some(&file.path);
             let (row_rect, resp) =

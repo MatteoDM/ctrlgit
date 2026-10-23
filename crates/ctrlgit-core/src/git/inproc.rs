@@ -20,9 +20,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-type InprocResult<T> = Result<T, String>;
+pub(crate) type InprocResult<T> = Result<T, String>;
 
-fn err(e: impl std::fmt::Display) -> String {
+pub(crate) fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
@@ -45,17 +45,23 @@ pub fn enabled() -> bool {
 
 /// Opens `root` once and reuses it: opening reads every configuration file. Objects written
 /// later (commits, fetches) are still found, since the object database rescans its packs when
-/// an object is missing.
-fn open(root: &str) -> InprocResult<gix::Repository> {
-    static REPOS: OnceLock<Mutex<HashMap<PathBuf, gix::ThreadSafeRepository>>> = OnceLock::new();
+/// an object is missing. A change to the repository's or the user's configuration (say
+/// `core.autocrlf` from Settings) opens it again.
+pub(crate) fn open(root: &str) -> InprocResult<gix::Repository> {
+    type Cached = (
+        Vec<Option<std::time::SystemTime>>,
+        gix::ThreadSafeRepository,
+    );
+    static REPOS: OnceLock<Mutex<HashMap<PathBuf, Cached>>> = OnceLock::new();
     let key = PathBuf::from(root);
+    let stamp = config_stamp(&key);
     let mut repos = REPOS.get_or_init(Default::default).lock().map_err(err)?;
     let repo = match repos.get(&key) {
-        Some(repo) => repo.to_thread_local(),
-        None => {
+        Some((cached, repo)) if *cached == stamp => repo.to_thread_local(),
+        _ => {
             let repo = gix::ThreadSafeRepository::open(&key).map_err(err)?;
             let local = repo.to_thread_local();
-            repos.insert(key, repo);
+            repos.insert(key, (stamp, repo));
             local
         }
     };
@@ -65,7 +71,31 @@ fn open(root: &str) -> InprocResult<gix::Repository> {
     Ok(repo)
 }
 
-fn lossy(bytes: &BStr) -> String {
+/// Modification times of the configuration files git reads for `root`: the repository's own
+/// and the user's global ones.
+fn config_stamp(root: &std::path::Path) -> Vec<Option<std::time::SystemTime>> {
+    let mut files = Vec::new();
+    if let Some(dirs) = crate::git::gitdir::resolve_git_dirs(root) {
+        files.push(dirs.common_dir.join("config"));
+        files.push(dirs.git_dir.join("config.worktree"));
+    }
+    if let Some(path) = std::env::var_os("GIT_CONFIG_GLOBAL") {
+        files.push(PathBuf::from(path));
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    if let Some(home) = home.map(PathBuf::from) {
+        files.push(home.join(".gitconfig"));
+        let xdg =
+            std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
+        files.push(xdg.join("git").join("config"));
+    }
+    files
+        .iter()
+        .map(|file| std::fs::metadata(file).and_then(|m| m.modified()).ok())
+        .collect()
+}
+
+pub(crate) fn lossy(bytes: &BStr) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
@@ -260,8 +290,183 @@ pub fn tree_file_diff(
         return Err("type change between file and symlink".into());
     }
 
-    let mut cache = repo.diff_resource_cache_for_tree_diff().map_err(err)?;
+    blob_diff(&repo, path, old, new, false)
+}
+
+/// Which two versions of a file a working-tree diff compares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorktreeDiff {
+    /// `git diff --cached`: `HEAD` against the index.
+    Staged,
+    /// `git diff`: the index against the working tree.
+    Unstaged,
+    /// `git diff HEAD`: `HEAD` against the working tree.
+    Head,
+    /// `git diff --no-index /dev/null <path>`: an untracked file as a new one.
+    Untracked,
+}
+
+/// The unified diff of one working-tree path, as `get_file_diff_cli` prints it for the
+/// matching source: `git diff -U5 --no-color --no-ext-diff --submodule=short [--cached|HEAD]`.
+/// Conflicted, intent-to-add and submodule paths in the working tree are left to git.
+pub fn worktree_file_diff(root: &str, which: WorktreeDiff, path: &str) -> InprocResult<String> {
+    let repo = open(root)?;
+    let rela_path: &BStr = path.as_bytes().as_bstr();
+    let index = repo.index_or_empty().map_err(err)?;
+    let staged = || -> InprocResult<Option<(gix::ObjectId, EntryMode)>> {
+        let Some(range) = index.entry_range(rela_path) else {
+            return Ok(None);
+        };
+        let entries = &index.entries()[range];
+        let [entry] = entries else {
+            return Err("conflicted path".into());
+        };
+        if entry.stage() != gix::index::entry::Stage::Unconflicted {
+            return Err("conflicted path".into());
+        }
+        if entry
+            .flags
+            .contains(gix::index::entry::Flags::INTENT_TO_ADD)
+        {
+            return Err("intent-to-add entry".into());
+        }
+        let mode = entry
+            .mode
+            .to_tree_entry_mode()
+            .ok_or("sparse directory entry")?;
+        Ok(Some((entry.id, mode)))
+    };
+    let head = || -> InprocResult<Option<(gix::ObjectId, EntryMode)>> {
+        let Some(id) = repo.head_tree_id().ok() else {
+            return Ok(None); // unborn branch
+        };
+        let tree = repo.find_tree(id).map_err(err)?;
+        let entry = tree.lookup_entry_by_path(path).map_err(err)?;
+        Ok(entry.map(|e| (e.object_id(), e.mode())))
+    };
+    // The working-tree file, with the mode git would record for it. A known side's mode
+    // stands in where the filesystem can't tell (no executable bit or symlinks on Windows).
+    let worktree = |known: Option<(gix::ObjectId, EntryMode)>| -> InprocResult<Option<(gix::ObjectId, EntryMode)>> {
+        let full = repo.workdir().ok_or("no working tree")?.join(path);
+        let meta = match std::fs::symlink_metadata(&full) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(err(e)),
+        };
+        if meta.is_dir() || known.is_some_and(|(_, m)| m.is_commit()) {
+            return Err("directory or submodule in the working tree".into());
+        }
+        let caps = repo.filesystem_options().map_err(err)?;
+        let known_kind = known.map(|(_, m)| m.kind());
+        let kind = if meta.file_type().is_symlink()
+            || (!caps.symlink && known_kind == Some(EntryKind::Link))
+        {
+            EntryKind::Link
+        } else if caps.executable_bit {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if meta.permissions().mode() & 0o100 != 0 {
+                    EntryKind::BlobExecutable
+                } else {
+                    EntryKind::Blob
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                known_kind.unwrap_or(EntryKind::Blob)
+            }
+        } else {
+            match known_kind {
+                Some(EntryKind::BlobExecutable) => EntryKind::BlobExecutable,
+                _ => EntryKind::Blob,
+            }
+        };
+        Ok(Some((gix::ObjectId::null(repo.object_hash()), EntryMode::from(kind))))
+    };
+
+    let (old, new) = match which {
+        WorktreeDiff::Staged => (head()?, staged()?),
+        WorktreeDiff::Unstaged => {
+            let old = staged()?;
+            if old.is_none() {
+                // Not in the index: git prints nothing for it.
+                return Ok(String::new());
+            }
+            (old, worktree(old)?)
+        }
+        WorktreeDiff::Head => {
+            if repo.head_tree_id().is_err() {
+                // `git diff HEAD` fails on an unborn branch, and the UI shows nothing.
+                return Ok(String::new());
+            }
+            let old = head()?;
+            if old.is_none() && staged()?.is_none() {
+                return Ok(String::new());
+            }
+            (old, worktree(old.or(staged()?))?)
+        }
+        WorktreeDiff::Untracked => (None, worktree(None)?),
+    };
+    match (old, new) {
+        (None, None) => return Ok(String::new()),
+        (Some((a, _)), Some((b, _))) if a == b => return Err("mode-only change".into()),
+        _ => {}
+    }
+    let is_gitlink =
+        |side: Option<(gix::ObjectId, EntryMode)>| side.is_some_and(|(_, m)| m.is_commit());
+    if is_gitlink(old) || is_gitlink(new) {
+        if which != WorktreeDiff::Staged
+            || (old.is_some() && new.is_some() && is_gitlink(old) != is_gitlink(new))
+        {
+            return Err("submodule".into());
+        }
+        return Ok(submodule_diff(
+            &repo,
+            path,
+            old.map(|s| s.0),
+            new.map(|s| s.0),
+        ));
+    }
+    if let (Some((_, a)), Some((_, b))) = (old, new)
+        && a.is_link() != b.is_link()
+    {
+        return Err("type change between file and symlink".into());
+    }
+    blob_diff(&repo, path, old, new, which == WorktreeDiff::Untracked)
+}
+
+fn index_has_cr(repo: &gix::Repository, path: &str) -> InprocResult<bool> {
+    let index = repo.index_or_empty().map_err(err)?;
+    let Some(entry) = index.entry_by_path(path.as_bytes().as_bstr()) else {
+        return Ok(false);
+    };
+    let blob = repo.find_blob(entry.id).map_err(err)?;
+    Ok(blob.data.contains(&b'\r'))
+}
+
+/// The diff of `path` between two sides, each a blob or link by id, or with a null id the
+/// file in the working tree, converted the way git stores it (`autocrlf`, `eol`, clean filters)
+/// like `git diff` does. With `raw_worktree`, the working-tree file must need no conversion,
+/// since `git diff --no-index` (used for untracked files) shows it as it is.
+fn blob_diff(
+    repo: &gix::Repository,
+    path: &str,
+    old: Option<(gix::ObjectId, EntryMode)>,
+    new: Option<(gix::ObjectId, EntryMode)>,
+    raw_worktree: bool,
+) -> InprocResult<String> {
     let null = gix::ObjectId::null(repo.object_hash());
+    let new_in_worktree = new.is_some_and(|(id, _)| id.is_null());
+    let roots = gix::diff::blob::pipeline::WorktreeRoots {
+        old_root: None,
+        new_root: new_in_worktree
+            .then(|| repo.workdir().map(std::path::Path::to_path_buf))
+            .flatten(),
+    };
+    let mut cache = repo
+        .diff_resource_cache(gix::diff::blob::pipeline::Mode::ToGit, roots)
+        .map_err(err)?;
     let blob_kind =
         |side: Option<(gix::ObjectId, EntryMode)>| side.map_or(EntryKind::Blob, |(_, m)| m.kind());
     let rela_path: &BStr = path.as_bytes().as_bstr();
@@ -285,7 +490,35 @@ pub fn tree_file_diff(
         .map_err(err)?;
     let prepared = cache.prepare_diff().map_err(err)?;
 
-    let mut out = file_header(&repo, path, old, new);
+    if new_in_worktree {
+        let old_data = prepared.old.data.as_slice();
+        let new_data = prepared.new.data.as_slice();
+        let converted = match new_data {
+            Some(data) => {
+                let full = repo.workdir().ok_or("no working tree")?.join(path);
+                let is_link = std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_symlink());
+                !is_link && std::fs::read(&full).map_err(err)? != data
+            }
+            None => false,
+        };
+        if converted && raw_worktree {
+            return Err("the untracked file would be converted".into());
+        }
+        if converted && index_has_cr(repo, path)? {
+            // With `autocrlf` or `text=auto`, git leaves CRLF alone in a file whose indexed
+            // version already has CRs; gix converts it anyway.
+            return Err("CRLF in the indexed version".into());
+        }
+        if old.is_some() && old_data.is_some() && old_data == new_data {
+            // Only the stat data or the mode changed: git prints no hunk.
+            return match old.zip(new) {
+                Some(((_, a), (_, b))) if a == b => Ok(String::new()),
+                _ => Err("mode-only change".into()),
+            };
+        }
+    }
+
+    let mut out = file_header(repo, path, old, new);
     match prepared.operation {
         Operation::SourceOrDestinationIsBinary => {
             let a = if old.is_some() {
@@ -410,6 +643,172 @@ fn submodule_diff(
         out.push_str(&format!("+Subproject commit {id}\n"));
     }
     out
+}
+
+/// More entries than this whose stat data is stale (after a checkout by another tool, or a
+/// `touch`) send the status to git, which rewrites the index so later reads are fast again.
+const STALE_STAT_LIMIT: usize = 64;
+
+/// Same output as `git` with [`crate::git::parse::STATUS_ARGS`]: `git status --porcelain=v1 -z
+/// --untracked-files=all --ignore-submodules=dirty`, run at the top of the working tree.
+///
+/// Unlike git it never writes the index. The cases it doesn't reproduce exactly fall back to
+/// git: possible staged renames (a staged deletion next to a staged addition), copy detection,
+/// sparse checkouts, `skip-worktree`, `assume-unchanged` and intent-to-add entries, and
+/// non-UTF-8 paths.
+pub fn status_porcelain(root: &str) -> InprocResult<String> {
+    use gix::status::index_worktree::Item as Worktree;
+    use gix::status::plumbing::index_as_worktree::{Change, Conflict, EntryStatus};
+
+    let repo = open(root)?;
+    if repo.workdir().is_none() {
+        return Err("no working tree".into());
+    }
+    let renames = repo
+        .config_snapshot()
+        .string("status.renames")
+        .or_else(|| repo.config_snapshot().string("diff.renames"))
+        .map(|value| value.to_ascii_lowercase());
+    if renames.as_deref().is_some_and(|v| v.starts_with(b"cop")) {
+        return Err("status.renames detects copies".into());
+    }
+    let index = repo.index_or_empty().map_err(err)?;
+    if index.is_sparse() {
+        return Err("sparse index".into());
+    }
+    use gix::index::entry::Flags;
+    let unusual = Flags::SKIP_WORKTREE | Flags::ASSUME_VALID | Flags::INTENT_TO_ADD;
+    if index.entries().iter().any(|e| e.flags.intersects(unusual)) {
+        return Err("skip-worktree, assume-unchanged or intent-to-add entries".into());
+    }
+
+    let iter = repo
+        .status(gix::progress::Discard)
+        .map_err(err)?
+        .index(gix::worktree::IndexPersistedOrInMemory::Persisted(index))
+        .untracked_files(gix::status::UntrackedFiles::Files)
+        .index_worktree_submodules(gix::status::Submodule::Given {
+            ignore: gix::submodule::config::Ignore::Dirty,
+            check_dirty: false,
+        })
+        .index_worktree_rewrites(None)
+        .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
+        .into_iter(None)
+        .map_err(err)?;
+
+    // path -> [index column, worktree column]
+    let mut tracked: std::collections::BTreeMap<Vec<u8>, [u8; 2]> = Default::default();
+    let mut untracked: Vec<Vec<u8>> = Vec::new();
+    let (mut staged_additions, mut staged_deletions, mut stale) = (false, false, 0);
+    for item in iter {
+        match item.map_err(err)? {
+            gix::status::Item::TreeIndex(change) => {
+                use gix::diff::index::Change as C;
+                let (path, code) = match &change {
+                    C::Addition { location, .. } => {
+                        staged_additions = true;
+                        (location, b'A')
+                    }
+                    C::Deletion { location, .. } => {
+                        staged_deletions = true;
+                        (location, b'D')
+                    }
+                    C::Modification {
+                        location,
+                        previous_entry_mode,
+                        entry_mode,
+                        ..
+                    } => {
+                        // An executable bit alone is `M`; file, symlink or submodule changing
+                        // into another is `T`.
+                        use gix::index::entry::Mode;
+                        let kind = |mode: &Mode| *mode & (Mode::SYMLINK | Mode::COMMIT);
+                        let code = if kind(previous_entry_mode) == kind(entry_mode) {
+                            b'M'
+                        } else {
+                            b'T'
+                        };
+                        (location, code)
+                    }
+                    C::Rewrite { .. } => return Err("rename tracking was off".into()),
+                };
+                tracked.entry(path.to_vec()).or_insert(*b"  ")[0] = code;
+            }
+            gix::status::Item::IndexWorktree(Worktree::Modification {
+                rela_path, status, ..
+            }) => {
+                let path = rela_path.to_vec();
+                match status {
+                    EntryStatus::Conflict { summary, .. } => {
+                        let code = match summary {
+                            Conflict::BothDeleted => *b"DD",
+                            Conflict::AddedByUs => *b"AU",
+                            Conflict::DeletedByThem => *b"UD",
+                            Conflict::AddedByThem => *b"UA",
+                            Conflict::DeletedByUs => *b"DU",
+                            Conflict::BothAdded => *b"AA",
+                            Conflict::BothModified => *b"UU",
+                        };
+                        // Listed once, with its conflict code (the HEAD-index diff skips it).
+                        tracked.insert(path, code);
+                    }
+                    EntryStatus::Change(change) => {
+                        let code = match change {
+                            Change::Removed => b'D',
+                            Change::Type { .. } => b'T',
+                            Change::Modification { .. } => b'M',
+                            Change::SubmoduleModification(sub) => {
+                                // `--ignore-submodules=dirty`: only a checked-out commit other
+                                // than the recorded one counts.
+                                match (sub.checked_out_head_id, sub.index_id) {
+                                    (Some(head), Some(recorded)) if head != recorded => b'M',
+                                    _ => continue,
+                                }
+                            }
+                        };
+                        tracked.entry(path).or_insert(*b"  ")[1] = code;
+                    }
+                    EntryStatus::NeedsUpdate(_) => stale += 1,
+                    EntryStatus::IntentToAdd => return Err("intent-to-add entry".into()),
+                }
+            }
+            gix::status::Item::IndexWorktree(Worktree::DirectoryContents { entry, .. }) => {
+                use gix::dir::entry::{Kind, Status};
+                if entry.status != Status::Untracked {
+                    continue;
+                }
+                let mut path = entry.rela_path.to_vec();
+                if matches!(entry.disk_kind, Some(Kind::Directory | Kind::Repository)) {
+                    path.push(b'/');
+                }
+                untracked.push(path);
+            }
+            gix::status::Item::IndexWorktree(Worktree::Rewrite { .. }) => {
+                return Err("rename tracking was off".into());
+            }
+        }
+    }
+    if staged_additions && staged_deletions && renames.as_deref() != Some(b"false".as_slice()) {
+        return Err("a staged deletion and addition may be a rename".into());
+    }
+    if stale > STALE_STAT_LIMIT {
+        return Err(format!("{stale} index entries have stale stat data"));
+    }
+    // A conflicted path has no stage-0 entry, so the walk also finds its file as untracked.
+    untracked.retain(|path| !tracked.contains_key(path));
+    untracked.sort();
+    let mut out = Vec::new();
+    for (path, [x, y]) in &tracked {
+        out.extend_from_slice(&[*x, *y, b' ']);
+        out.extend_from_slice(path);
+        out.push(0);
+    }
+    for path in &untracked {
+        out.extend_from_slice(b"?? ");
+        out.extend_from_slice(path);
+        out.push(0);
+    }
+    String::from_utf8(out).map_err(|_| "non-UTF-8 path".into())
 }
 
 /// Hunks with 5 lines of context, in git's format: `@@ -a,b +c,d @@ <function>` headers where a

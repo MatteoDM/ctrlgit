@@ -469,4 +469,774 @@ fn existing_repository_matches_git() {
     for diff in &tally.realigned {
         eprintln!("  {diff}");
     }
+    {
+        use ctrlgit_core::git::inproc_state::{LogTip, log};
+        use ctrlgit_core::git::parse::{LOG_FORMAT, parse_log};
+        let format = format!("--format={LOG_FORMAT}");
+        let args = [
+            "log",
+            "-z",
+            "--max-count=5000",
+            &format,
+            "--branches",
+            "--remotes",
+            "--tags",
+            "--ignore-missing",
+            "HEAD",
+        ];
+        let started = std::time::Instant::now();
+        let git = parse_log(&git_exec(&root, &args).expect("git log"));
+        let git_time = started.elapsed();
+        let tips = [
+            LogTip::Prefix("refs/heads/"),
+            LogTip::Prefix("refs/remotes/"),
+            LogTip::Prefix("refs/tags/"),
+            LogTip::Rev("HEAD"),
+        ];
+        let started = std::time::Instant::now();
+        match log(&root, &tips, 5000) {
+            Ok(ours) => {
+                let inproc_time = started.elapsed();
+                let hashes = |c: &[ctrlgit_core::Commit]| {
+                    c.iter()
+                        .map(|c| format!("{} {}", c.hash, c.subject))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(hashes(&ours), hashes(&git), "graph log");
+                assert!(ours.iter().zip(&git).all(|(a, b)| a.parents == b.parents
+                    && a.author == b.author
+                    && a.email == b.email
+                    && a.date == b.date));
+                eprintln!(
+                    "log of {} commits: git {git_time:.0?}, in process {inproc_time:.0?}",
+                    ours.len()
+                );
+            }
+            Err(e) => eprintln!("log fell back to git: {e}"),
+        }
+    }
+    let started = std::time::Instant::now();
+    refresh_reads_match_git(&root, "existing repository");
+    eprintln!("refresh reads match git ({:.0?})", started.elapsed());
+    let started = std::time::Instant::now();
+    let git = git_exec(&root, ctrlgit_core::git::parse::STATUS_ARGS).expect("git status");
+    let git_time = started.elapsed();
+    let started = std::time::Instant::now();
+    match inproc::status_porcelain(&root) {
+        Ok(ours) => {
+            let inproc_time = started.elapsed();
+            assert_eq!(
+                ours.replace('\0', "\n"),
+                git.replace('\0', "\n"),
+                "working-tree status"
+            );
+            eprintln!("status: git {git_time:.0?}, in process {inproc_time:.0?}");
+        }
+        Err(e) => eprintln!("status fell back to git: {e}"),
+    }
+}
+
+/// The in-process status must print exactly what `git status` prints, or decline so the caller
+/// runs git. Returns whether it answered in process.
+fn status_matches_git(fx: &Fixture, what: &str) -> bool {
+    let git = git_exec(fx.root(), ctrlgit_core::git::parse::STATUS_ARGS).expect("git status");
+    match inproc::status_porcelain(fx.root()) {
+        Ok(ours) => {
+            assert_eq!(
+                ours.replace('\0', "\n"),
+                git.replace('\0', "\n"),
+                "status after {what}: in process (left) vs git (right)"
+            );
+            true
+        }
+        Err(e) => {
+            eprintln!("status after {what} fell back to git: {e}");
+            false
+        }
+    }
+}
+
+#[test]
+fn working_tree_status_matches_git() {
+    let fx = Fixture::new("status");
+    // Unborn branch: everything staged is an addition.
+    fx.write("a.txt", "a\n");
+    fx.write("dir/b.txt", "b\n");
+    fx.git(&["add", "a.txt"]);
+    fx.write("untracked.txt", "u\n");
+    assert!(status_matches_git(&fx, "an unborn branch"));
+    fx.write(".gitignore", "*.log\nbuild/\n");
+    fx.write("dir/c.txt", "c\n");
+    fx.write("dir/d.txt", "d\n");
+    fx.write("gone.txt", "gone\n");
+    fx.write("staged-gone.txt", "staged gone\n");
+    fx.write("with space ü.txt", "unicode\n");
+    fx.commit("base");
+    assert!(status_matches_git(&fx, "a clean tree"));
+
+    fx.write("a.txt", "a changed\n");
+    fx.write("dir/b.txt", "b staged\n");
+    fx.git(&["add", "dir/b.txt"]);
+    fx.write("dir/b.txt", "b staged then changed\n");
+    fx.write("dir/c.txt", "c staged\n");
+    fx.git(&["add", "dir/c.txt"]);
+    fs::remove_file(fx.path().join("gone.txt")).unwrap();
+    fx.git(&["rm", "-q", "staged-gone.txt"]);
+    fx.write("with space ü.txt", "unicode changed\n");
+    fx.write("new/deep/file.txt", "new\n");
+    fx.write("new/other.txt", "new\n");
+    fx.write("debug.log", "ignored\n");
+    fx.write("build/out.bin", "ignored\n");
+    fs::create_dir_all(fx.path().join("empty/dir")).unwrap();
+    assert!(status_matches_git(
+        &fx,
+        "modifications, deletions and untracked files"
+    ));
+
+    // Same size and written right after the commit: only the content tells it changed.
+    fx.commit("everything");
+    fx.write("dir/d.txt", "D\n");
+    assert!(status_matches_git(&fx, "a racy same-size edit"));
+
+    // Another repository inside the working tree is listed as a directory.
+    let nested = Fixture::new("status_nested");
+    nested.write("x.txt", "x\n");
+    nested.commit("nested");
+    fs::rename(nested.path(), fx.path().join("nested")).unwrap();
+    assert!(status_matches_git(&fx, "an untracked nested repository"));
+    fs::remove_dir_all(fx.path().join("nested")).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fx.commit("before modes");
+        fs::set_permissions(fx.path().join("a.txt"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_file(fx.path().join("dir/c.txt")).unwrap();
+        std::os::unix::fs::symlink("a.txt", fx.path().join("dir/c.txt")).unwrap();
+        assert!(status_matches_git(
+            &fx,
+            "a mode change and a file turned into a symlink"
+        ));
+        fx.git(&["add", "-A"]);
+        assert!(status_matches_git(&fx, "staged mode and type changes"));
+    }
+
+    // A rename git would pair up is left to git, and so is an intent-to-add entry.
+    fx.commit("before rename");
+    fx.git(&["mv", "dir/d.txt", "dir/renamed.txt"]);
+    assert!(!status_matches_git(&fx, "a staged rename"));
+    fx.commit("renamed");
+    fx.write("intent.txt", "intent\n");
+    fx.git(&["add", "-N", "intent.txt"]);
+    assert!(!status_matches_git(&fx, "an intent-to-add entry"));
+}
+
+#[test]
+fn conflicted_status_matches_git() {
+    let fx = Fixture::new("status_conflicts");
+    fx.write("both.txt", "base\n");
+    fx.write("deleted-by-them.txt", "base\n");
+    fx.write("deleted-by-us.txt", "base\n");
+    fx.write("clean.txt", "base\n");
+    fx.commit("base");
+    fx.git(&["checkout", "-q", "-b", "theirs"]);
+    fx.write("both.txt", "theirs\n");
+    fx.write("added.txt", "theirs\n");
+    fx.write("deleted-by-us.txt", "theirs\n");
+    fs::remove_file(fx.path().join("deleted-by-them.txt")).unwrap();
+    fx.write("clean.txt", "merged cleanly\n");
+    fx.commit("theirs");
+    fx.git(&["checkout", "-q", "main"]);
+    fx.write("both.txt", "ours\n");
+    fx.write("added.txt", "ours\n");
+    fx.write("deleted-by-them.txt", "ours\n");
+    fs::remove_file(fx.path().join("deleted-by-us.txt")).unwrap();
+    fx.commit("ours");
+    let merge = Command::new("git")
+        .args(["merge", "-q", "theirs"])
+        .current_dir(fx.path())
+        .output()
+        .expect("run git merge");
+    assert!(!merge.status.success(), "the merge conflicts");
+    fx.write("untracked.txt", "u\n");
+    assert!(status_matches_git(&fx, "a conflicted merge"));
+    fx.git(&["add", "both.txt"]);
+    assert!(status_matches_git(&fx, "a partly resolved merge"));
+}
+
+#[test]
+fn submodule_status_matches_git() {
+    let sub = Fixture::new("status_sub_origin");
+    sub.write("s.txt", "one\n");
+    sub.commit("one");
+    sub.write("s.txt", "two\n");
+    sub.commit("two");
+    let fx = Fixture::new("status_super");
+    fx.write("top.txt", "top\n");
+    fx.commit("top");
+    fx.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        sub.root(),
+        "sub",
+    ]);
+    fx.commit("add submodule");
+    assert!(status_matches_git(&fx, "a clean submodule"));
+    // Dirty files inside the submodule are ignored, like `--ignore-submodules=dirty`.
+    fs::write(fx.path().join("sub/s.txt"), "dirty\n").unwrap();
+    fs::write(fx.path().join("sub/new.txt"), "new\n").unwrap();
+    assert!(status_matches_git(&fx, "a dirty submodule"));
+    let sub_dir = fx.path().join("sub");
+    let run = |args: &[&str]| {
+        let ok = Command::new("git")
+            .args(args)
+            .current_dir(&sub_dir)
+            .status()
+            .expect("run git");
+        assert!(ok.success(), "git {args:?} in the submodule");
+    };
+    run(&["checkout", "-q", "--", "."]);
+    run(&["clean", "-q", "-fd"]);
+    run(&["checkout", "-q", "HEAD~1"]);
+    assert!(status_matches_git(&fx, "a submodule at another commit"));
+    fx.git(&["add", "sub"]);
+    assert!(status_matches_git(&fx, "a staged submodule bump"));
+}
+
+/// Compares every working-tree diff the UI can ask for (staged, unstaged, against HEAD,
+/// untracked) on every path `git status` lists. Returns how many ran in process.
+fn worktree_diffs_match_git(fx: &Fixture, what: &str) -> usize {
+    use ctrlgit_core::git::inproc::WorktreeDiff;
+    let status = git_exec(fx.root(), ctrlgit_core::git::parse::STATUS_ARGS).expect("git status");
+    let working = ctrlgit_core::git::parse::parse_status(&status);
+    let mut cases = Vec::new();
+    for file in &working.staged {
+        cases.push((
+            DiffSource::Staged,
+            WorktreeDiff::Staged,
+            file.path.clone(),
+            file.status.clone(),
+        ));
+        cases.push((
+            DiffSource::Worktree,
+            WorktreeDiff::Head,
+            file.path.clone(),
+            file.status.clone(),
+        ));
+    }
+    for file in &working.unstaged {
+        let which = if file.status == "?" {
+            WorktreeDiff::Untracked
+        } else {
+            WorktreeDiff::Unstaged
+        };
+        cases.push((
+            DiffSource::Unstaged,
+            which,
+            file.path.clone(),
+            file.status.clone(),
+        ));
+        if file.status != "?" {
+            cases.push((
+                DiffSource::Worktree,
+                WorktreeDiff::Head,
+                file.path.clone(),
+                file.status.clone(),
+            ));
+        }
+    }
+    let mut in_process = 0;
+    for (source, which, path, status) in cases {
+        let git = get_file_diff_cli(fx.root(), &source, &path, &status).expect("git diff");
+        match inproc::worktree_file_diff(fx.root(), which, &path) {
+            Ok(ours) => {
+                // `diff.mnemonicPrefix` changes git's `a/` and `b/`; the UI only reads the
+                // start of that line.
+                let binary = |diff: &str| -> String {
+                    body(diff)
+                        .lines()
+                        .map(|l| {
+                            if l.starts_with("Binary files ") {
+                                "Binary files differ"
+                            } else {
+                                l
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                let (ours, git) = (binary(&ours), binary(&git));
+                assert!(
+                    ours == git,
+                    "{what}: {which:?} diff of {path}\n{}",
+                    first_difference(&ours, &git)
+                );
+                in_process += 1;
+            }
+            Err(e) => eprintln!("{what}: {which:?} diff of {path} fell back to git: {e}"),
+        }
+    }
+    in_process
+}
+
+#[test]
+fn worktree_diffs_match_git_test() {
+    let fx = Fixture::new("worktree_diffs");
+    let lines = |n: usize, tag: &str| {
+        (1..=n)
+            .map(|i| format!("line {i} {tag}\n"))
+            .collect::<String>()
+    };
+    fx.write("text.txt", lines(40, "base"));
+    fx.write("staged.txt", lines(30, "base"));
+    fx.write("both.txt", lines(30, "base"));
+    fx.write("deleted.txt", "bye\n");
+    fx.write("staged-deleted.txt", "bye\n");
+    fx.write("no-newline.txt", "a\nb");
+    fx.write("crlf.txt", "one\r\ntwo\r\n");
+    fx.write("image.bin", [0u8, 1, 2, 3, 0, 255]);
+    fx.write("empty.txt", "");
+    fx.commit("base");
+
+    let mut edited = lines(40, "base");
+    edited = edited
+        .replace("line 7 base", "line 7 edited")
+        .replace("line 33 base\n", "");
+    fx.write("text.txt", edited);
+    fx.write("staged.txt", lines(30, "staged"));
+    fx.git(&["add", "staged.txt"]);
+    fx.write("both.txt", lines(30, "staged"));
+    fx.git(&["add", "both.txt"]);
+    fx.write("both.txt", lines(31, "staged then edited"));
+    fs::remove_file(fx.path().join("deleted.txt")).unwrap();
+    fx.git(&["rm", "-q", "staged-deleted.txt"]);
+    fx.write("no-newline.txt", "a\nB");
+    fx.write("crlf.txt", "one\r\nTWO\r\n");
+    fx.write("image.bin", [0u8, 1, 2, 4, 0, 255]);
+    fx.write("empty.txt", "now has text\n");
+    fx.write("new-staged.txt", "new\nfile\n");
+    fx.git(&["add", "new-staged.txt"]);
+    fx.write("untracked/note.txt", "untracked\nnote\n");
+    fx.write("untracked/blob.bin", [0u8, 0, 7]);
+    fx.write("untracked/empty.txt", "");
+    let ran = worktree_diffs_match_git(&fx, "edits, deletions, binaries and untracked files");
+    assert!(ran >= 15, "only {ran} diffs ran in process");
+
+    // autocrlf: the working-tree file is compared as git would store it.
+    fx.commit("second");
+    fx.git(&["config", "core.autocrlf", "true"]);
+    fx.write("crlf.txt", "one\r\nTWO\r\nthree\r\n");
+    fx.write("untracked-crlf.txt", "a\r\nb\r\n");
+    // The usual Windows checkout: LF in the repository, CRLF on disk.
+    fx.write(
+        "text.txt",
+        lines(40, "base")
+            .replace("line 2 base", "line 2 windows")
+            .replace('\n', "\r\n"),
+    );
+    fx.write("staged.txt", lines(30, "staged").replace('\n', "\r\n"));
+    assert!(status_matches_git(&fx, "autocrlf with CRLF on disk"));
+    let ran = worktree_diffs_match_git(&fx, "autocrlf");
+    assert!(ran >= 2, "the LF-in-repository diffs run in process");
+    // Unchanged but touched, with CRLF in the index: git leaves it alone, so it isn't modified.
+    fx.commit("autocrlf");
+    fx.git(&["config", "core.autocrlf", "false"]);
+    fx.write("crlf-indexed.txt", "x\r\ny\r\n");
+    fx.commit("crlf in the index");
+    fx.git(&["config", "core.autocrlf", "true"]);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    fx.write("crlf-indexed.txt", "x\r\ny\r\n");
+    status_matches_git(&fx, "a touched file with CRLF in the index");
+    fx.git(&["config", "core.autocrlf", "false"]);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::os::unix::fs::symlink("text.txt", fx.path().join("link")).unwrap();
+        fx.commit("third");
+        fs::set_permissions(
+            fx.path().join("text.txt"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        fx.write("staged.txt", "changed and\n");
+        fs::set_permissions(
+            fx.path().join("staged.txt"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        fs::remove_file(fx.path().join("link")).unwrap();
+        std::os::unix::fs::symlink("staged.txt", fx.path().join("link")).unwrap();
+        worktree_diffs_match_git(&fx, "mode changes and symlinks");
+    }
+
+    // An unborn branch: everything staged is new.
+    let unborn = Fixture::new("worktree_diffs_unborn");
+    unborn.write("first.txt", "first\n");
+    unborn.git(&["add", "first.txt"]);
+    unborn.write("first.txt", "first\nedited\n");
+    assert!(worktree_diffs_match_git(&unborn, "an unborn branch") >= 3);
+}
+
+fn git_at(fx: &Fixture, date: &str, args: &[&str]) {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(fx.path())
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
+        .output()
+        .expect("run git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `git log` with the graph's arguments against the in-process walk, for each scope.
+fn logs_match_git(fx: &Fixture, max_count: usize) {
+    use ctrlgit_core::git::inproc_state::{LogTip, log};
+    use ctrlgit_core::git::parse::{LOG_FORMAT, parse_log};
+    let stashes: Vec<String> = fx
+        .git(&["stash", "list", "--format=%H"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let count = format!("--max-count={max_count}");
+    let format = format!("--format={LOG_FORMAT}");
+    let mut all = vec![
+        "log",
+        "-z",
+        &count,
+        &format,
+        "--branches",
+        "--remotes",
+        "--tags",
+        "--ignore-missing",
+        "HEAD",
+    ];
+    all.extend(stashes.iter().map(String::as_str));
+    let mut all_tips = vec![
+        LogTip::Prefix("refs/heads/"),
+        LogTip::Prefix("refs/remotes/"),
+        LogTip::Prefix("refs/tags/"),
+        LogTip::Rev("HEAD"),
+    ];
+    all_tips.extend(stashes.iter().map(|s| LogTip::Rev(s)));
+    let mut local = vec!["log", "-z", &count, &format, "--branches"];
+    local.extend(stashes.iter().map(String::as_str));
+    let mut local_tips = vec![LogTip::Prefix("refs/heads/")];
+    local_tips.extend(stashes.iter().map(|s| LogTip::Required(s)));
+    let cases: Vec<(&str, Vec<&str>, Vec<LogTip<'_>>)> = vec![
+        ("all refs", all, all_tips),
+        ("local branches", local, local_tips),
+        (
+            "HEAD",
+            vec!["log", "-z", &count, &format, "HEAD"],
+            vec![LogTip::Required("HEAD")],
+        ),
+        (
+            "one ref",
+            vec!["log", "-z", &count, &format, "side"],
+            vec![LogTip::Required("side")],
+        ),
+    ];
+    for (what, args, tips) in cases {
+        let git = parse_log(&git_exec(fx.root(), &args).unwrap_or_default());
+        let ours = log(fx.root(), &tips, max_count).expect("in-process log");
+        let line = |c: &ctrlgit_core::Commit| {
+            format!(
+                "{} {:?} {} <{}> {} {:?}",
+                &c.hash[..7],
+                c.parents.iter().map(|p| &p[..7]).collect::<Vec<_>>(),
+                c.author,
+                c.email,
+                c.date,
+                c.subject
+            )
+        };
+        let git: Vec<String> = git.iter().map(line).collect();
+        let ours: Vec<String> = ours.iter().map(line).collect();
+        assert_eq!(
+            ours, git,
+            "{what}, {max_count} commits: in process (left) vs git (right)"
+        );
+    }
+}
+
+#[test]
+fn graph_log_matches_git() {
+    let fx = Fixture::new("log");
+    let same = "2026-01-05T10:00:00+00:00";
+    fx.write("f.txt", "1\n");
+    git_at(&fx, same, &["add", "-A"]);
+    git_at(&fx, same, &["commit", "-q", "-m", "root"]);
+    // Several commits with the same date, on diverging branches: ties keep git's order.
+    for (branch, n) in [("side", 3), ("other", 2)] {
+        git_at(&fx, same, &["checkout", "-q", "-b", branch, "main"]);
+        for i in 0..n {
+            fx.write(&format!("{branch}{i}.txt"), "x\n");
+            git_at(&fx, same, &["add", "-A"]);
+            git_at(&fx, same, &["commit", "-q", "-m", &format!("{branch} {i}")]);
+        }
+    }
+    git_at(&fx, same, &["checkout", "-q", "main"]);
+    for i in 0..3 {
+        fx.write(&format!("main{i}.txt"), "x\n");
+        git_at(&fx, same, &["add", "-A"]);
+        git_at(&fx, same, &["commit", "-q", "-m", &format!("main {i}")]);
+    }
+    git_at(
+        &fx,
+        "2026-01-05T11:00:00+00:00",
+        &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
+    );
+    // Clock skew: a child older than its parent.
+    fx.write("skew.txt", "x\n");
+    git_at(&fx, "2025-12-01T00:00:00+00:00", &["add", "-A"]);
+    git_at(
+        &fx,
+        "2025-12-01T00:00:00+00:00",
+        &["commit", "-q", "-m", "older than its parent"],
+    );
+    // Subjects git reshapes: several lines in the first paragraph, trailing spaces, leading
+    // blank lines.
+    fx.write("msg.txt", "x\n");
+    git_at(&fx, "2026-01-06T00:00:00+00:00", &["add", "-A"]);
+    git_at(
+        &fx,
+        "2026-01-06T00:00:00+00:00",
+        &[
+            "commit",
+            "-q",
+            "--cleanup=verbatim",
+            "-m",
+            "\n\nfirst line  \nsecond line\t\n\nbody",
+        ],
+    );
+    // Tags: annotated, lightweight, a tag of a tag, and a tag of a tree.
+    git_at(&fx, same, &["tag", "-a", "-m", "annotated", "v1", "other"]);
+    git_at(&fx, same, &["tag", "light", "main~2"]);
+    git_at(&fx, same, &["tag", "-a", "-m", "nested", "v1-again", "v1"]);
+    git_at(&fx, same, &["tag", "tree-tag", "main^{tree}"]);
+    // A remote-tracking branch and its HEAD symref.
+    let tip = fx.git(&["rev-parse", "other"]);
+    git_at(
+        &fx,
+        same,
+        &["update-ref", "refs/remotes/origin/feature", tip.trim()],
+    );
+    git_at(
+        &fx,
+        same,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/feature",
+        ],
+    );
+    // A stash with untracked files.
+    fx.write("f.txt", "stashed\n");
+    fx.write("untracked.txt", "u\n");
+    git_at(
+        &fx,
+        "2026-01-07T00:00:00+00:00",
+        &["stash", "push", "-u", "-q"],
+    );
+    for max_count in [1, 4, 9, 1000] {
+        logs_match_git(&fx, max_count);
+    }
+    // Detached HEAD on an older commit.
+    git_at(&fx, same, &["checkout", "-q", "--detach", "main~3"]);
+    logs_match_git(&fx, 1000);
+
+    // Unborn branch: nothing, like git.
+    let unborn = Fixture::new("log_unborn");
+    use ctrlgit_core::git::inproc_state::{LogTip, log};
+    assert!(
+        log(
+            unborn.root(),
+            &[LogTip::Prefix("refs/heads/"), LogTip::Rev("HEAD")],
+            10
+        )
+        .unwrap()
+        .is_empty()
+    );
+}
+
+/// Every read of a full refresh against the git command it replaces.
+fn refresh_reads_match_git(root: &str, what: &str) {
+    use ctrlgit_core::git::inproc_state as st;
+    use ctrlgit_core::git::parse::{
+        REF_FORMAT, STASH_FORMAT, parse_identity, parse_refs, parse_worktrees,
+    };
+    let git = |args: &[&str]| git_exec(root, args).ok();
+    let json = |value: &dyn erased::Json| value.json();
+
+    assert_eq!(
+        st::head_commit(root).unwrap(),
+        git(&["rev-parse", "--verify", "--quiet", "HEAD"])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        "{what}: HEAD"
+    );
+    assert_eq!(
+        st::head_branch(root).unwrap(),
+        git(&["symbolic-ref", "--quiet", "HEAD"])
+            .map(|s| s.trim().replace("refs/heads/", ""))
+            .filter(|s| !s.is_empty()),
+        "{what}: current branch"
+    );
+    let format = format!("--format={REF_FORMAT}");
+    let ours = parse_refs(&st::refs_output(root).unwrap());
+    let theirs = parse_refs(&git(&["for-each-ref", &format]).unwrap());
+    assert_eq!(
+        json(&ours.branches),
+        json(&theirs.branches),
+        "{what}: branches"
+    );
+    assert_eq!(
+        json(&ours.remote_branches),
+        json(&theirs.remote_branches),
+        "{what}: remote branches"
+    );
+    assert_eq!(json(&ours.tags), json(&theirs.tags), "{what}: tags");
+    let format = format!("--format={STASH_FORMAT}");
+    assert_eq!(
+        st::stash_output(root).unwrap(),
+        git(&["stash", "list", "-z", &format]).unwrap(),
+        "{what}: stashes"
+    );
+    assert_eq!(
+        json(&parse_worktrees(&st::worktree_output(root).unwrap(), root)),
+        json(&parse_worktrees(
+            &git(&["worktree", "list", "--porcelain"]).unwrap(),
+            root
+        )),
+        "{what}: worktrees"
+    );
+    assert_eq!(
+        st::remote_output(root).unwrap(),
+        git(&["remote"]).unwrap(),
+        "{what}: remotes"
+    );
+    assert_eq!(
+        json(&parse_identity(&st::identity_output(root).unwrap())),
+        json(&parse_identity(
+            &git(&["config", "--get-regexp", "^user\\.(name|email)$"]).unwrap_or_default()
+        )),
+        "{what}: identity"
+    );
+    assert_eq!(
+        st::bisect_output(root).unwrap(),
+        git(&[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/bisect"
+        ])
+        .unwrap(),
+        "{what}: bisect refs"
+    );
+    assert_eq!(
+        st::superproject_output(root).unwrap(),
+        git(&["rev-parse", "--show-superproject-working-tree"]).unwrap(),
+        "{what}: superproject"
+    );
+    assert_eq!(
+        st::head_reflog_messages(root, 50).unwrap(),
+        git(&["reflog", "--max-count=50", "--format=%gs", "HEAD"]).unwrap_or_default(),
+        "{what}: HEAD reflog"
+    );
+    for remote in git(&["remote"]).unwrap().lines() {
+        assert_eq!(
+            st::remote_url(root, remote).unwrap(),
+            git(&["remote", "get-url", remote]).unwrap(),
+            "{what}: URL of {remote}"
+        );
+    }
+}
+
+mod erased {
+    pub trait Json {
+        fn json(&self) -> String;
+    }
+    impl<T: serde::Serialize> Json for T {
+        fn json(&self) -> String {
+            serde_json::to_string_pretty(self).expect("serialize")
+        }
+    }
+}
+
+#[test]
+fn refresh_reads_match_git_test() {
+    let origin = Fixture::new("refresh_origin");
+    origin.write("f.txt", "1\n");
+    origin.commit("one");
+    origin.write("f.txt", "2\n");
+    origin.commit("two");
+    origin.git(&["branch", "feature"]);
+    origin.git(&["branch", "doomed"]);
+
+    let fx = Fixture::new("refresh");
+    refresh_reads_match_git(fx.root(), "an empty repository");
+    fx.git(&["config", "user.name", "Local Name"]);
+    fx.git(&["config", "url.https://github.com/.insteadOf", "gh:"]);
+    fx.git(&["remote", "add", "upstream", "gh:someone/project.git"]);
+    fx.git(&["remote", "add", "origin", origin.root()]);
+    fx.git(&["fetch", "-q", "origin"]);
+    fx.git(&["checkout", "-q", "-b", "main", "--track", "origin/main"]);
+    refresh_reads_match_git(fx.root(), "a fresh clone");
+
+    // Ahead, behind, diverged, gone, and an upstream that is a local branch.
+    fx.write("mine.txt", "mine\n");
+    fx.commit("ahead");
+    fx.git(&[
+        "checkout",
+        "-q",
+        "-b",
+        "behind",
+        "--track",
+        "origin/feature",
+    ]);
+    fx.git(&["reset", "-q", "--hard", "origin/feature~1"]);
+    fx.git(&[
+        "checkout",
+        "-q",
+        "-b",
+        "diverged",
+        "--track",
+        "origin/feature",
+    ]);
+    fx.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    fx.write("other.txt", "x\n");
+    fx.commit("diverging 1");
+    fx.write("other.txt", "y\n");
+    fx.commit("diverging 2");
+    fx.git(&["checkout", "-q", "-b", "gone", "--track", "origin/doomed"]);
+    fx.git(&["update-ref", "-d", "refs/remotes/origin/doomed"]);
+    fx.git(&["checkout", "-q", "-b", "local-upstream", "--track", "main"]);
+    fx.write("local.txt", "x\n");
+    fx.commit("on a local upstream");
+    fx.git(&["checkout", "-q", "main"]);
+    // A rename logs an entry without a commit in HEAD's reflog, which git skips.
+    fx.git(&["branch", "-m", "local-upstream", "renamed-upstream"]);
+    // Tags, stashes and bisect refs.
+    fx.git(&["tag", "-a", "-m", "annotated", "v1"]);
+    fx.git(&["tag", "-a", "-m", "nested", "v1-nested", "v1"]);
+    fx.git(&["tag", "light", "HEAD~1"]);
+    fx.write("f.txt", "stash one\n");
+    fx.git(&["stash", "push", "-q", "-m", "first stash"]);
+    fx.write("f.txt", "stash two\n");
+    fx.write("new.txt", "untracked\n");
+    fx.git(&["stash", "push", "-q", "-u"]);
+    fx.git(&["bisect", "start"]);
+    fx.git(&["bisect", "bad"]);
+    fx.git(&["bisect", "good", "HEAD~2"]);
+    refresh_reads_match_git(fx.root(), "upstreams, tags, stashes and bisect");
+    fx.git(&["bisect", "reset"]);
+    fx.git(&["checkout", "-q", "--detach", "HEAD~1"]);
+    refresh_reads_match_git(fx.root(), "a detached HEAD");
 }

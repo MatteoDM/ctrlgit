@@ -12,6 +12,27 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- In the graph, `↑` / `↓` select the previous or next commit, `Page Up` / `Page Down` move a
+  page and `Home` / `End` go to the first or last row; the view scrolls only as far as needed.
+
+### Changed
+- The periodic refresh, the refresh after every operation (deleting a branch, creating a tag,
+  merging, ...) and the diff of a file in *Changes* no longer start `git` processes: the status,
+  history, branches with their ahead/behind counts, stashes and remotes are read inside CtrlGit,
+  with the same result. On Windows machines where every `git` command takes about a second, the
+  graph now shows an operation's result right after the operation, and the periodic refresh no
+  longer runs `git status` every few seconds.
+- Operations started from dialogs and menus (create, rename and delete branches and tags, push
+  tags, delete remote branches, merge, rebase, reset, revert, undo/redo, worktrees, bisect) run in
+  the background instead of freezing the window while `git` works.
+- One mouse-wheel notch scrolls 100 points, like browsers, GitKraken or VS Code, instead of about
+  one graph row.
+
+### Fixed
+- Long file lists (thousands of changed files) no longer slow down every frame: only the rows in
+  view are drawn.
+
 ## [0.5.0] - 2026-10-23
 
 ### Added

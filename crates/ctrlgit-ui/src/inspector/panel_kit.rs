@@ -108,6 +108,17 @@ pub fn split_message(message: &str) -> (String, String) {
     (summary, description)
 }
 
+/// Takes the space of a `height`-point row without drawing it when it is out of view, and
+/// returns `true` then: a list of thousands of files costs what its visible rows cost.
+pub fn skip_offscreen_row(ui: &mut Ui, height: f32) -> bool {
+    let rect = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
+    if ui.is_rect_visible(rect) {
+        return false;
+    }
+    ui.allocate_space(rect.size());
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

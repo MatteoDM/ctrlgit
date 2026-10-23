@@ -806,9 +806,9 @@ fn render_general_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Built-in fast reader",
-                    "Read commit details and diffs between commits inside CtrlGit instead of starting git for each. \
-                     Same results, much faster where every git command is slow (e.g. Windows with antivirus). \
-                     Turn off to use git for everything.",
+                    "Read the history, branches, status, commit details and diffs inside CtrlGit instead of starting \
+                     git for each. Same results, much faster where every git command is slow (e.g. Windows with \
+                     antivirus). Turn off to use git for everything.",
                     &mut config.git_in_process_reads,
                 );
             },
@@ -1958,6 +1958,12 @@ const SHORTCUTS: &[ShortcutDef] = &[
         action: "Find / Filter in Graph",
         context: "Graph",
         description: "Open in-graph search bar to filter commits by author, hash, or message",
+    },
+    ShortcutDef {
+        keys: "↑ / ↓  ·  Page Up / Page Down  ·  Home / End",
+        action: "Move Through Commits",
+        context: "Graph",
+        description: "Select the previous or next commit, a page further, or the first or last row",
     },
     ShortcutDef {
         keys: "Ctrl + `  /  Ctrl + J",

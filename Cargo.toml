@@ -38,4 +38,4 @@ which = "7"
 tokio = { version = "1", features = ["full"] }
 crossbeam-channel = "0.5"
 # In-process reads of commits, trees and blobs: no git process per click (see git/inproc.rs)
-gix = { version = "0.90", default-features = false, features = ["sha1", "blob-diff", "revision", "max-control"] }
+gix = { version = "0.90", default-features = false, features = ["sha1", "blob-diff", "revision", "status", "max-control"] }

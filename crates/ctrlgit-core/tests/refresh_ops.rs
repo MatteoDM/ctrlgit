@@ -101,7 +101,7 @@ fn last_command_id() -> u64 {
 }
 
 #[test]
-fn idle_refresh_runs_only_git_status_and_stashes_need_no_rev_list() {
+fn idle_refresh_runs_no_git_and_stashes_need_no_rev_list() {
     let area = TestArea::new("idle");
     let repo = area.repo("repo");
     commit_file(&repo, "file.txt", "base\n", "base");
@@ -131,9 +131,32 @@ fn idle_refresh_runs_only_git_status_and_stashes_need_no_rev_list() {
     let (outcome, next) = refresh(&repo, Some(&cursor));
     assert!(matches!(outcome, RefreshOutcome::Unchanged), "got {outcome:?}");
     assert_eq!(next, cursor);
+    // The status is read in process, so an idle refresh starts no git process at all.
     let commands = commands_since(&repo, before);
-    assert_eq!(commands.len(), 1, "idle refresh ran {commands:?}");
-    assert!(commands[0].command.starts_with("git status"));
+    assert!(commands.is_empty(), "idle refresh ran {commands:?}");
+}
+
+#[test]
+fn full_refresh_runs_no_git_in_an_ordinary_repository() {
+    let area = TestArea::new("full");
+    let repo = area.repo("repo");
+    commit_file(&repo, "file.txt", "base\n", "base");
+    git(&repo, &["checkout", "-q", "-b", "feature"]);
+    commit_file(&repo, "file.txt", "feature\n", "feature");
+    git(&repo, &["tag", "-a", "-m", "release", "v1"]);
+    std::fs::write(repo.join("file.txt"), "stashed\n").expect("modify file");
+    git(&repo, &["stash", "push", "-q"]);
+    git(&repo, &["remote", "add", "origin", "https://github.com/example/repo.git"]);
+    git(&repo, &["checkout", "-q", "-"]);
+
+    // Everything a refresh after an operation reads (refs, upstreams, stashes, remotes, the
+    // graph's history, status) is read in process: a git process can cost a second on Windows.
+    let before = last_command_id();
+    let (state, _) = full_state(&repo);
+    assert_eq!(state.rows.len(), 3, "both commits and the stash");
+    assert!(state.github.is_some());
+    let commands = commands_since(&repo, before);
+    assert!(commands.is_empty(), "a full refresh ran {commands:?}");
 }
 
 #[test]

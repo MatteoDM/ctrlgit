@@ -1122,17 +1122,28 @@ pub fn get_file_diff(
     file_path: &str,
     status: &str,
 ) -> AppResult<String> {
-    // Diffs between two commits read only objects, so they run in process; diffs involving the
-    // index or the working tree still go through git.
-    let revisions = match source {
-        DiffSource::Commit { hash, parent } => Some((parent.as_deref(), hash.as_str())),
-        DiffSource::Compare { from, to } => Some((Some(from.as_str()), to.as_str())),
-        _ => None,
-    };
-    if let Some((from, to)) = revisions.filter(|_| crate::git::inproc::enabled()) {
-        match crate::git::inproc::tree_file_diff(root, from, to, file_path) {
-            Ok(diff) => return Ok(diff),
-            Err(e) => log::debug!("in-process diff of {file_path} fell back to git: {e}"),
+    // Everything but a conflicted file's combined diff runs in process when it can.
+    use crate::git::inproc::{self, WorktreeDiff};
+    if inproc::enabled() {
+        let diff = match source {
+            DiffSource::Commit { hash, parent } => {
+                Some(inproc::tree_file_diff(root, parent.as_deref(), hash, file_path))
+            }
+            DiffSource::Compare { from, to } => {
+                Some(inproc::tree_file_diff(root, Some(from), to, file_path))
+            }
+            DiffSource::Staged => Some(inproc::worktree_file_diff(root, WorktreeDiff::Staged, file_path)),
+            DiffSource::Unstaged => {
+                let which = if status == "?" { WorktreeDiff::Untracked } else { WorktreeDiff::Unstaged };
+                Some(inproc::worktree_file_diff(root, which, file_path))
+            }
+            DiffSource::Worktree => Some(inproc::worktree_file_diff(root, WorktreeDiff::Head, file_path)),
+            DiffSource::Conflict => None,
+        };
+        match diff {
+            Some(Ok(diff)) => return Ok(diff),
+            Some(Err(e)) => log::debug!("in-process diff of {file_path} fell back to git: {e}"),
+            None => {}
         }
     }
     get_file_diff_cli(root, source, file_path, status)

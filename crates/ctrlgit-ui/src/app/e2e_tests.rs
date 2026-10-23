@@ -204,6 +204,8 @@ struct Driver {
     inputs: Vec<Rect>,
     /// Window size; the layout audit varies it.
     viewport: Vec2,
+    /// Also turn each frame into triangles, as the window does before drawing (benchmarks).
+    tessellate: bool,
 }
 
 impl Driver {
@@ -227,6 +229,7 @@ impl Driver {
             texts: Vec::new(),
             inputs: Vec::new(),
             viewport: VIEWPORT,
+            tessellate: false,
         };
         driver.run_until("repository state with a working-tree change", |app| {
             app.repo_state.as_ref().is_some_and(|repo| repo.changes > 0)
@@ -248,6 +251,10 @@ impl Driver {
             eframe::App::ui(app, ui, frame);
         });
         output.textures_delta.clear();
+        if self.tessellate {
+            let shapes = std::mem::take(&mut output.shapes);
+            std::hint::black_box(self.ctx.tessellate(shapes, output.pixels_per_point));
+        }
 
         if let Some(update) = output.platform_output.accesskit_update.take() {
             self.inputs = update
@@ -1730,10 +1737,10 @@ fn e2e_force_delete_dialog_keeps_its_buttons_apart_for_long_names() {
 
             d.context_click_label(&format!("Local branch {long}"));
             d.click_label("🗑 Delete Branch");
-            assert!(matches!(
-                d.app.prompt_modal,
-                Some(PromptModal::DeleteBranchConfirm { unmerged: true, .. })
-            ));
+            // `git branch -d` runs in the background and refuses; the dialog then offers -D.
+            d.run_until("the unmerged branch to offer -D", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::DeleteBranchConfirm { unmerged: true, .. }))
+            });
             let cancel = d.target("Cancel (Esc)").expect("cancel button");
             let force = d.target("Force Delete (-D)").expect("force delete button");
             assert!((force.y - cancel.y).abs() < 4.0, "buttons share a row");
@@ -1741,7 +1748,9 @@ fn e2e_force_delete_dialog_keeps_its_buttons_apart_for_long_names() {
             assert!(force.x < VIEWPORT.x, "button stays on screen");
 
             d.click_label("Force Delete (-D)");
-            d.run_until("the branch to be deleted", |app| app.prompt_modal.is_none());
+            d.run_until("the branch to be deleted", |app| {
+                app.prompt_modal.is_none() && app.local_jobs_pending == 0
+            });
             assert!(git_stdout(&repo, &["branch", "--list", long]).trim().is_empty());
         },
     );
@@ -1789,10 +1798,13 @@ fn e2e_toolbar_undo_then_redo_restores_the_commit() {
             "Terminal sits in the toolbar"
         );
 
+        // Both run on the Git worker, off the UI thread.
         d.click_label("Undo");
+        d.run_until("the undo", |app| app.local_jobs_pending == 0);
         assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]).trim(), base);
         assert!(d.app.redo_available);
         d.click_label("Redo");
+        d.run_until("the redo", |app| app.local_jobs_pending == 0);
         assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]).trim(), second);
         assert!(!d.app.redo_available);
     });
@@ -2012,7 +2024,9 @@ fn e2e_graph_rewords_an_older_commit_through_a_rebase() {
         }
         assert!(d.has("Rewrite Commit"));
         d.click_label("Rewrite Commit");
-        d.run_until("the history to be rewritten", |app| app.prompt_modal.is_none() && !app.is_refreshing);
+        d.run_until("the history to be rewritten", |app| {
+            app.prompt_modal.is_none() && app.local_jobs_pending == 0 && !app.is_refreshing
+        });
         assert_eq!(git_stdout(&repo, &["log", "-1", "--format=%s", "HEAD~1"]).trim(), "base, reworded");
         assert_eq!(git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(), "second");
         assert_eq!(
@@ -2526,4 +2540,182 @@ fn e2e_menus_dialogs_and_settings_survive_very_long_names() {
         problems.dedup();
         assert!(problems.is_empty(), "{} layout problems:\n{}", problems.len(), problems.join("\n"));
     });
+}
+
+#[test]
+fn e2e_arrow_keys_move_through_the_graph() {
+    run_isolated("e2e_arrow_keys_move_through_the_graph", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let hashes: Vec<String> = d.app.repo_state.as_ref().unwrap().rows.iter().map(|r| r.hash.clone()).collect();
+        assert_eq!(hashes.len(), 2, "second, then base");
+        let selected = |d: &Driver| d.app.selected_hashes.iter().cloned().collect::<Vec<_>>();
+        let detail_of = |d: &mut Driver, hash: &str| {
+            let hash = hash.to_string();
+            d.run_until("the selected commit's details", move |app| {
+                app.commit_detail.as_ref().is_some_and(|c| c.hash == hash)
+            });
+        };
+
+        d.click_label("second");
+        detail_of(&mut d, &hashes[0]);
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(selected(&d), vec![hashes[1].clone()], "↓ selects the next commit");
+        detail_of(&mut d, &hashes[1]);
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(selected(&d), vec![hashes[1].clone()], "the last commit stays selected");
+        d.key(Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(selected(&d), vec![hashes[0].clone()], "↑ goes back");
+        d.key(Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(selected(&d), vec!["WORKTREE".to_string()], "above the commits are the working changes");
+        d.key(Key::End, Modifiers::NONE);
+        assert_eq!(selected(&d), vec![hashes[1].clone()]);
+        d.key(Key::Home, Modifiers::NONE);
+        assert_eq!(selected(&d), vec!["WORKTREE".to_string()]);
+
+        // Keys typed into a text field don't move the selection.
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.key(Key::F, Modifiers::COMMAND);
+        let before = selected(&d);
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(selected(&d), before, "arrows in the search field stay there");
+    });
+}
+
+/// git commands run in `repo` since the log entry `after`.
+fn git_commands_since(repo: &Path, after: u64) -> Vec<String> {
+    ctrlgit_core::get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.id > after && Path::new(&entry.repo_path) == repo)
+        .map(|entry| entry.command)
+        .collect()
+}
+
+fn last_git_command_id() -> u64 {
+    ctrlgit_core::get_git_command_log().last().map_or(0, |entry| entry.id)
+}
+
+#[test]
+fn e2e_diffs_and_refreshes_start_no_git_process() {
+    run_isolated("e2e_diffs_and_refreshes_start_no_git_process", |area| {
+        // On Windows a git process can cost a second; clicks and refreshes read in process.
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+
+        let before = last_git_command_id();
+        d.click_label("b.txt");
+        d.run_until("the diff of b.txt", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|diff| diff.contains("+bee changed"))
+        });
+        assert_eq!(git_commands_since(&repo, before), Vec::<String>::new(), "a working-tree diff");
+        d.key(Key::Escape, Modifiers::NONE);
+
+        d.context_click_label("second");
+        d.click_label("🏷 Create Tag Here...");
+        match d.app.prompt_modal.as_mut() {
+            Some(PromptModal::CreateTag { name, .. }) => *name = "v1".into(),
+            _ => panic!("expected the tag dialog"),
+        }
+        let before = last_git_command_id();
+        d.click_label("Create Tag");
+        d.run_until("the tag and the refresh after it", |app| {
+            app.local_jobs_pending == 0
+                && !app.is_refreshing
+                && app.repo_state.as_ref().is_some_and(|r| r.tags.iter().any(|t| t.name == "v1"))
+        });
+        let commands = git_commands_since(&repo, before);
+        assert_eq!(commands.len(), 1, "only the tag itself runs git: {commands:?}");
+        assert!(commands[0].starts_with("git tag"), "{commands:?}");
+    });
+}
+
+/// Frame times while moving around the graph of a large repository:
+/// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --lib bench_graph -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_graph_navigation() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    let repo = std::path::PathBuf::from(repo);
+    let ctx = egui::Context::default();
+    let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let mut d = Driver {
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        app,
+        widgets: Vec::new(),
+        texts: Vec::new(),
+        inputs: Vec::new(),
+        viewport: vec2(1600.0, 1000.0),
+        tessellate: true,
+    };
+    let started = std::time::Instant::now();
+    d.run_until("the history", |app| app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing);
+    eprintln!("open: {:.0?}, {} rows", started.elapsed(), d.app.repo_state.as_ref().unwrap().rows.len());
+
+    let time = |d: &mut Driver, events: Vec<Event>| {
+        let started = std::time::Instant::now();
+        d.step(events);
+        started.elapsed()
+    };
+    let report = |what: &str, mut times: Vec<Duration>| {
+        times.sort();
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        eprintln!(
+            "{what}: median {:.2} ms, p90 {:.2} ms, max {:.2} ms over {} frames",
+            ms(times[times.len() / 2]),
+            ms(times[times.len() * 9 / 10]),
+            ms(*times.last().unwrap()),
+            times.len()
+        );
+    };
+    let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+    report("idle", idle);
+
+    let over_graph = pos2(700.0, 500.0);
+    d.step(vec![Event::PointerMoved(over_graph)]);
+    let scroll: Vec<_> = (0..200)
+        .map(|i| {
+            let delta = if i < 150 { -120.0 } else { 120.0 };
+            time(
+                &mut d,
+                vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, delta),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }],
+            )
+        })
+        .collect();
+    report("scrolling", scroll);
+
+    // Select the first commit, then walk down with the arrow key, waiting for each detail.
+    let first = d.app.repo_state.as_ref().unwrap().rows[0].hash.clone();
+    d.app.select_commit(first);
+    d.settle();
+    let mut key_frames = Vec::new();
+    let mut until_detail = Vec::new();
+    for _ in 0..60 {
+        let started = std::time::Instant::now();
+        for pressed in [true, false] {
+            key_frames.push(time(
+                &mut d,
+                vec![Event::Key { key: Key::ArrowDown, physical_key: Some(Key::ArrowDown), pressed, repeat: false, modifiers: Modifiers::NONE }],
+            ));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let selected = d.app.selected_hashes.iter().next().cloned();
+            if d.app.commit_detail.as_ref().is_some_and(|c| Some(&c.hash) == selected.as_ref()) {
+                break;
+            }
+            d.step(Vec::new());
+        }
+        until_detail.push(started.elapsed());
+    }
+    report("arrow key frames", key_frames);
+    report("arrow key until details shown", until_detail);
 }

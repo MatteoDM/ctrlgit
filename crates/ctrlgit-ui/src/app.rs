@@ -148,6 +148,71 @@ pub enum JobFollowUp {
     Checkout { target: String },
     /// Reload the diff of the file being edited; close it when nothing is left.
     ReloadDiff { file: FileChange, source: DiffSource },
+    /// A `git branch -d` that fails because the branch isn't merged asks again, offering `-D`.
+    DeleteBranch { name: String },
+    /// An undo that worked can be redone.
+    Undone,
+}
+
+/// What a dialog asks the app to run once it closes, so git never runs on the UI thread.
+enum DialogRun {
+    /// A confirmed destructive action, queued like the others.
+    Destructive(DestructiveAction),
+    Job(QueuedJob),
+}
+
+impl DialogRun {
+    fn job(job: Option<QueuedJob>) -> Option<Self> {
+        job.map(Self::Job)
+    }
+}
+
+/// A Git job a dialog hands to the app when it closes.
+pub struct QueuedJob {
+    label: String,
+    follow_up: Option<JobFollowUp>,
+    job: LocalJob,
+}
+
+fn queue(
+    label: impl Into<String>,
+    follow_up: Option<JobFollowUp>,
+    job: impl FnOnce(&str) -> Result<String, String> + Send + 'static,
+) -> Option<QueuedJob> {
+    Some(QueuedJob {
+        label: label.into(),
+        follow_up,
+        job: Box::new(job),
+    })
+}
+
+/// Creates a branch at `at` and checks it out, then updates submodules in the background.
+fn create_branch_job(name: &str, at: &str) -> Option<QueuedJob> {
+    let (name, at) = (name.trim().to_string(), at.to_string());
+    queue(format!("Creating '{name}'"), None, move |root| {
+        create_branch(root, &name, &at, true).map_err(|e| format!("Error: {e}"))?;
+        if std::path::Path::new(root).join(".gitmodules").exists() {
+            let root = root.to_string();
+            std::thread::Builder::new()
+                .name("submodule-bg-update".into())
+                .spawn(move || {
+                    let _ = git_exec(&root, &["submodule", "update", "--init", "--recursive"]);
+                })
+                .ok();
+        }
+        Ok(format!("Created and checked out '{name}'"))
+    })
+}
+
+/// `git branch -d`; see [`JobFollowUp::DeleteBranch`].
+fn delete_branch_job(name: &str) -> Option<QueuedJob> {
+    let name = name.to_string();
+    let follow_up = Some(JobFollowUp::DeleteBranch { name: name.clone() });
+    queue(format!("Deleting '{name}'"), follow_up, move |root| {
+        delete_branch(root, &name, false)
+            .map(|_| format!("Deleted branch '{name}'"))
+            .map_err(|e| format!("Failed to delete branch: {e}"))
+    })
 }
 
 /// (repository root, job result, follow-up) from the local Git worker.
@@ -1021,23 +1086,15 @@ impl CtrlGitApp {
     }
 
     fn run_undo(&mut self) {
-        match undo(&self.repo_root) {
-            Ok(msg) => {
-                self.redo_available = true;
-                self.set_status(msg);
-            }
-            Err(error) => self.set_status(format!("Undo failed: {}", error)),
-        }
-        self.refresh_state();
+        self.queue_local_job("Undoing", Some(JobFollowUp::Undone), |root| {
+            undo(root).map_err(|error| format!("Undo failed: {error}"))
+        });
     }
 
     fn run_redo(&mut self) {
-        match redo(&self.repo_root) {
-            Ok(msg) => self.set_status(msg),
-            Err(error) => self.set_status(format!("Redo failed: {}", error)),
-        }
-        self.redo_available = false;
-        self.refresh_state();
+        self.queue_local_job("Redoing", None, |root| {
+            redo(root).map_err(|error| format!("Redo failed: {error}"))
+        });
     }
 
     /// Finishes the in-progress merge, rebase, cherry-pick or revert from the conflicts panel.
@@ -1455,6 +1512,8 @@ impl CtrlGitApp {
     fn after_local_job(&mut self, follow_up: JobFollowUp) {
         match follow_up {
             JobFollowUp::Checkout { target } => self.update_submodules_after_checkout(&target),
+            JobFollowUp::DeleteBranch { .. } => {}
+            JobFollowUp::Undone => self.redo_available = true,
             JobFollowUp::ReloadDiff { file, source } => {
                 let still_selected = self
                     .inspector_state
@@ -1948,14 +2007,9 @@ impl CtrlGitApp {
             ));
             return;
         }
-        match delete_branch(&self.repo_root, &name, false) {
-            Ok(_) => self.set_status(format!("Deleted branch '{}'", name)),
-            Err(e) if e.to_string().contains("not fully merged") => {
-                self.prompt_modal = Some(PromptModal::DeleteBranchConfirm { name, unmerged: true });
-            }
-            Err(e) => self.set_status(format!("Failed to delete branch '{}': {}", name, e)),
+        if let Some(QueuedJob { label, follow_up, job }) = delete_branch_job(&name) {
+            self.queue_local_job(&label, follow_up, job);
         }
-        self.refresh_state();
     }
 
     pub fn checkout_branch(&mut self, branch_or_ref: &str) {
@@ -2190,14 +2244,19 @@ impl eframe::App for CtrlGitApp {
             if root != self.repo_root {
                 continue;
             }
-            match result {
-                Ok(message) => {
+            match (result, follow_up) {
+                (Err(message), Some(JobFollowUp::DeleteBranch { name }))
+                    if message.contains("not fully merged") =>
+                {
+                    self.prompt_modal = Some(PromptModal::DeleteBranchConfirm { name, unmerged: true });
+                }
+                (Ok(message), follow_up) => {
                     self.set_status(message);
                     if let Some(follow_up) = follow_up {
                         self.after_local_job(follow_up);
                     }
                 }
-                Err(message) => self.set_status(message),
+                (Err(message), _) => self.set_status(message),
             }
             // One refresh once the queue drains, not one per queued click.
             if self.local_jobs_pending == 0 {
@@ -2924,21 +2983,18 @@ impl eframe::App for CtrlGitApp {
 
         if let Some(act) = bisect_action {
             match act {
-                BisectBannerAction::Abort => {
-                    let _ = bisect_reset(&self.repo_root);
-                    self.set_status("Bisect aborted");
-                    self.refresh_state();
-                }
-                BisectBannerAction::Bad => {
-                    let _ = bisect_bad(&self.repo_root, None);
-                    self.set_status("Marked commit as bad");
-                    self.refresh_state();
-                }
-                BisectBannerAction::Good => {
-                    let _ = bisect_good(&self.repo_root, None);
-                    self.set_status("Marked commit as good");
-                    self.refresh_state();
-                }
+                BisectBannerAction::Abort => self.queue_local_job("Aborting bisect", None, |root| {
+                    let _ = bisect_reset(root);
+                    Ok("Bisect aborted".into())
+                }),
+                BisectBannerAction::Bad => self.queue_local_job("Marking bad", None, |root| {
+                    let _ = bisect_bad(root, None);
+                    Ok("Marked commit as bad".into())
+                }),
+                BisectBannerAction::Good => self.queue_local_job("Marking good", None, |root| {
+                    let _ = bisect_good(root, None);
+                    Ok("Marked commit as good".into())
+                }),
             }
         }
 
@@ -3185,11 +3241,11 @@ impl eframe::App for CtrlGitApp {
                                 self.refresh_state();
                             }
                             SidebarAction::DeleteRemoteBranch(name) => {
-                                match delete_remote_branch(&self.repo_root, &name) {
-                                    Ok(_) => self.set_status(format!("Deleted remote branch '{}' from origin", name)),
-                                    Err(e) => self.set_status(format!("Failed to delete remote branch '{}': {}", name, e)),
-                                }
-                                self.refresh_state();
+                                self.queue_local_job(&format!("Deleting remote branch '{name}'"), None, move |root| {
+                                    delete_remote_branch(root, &name)
+                                        .map(|_| format!("Deleted remote branch '{name}' from origin"))
+                                        .map_err(|e| format!("Failed to delete remote branch '{name}': {e}"))
+                                });
                             }
                             SidebarAction::CheckoutTag(hash) => {
                                 self.inspector_state.selected_file = None;
@@ -3207,22 +3263,25 @@ impl eframe::App for CtrlGitApp {
                                 self.prompt_modal = Some(PromptModal::DeleteRemoteTagConfirm { tag });
                             }
                             SidebarAction::DeleteTag(name) => {
-                                match delete_tag(&self.repo_root, &name) {
-                                    Ok(_) => self.set_status(format!("Deleted tag '{}'", name)),
-                                    Err(e) => self.set_status(format!("Failed to delete tag '{}': {}", name, e)),
-                                }
-                                self.refresh_state();
+                                self.queue_local_job(&format!("Deleting tag '{name}'"), None, move |root| {
+                                    delete_tag(root, &name)
+                                        .map(|_| format!("Deleted tag '{name}'"))
+                                        .map_err(|e| format!("Failed to delete tag '{name}': {e}"))
+                                });
                             }
                             SidebarAction::PushTag(name) => {
-                                match push_tag(&self.repo_root, &name) {
-                                    Ok(_) => self.set_status(format!("Pushed tag '{}'", name)),
-                                    Err(e) => self.set_status(format!("Push tag failed: {}", e)),
-                                }
-                                self.refresh_state();
+                                self.queue_local_job(&format!("Pushing tag '{name}'"), None, move |root| {
+                                    push_tag(root, &name)
+                                        .map(|_| format!("Pushed tag '{name}'"))
+                                        .map_err(|e| format!("Push tag failed: {e}"))
+                                });
                             }
                             SidebarAction::UpdateSubmodule { path, recursive } => {
-                                let _ = update_submodules(&self.repo_root, Some(&[path]), recursive);
-                                self.refresh_state();
+                                self.queue_local_job("Updating submodule", None, move |root| {
+                                    update_submodules(root, Some(&[path]), recursive)
+                                        .map(|_| "Updated submodule".to_string())
+                                        .map_err(|e| format!("Submodule update failed: {e}"))
+                                });
                             }
                             SidebarAction::OpenSubmodule(full_path) => {
                                 let sub_git = std::path::Path::new(&full_path).join(".git");
@@ -3268,22 +3327,18 @@ impl eframe::App for CtrlGitApp {
                                 });
                             }
                             SidebarAction::RebaseOnto(branch) => {
-                                match rebase(&self.repo_root, &branch, None) {
-                                    Ok(_) => {
-                                        self.set_status(format!("Rebased onto '{}'. Remote branch may require force-push.", branch));
-                                    }
-                                    Err(e) => self.set_status(format!("Rebase failed: {}", e)),
-                                }
-                                self.refresh_after_git_action();
+                                self.queue_local_job(&format!("Rebasing onto '{branch}'"), None, move |root| {
+                                    rebase(root, &branch, None)
+                                        .map(|_| format!("Rebased onto '{branch}'. Remote branch may require force-push."))
+                                        .map_err(|e| format!("Rebase failed: {e}"))
+                                });
                             }
                             SidebarAction::FastForward(target) => {
-                                match fast_forward(&self.repo_root, &target) {
-                                    Ok(_) => {
-                                        self.set_status(format!("Fast-forwarded to '{}'", target));
-                                        self.refresh_state();
-                                    }
-                                    Err(e) => self.set_status(format!("Fast-forward failed: {}", e)),
-                                }
+                                self.queue_local_job(&format!("Fast-forwarding to '{target}'"), None, move |root| {
+                                    fast_forward(root, &target)
+                                        .map(|_| format!("Fast-forwarded to '{target}'"))
+                                        .map_err(|e| format!("Fast-forward failed: {e}"))
+                                });
                             }
                             SidebarAction::CopyBranchName(name) => {
                                 ui.ctx().copy_text(name.clone());
@@ -3339,13 +3394,11 @@ impl eframe::App for CtrlGitApp {
                                 });
                             }
                             SidebarAction::RemoveWorktree { path, force } => {
-                                match worktree_remove(&self.repo_root, &path, force) {
-                                    Ok(_) => {
-                                        self.set_status(format!("Removed worktree '{}'", path));
-                                        self.refresh_state();
-                                    }
-                                    Err(e) => self.set_status(format!("Error removing worktree: {}", e)),
-                                }
+                                self.queue_local_job("Removing worktree", None, move |root| {
+                                    worktree_remove(root, &path, force)
+                                        .map(|_| format!("Removed worktree '{path}'"))
+                                        .map_err(|e| format!("Error removing worktree: {e}"))
+                                });
                             }
                             SidebarAction::LockWorktreePrompt(path) => {
                                 self.prompt_modal = Some(PromptModal::LockWorktree {
@@ -3354,22 +3407,18 @@ impl eframe::App for CtrlGitApp {
                                 });
                             }
                             SidebarAction::UnlockWorktree(path) => {
-                                match worktree_unlock(&self.repo_root, &path) {
-                                    Ok(_) => {
-                                        self.set_status(format!("Unlocked worktree '{}'", path));
-                                        self.refresh_state();
-                                    }
-                                    Err(e) => self.set_status(format!("Error unlocking worktree: {}", e)),
-                                }
+                                self.queue_local_job("Unlocking worktree", None, move |root| {
+                                    worktree_unlock(root, &path)
+                                        .map(|_| format!("Unlocked worktree '{path}'"))
+                                        .map_err(|e| format!("Error unlocking worktree: {e}"))
+                                });
                             }
                             SidebarAction::PruneWorktrees => {
-                                match worktree_prune(&self.repo_root) {
-                                    Ok(_) => {
-                                        self.set_status("Pruned stale worktrees");
-                                        self.refresh_state();
-                                    }
-                                    Err(e) => self.set_status(format!("Error pruning worktrees: {}", e)),
-                                }
+                                self.queue_local_job("Pruning worktrees", None, |root| {
+                                    worktree_prune(root)
+                                        .map(|_| "Pruned stale worktrees".to_string())
+                                        .map_err(|e| format!("Error pruning worktrees: {e}"))
+                                });
                             }
                             SidebarAction::OpenFile(path) => {
                                 self.open_editor_file(path);
@@ -4042,12 +4091,16 @@ impl eframe::App for CtrlGitApp {
                     } else if let Some(ref repo) = self.repo_state {
                         let branch_colors = self.config.graph_branch_label_colors;
 
+                        let keyboard = self.prompt_modal.is_none()
+                            && !self.open_repo_modal.is_open
+                            && !self.clone_repo_modal.is_open;
                         if let Some(action) = render_graph_canvas(
                             ui,
                             &mut self.graph_state,
                             repo,
                             &self.selected_hashes,
                             branch_colors,
+                            keyboard,
                         ) {
                             match action {
                                 GraphAction::SelectCommit(hash) => {
@@ -4090,13 +4143,11 @@ impl eframe::App for CtrlGitApp {
                                     self.checkout_branch(&tag_name);
                                 }
                                 GraphAction::FastForward(target) => {
-                                    match fast_forward(&self.repo_root, &target) {
-                                        Ok(_) => {
-                                            self.set_status(format!("Fast-forwarded to '{}'", target));
-                                            self.refresh_state();
-                                        }
-                                        Err(e) => self.set_status(format!("Fast-forward failed: {}", e)),
-                                    }
+                                    self.queue_local_job(&format!("Fast-forwarding to '{target}'"), None, move |root| {
+                                        fast_forward(root, &target)
+                                            .map(|_| format!("Fast-forwarded to '{target}'"))
+                                            .map_err(|e| format!("Fast-forward failed: {e}"))
+                                    });
                                 }
                                 GraphAction::CreateBranchPrompt(hash) => {
                                     self.prompt_modal = Some(PromptModal::CreateBranch { at: hash, name: String::new() });
@@ -4156,18 +4207,18 @@ impl eframe::App for CtrlGitApp {
                                     self.prompt_modal = Some(PromptModal::DeleteRemoteBranchConfirm { name });
                                 }
                                 GraphAction::DeleteRemoteBranch(name) => {
-                                    match delete_remote_branch(&self.repo_root, &name) {
-                                        Ok(_) => self.set_status(format!("Deleted remote branch '{}' from origin", name)),
-                                        Err(e) => self.set_status(format!("Failed to delete remote branch '{}': {}", name, e)),
-                                    }
-                                    self.refresh_state();
+                                    self.queue_local_job(&format!("Deleting remote branch '{name}'"), None, move |root| {
+                                        delete_remote_branch(root, &name)
+                                            .map(|_| format!("Deleted remote branch '{name}' from origin"))
+                                            .map_err(|e| format!("Failed to delete remote branch '{name}': {e}"))
+                                    });
                                 }
                                 GraphAction::DeleteTag(name) => {
-                                    match delete_tag(&self.repo_root, &name) {
-                                        Ok(_) => self.set_status(format!("Deleted tag '{}'", name)),
-                                        Err(e) => self.set_status(format!("Failed to delete tag '{}': {}", name, e)),
-                                    }
-                                    self.refresh_state();
+                                    self.queue_local_job(&format!("Deleting tag '{name}'"), None, move |root| {
+                                        delete_tag(root, &name)
+                                            .map(|_| format!("Deleted tag '{name}'"))
+                                            .map_err(|e| format!("Failed to delete tag '{name}': {e}"))
+                                    });
                                 }
                                 GraphAction::DeleteRemoteTagPrompt(tag) => {
                                     self.prompt_modal = Some(PromptModal::DeleteRemoteTagConfirm { tag });
@@ -4189,11 +4240,11 @@ impl eframe::App for CtrlGitApp {
                                     });
                                 }
                                 GraphAction::PushTag(name) => {
-                                    match push_tag(&self.repo_root, &name) {
-                                        Ok(_) => self.set_status(format!("Pushed tag '{}' to origin", name)),
-                                        Err(e) => self.set_status(format!("Failed to push tag '{}': {}", name, e)),
-                                    }
-                                    self.refresh_state();
+                                    self.queue_local_job(&format!("Pushing tag '{name}'"), None, move |root| {
+                                        push_tag(root, &name)
+                                            .map(|_| format!("Pushed tag '{name}' to origin"))
+                                            .map_err(|e| format!("Failed to push tag '{name}': {e}"))
+                                    });
                                 }
                                 GraphAction::CopyBranchName(name) => {
                                     ui.ctx().copy_text(name.clone());
@@ -4230,56 +4281,49 @@ impl eframe::App for CtrlGitApp {
                                     self.open_branch_rebase_editor(&[hash], false);
                                 }
                                 GraphAction::Revert(hashes) => {
-                                    let _ = revert_multiple(&self.repo_root, &hashes);
-                                    self.refresh_state();
+                                    self.queue_local_job("Reverting", None, move |root| {
+                                        revert_multiple(root, &hashes)
+                                            .map(|_| format!("Reverted {} commit(s)", hashes.len()))
+                                            .map_err(|e| format!("Revert failed: {e}"))
+                                    });
                                 }
                                 GraphAction::Merge(hash) => {
-                                    match merge(&self.repo_root, &hash) {
-                                        Ok(_) => {
-                                            self.set_status(format!("Merged commit {}", &hash[..7.min(hash.len())]));
-                                        }
-                                        Err(e) => self.set_status(format!("Merge failed: {}", e)),
-                                    }
-                                    self.refresh_after_git_action();
+                                    self.queue_local_job("Merging", None, move |root| {
+                                        merge(root, &hash)
+                                            .map(|_| format!("Merged commit {}", &hash[..7.min(hash.len())]))
+                                            .map_err(|e| format!("Merge failed: {e}"))
+                                    });
                                 }
                                 GraphAction::Rebase(hash) => {
-                                    match rebase(&self.repo_root, &hash, None) {
-                                        Ok(_) => {
-                                            self.set_status(format!("Rebased onto {}", &hash[..7.min(hash.len())]));
-                                        }
-                                        Err(e) => self.set_status(format!("Rebase failed: {}", e)),
-                                    }
-                                    self.refresh_after_git_action();
+                                    self.queue_local_job("Rebasing", None, move |root| {
+                                        rebase(root, &hash, None)
+                                            .map(|_| format!("Rebased onto {}", &hash[..7.min(hash.len())]))
+                                            .map_err(|e| format!("Rebase failed: {e}"))
+                                    });
                                 }
                                 GraphAction::Reset { hash, mode } if mode == "hard" => {
                                     self.request_destructive(DestructiveAction::HardReset { hash });
                                 }
                                 GraphAction::Reset { hash, mode } => {
-                                    match reset(&self.repo_root, &hash, &mode) {
-                                        Ok(_) => {
-                                            self.set_status(format!("Reset ({}) to {}", mode, &hash[..7.min(hash.len())]));
-                                            self.refresh_state();
-                                        }
-                                        Err(e) => self.set_status(format!("Reset failed: {}", e)),
-                                    }
+                                    self.queue_local_job("Resetting", None, move |root| {
+                                        reset(root, &hash, &mode)
+                                            .map(|_| format!("Reset ({}) to {}", mode, &hash[..7.min(hash.len())]))
+                                            .map_err(|e| format!("Reset failed: {e}"))
+                                    });
                                 }
                                 GraphAction::BisectGood(hash) => {
-                                    match bisect_good(&self.repo_root, Some(&hash)) {
-                                        Ok(_) => {
-                                            self.set_status(format!("Marked {} as good", &hash[..7.min(hash.len())]));
-                                            self.refresh_state();
-                                        }
-                                        Err(e) => self.set_status(format!("Bisect good failed: {}", e)),
-                                    }
+                                    self.queue_local_job("Bisecting", None, move |root| {
+                                        bisect_good(root, Some(&hash))
+                                            .map(|_| format!("Marked {} as good", &hash[..7.min(hash.len())]))
+                                            .map_err(|e| format!("Bisect good failed: {e}"))
+                                    });
                                 }
                                 GraphAction::BisectBad(hash) => {
-                                    match bisect_bad(&self.repo_root, Some(&hash)) {
-                                        Ok(_) => {
-                                            self.set_status(format!("Marked {} as bad", &hash[..7.min(hash.len())]));
-                                            self.refresh_state();
-                                        }
-                                        Err(e) => self.set_status(format!("Bisect bad failed: {}", e)),
-                                    }
+                                    self.queue_local_job("Bisecting", None, move |root| {
+                                        bisect_bad(root, Some(&hash))
+                                            .map(|_| format!("Marked {} as bad", &hash[..7.min(hash.len())]))
+                                            .map_err(|e| format!("Bisect bad failed: {e}"))
+                                    });
                                 }
                                 GraphAction::RewordCommit(hash) => {
                                     self.open_reword_prompt(hash);
@@ -5166,21 +5210,26 @@ impl eframe::App for CtrlGitApp {
             .and_then(|repo| repo.operation.clone());
         let editor_command = self.config.editor_command.clone();
         let line_ending = LineEnding::from_setting(&self.config.editor_line_ending);
-        let mut executed = None;
-        if let Some(msg) = render_prompt_modal(
+        let mut run = None;
+        let msg = render_prompt_modal(
             &ctx,
             &mut self.prompt_modal,
             &self.repo_root,
             &editor_command,
             line_ending,
             active_operation.as_deref(),
-            &mut executed,
-        ) {
-            if let Some(action) = executed {
-                self.queue_destructive(action);
-            } else {
-                self.set_status(msg);
-                self.refresh_after_git_action();
+            &mut run,
+        );
+        match run {
+            Some(DialogRun::Job(QueuedJob { label, follow_up, job })) => {
+                self.queue_local_job(&label, follow_up, job);
+            }
+            Some(DialogRun::Destructive(action)) => self.queue_destructive(action),
+            None => {
+                if let Some(msg) = msg {
+                    self.set_status(msg);
+                    self.refresh_after_git_action();
+                }
             }
         }
 
@@ -5406,7 +5455,7 @@ fn render_prompt_modal(
     editor_command: &str,
     line_ending: LineEnding,
     active_operation: Option<&str>,
-    executed: &mut Option<DestructiveAction>,
+    run: &mut Option<DialogRun>,
 ) -> Option<String> {
     let mut status_update = None;
     let mut close = false;
@@ -5506,7 +5555,7 @@ fn render_prompt_modal(
                                     if confirm.clicked() {
                                         // The app queues it behind any running staging.
                                         status_update = Some(String::new());
-                                        *executed = Some(action.clone());
+                                        *run = Some(DialogRun::Destructive(action.clone()));
                                         close = true;
                                     }
                                 },
@@ -5538,19 +5587,13 @@ fn render_prompt_modal(
                                         .corner_radius(CornerRadius::same(4)),
                                     );
                                     if abort.clicked() {
-                                        let result = abort_operation(repo_root, operation);
-                                        match result {
-                                            Ok(()) => {
-                                                status_update =
-                                                    Some(format!("{operation} aborted"));
-                                                close = true;
-                                            }
-                                            Err(error) => {
-                                                status_update = Some(format!(
-                                                    "Could not abort {operation}: {error}"
-                                                ));
-                                            }
-                                        }
+                                        let operation = operation.clone();
+                                        *run = DialogRun::job(queue(format!("Aborting {operation}"), None, move |root| {
+                                            abort_operation(root, &operation)
+                                                .map(|()| format!("{operation} aborted"))
+                                                .map_err(|error| format!("Could not abort {operation}: {error}"))
+                                        }));
+                                        close = true;
                                     }
                                 },
                             );
@@ -5566,21 +5609,7 @@ fn render_prompt_modal(
                             text_resp.request_focus();
                         }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty() {
-                            match create_branch(repo_root, name.trim(), at, true) {
-                                Ok(_) => {
-                                    status_update = Some(format!("Created and checked out '{}'", name.trim()));
-                                    if std::path::Path::new(repo_root).join(".gitmodules").exists() {
-                                        let root_c = repo_root.to_string();
-                                        std::thread::Builder::new()
-                                            .name("submodule-bg-update".into())
-                                            .spawn(move || {
-                                                let _ = git_exec(&root_c, &["submodule", "update", "--init", "--recursive"]);
-                                            })
-                                            .ok();
-                                    }
-                                }
-                                Err(e) => status_update = Some(format!("Error: {}", e)),
-                            }
+                            *run = DialogRun::job(create_branch_job(name, at));
                             close = true;
                         }
                         ui.add_space(10.0);
@@ -5591,21 +5620,7 @@ fn render_prompt_modal(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let valid = !name.trim().is_empty();
                                 if ui.add_enabled(valid, egui::Button::new("Create & Checkout")).clicked() {
-                                    match create_branch(repo_root, name.trim(), at, true) {
-                                        Ok(_) => {
-                                            status_update = Some(format!("Created and checked out '{}'", name.trim()));
-                                            if std::path::Path::new(repo_root).join(".gitmodules").exists() {
-                                                let root_c = repo_root.to_string();
-                                                std::thread::Builder::new()
-                                                    .name("submodule-bg-update".into())
-                                                    .spawn(move || {
-                                                        let _ = git_exec(&root_c, &["submodule", "update", "--init", "--recursive"]);
-                                                    })
-                                                    .ok();
-                                            }
-                                        }
-                                        Err(e) => status_update = Some(format!("Error: {}", e)),
-                                    }
+                                    *run = DialogRun::job(create_branch_job(name, at));
                                     close = true;
                                 }
                             });
@@ -5621,10 +5636,12 @@ fn render_prompt_modal(
                             text_resp.request_focus();
                         }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty() {
-                            match create_tag(repo_root, name.trim(), at, None) {
-                                Ok(_) => status_update = Some(format!("Created tag '{}'", name.trim())),
-                                Err(e) => status_update = Some(format!("Error: {}", e)),
-                            }
+                            let (name, at) = (name.trim().to_string(), at.clone());
+                            *run = DialogRun::job(queue(format!("Creating tag '{name}'"), None, move |root| {
+                                create_tag(root, &name, &at, None)
+                                    .map(|_| format!("Created tag '{name}'"))
+                                    .map_err(|e| format!("Error: {e}"))
+                            }));
                             close = true;
                         }
                         ui.add_space(10.0);
@@ -5635,10 +5652,12 @@ fn render_prompt_modal(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let valid = !name.trim().is_empty();
                                 if ui.add_enabled(valid, egui::Button::new("Create Tag")).clicked() {
-                                    match create_tag(repo_root, name.trim(), at, None) {
-                                        Ok(_) => status_update = Some(format!("Created tag '{}'", name.trim())),
-                                        Err(e) => status_update = Some(format!("Error: {}", e)),
-                                    }
+                                    let (name, at) = (name.trim().to_string(), at.clone());
+                                    *run = DialogRun::job(queue(format!("Creating tag '{name}'"), None, move |root| {
+                                        create_tag(root, &name, &at, None)
+                                            .map(|_| format!("Created tag '{name}'"))
+                                            .map_err(|e| format!("Error: {e}"))
+                                    }));
                                     close = true;
                                 }
                             });
@@ -5653,10 +5672,12 @@ fn render_prompt_modal(
                             text_resp.request_focus();
                         }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !new.trim().is_empty() {
-                            match rename_branch(repo_root, old, new.trim()) {
-                                Ok(_) => status_update = Some(format!("Renamed '{}' to '{}'", old, new.trim())),
-                                Err(e) => status_update = Some(format!("Error: {}", e)),
-                            }
+                            let (old, new) = (old.clone(), new.trim().to_string());
+                            *run = DialogRun::job(queue(format!("Renaming '{old}'"), None, move |root| {
+                                rename_branch(root, &old, &new)
+                                    .map(|_| format!("Renamed '{old}' to '{new}'"))
+                                    .map_err(|e| format!("Error: {e}"))
+                            }));
                             close = true;
                         }
                         ui.add_space(10.0);
@@ -5667,10 +5688,12 @@ fn render_prompt_modal(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let valid = !new.trim().is_empty();
                                 if ui.add_enabled(valid, egui::Button::new("Rename Branch")).clicked() {
-                                    match rename_branch(repo_root, old, new.trim()) {
-                                        Ok(_) => status_update = Some(format!("Renamed '{}' to '{}'", old, new.trim())),
-                                        Err(e) => status_update = Some(format!("Error: {}", e)),
-                                    }
+                                    let (old, new) = (old.clone(), new.trim().to_string());
+                                    *run = DialogRun::job(queue(format!("Renaming '{old}'"), None, move |root| {
+                                        rename_branch(root, &old, &new)
+                                            .map(|_| format!("Renamed '{old}' to '{new}'"))
+                                            .map_err(|e| format!("Error: {e}"))
+                                    }));
                                     close = true;
                                 }
                             });
@@ -5718,9 +5741,7 @@ fn render_prompt_modal(
                                 let valid = !message.trim().is_empty();
                                 let label = if impact.is_some() { "Rewrite Commit" } else { "Save Message" };
                                 if ui.add_enabled(valid, egui::Button::new(label)).clicked() {
-                                    match reword_commit(repo_root, hash, message.trim()) {
-                                        Ok(_) => {
-                                            status_update = Some(match impact {
+                                    let done = match impact {
                                                 Some(impact) if impact.published => format!(
                                                     "Reworded {short_hash} and replayed {} commit(s); force push to update the remote",
                                                     impact.commits_after
@@ -5729,11 +5750,14 @@ fn render_prompt_modal(
                                                     "Reworded {short_hash} and replayed {} commit(s)",
                                                     impact.commits_after
                                                 ),
-                                                None => "Reworded commit message".to_string(),
-                                            })
-                                        }
-                                        Err(e) => status_update = Some(format!("Reword failed: {}", e)),
-                                    }
+                                        None => "Reworded commit message".to_string(),
+                                    };
+                                    let (hash, message) = (hash.clone(), message.trim().to_string());
+                                    *run = DialogRun::job(queue("Rewording commit", None, move |root| {
+                                        reword_commit(root, &hash, &message)
+                                            .map(|_| done)
+                                            .map_err(|e| format!("Reword failed: {e}"))
+                                    }));
                                     close = true;
                                 }
                             });
@@ -5757,11 +5781,13 @@ fn render_prompt_modal(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let valid = !path.trim().is_empty();
                                 if ui.add_enabled(valid, egui::Button::new("Add Worktree")).clicked() {
-                                    let b_opt = if branch.trim().is_empty() { None } else { Some(branch.trim()) };
-                                    match worktree_add(repo_root, path.trim(), b_opt, *create_branch) {
-                                        Ok(_) => status_update = Some(format!("Added worktree at '{}'", path.trim())),
-                                        Err(e) => status_update = Some(format!("Error: {}", e)),
-                                    }
+                                    let branch = Some(branch.trim().to_string()).filter(|b| !b.is_empty());
+                                    let (path, create) = (path.trim().to_string(), *create_branch);
+                                    *run = DialogRun::job(queue("Adding worktree", None, move |root| {
+                                        worktree_add(root, &path, branch.as_deref(), create)
+                                            .map(|_| format!("Added worktree at '{path}'"))
+                                            .map_err(|e| format!("Error: {e}"))
+                                    }));
                                     close = true;
                                 }
                             });
@@ -5782,11 +5808,13 @@ fn render_prompt_modal(
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.button("Lock Worktree").clicked() {
-                                    let r_opt = if reason.trim().is_empty() { None } else { Some(reason.trim()) };
-                                    match worktree_lock(repo_root, path, r_opt) {
-                                        Ok(_) => status_update = Some(format!("Locked worktree '{}'", path)),
-                                        Err(e) => status_update = Some(format!("Error: {}", e)),
-                                    }
+                                    let reason = Some(reason.trim().to_string()).filter(|r| !r.is_empty());
+                                    let path = path.clone();
+                                    *run = DialogRun::job(queue("Locking worktree", None, move |root| {
+                                        worktree_lock(root, &path, reason.as_deref())
+                                            .map(|_| format!("Locked worktree '{path}'"))
+                                            .map_err(|e| format!("Error: {e}"))
+                                    }));
                                     close = true;
                                 }
                             });
@@ -5847,10 +5875,12 @@ fn render_prompt_modal(
                                 .corner_radius(CornerRadius::same(4));
 
                                 if ui.add(btn_safe).on_hover_text("Safely force push only if remote ref has not been updated by someone else (--force-with-lease)").clicked() {
-                                    match push(repo_root, Some("--force-with-lease")) {
-                                        Ok(_) => status_update = Some(format!("Force-pushed '{}' (--force-with-lease) successfully", branch)),
-                                        Err(e) => status_update = Some(format!("Force push failed: {}", e)),
-                                    }
+                                    let branch = branch.clone();
+                                    *run = DialogRun::job(queue("Force pushing", None, move |root| {
+                                        push(root, Some("--force-with-lease"))
+                                            .map(|_| format!("Force-pushed '{branch}' (--force-with-lease) successfully"))
+                                            .map_err(|e| format!("Force push failed: {e}"))
+                                    }));
                                     close = true;
                                 }
 
@@ -5864,10 +5894,12 @@ fn render_prompt_modal(
                                 .fill(egui::Color32::TRANSPARENT);
 
                                 if ui.add(btn_force).on_hover_text("Unconditionally overwrite remote branch (--force)").clicked() {
-                                    match push(repo_root, Some("--force")) {
-                                        Ok(_) => status_update = Some(format!("Force-pushed '{}' (--force) successfully", branch)),
-                                        Err(e) => status_update = Some(format!("Force push failed: {}", e)),
-                                    }
+                                    let branch = branch.clone();
+                                    *run = DialogRun::job(queue("Force pushing", None, move |root| {
+                                        push(root, Some("--force"))
+                                            .map(|_| format!("Force-pushed '{branch}' (--force) successfully"))
+                                            .map_err(|e| format!("Force push failed: {e}"))
+                                    }));
                                     close = true;
                                 }
                             });
@@ -5920,10 +5952,12 @@ fn render_prompt_modal(
                             text_resp.request_focus();
                         }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !branch_name.trim().is_empty() {
-                            match stash_branch(repo_root, branch_name.trim(), stash_ref) {
-                                Ok(_) => status_update = Some(format!("Created and checked out '{}' from {}", branch_name.trim(), stash_ref)),
-                                Err(e) => status_update = Some(format!("Branch from stash failed: {}", e)),
-                            }
+                            let (branch, stash) = (branch_name.trim().to_string(), stash_ref.clone());
+                            *run = DialogRun::job(queue(format!("Creating '{branch}'"), None, move |root| {
+                                stash_branch(root, &branch, &stash)
+                                    .map(|_| format!("Created and checked out '{branch}' from {stash}"))
+                                    .map_err(|e| format!("Branch from stash failed: {e}"))
+                            }));
                             close = true;
                         }
                         ui.add_space(10.0);
@@ -5934,10 +5968,12 @@ fn render_prompt_modal(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let valid = !branch_name.trim().is_empty();
                                 if ui.add_enabled(valid, egui::Button::new("Create Branch")).clicked() {
-                                    match stash_branch(repo_root, branch_name.trim(), stash_ref) {
-                                        Ok(_) => status_update = Some(format!("Created and checked out '{}' from {}", branch_name.trim(), stash_ref)),
-                                        Err(e) => status_update = Some(format!("Branch from stash failed: {}", e)),
-                                    }
+                                    let (branch, stash) = (branch_name.trim().to_string(), stash_ref.clone());
+                                    *run = DialogRun::job(queue(format!("Creating '{branch}'"), None, move |root| {
+                                        stash_branch(root, &branch, &stash)
+                                            .map(|_| format!("Created and checked out '{branch}' from {stash}"))
+                                            .map_err(|e| format!("Branch from stash failed: {e}"))
+                                    }));
                                     close = true;
                                 }
                             });
@@ -5993,10 +6029,12 @@ fn render_prompt_modal(
                                     .corner_radius(CornerRadius::same(4));
 
                                     if ui.add(btn_force).on_hover_text("Unconditionally delete branch and unmerged commits (git branch -D)").clicked() {
-                                        match delete_branch(repo_root, name, true) {
-                                            Ok(_) => status_update = Some(format!("Force-deleted branch '{}'", name)),
-                                            Err(e) => status_update = Some(format!("Failed to force-delete branch: {}", e)),
-                                        }
+                                        let name = name.clone();
+                                        *run = DialogRun::job(queue(format!("Deleting '{name}'"), None, move |root| {
+                                            delete_branch(root, &name, true)
+                                                .map(|_| format!("Force-deleted branch '{name}'"))
+                                                .map_err(|e| format!("Failed to force-delete branch: {e}"))
+                                        }));
                                         close = true;
                                     }
                                 });
@@ -6023,18 +6061,7 @@ fn render_prompt_modal(
                                     .corner_radius(CornerRadius::same(4));
 
                                     if ui.add(btn_delete).clicked() {
-                                        match delete_branch(repo_root, name, false) {
-                                            Ok(_) => status_update = Some(format!("Deleted branch '{}'", name)),
-                                            Err(e) => {
-                                                let err_str = e.to_string();
-                                                if err_str.contains("not fully merged") {
-                                                    *unmerged = true;
-                                                    return;
-                                                } else {
-                                                    status_update = Some(format!("Failed to delete branch: {}", e));
-                                                }
-                                            }
-                                        }
+                                        *run = DialogRun::job(delete_branch_job(name));
                                         close = true;
                                     }
                                 });
@@ -6087,10 +6114,12 @@ fn render_prompt_modal(
                                 .corner_radius(CornerRadius::same(4));
 
                                 if ui.add(btn_delete).clicked() {
-                                    match delete_remote_branch(repo_root, name) {
-                                        Ok(_) => status_update = Some(format!("Deleted remote branch '{}' from origin", name)),
-                                        Err(e) => status_update = Some(format!("Failed to delete remote branch: {}", e)),
-                                    }
+                                    let name = name.clone();
+                                    *run = DialogRun::job(queue(format!("Deleting remote branch '{name}'"), None, move |root| {
+                                        delete_remote_branch(root, &name)
+                                            .map(|_| format!("Deleted remote branch '{name}' from origin"))
+                                            .map_err(|e| format!("Failed to delete remote branch: {e}"))
+                                    }));
                                     close = true;
                                 }
                             });
@@ -6142,10 +6171,12 @@ fn render_prompt_modal(
                                 .corner_radius(CornerRadius::same(4));
 
                                 if ui.add(btn_delete).clicked() {
-                                    match delete_remote_tag(repo_root, "origin", tag) {
-                                        Ok(_) => status_update = Some(format!("Deleted remote tag '{}' from origin", tag)),
-                                        Err(e) => status_update = Some(format!("Failed to delete remote tag: {}", e)),
-                                    }
+                                    let tag = tag.clone();
+                                    *run = DialogRun::job(queue(format!("Deleting remote tag '{tag}'"), None, move |root| {
+                                        delete_remote_tag(root, "origin", &tag)
+                                            .map(|_| format!("Deleted remote tag '{tag}' from origin"))
+                                            .map_err(|e| format!("Failed to delete remote tag: {e}"))
+                                    }));
                                     close = true;
                                 }
                             });
@@ -6460,19 +6491,22 @@ fn render_prompt_modal(
                                 .corner_radius(CornerRadius::same(4));
 
                                 if ui.add(btn_delete).clicked() {
-                                    let mut deleted = 0;
-                                    let mut errors = Vec::new();
-                                    for b in branches.iter() {
-                                        match delete_branch(repo_root, b, *force) {
-                                            Ok(_) => deleted += 1,
-                                            Err(e) => errors.push(format!("{}: {}", b, e)),
+                                    let (branches, force) = (branches.clone(), *force);
+                                    *run = DialogRun::job(queue("Deleting branches", None, move |root| {
+                                        let mut deleted = 0;
+                                        let mut errors = Vec::new();
+                                        for b in &branches {
+                                            match delete_branch(root, b, force) {
+                                                Ok(_) => deleted += 1,
+                                                Err(e) => errors.push(format!("{}: {}", b, e)),
+                                            }
                                         }
-                                    }
-                                    if errors.is_empty() {
-                                        status_update = Some(format!("Deleted all {} local branches", deleted));
-                                    } else {
-                                        status_update = Some(format!("Deleted {}/{} branches (errors: {})", deleted, branches.len(), errors.join("; ")));
-                                    }
+                                        Ok(if errors.is_empty() {
+                                            format!("Deleted all {} local branches", deleted)
+                                        } else {
+                                            format!("Deleted {}/{} branches (errors: {})", deleted, branches.len(), errors.join("; "))
+                                        })
+                                    }));
                                     close = true;
                                 }
                             });
@@ -6518,19 +6552,22 @@ fn render_prompt_modal(
                                 .corner_radius(CornerRadius::same(4));
 
                                 if ui.add(btn_delete).clicked() {
-                                    let mut deleted = 0;
-                                    let mut errors = Vec::new();
-                                    for t in tags.iter() {
-                                        match delete_tag(repo_root, t) {
-                                            Ok(_) => deleted += 1,
-                                            Err(e) => errors.push(format!("{}: {}", t, e)),
+                                    let tags = tags.clone();
+                                    *run = DialogRun::job(queue("Deleting tags", None, move |root| {
+                                        let mut deleted = 0;
+                                        let mut errors = Vec::new();
+                                        for t in &tags {
+                                            match delete_tag(root, t) {
+                                                Ok(_) => deleted += 1,
+                                                Err(e) => errors.push(format!("{}: {}", t, e)),
+                                            }
                                         }
-                                    }
-                                    if errors.is_empty() {
-                                        status_update = Some(format!("Deleted all {} tags", deleted));
-                                    } else {
-                                        status_update = Some(format!("Deleted {}/{} tags (errors: {})", deleted, tags.len(), errors.join("; ")));
-                                    }
+                                        Ok(if errors.is_empty() {
+                                            format!("Deleted all {} tags", deleted)
+                                        } else {
+                                            format!("Deleted {}/{} tags (errors: {})", deleted, tags.len(), errors.join("; "))
+                                        })
+                                    }));
                                     close = true;
                                 }
                             });

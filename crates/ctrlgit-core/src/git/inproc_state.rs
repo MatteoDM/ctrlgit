@@ -1,0 +1,459 @@
+//! In-process reads behind a full refresh, with gitoxide: the history shown in the graph.
+//!
+//! After every operation the whole repository state is read again; with `git` that is a
+//! dozen processes and then `git log`, which on Windows machines whose antivirus inspects every
+//! process start adds seconds before the graph shows the change. Like [`super::inproc`], each
+//! function gives exactly what the `git` command it replaces would, or an error so the caller
+//! runs that command.
+
+use super::inproc::{InprocResult, err, lossy, open};
+use crate::types::Commit;
+use gix::bstr::{BStr, ByteSlice};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet};
+
+/// Where `git log` starts, in the order of its arguments.
+#[derive(Debug, Clone, Copy)]
+pub enum LogTip<'a> {
+    /// Every reference under a prefix, like `--branches` (`refs/heads/`), `--remotes` or
+    /// `--tags`, in refname order.
+    Prefix(&'a str),
+    /// One revision, skipped when it doesn't exist (`--ignore-missing`).
+    Rev(&'a str),
+    /// One revision without `--ignore-missing`: when it doesn't exist git fails, and the
+    /// graph is empty.
+    Required(&'a str),
+}
+
+/// Same commits, in the same order, as `git log -z --max-count=<max_count>
+/// --format=LOG_FORMAT --ignore-missing <tips>` parsed by [`crate::git::parse::parse_log`].
+///
+/// git's default order: a queue sorted by committer date, newest first, where commits with the
+/// same date leave in the order they arrived (the tips in argument order, then parents as their
+/// children are shown).
+pub fn log(root: &str, tips: &[LogTip<'_>], max_count: usize) -> InprocResult<Vec<Commit>> {
+    let repo = open(root)?;
+    let common = repo.common_dir();
+    if common.join("shallow").exists() || repo.git_dir().join("shallow").exists() {
+        return Err("shallow clone: git hides the cut-off parents".into());
+    }
+    if common.join("info").join("grafts").exists() {
+        return Err("grafts".into());
+    }
+    let refs = repo.references().map_err(err)?;
+    if refs
+        .prefixed(b"refs/replace/".as_bstr())
+        .map_err(err)?
+        .next()
+        .is_some()
+    {
+        return Err("replace refs change parents".into());
+    }
+
+    let mut starts = Vec::new();
+    for tip in tips {
+        match tip {
+            LogTip::Prefix(prefix) => {
+                let mut found = Vec::new();
+                for reference in refs.prefixed(prefix.as_bytes().as_bstr()).map_err(err)? {
+                    let mut reference = reference.map_err(err)?;
+                    let name = reference.name().as_bstr().to_owned();
+                    let id = reference.peel_to_id().map_err(err)?.detach();
+                    found.push((name, id));
+                }
+                found.sort();
+                starts.extend(found.into_iter().map(|(_, id)| id));
+            }
+            LogTip::Rev(spec) => {
+                if let Ok(id) = repo.rev_parse_single(*spec) {
+                    starts.push(id.detach());
+                }
+            }
+            LogTip::Required(spec) => match repo.rev_parse_single(*spec) {
+                Ok(id) => starts.push(id.detach()),
+                Err(_) => return Ok(Vec::new()),
+            },
+        }
+    }
+
+    // (committer date, arrival order) → newest first, then first arrived.
+    let mut queue: BinaryHeap<(i64, Reverse<u64>, gix::ObjectId)> = BinaryHeap::new();
+    let mut seen: HashSet<gix::ObjectId> = HashSet::new();
+    let mut arrival = 0u64;
+    let mut push = |id: gix::ObjectId, queue: &mut BinaryHeap<_>| -> InprocResult<()> {
+        let Some(commit) = peel_to_commit(&repo, id)? else {
+            return Ok(()); // a tag of a tree or blob: not part of the history
+        };
+        if seen.insert(commit.id) {
+            let date = commit.committer().map_err(err)?.seconds();
+            queue.push((date, Reverse(arrival), commit.id));
+            arrival += 1;
+        }
+        Ok(())
+    };
+    for id in starts {
+        push(id, &mut queue)?;
+    }
+
+    let mut commits = Vec::new();
+    while commits.len() < max_count {
+        let Some((_, _, id)) = queue.pop() else {
+            break;
+        };
+        let commit = repo.find_commit(id).map_err(err)?;
+        let decoded = commit.decode().map_err(err)?;
+        if decoded
+            .encoding
+            .is_some_and(|e| !e.eq_ignore_ascii_case(b"utf-8") && !e.eq_ignore_ascii_case(b"utf8"))
+        {
+            return Err("commit message is not UTF-8; git re-encodes it".into());
+        }
+        let author = decoded.author().map_err(err)?;
+        let parents: Vec<gix::ObjectId> = decoded.parents().collect();
+        commits.push(Commit {
+            hash: id.to_string(),
+            parents: parents.iter().map(ToString::to_string).collect(),
+            author: lossy(author.name),
+            email: lossy(author.email),
+            date: author.seconds(),
+            subject: subject(decoded.message),
+        });
+        for parent in parents {
+            push(parent, &mut queue)?;
+        }
+    }
+    Ok(commits)
+}
+
+/// The commit `id` points to, through tags; `None` for a tag of something else.
+fn peel_to_commit(
+    repo: &gix::Repository,
+    id: gix::ObjectId,
+) -> InprocResult<Option<gix::Commit<'_>>> {
+    let object = repo.find_object(id).map_err(err)?;
+    match object.peel_tags_to_end().map_err(err)? {
+        object if object.kind == gix::object::Kind::Commit => Ok(Some(object.into_commit())),
+        _ => Ok(None),
+    }
+}
+
+/// `%s`: the first paragraph after any blank lines, its lines without trailing whitespace and
+/// joined with spaces (git's `format_subject`).
+fn subject(message: &BStr) -> String {
+    let blank = |line: &[u8]| line.iter().all(|b| b" \t\n\r".contains(b));
+    let lines = message
+        .lines_with_terminator()
+        .skip_while(|line| blank(line))
+        .take_while(|line| !blank(line))
+        .map(|line| {
+            let end = line
+                .iter()
+                .rposition(|b| !b" \t\n\r".contains(b))
+                .map_or(0, |i| i + 1);
+            &line[..end]
+        });
+    let mut out = Vec::new();
+    for (i, line) in lines.enumerate() {
+        if i > 0 {
+            out.push(b' ');
+        }
+        out.extend_from_slice(line);
+    }
+    lossy(out.as_bstr())
+}
+
+/// `git rev-parse --verify --quiet HEAD`: the checked-out commit, `None` on an unborn branch.
+pub fn head_commit(root: &str) -> InprocResult<Option<String>> {
+    let repo = open(root)?;
+    let mut head = repo.head().map_err(err)?;
+    if head.is_unborn() {
+        return Ok(None);
+    }
+    Ok(Some(head.peel_to_commit().map_err(err)?.id.to_string()))
+}
+
+/// `git symbolic-ref --quiet HEAD` with `refs/heads/` removed: the current branch, `None`
+/// when detached.
+pub fn head_branch(root: &str) -> InprocResult<Option<String>> {
+    let repo = open(root)?;
+    Ok(repo
+        .head_name()
+        .map_err(err)?
+        .map(|name| name.as_bstr().to_string().replace("refs/heads/", ""))
+        .filter(|name| !name.is_empty()))
+}
+
+/// `git for-each-ref --format=REF_FORMAT` limited to branches, remote branches and tags, the
+/// refs [`crate::git::parse::parse_refs`] reads, with the same upstream and `[ahead N, behind
+/// M]` / `[gone]` tracking columns.
+pub fn refs_output(root: &str) -> InprocResult<String> {
+    let repo = open(root)?;
+    let head = repo.head_name().map_err(err)?;
+    let platform = repo.references().map_err(err)?;
+    let mut refs = Vec::new();
+    for prefix in ["refs/heads/", "refs/remotes/", "refs/tags/"] {
+        for reference in platform
+            .prefixed(prefix.as_bytes().as_bstr())
+            .map_err(err)?
+        {
+            refs.push(reference.map_err(err)?);
+        }
+    }
+    refs.sort_by(|a, b| a.name().as_bstr().cmp(b.name().as_bstr()));
+
+    let mut out = String::new();
+    for mut reference in refs {
+        let name = reference.name().to_owned();
+        // `%(objectname)`: through symbolic refs, but not through tags.
+        let target = reference.follow_to_object().map_err(err)?.detach();
+        // `%(*objectname)`: what an annotated tag points to, through nested tags.
+        let object = repo.find_object(target).map_err(err)?;
+        let deref = match object.kind {
+            gix::object::Kind::Tag => object.peel_tags_to_end().map_err(err)?.id.to_string(),
+            _ => String::new(),
+        };
+        let (mut upstream, mut remote, mut remote_ref, mut track) =
+            (String::new(), String::new(), String::new(), String::new());
+        if name.category() == Some(gix::reference::Category::LocalBranch)
+            && let Some(info) = upstream_of(&repo, name.as_ref(), target)?
+        {
+            (upstream, remote, remote_ref, track) = info;
+        }
+        let is_head = if head.as_ref() == Some(&name) {
+            "*"
+        } else {
+            " "
+        };
+        out.push_str(&format!(
+            "{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\n",
+            name.as_bstr(),
+            target,
+            deref,
+            upstream,
+            remote,
+            remote_ref,
+            track,
+            is_head
+        ));
+    }
+    Ok(out)
+}
+
+/// `%(upstream)`, `%(upstream:remotename)`, `%(upstream:remoteref)` and `%(upstream:track)` of
+/// a local branch, or `None` when it has no upstream.
+fn upstream_of(
+    repo: &gix::Repository,
+    branch: &gix::refs::FullNameRef,
+    tip: gix::ObjectId,
+) -> InprocResult<Option<(String, String, String, String)>> {
+    use gix::remote::Direction;
+    let short = branch.shorten();
+    let config = repo.config_snapshot();
+    let section = |key: &str| config.string(format!("branch.{short}.{key}").as_str());
+    let (Some(remote), Some(merge)) = (section("remote"), section("merge")) else {
+        return Ok(None);
+    };
+    let tracking = if remote.as_slice() == b"." {
+        // A local upstream: the merge ref itself.
+        repo.branch_remote_ref_name(branch, Direction::Fetch)
+    } else {
+        repo.branch_remote_tracking_ref_name(branch, Direction::Fetch)
+    };
+    let tracking = match tracking {
+        None => return Ok(None),
+        Some(name) => name.map_err(err)?,
+    };
+    let track = match repo.try_find_reference(tracking.as_ref()).map_err(err)? {
+        None => "[gone]".to_string(),
+        Some(mut upstream) => {
+            let upstream = upstream.peel_to_id().map_err(err)?.detach();
+            let count = |from: gix::ObjectId, hidden: gix::ObjectId| -> InprocResult<usize> {
+                Ok(repo
+                    .rev_walk([from])
+                    .with_hidden([hidden])
+                    .all()
+                    .map_err(err)?
+                    .count())
+            };
+            let (ahead, behind) = (count(tip, upstream)?, count(upstream, tip)?);
+            match (ahead, behind) {
+                (0, 0) => String::new(),
+                (a, 0) => format!("[ahead {a}]"),
+                (0, b) => format!("[behind {b}]"),
+                (a, b) => format!("[ahead {a}, behind {b}]"),
+            }
+        }
+    };
+    Ok(Some((
+        tracking.as_bstr().to_string(),
+        remote.to_string(),
+        merge.to_string(),
+        track,
+    )))
+}
+
+/// `git stash list -z --format=STASH_FORMAT`: `%H`, `stash@{N}`, the reflog message, the
+/// author date and the parents of each stash, newest first.
+pub fn stash_output(root: &str) -> InprocResult<String> {
+    let repo = open(root)?;
+    let Some(stash) = repo.try_find_reference("refs/stash").map_err(err)? else {
+        return Ok(String::new());
+    };
+    let mut log = stash.log_iter();
+    let Some(entries) = log.rev().map_err(err)? else {
+        return Ok(String::new());
+    };
+    let mut out = String::new();
+    for (n, entry) in entries.enumerate() {
+        let entry = entry.map_err(err)?;
+        if entry.new_oid.is_null() {
+            return Err("a stash reflog entry without a commit".into());
+        }
+        let commit = repo.find_commit(entry.new_oid).map_err(err)?;
+        let decoded = commit.decode().map_err(err)?;
+        let parents: Vec<String> = decoded.parents().map(|id| id.to_string()).collect();
+        out.push_str(&format!(
+            "{}\x1fstash@{{{n}}}\x1f{}\x1f{}\x1f{}\0",
+            entry.new_oid,
+            entry.message,
+            decoded.author().map_err(err)?.seconds(),
+            parents.join(" ")
+        ));
+    }
+    Ok(out)
+}
+
+/// `git worktree list --porcelain` for a repository without linked worktrees, the common case;
+/// with linked worktrees git lists them.
+pub fn worktree_output(root: &str) -> InprocResult<String> {
+    let repo = open(root)?;
+    let linked = repo.common_dir().join("worktrees");
+    if std::fs::read_dir(&linked).is_ok_and(|mut entries| entries.next().is_some()) {
+        return Err("linked worktrees".into());
+    }
+    if repo.is_bare() {
+        return Err("bare repository".into());
+    }
+    let workdir = repo.workdir().ok_or("no working tree")?;
+    let path = crate::git::discover::canonical_path(workdir).map_err(err)?;
+    let path = path.to_str().ok_or("non-UTF-8 path")?.replace('\\', "/");
+    let mut head = repo.head().map_err(err)?;
+    let id = match head.is_unborn() {
+        true => gix::ObjectId::null(repo.object_hash()),
+        false => head.peel_to_commit().map_err(err)?.id,
+    };
+    let branch = match repo.head_name().map_err(err)? {
+        Some(name) => format!("branch {}", name.as_bstr()),
+        None => "detached".to_string(),
+    };
+    Ok(format!("worktree {path}\nHEAD {id}\n{branch}\n\n"))
+}
+
+/// `git remote`: the names of the configured remotes, sorted.
+pub fn remote_output(root: &str) -> InprocResult<String> {
+    let repo = open(root)?;
+    let common = repo.common_dir();
+    if common.join("remotes").exists() || common.join("branches").exists() {
+        return Err("remotes defined outside the configuration".into());
+    }
+    let config = repo.config_snapshot();
+    let mut names: Vec<String> = Vec::new();
+    if let Some(sections) = config.plumbing().sections_by_name("remote") {
+        for section in sections {
+            let Some(name) = section.header().subsection_name() else {
+                continue;
+            };
+            if section.body().num_values() == 0 {
+                continue;
+            }
+            let name = name.to_string();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names.sort();
+    Ok(names.into_iter().map(|name| name + "\n").collect())
+}
+
+/// `git config --get-regexp ^user\.(name|email)$`, reduced to the values in effect.
+pub fn identity_output(root: &str) -> InprocResult<String> {
+    let repo = open(root)?;
+    let config = repo.config_snapshot();
+    let mut out = String::new();
+    for key in ["user.name", "user.email"] {
+        if let Some(value) = config.string(key) {
+            out.push_str(&format!("{key} {value}\n"));
+        }
+    }
+    Ok(out)
+}
+
+/// `git for-each-ref --format=%(refname) %(objectname) refs/bisect`.
+pub fn bisect_output(root: &str) -> InprocResult<String> {
+    let repo = open(root)?;
+    let platform = repo.references().map_err(err)?;
+    let mut refs = Vec::new();
+    for reference in platform.prefixed(b"refs/bisect/".as_bstr()).map_err(err)? {
+        let reference = reference.map_err(err)?;
+        let id = reference
+            .target()
+            .try_id()
+            .ok_or("symbolic bisect ref")?
+            .to_owned();
+        refs.push(format!("{} {id}\n", reference.name().as_bstr()));
+    }
+    refs.sort();
+    Ok(refs.concat())
+}
+
+/// `git rev-parse --show-superproject-working-tree` for a repository with no other repository
+/// above it: empty. Inside another one (a submodule), git answers.
+pub fn superproject_output(root: &str) -> InprocResult<String> {
+    let root = std::path::Path::new(root);
+    if !root.join(".git").is_dir()
+        || root
+            .ancestors()
+            .skip(1)
+            .any(|dir| dir.join(".git").exists())
+    {
+        return Err("possibly a submodule".into());
+    }
+    Ok(String::new())
+}
+
+/// `git reflog --max-count=<n> --format=%gs HEAD`: the latest reflog messages, newest first.
+pub fn head_reflog_messages(root: &str, max_count: usize) -> InprocResult<String> {
+    let repo = open(root)?;
+    let head = repo.find_reference("HEAD").map_err(err)?;
+    let mut log = head.log_iter();
+    let Some(entries) = log.rev().map_err(err)? else {
+        return Ok(String::new());
+    };
+    let mut out = String::new();
+    let mut shown = 0;
+    for entry in entries {
+        let entry = entry.map_err(err)?;
+        // git walks the commits the entries point to; a branch rename logs a null one.
+        if entry.new_oid.is_null() {
+            continue;
+        }
+        if shown == max_count {
+            break;
+        }
+        out.push_str(&format!("{}\n", entry.message));
+        shown += 1;
+    }
+    Ok(out)
+}
+
+/// `git remote get-url <name>`: the fetch URL, after `url.<base>.insteadOf` rewrites.
+pub fn remote_url(root: &str, name: &str) -> InprocResult<String> {
+    let repo = open(root)?;
+    let remote = repo.find_remote(name).map_err(err)?;
+    let url = remote
+        .url(gix::remote::Direction::Fetch)
+        .ok_or("no URL")?
+        .to_bstring();
+    Ok(format!("{url}\n"))
+}

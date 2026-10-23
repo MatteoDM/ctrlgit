@@ -1,6 +1,7 @@
 use crate::config::CtrlGitConfig;
 use crate::error::{AppError, AppResult};
 use crate::git::exec::git_exec;
+use crate::git::inproc_state;
 use crate::git::parse::*;
 use crate::types::*;
 use std::collections::{HashMap, HashSet};
@@ -56,9 +57,9 @@ impl RepoState {
 /// Refreshes the repository doing as little work as possible.
 ///
 /// Without a cursor, or when the history fingerprint (HEAD, refs, packed-refs, stash reflog,
-/// config — read from the filesystem) moved, the whole state is rebuilt. Otherwise only
-/// `git status` runs; submodules are re-inspected only when one of them moved. An idle
-/// repository therefore costs a single git process per refresh.
+/// config — read from the filesystem) moved, the whole state is rebuilt. Otherwise only the
+/// status is read, in process when possible ([`working_status`]); submodules are re-inspected
+/// only when one of them moved. An idle repository therefore usually costs no git process.
 pub fn refresh_repo_state(
     root: &str,
     limit: usize,
@@ -85,7 +86,7 @@ pub fn refresh_repo_state(
         return Ok((RefreshOutcome::Full(Box::new(state)), next));
     };
 
-    let status_out = git_exec(root, STATUS_ARGS)?;
+    let status_out = working_status(root)?;
     let working = parse_status(&status_out);
     let operation = crate::git::gitdir::detect_operation(root_path);
     let mut next = RefreshCursor {
@@ -224,54 +225,64 @@ fn assemble_repo_state_with_status(
         recent_moves,
     ) = std::thread::scope(|s| {
         let t_head = s.spawn(|| {
-            git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+            read_or_git(root, inproc_state::head_commit, &["rev-parse", "--verify", "--quiet", "HEAD"])
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
         });
         let t_branch = s.spawn(|| {
-            git_exec(root, &["symbolic-ref", "--quiet", "HEAD"])
+            read_or_git(root, inproc_state::head_branch, &["symbolic-ref", "--quiet", "HEAD"])
                 .ok()
                 .map(|s| s.trim().replace("refs/heads/", ""))
                 .filter(|s| !s.is_empty())
         });
         let t_refs = s.spawn(|| {
-            let refs_out = git_exec(root, &["for-each-ref", &format!("--format={}", REF_FORMAT)])
+            let format = format!("--format={}", REF_FORMAT);
+            let refs_out = read_or_git(root, inproc_state::refs_output, &["for-each-ref", &format])
                 .unwrap_or_default();
             parse_refs(&refs_out)
         });
         let t_stashes = s.spawn(|| {
-            let stash_out = git_exec(
-                root,
-                &["stash", "list", "-z", &format!("--format={}", STASH_FORMAT)],
-            )
-            .unwrap_or_default();
+            let format = format!("--format={}", STASH_FORMAT);
+            let stash_out =
+                read_or_git(root, inproc_state::stash_output, &["stash", "list", "-z", &format])
+                    .unwrap_or_default();
             parse_stashes(&stash_out)
         });
         let t_worktrees = s.spawn(|| {
             let worktree_out =
-                git_exec(root, &["worktree", "list", "--porcelain"]).unwrap_or_default();
+                read_or_git(root, inproc_state::worktree_output, &["worktree", "list", "--porcelain"])
+                    .unwrap_or_default();
             parse_worktrees(&worktree_out, root)
         });
         let t_remotes = s.spawn(|| {
-            let remote_out = git_exec(root, &["remote"]).unwrap_or_default();
+            let remote_out =
+                read_or_git(root, inproc_state::remote_output, &["remote"]).unwrap_or_default();
             parse_remotes(&remote_out)
         });
         let t_status = s.spawn(|| {
-            let status_out = git_exec(root, STATUS_ARGS).unwrap_or_default();
+            let status_out = working_status(root).unwrap_or_default();
             let working = parse_status(&status_out);
             (status_out, working)
         });
         let t_identity = s.spawn(|| {
-            let identity_out = git_exec(root, &["config", "--get-regexp", "^user\\.(name|email)$"])
-                .unwrap_or_default();
+            let identity_out = read_or_git(
+                root,
+                inproc_state::identity_output,
+                &["config", "--get-regexp", "^user\\.(name|email)$"],
+            )
+            .unwrap_or_default();
             parse_identity(&identity_out)
         });
         let t_op = s.spawn(|| crate::git::gitdir::detect_operation(repo_path));
         let t_bisect = s.spawn(|| detect_bisect(root));
         let t_parent = s.spawn(|| {
-            git_exec(root, &["rev-parse", "--show-superproject-working-tree"])
-                .ok()
+            read_or_git(
+                root,
+                inproc_state::superproject_output,
+                &["rev-parse", "--show-superproject-working-tree"],
+            )
+            .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .map(|p| {
@@ -284,8 +295,12 @@ fn assemble_repo_state_with_status(
                 })
         });
         let t_reflog = s.spawn(|| {
-            git_exec(root, &["reflog", "--max-count=50", "--format=%gs", "HEAD"])
-                .unwrap_or_default()
+            read_or_git(
+                root,
+                |root| inproc_state::head_reflog_messages(root, 50),
+                &["reflog", "--max-count=50", "--format=%gs", "HEAD"],
+            )
+            .unwrap_or_default()
         });
 
         (
@@ -380,9 +395,13 @@ fn assemble_repo_state_with_status(
             log_args.push(p);
         }
 
-        let str_log_args: Vec<&str> = log_args.iter().map(|s| s.as_str()).collect();
-        let log_out = git_exec(root, &str_log_args).unwrap_or_default();
-        let mut parsed = parse_log(&log_out);
+        let mut parsed = match graph_log_inproc(root, filter, scope, &stashes, count_to_fetch) {
+            Some(commits) => commits,
+            None => {
+                let str_log_args: Vec<&str> = log_args.iter().map(|s| s.as_str()).collect();
+                parse_log(&git_exec(root, &str_log_args).unwrap_or_default())
+            }
+        };
         parsed.retain(|commit| !internal_stash_hashes.contains(&commit.hash));
         let more = parsed.len() > limit;
         parsed.truncate(limit);
@@ -477,6 +496,44 @@ fn internal_stash_commit_hashes(stashes: &[Stash]) -> HashSet<String> {
 /// HEAD is walked too: during a rebase or cherry-pick it is detached, and the commits replayed so
 /// far belong to no branch until the operation ends. `--ignore-missing` keeps an unborn HEAD from
 /// failing the log.
+/// The graph's `git log` read in process, for the filters and scopes it reproduces: the same
+/// start points as the arguments built in [`assemble_repo_state`]. `None` runs git.
+fn graph_log_inproc(
+    root: &str,
+    filter: Option<&Filter>,
+    scope: Option<&Scope>,
+    stashes: &[Stash],
+    max_count: usize,
+) -> Option<Vec<Commit>> {
+    use crate::git::inproc_state::{LogTip, log};
+    if !crate::git::inproc::enabled() {
+        return None;
+    }
+    let stashes = stashes.iter().take(25).map(|s| s.hash.as_str());
+    let tips: Vec<LogTip<'_>> = match (filter, scope) {
+        (Some(Filter::Ref { r#ref, .. }), _) => vec![LogTip::Required(r#ref)],
+        (Some(_), _) => return None,
+        (None, None) => [LogTip::Prefix("refs/heads/"), LogTip::Prefix("refs/remotes/"), LogTip::Prefix("refs/tags/"), LogTip::Rev("HEAD")]
+            .into_iter()
+            .chain(stashes.map(LogTip::Rev))
+            .collect(),
+        (None, Some(Scope::Current)) => std::iter::once(LogTip::Required("HEAD"))
+            .chain(stashes.map(LogTip::Required))
+            .collect(),
+        (None, Some(Scope::Local)) => std::iter::once(LogTip::Prefix("refs/heads/"))
+            .chain(stashes.map(LogTip::Required))
+            .collect(),
+        (None, Some(Scope::Refs { refs })) => refs.iter().map(|r| LogTip::Required(r)).collect(),
+    };
+    match log(root, &tips, max_count) {
+        Ok(commits) => Some(commits),
+        Err(e) => {
+            log::debug!("in-process log fell back to git: {e}");
+            None
+        }
+    }
+}
+
 fn add_user_history_refs(args: &mut Vec<String>, stashes: &[Stash]) {
     args.extend([
         "--branches".to_string(),
@@ -532,6 +589,50 @@ pub fn get_commits(root: &str, offset: usize, limit: usize) -> AppResult<Vec<Row
         .collect();
 
     Ok(rows)
+}
+
+/// The output of `git <args>`, read in process by `read` when possible; the git command runs
+/// when in-process reads are off or `read` declines.
+fn read_or_git<T: Into<ReadOutput>>(
+    root: &str,
+    read: impl FnOnce(&str) -> Result<T, String>,
+    args: &[&str],
+) -> AppResult<String> {
+    if crate::git::inproc::enabled() {
+        match read(root) {
+            Ok(out) => return out.into().0.ok_or_else(|| AppError::General("not found".into())),
+            Err(e) => log::debug!("in-process `git {}` fell back to git: {e}", args.join(" ")),
+        }
+    }
+    git_exec(root, args)
+}
+
+/// What a command printed; `None` where the command fails (`rev-parse --verify` of an unborn
+/// HEAD, `symbolic-ref` of a detached one).
+struct ReadOutput(Option<String>);
+
+impl From<String> for ReadOutput {
+    fn from(out: String) -> Self {
+        Self(Some(out))
+    }
+}
+
+impl From<Option<String>> for ReadOutput {
+    fn from(out: Option<String>) -> Self {
+        Self(out)
+    }
+}
+
+/// `git status` with [`STATUS_ARGS`], read in process when possible: the periodic refresh runs
+/// it every few seconds, and a `git` process can cost a second on Windows.
+pub fn working_status(root: &str) -> AppResult<String> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::status_porcelain(root) {
+            Ok(out) => return Ok(out),
+            Err(e) => log::debug!("in-process status fell back to git: {e}"),
+        }
+    }
+    git_exec(root, STATUS_ARGS)
 }
 
 pub fn get_commit_detail(root: &str, hash: &str) -> AppResult<Option<CommitDetail>> {
@@ -616,13 +717,10 @@ pub fn get_commit_detail_cli(root: &str, hash: &str) -> AppResult<Option<CommitD
 }
 
 fn detect_bisect(root: &str) -> Option<Bisect> {
-    let out = git_exec(
+    let out = read_or_git(
         root,
-        &[
-            "for-each-ref",
-            "--format=%(refname) %(objectname)",
-            "refs/bisect",
-        ],
+        inproc_state::bisect_output,
+        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/bisect"],
     )
     .ok()?;
     if out.trim().is_empty() {
@@ -678,7 +776,12 @@ fn detect_github_info(root: &str, remotes: &[String]) -> Option<GitHubInfo> {
     } else {
         &remotes[0]
     };
-    let out = git_exec(root, &["remote", "get-url", remote_to_check]).ok()?;
+    let out = read_or_git(
+        root,
+        |root| inproc_state::remote_url(root, remote_to_check),
+        &["remote", "get-url", remote_to_check],
+    )
+    .ok()?;
     let url = out.trim();
     if url.contains("github.com") {
         let path_part = if let Some(idx) = url.find("github.com:") {
