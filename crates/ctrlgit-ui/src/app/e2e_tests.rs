@@ -291,6 +291,22 @@ impl Driver {
         self.step(Vec::new());
     }
 
+    /// Steps frames until the drawn texts stay put for a while: results from background git
+    /// threads can still add or move text a few frames after `settle`, slower on CI runners.
+    fn settle_until_still(&mut self) {
+        let same = |a: &[TextHit], b: &[TextHit]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.text == b.text && a.rect == b.rect)
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut still_frames = 0;
+        while still_frames < 10 && std::time::Instant::now() < deadline {
+            let before = self.texts.clone();
+            std::thread::sleep(Duration::from_millis(20));
+            self.step(Vec::new());
+            still_frames = if same(&before, &self.texts) { still_frames + 1 } else { 0 };
+        }
+    }
+
     /// Steps frames until `done` holds. The deadline is generous because git runs on background
     /// threads and shared CI runners (macOS especially) can be several times slower than a laptop.
     fn run_until(&mut self, what: &str, done: impl Fn(&CtrlGitApp) -> bool) {
@@ -2470,6 +2486,8 @@ fn e2e_menus_dialogs_and_settings_survive_very_long_names() {
             d.settle();
             let tag = |what: &str| format!("[{}x{} {what}]", size.x, size.y);
             let mut overlay = |d: &mut Driver, what: &str, open: &dyn Fn(&mut Driver)| {
+                // Otherwise background text that is still loading counts as part of the overlay.
+                d.settle_until_still();
                 let before = d.texts.clone();
                 open(d);
                 d.settle();
