@@ -56,7 +56,7 @@ publishing.
    git push origin vX.Y.Z
    ```
 7. Follow the run with `gh run list --workflow release.yml --limit 3` /
-   `gh run watch <id>`; when it finishes, `gh release view vX.Y.Z` should list 14 files (2 Windows,
+   `gh run watch <id>`; when it finishes, `gh release view vX.Y.Z` should list 12 files (2 Windows,
    2 macOS, 4 per Linux architecture) plus `SHA256SUMS.txt`.
 
 ## When a release run fails
