@@ -196,7 +196,7 @@ The in-app cheat sheet lives under *Settings → Shortcuts*.
 
 ## 📥 Installation
 
-Download the file for your system from the [latest release](https://github.com/MatteoDM/gitardo-app/releases/latest). CtrlGit runs the `git` command for every operation, so Git must be installed and on `PATH`.
+Download the file for your system from the [latest release](https://github.com/MatteoDM/ctrlgit/releases/latest). CtrlGit runs the `git` command for every operation, so Git must be installed and on `PATH`.
 
 | System | File | How |
 |---|---|---|

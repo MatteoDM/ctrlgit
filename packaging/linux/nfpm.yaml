@@ -16,7 +16,7 @@ priority: optional
 maintainer: Matteo Dal Molin <matteodalmo@gmail.com>
 description: |
   Fast Git client with a commit graph, diffs, partial staging and conflict resolution.
-homepage: https://github.com/MatteoDM/gitardo-app
+homepage: https://github.com/MatteoDM/ctrlgit
 license: MIT
 
 contents:
