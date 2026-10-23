@@ -48,6 +48,8 @@ pub struct RebaseEditorState {
     focus_message: Option<usize>,
     /// A message box had the keyboard focus in the last frame.
     editing_message: bool,
+    /// Where each row was drawn in the last frame.
+    row_rects: Vec<egui::Rect>,
 }
 
 pub enum RebaseEditorAction {
@@ -82,6 +84,7 @@ impl RebaseEditorState {
             dragging: None,
             focus_message: first_reword,
             editing_message: false,
+            row_rects: Vec::new(),
         }
     }
 
@@ -285,11 +288,15 @@ pub fn render_rebase_editor(
                 drag_target = Some((from, to));
             }
         });
-    if let Some((from, to)) = drag_target
-        && ui.input(|input| !input.pointer.any_down())
-    {
-        state.dragging = None;
-        state.move_row(from, to);
+    state.row_rects = row_rects;
+    if state.dragging.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        if ui.input(|input| !input.pointer.any_down()) {
+            state.dragging = None;
+            if let Some((from, to)) = drag_target {
+                state.move_row(from, to);
+            }
+        }
     }
 
     // Footer: shortcuts, then Reset / Cancel / Start.
@@ -304,7 +311,7 @@ pub fn render_rebase_editor(
             let cmd = command_key();
             ui.label(
                 RichText::new(format!(
-                    "P Pick   R Reword   S Squash   D Drop   {cmd}+↑ Move Up   {cmd}+↓ Move Down   Drag ⠿ to reorder"
+                    "P Pick   R Reword   S Squash   D Drop   {cmd}+↑ Move Up   {cmd}+↓ Move Down   Drag a row to reorder"
                 ))
                 .font(font_small())
                 .color(COLOR_TEXT_SECONDARY),
@@ -380,86 +387,95 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
     };
     let mut new_action = None;
     let mut select = false;
-    let mut drag_started = false;
     let focus_message = state.focus_message == Some(index);
 
-    let response = egui::Frame::new()
-        .fill(fill)
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(egui::Margin::symmetric(8, 4))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let handle = ui
-                    .add(
+    // The whole row can be dragged. Its sense is registered below the widgets it contains,
+    // so the action menu still gets its clicks.
+    let row_ui = egui::UiBuilder::new()
+        .id_salt(("rebase_row", index))
+        .sense(Sense::click_and_drag());
+    let response = ui.scope_builder(row_ui, |ui| {
+        egui::Frame::new()
+            .fill(fill)
+            .corner_radius(CornerRadius::same(3))
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.add(
                         egui::Label::new(RichText::new("⠿").color(COLOR_TEXT_MUTED))
-                            .sense(Sense::drag()),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::Grab)
-                    .on_hover_text("Drag to reorder");
-                drag_started = handle.drag_started();
+                            .selectable(false),
+                    );
 
-                egui::Frame::new()
-                    .stroke(Stroke::new(1.0, action_color(action)))
-                    .corner_radius(CornerRadius::same(4))
-                    .show(ui, |ui| {
-                        egui::ComboBox::from_id_salt(("rebase_action", index))
-                            .selected_text(
-                                RichText::new(action.label()).color(action_color(action)),
-                            )
-                            .width(88.0)
-                            .show_ui(ui, |ui| {
-                                for option in ACTIONS {
-                                    let enabled = option != RebaseAction::Squash || can_squash;
-                                    let button = egui::Button::selectable(
-                                        action == option,
-                                        RichText::new(option.label()).color(action_color(option)),
-                                    );
-                                    if ui.add_enabled(enabled, button).clicked() {
-                                        new_action = Some(option);
+                    egui::Frame::new()
+                        .stroke(Stroke::new(1.0, action_color(action)))
+                        .corner_radius(CornerRadius::same(4))
+                        .show(ui, |ui| {
+                            egui::ComboBox::from_id_salt(("rebase_action", index))
+                                .selected_text(
+                                    RichText::new(action.label()).color(action_color(action)),
+                                )
+                                .width(88.0)
+                                .show_ui(ui, |ui| {
+                                    for option in ACTIONS {
+                                        let enabled = option != RebaseAction::Squash || can_squash;
+                                        let button = egui::Button::selectable(
+                                            action == option,
+                                            RichText::new(option.label())
+                                                .color(action_color(option)),
+                                        );
+                                        if ui
+                                            .add_enabled(enabled, button)
+                                            .on_disabled_hover_text(
+                                                "Commits are applied from the bottom up: there \
+                                                 is no kept commit below this one to combine it \
+                                                 with.",
+                                            )
+                                            .clicked()
+                                        {
+                                            new_action = Some(option);
+                                        }
                                     }
-                                }
-                            });
-                    });
-                ui.add_space(6.0);
-                avatar(ui, &row.commit.author, &row.commit.email, 22.0);
-                ui.label(
-                    RichText::new(&row.commit.hash[..7.min(row.commit.hash.len())])
-                        .font(font_code())
-                        .color(COLOR_TEXT_MUTED),
-                );
-                let (prefix, color) = match action {
-                    RebaseAction::Drop => ("", COLOR_TEXT_DIM),
-                    RebaseAction::Squash => ("↳ ", COLOR_TEXT_SECONDARY),
-                    _ if selected => ("", COLOR_TEXT_BRIGHT),
-                    _ => ("", COLOR_TEXT_PRIMARY),
-                };
-                let mut subject = RichText::new(format!("{prefix}{}", row.commit.subject()))
-                    .font(font_body())
-                    .color(color);
-                if action == RebaseAction::Drop {
-                    subject = subject.strikethrough();
-                }
-                let subject = ui.add(egui::Label::new(subject).truncate().sense(Sense::click()));
-                if squashed_into_below {
-                    subject.on_hover_text("Combined with the commit below; both messages are kept");
-                } else if subject.clicked() {
-                    select = true;
-                }
+                                });
+                        });
+                    ui.add_space(6.0);
+                    avatar(ui, &row.commit.author, &row.commit.email, 22.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&row.commit.hash[..7.min(row.commit.hash.len())])
+                                .font(font_code())
+                                .color(COLOR_TEXT_MUTED),
+                        )
+                        .selectable(false),
+                    );
+                    let (prefix, color) = match action {
+                        RebaseAction::Drop => ("", COLOR_TEXT_DIM),
+                        RebaseAction::Squash => ("↳ ", COLOR_TEXT_SECONDARY),
+                        _ if selected => ("", COLOR_TEXT_BRIGHT),
+                        _ => ("", COLOR_TEXT_PRIMARY),
+                    };
+                    let mut subject = RichText::new(format!("{prefix}{}", row.commit.subject()))
+                        .font(font_body())
+                        .color(color);
+                    if action == RebaseAction::Drop {
+                        subject = subject.strikethrough();
+                    }
+                    let subject = ui.add(egui::Label::new(subject).truncate().selectable(false));
+                    if squashed_into_below {
+                        subject.on_hover_text(
+                            "Combined with the commit below; both messages are kept",
+                        );
+                    }
+                });
             });
-        });
+    });
 
-    let rect = response.response.rect;
-    if ui
-        .interact(
-            rect,
-            ui.scope_id().with(("rebase_row", index)),
-            Sense::click(),
-        )
-        .clicked()
-    {
+    let row_response = response.response.on_hover_cursor(egui::CursorIcon::Grab);
+    let rect = row_response.rect;
+    if row_response.clicked() {
         select = true;
     }
+    let drag_started = row_response.drag_started();
 
     if action == RebaseAction::Reword {
         egui::Frame::new()
@@ -616,6 +632,83 @@ mod tests {
         );
         output.textures_delta.clear();
         action
+    }
+
+    /// Runs one frame of the editor with `events`.
+    fn frame(ctx: &egui::Context, state: &mut RebaseEditorState, events: Vec<egui::Event>) {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1000.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    render_rebase_editor(ui, state);
+                });
+            },
+        );
+        output.textures_delta.clear();
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn a_row_is_dragged_by_its_subject_and_dropped_above_another() {
+        let ctx = egui::Context::default();
+        let mut state = editor(&[]);
+        frame(&ctx, &mut state, Vec::new());
+        assert_eq!(state.row_rects.len(), 3);
+        // Grab the oldest row on its subject, away from the action menu, and drop it on top.
+        let bottom = state.row_rects[2];
+        let start = egui::pos2(bottom.center().x, bottom.center().y);
+        let target = egui::pos2(start.x, state.row_rects[0].top() + 2.0);
+        frame(&ctx, &mut state, vec![egui::Event::PointerMoved(start)]);
+        frame(&ctx, &mut state, vec![button(start, true)]);
+        for step in 1..=5 {
+            let pos = start + (target - start) * (step as f32 / 5.0);
+            frame(&ctx, &mut state, vec![egui::Event::PointerMoved(pos)]);
+            assert_eq!(state.dragging, Some(2), "dragging after step {step}");
+        }
+        frame(&ctx, &mut state, vec![button(target, false)]);
+        frame(&ctx, &mut state, Vec::new());
+        assert_eq!(state.dragging, None);
+        assert_eq!(
+            state
+                .rows
+                .iter()
+                .map(|r| r.commit.hash.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "c", "b"]
+        );
+        assert_eq!(state.selected, 0, "the moved row stays selected");
+    }
+
+    #[test]
+    fn clicking_the_action_menu_opens_it_instead_of_selecting_the_row() {
+        let ctx = egui::Context::default();
+        let mut state = editor(&[]);
+        frame(&ctx, &mut state, Vec::new());
+        state.selected = 2;
+        // The menu sits right after the drag mark at the start of the row.
+        let row = state.row_rects[0];
+        let menu = egui::pos2(row.left() + 70.0, row.center().y);
+        frame(&ctx, &mut state, vec![egui::Event::PointerMoved(menu)]);
+        frame(&ctx, &mut state, vec![button(menu, true)]);
+        frame(&ctx, &mut state, vec![button(menu, false)]);
+        frame(&ctx, &mut state, Vec::new());
+        assert!(egui::Popup::is_any_open(&ctx), "the action menu opened");
+        assert_eq!(state.dragging, None);
     }
 
     #[test]

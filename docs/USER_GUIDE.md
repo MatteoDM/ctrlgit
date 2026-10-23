@@ -184,7 +184,7 @@ For each commit choose an action from its menu or with a key on the selected row
 | **Squash** | `S` | Combine it with the kept commit below it, keeping both messages. Not available for the bottom commit. |
 | **Drop** | `D` | Leave the commit out. |
 
-Reorder rows by dragging the `⠿` handle or with `Ctrl + ↑` / `Ctrl + ↓` (`⌘` on macOS); `↑` / `↓` move the selection. **Reset** restores the original list, **Cancel** (or `Esc`) closes the editor without changing anything, and **Start Cherry-Pick** / **Start Rebase** runs the plan in the background. It is disabled, with the reason shown, while the plan cannot run (for example a reworded commit with an empty message, or every commit of a cherry-pick dropped). Merge commits cannot be replayed, so a range that contains one is refused.
+Reorder rows by dragging them (anywhere on the row, `⠿` marks it) or with `Ctrl + ↑` / `Ctrl + ↓` (`⌘` on macOS); `↑` / `↓` move the selection. **Reset** restores the original list, **Cancel** (or `Esc`) closes the editor without changing anything, and **Start Cherry-Pick** / **Start Rebase** runs the plan in the background. It is disabled, with the reason shown, while the plan cannot run (for example a reworded commit with an empty message, or every commit of a cherry-pick dropped). Merge commits cannot be replayed, so a range that contains one is refused.
 
 The plan runs as one `git rebase -i` with uncommitted changes stashed and restored meanwhile. If a commit conflicts, the rebase stops like any other: resolve it in the conflicts panel and **Continue Rebase** (the remaining rewords are still applied) or **Abort**.
 
