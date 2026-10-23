@@ -189,7 +189,8 @@ fn git_exec_internal<S: AsRef<str>>(
     let git_bin = find_git()?;
     let str_args: Vec<&str> = args.iter().map(|s| s.as_ref()).collect();
 
-    println!("[git] {} $ git {}", repo_path.display(), str_args.join(" "));
+    // Not println!: it panics when stdout is a pipe the reader already closed (`ctrlgit | head`).
+    let _ = writeln!(std::io::stdout(), "[git] {} $ git {}", repo_path.display(), str_args.join(" "));
 
     let mut cmd = Command::new(&git_bin);
     hide_console_window(&mut cmd);

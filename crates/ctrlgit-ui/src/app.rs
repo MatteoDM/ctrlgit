@@ -2003,7 +2003,7 @@ impl CtrlGitApp {
                     Ok(_) => {
                         let _ = tx.send("submodules_updated".to_string());
                     }
-                    Err(e) => eprintln!("Submodule background update failed: {}", e),
+                    Err(e) => log::warn!("Submodule background update failed: {}", e),
                 }
             })
             .ok();

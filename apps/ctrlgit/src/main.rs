@@ -4,7 +4,16 @@
 
 use eframe::egui::{ViewportBuilder, vec2};
 use ctrlgit_ui::CtrlGitApp;
+use std::io::Write;
 use std::path::PathBuf;
+
+const HELP: &str = concat!(
+    "ctrlgit ",
+    env!("CARGO_PKG_VERSION"),
+    "\n\nUsage: ctrlgit [REPOSITORY]\n\n",
+    "Opens REPOSITORY, or the last opened repository when omitted.\n\n",
+    "Options:\n  -h, --help     Print this help\n  -V, --version  Print the version"
+);
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -18,13 +27,25 @@ fn main() -> eframe::Result {
     std::panic::set_hook(Box::new(|info| {
         let backtrace = std::backtrace::Backtrace::capture();
         let msg = format!("PANIC: {}\nBacktrace:\n{:?}", info, backtrace);
-        eprintln!("{}", msg);
-        let _ = std::fs::write(std::env::temp_dir().join("ctrlgit_crash.log"), msg);
+        // Crash log first, and never eprintln!: a failed write inside the hook panics again
+        // and Rust aborts the process (SIGABRT) before anything is recorded.
+        let _ = std::fs::write(std::env::temp_dir().join("ctrlgit_crash.log"), &msg);
+        let _ = writeln!(std::io::stderr(), "{}", msg);
     }));
 
-    env_logger::init();
+    let repo_arg = match std::env::args().nth(1).as_deref() {
+        Some("--version" | "-V") => {
+            let _ = writeln!(std::io::stdout(), "ctrlgit {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--help" | "-h") => {
+            let _ = writeln!(std::io::stdout(), "{HELP}");
+            return Ok(());
+        }
+        other => other.map(PathBuf::from),
+    };
 
-    let repo_arg = std::env::args().nth(1).map(PathBuf::from);
+    env_logger::init();
 
     let mut viewport = ViewportBuilder::default()
         .with_title("CtrlGit")
