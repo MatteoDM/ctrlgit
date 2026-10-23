@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Packages a release build into dist/ for Linux or macOS (Windows: packaging/windows/ctrlgit.iss).
-# Usage: scripts/package.sh <rust-target|""> <platform-label> <version>
+# Usage: scripts/package.sh
+#        scripts/package.sh <rust-target|""> <platform-label> <version>
+#
+#   Without arguments it builds the release binary for this machine, takes the version from
+#   Cargo.toml and the label from the OS and architecture (linux-x86_64, macos-arm64, ...).
+#   With arguments (as CI calls it) it packages a binary that is already built.
 #
 #   macOS: ctrlgit-v<version>-<label>.dmg with CtrlGit.app (ad-hoc signed, not notarized) and a
 #          link to /Applications to drag it onto.
@@ -8,11 +13,26 @@
 #          from PATH or from the NFPM and APPIMAGETOOL environment variables.
 set -euo pipefail
 
-target=$1
-label=$2
-version=$3
-
 root=$(cd "$(dirname "$0")/.." && pwd)
+
+if [[ $# -eq 0 ]]; then
+  target=""
+  case "$(uname -s)" in
+    Darwin) label="macos-$(uname -m)" ;; # arm64 or x86_64, like the CI labels
+    *) label="linux-$(uname -m)" ;;
+  esac
+  # `cargo pkgid` prints path+file:///.../apps/ctrlgit#0.3.0 (or ...#ctrlgit@0.3.0).
+  version=$(cd "$root" && cargo pkgid -p ctrlgit)
+  version=${version##*[#@]}
+  (cd "$root" && cargo build --release --locked -p ctrlgit)
+elif [[ $# -eq 3 ]]; then
+  target=$1
+  label=$2
+  version=$3
+else
+  echo "usage: $0 [<rust-target|\"\"> <platform-label> <version>]" >&2
+  exit 1
+fi
 bin="$root/target/${target:+$target/}release/ctrlgit"
 dist="$root/dist"
 name="ctrlgit-v${version}-${label}"

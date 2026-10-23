@@ -66,11 +66,14 @@ publishing.
 ## Package locally
 
 ```bash
-cargo build --release --locked -p ctrlgit
-scripts/package.sh "" linux-x86_64 "$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="ctrlgit") | .version')"
+scripts/package.sh
 ```
 
-The first argument is the Rust target triple (empty for the host build in `target/release`). On
+With no arguments it runs `cargo build --release --locked -p ctrlgit`, takes the version from
+`Cargo.toml` (`cargo pkgid`) and the label from the machine (`linux-x86_64`, `macos-arm64`, ...,
+the same labels as CI). CI passes the three arguments explicitly and the binary is built first:
+`scripts/package.sh <target|""> <label> <version>`, where the target is the Rust triple (empty for
+the host build in `target/release`). On
 macOS the script builds `CtrlGit.app` (Info.plist, icon, ad-hoc signature, not notarized) inside a
 `.dmg`. On Linux it builds the `.deb`, `.rpm`, `.pkg.tar.zst` and `.AppImage`; it needs `nfpm` and
 `appimagetool` on `PATH` or in the `NFPM` / `APPIMAGETOOL` variables (download the versions pinned

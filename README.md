@@ -274,8 +274,10 @@ AppImage contents are inspected, and the `.dmg` is mounted. On Windows the relea
 GUI application with the CtrlGit icon embedded (`apps/ctrlgit/build.rs`): it opens no console window
 (debug builds keep it for logs).
 
-To package locally, see `scripts/package.sh` (Linux needs [nFPM](https://nfpm.goreleaser.com) and
-[appimagetool](https://github.com/AppImage/appimagetool); Windows needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)).
+To package locally, run `scripts/package.sh` with no arguments: it builds the release binary and
+writes this platform's packages to `dist/`, named with the version from `Cargo.toml` (Linux needs
+[nFPM](https://nfpm.goreleaser.com) and [appimagetool](https://github.com/AppImage/appimagetool);
+Windows needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)).
 
 The UI suite includes a headless end-to-end conflict-resolution test. It creates an isolated temporary Git repository, drives real pointer events through the egui editor, checks that both merge sides and the output are visible in the viewport, saves the selected result, and verifies the Git index and working tree. Run only this scenario with:
 ```bash
