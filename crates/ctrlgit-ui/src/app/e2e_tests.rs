@@ -1741,6 +1741,8 @@ fn e2e_force_delete_dialog_keeps_its_buttons_apart_for_long_names() {
             d.run_until("the unmerged branch to offer -D", |app| {
                 matches!(app.prompt_modal, Some(PromptModal::DeleteBranchConfirm { unmerged: true, .. }))
             });
+            // A window shows from its second frame; the first one measures it.
+            d.settle();
             let cancel = d.target("Cancel (Esc)").expect("cancel button");
             let force = d.target("Force Delete (-D)").expect("force delete button");
             assert!((force.y - cancel.y).abs() < 4.0, "buttons share a row");
@@ -2432,6 +2434,9 @@ fn e2e_layout_survives_very_long_names() {
                 app.sidebar_state.tags_open = true;
             });
             d.viewport = size;
+            // A status message narrows the status bar's repository zone; keep one showing so
+            // the long path and branch are checked in that state on every machine.
+            d.app.set_status("Repository refreshed");
             d.settle();
             let check = |d: &Driver, screen: &str, problems: &mut Vec<String>| {
                 for problem in d.layout_problems() {
@@ -2439,6 +2444,15 @@ fn e2e_layout_survives_very_long_names() {
                 }
             };
             check(&d, "graph", &mut problems);
+            // The status bar keeps room for the current branch next to a long repository path.
+            let branch_shown = d.texts.iter().any(|t| {
+                t.rect.top() > size.y - 30.0
+                    && t.text.starts_with("release/")
+                    && t.rect.intersect(t.clip).width() > 60.0
+            });
+            if !branch_shown {
+                problems.push(format!("[{}x{}] the status bar has no room left for the branch", size.x, size.y));
+            }
             if let Some(pos) = d.text_center(&head_short) {
                 d.click(pos);
                 d.run_until("the commit detail to load", |app| app.commit_detail.is_some());
@@ -2517,7 +2531,13 @@ fn e2e_menus_dialogs_and_settings_survive_very_long_names() {
             d.settle();
             assert!(d.app.prompt_modal.is_none(), "the rename dialog closes");
             overlay(&mut d, "branch menu again", &|d| d.context_click_label(&branch_row));
-            overlay(&mut d, "delete dialog", &|d| d.click_label("🗑 Delete Branch"));
+            overlay(&mut d, "delete dialog", &|d| {
+                d.click_label("🗑 Delete Branch");
+                // `git branch -d` runs in the background and refuses; the dialog follows.
+                d.run_until("the delete dialog", |app| {
+                    matches!(app.prompt_modal, Some(PromptModal::DeleteBranchConfirm { .. }))
+                });
+            });
             d.click_label("Cancel (Esc)");
             d.settle();
             assert!(d.app.prompt_modal.is_none(), "the delete dialog closes");

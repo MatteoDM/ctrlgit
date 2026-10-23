@@ -3060,7 +3060,22 @@ impl eframe::App for CtrlGitApp {
                 // Zone A: Left Repository Path & Active Branch (Strictly clipped and truncated)
                 ui.allocate_ui_with_layout(vec2(left_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                    ui.add(egui::Label::new(egui::RichText::new(&self.repo_root).font(font_small()).color(COLOR_TEXT_DIM)).truncate());
+                    // The branch's room is set aside first, up to half the zone; a long path is
+                    // then shortened into what is left instead of squeezing the branch to nothing.
+                    let branch = self.repo_state.as_ref().and_then(|state| state.branch.as_deref());
+                    let branch_room = match branch {
+                        Some(branch) if left_w >= 160.0 => {
+                            (crate::fit::text_width(ui, branch, font_small()) + 40.0).min(left_w * 0.5)
+                        }
+                        _ => 0.0,
+                    };
+                    ui.allocate_ui_with_layout(
+                        vec2((left_w - branch_room).max(10.0), 20.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.add(egui::Label::new(egui::RichText::new(&self.repo_root).font(font_small()).color(COLOR_TEXT_DIM)).truncate());
+                        },
+                    );
 
                     if left_w >= 160.0 {
                         if let Some(ref state) = self.repo_state {

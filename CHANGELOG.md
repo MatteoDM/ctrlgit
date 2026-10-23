@@ -32,6 +32,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ### Fixed
 - Long file lists (thousands of changed files) no longer slow down every frame: only the rows in
   view are drawn.
+- With a long repository path, the status bar no longer drops the current branch (or shows only
+  a cut-off "…"): the branch keeps its room and the path is shortened instead.
 
 ## [0.5.0] - 2026-10-23
 
