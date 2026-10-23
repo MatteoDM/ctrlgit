@@ -6,7 +6,7 @@ use crate::inspector::{InspectorAction, InspectorState};
 use crate::theme::*;
 use chrono::{DateTime, Local};
 use ctrlgit_core::types::{CommitDetail, RepoState};
-use egui::{Align2, Color32, CornerRadius, Sense, Stroke, Ui, vec2};
+use egui::{Align2, Color32, Sense, Stroke, Ui, vec2};
 
 /// "Wed 22 Oct 2026, 19:48" in local time.
 pub fn format_date(timestamp: i64) -> String {
@@ -106,18 +106,7 @@ fn person_row(ui: &mut Ui, role: &str, name: &str, email: &str, date: i64, now: 
 }
 
 fn chip(ui: &mut Ui, icon: Codicon, text: &str, color: Color32) -> egui::Response {
-    egui::Frame::new()
-        .fill(color.linear_multiply(0.14))
-        .stroke(Stroke::new(1.0, color.linear_multiply(0.7)))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(egui::Margin::symmetric(5, 1))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            let (icon_rect, _) = ui.allocate_exact_size(vec2(11.0, 11.0), Sense::hover());
-            paint_codicon(ui.painter(), icon_rect, icon, color);
-            ui.label(egui::RichText::new(text).font(font_small()).color(color));
-        })
-        .response
+    crate::fit::chip(ui, icon, text, color, font_small())
 }
 
 fn small_heading(ui: &mut Ui, text: &str) {

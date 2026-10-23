@@ -96,6 +96,11 @@ fn e2e_<area>_<behaviour>() {
 - Use `Driver::open_with(&repo, |app| ...)` to change initial state (e.g. expand a collapsed panel).
 - For destructive actions test both: cancel/Escape leaves the files intact, and confirming runs it.
 - Assert on the real repository (`git_stdout`, `fs::read_to_string`) as well as on `d.app` state.
+- Layout: `d.layout_problems()` lists text drawn over other text or squeezed into a narrow
+  column. A new panel, header or row that shows names (branches, tags, paths, authors) gets a
+  step in `e2e_layout_survives_very_long_names`, which uses `long_names_repo` /
+  `long_names_conflict_repo` and several `d.viewport` sizes. Build such rows with the `fit.rs`
+  helpers (see `docs/ARCHITECTURE.md` §4.5).
 
 Component-level UI tests that don't need the whole app (e.g. `tests/conflict_editor_e2e.rs`)
 render one widget with `egui::Context::run_ui` / `ctx.run` and synthetic `RawInput`, then inspect

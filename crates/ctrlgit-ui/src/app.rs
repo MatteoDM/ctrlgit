@@ -4530,21 +4530,17 @@ impl eframe::App for CtrlGitApp {
                                 // Center Stage: Consecutive Diffs per File
                                 ui.allocate_ui(vec2(center_w, total_h), |center_ui| {
                                     center_ui.vertical(|ui| {
-                                        // Actions banner
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "Showing {} of {} changed files",
-                                                    self.compare_stream_files.len(),
-                                                    self.compare_files.len()
-                                                ))
-                                                .font(font_body())
-                                                .color(COLOR_TEXT_DIM),
-                                            );
-
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
+                                        // Actions banner: buttons first, the count shortens in what is left.
+                                        let showing = format!(
+                                            "Showing {} of {} changed files",
+                                            self.compare_stream_files.len(),
+                                            self.compare_files.len()
+                                        );
+                                        crate::fit::row_with_trailing(
+                                            ui,
+                                            "compare_actions",
+                                            150.0,
+                                            |ui| {
                                                     let is_split = self.inspector_state.diff_mode
                                                         == DiffMode::SideBySide;
                                                     let is_unified = self.inspector_state.diff_mode
@@ -4622,9 +4618,18 @@ impl eframe::App for CtrlGitApp {
                                                                 .extend(next_files);
                                                         }
                                                     }
-                                                },
-                                            );
-                                        });
+                                            },
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(&showing)
+                                                            .font(font_body())
+                                                            .color(COLOR_TEXT_DIM),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            },
+                                        );
 
                                         ui.separator();
 

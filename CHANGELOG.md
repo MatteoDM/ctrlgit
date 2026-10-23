@@ -26,6 +26,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   machines where every `git` command takes about a second (often because of antivirus
   scanning), these are now instant. Set `CTRLGIT_NO_INPROC=1` to go back to `git` for them.
 
+### Fixed
+- Long branch, tag and file names no longer draw text over other text or squeeze it into a
+  narrow column:
+  - The commit card's branch, remote branch and tag chips stay on one line and move to the next
+    line when they don't fit; a chip wider than the panel is shortened with "…" (full name on
+    hover). A squeezed chip used to widen the panel over the graph's SHA column.
+  - In the merge tool, the file path no longer pushes the conflict count over *Open in …*, the
+    branch in the A/B pane headers no longer runs under *Take all*, and in a narrow window the
+    header and output toolbar move their buttons to a second line instead of overlapping.
+  - In Compare, the file count no longer runs under *Expand All*.
+
 ## [0.4.0] - 2026-10-23
 
 ### Added

@@ -772,24 +772,12 @@ pub fn render_conflict_merge(
 
 /// File name, conflict count and the file-level actions, like the merge tool's title bar.
 fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<ConflictMergeAction>) {
-    ui.horizontal(|ui| {
-        let (badge, _) = ui.allocate_exact_size(vec2(18.0, 16.0), egui::Sense::hover());
-        ui.painter().rect_filled(badge, CornerRadius::same(3), CONFLICT_ACCENT.linear_multiply(0.18));
-        ui.painter().rect_stroke(
-            badge,
-            CornerRadius::same(3),
-            Stroke::new(1.0, CONFLICT_ACCENT),
-            egui::epaint::StrokeKind::Inside,
-        );
-        ui.painter().text(
-            badge.center(),
-            egui::Align2::CENTER_CENTER,
-            "C",
-            FontId::proportional(11.0),
-            CONFLICT_ACCENT,
-        );
-        let count = state.conflict_count();
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    let count = state.conflict_count();
+    crate::fit::row_with_trailing(
+        ui,
+        "merge_tool_header",
+        180.0,
+        |ui| {
             if ui
                 .add(egui::Button::new("✕").frame(false))
                 .on_hover_text("Close the merge tool (Esc)")
@@ -830,37 +818,57 @@ fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<C
             {
                 *action = Some(ConflictMergeAction::OpenExternal);
             }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(&state.path).strong().size(15.0))
-                        .truncate(),
-                );
-                if count > 0 {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "({} conflict{})",
-                            count,
-                            if count == 1 { "" } else { "s" }
-                        ))
-                        .color(CONFLICT_ACCENT),
-                    );
-                }
+        },
+        |ui| {
+            let (badge, _) = ui.allocate_exact_size(vec2(18.0, 16.0), egui::Sense::hover());
+            ui.painter().rect_filled(badge, CornerRadius::same(3), CONFLICT_ACCENT.linear_multiply(0.18));
+            ui.painter().rect_stroke(
+                badge,
+                CornerRadius::same(3),
+                Stroke::new(1.0, CONFLICT_ACCENT),
+                egui::epaint::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                badge.center(),
+                egui::Align2::CENTER_CENTER,
+                "C",
+                FontId::proportional(11.0),
+                CONFLICT_ACCENT,
+            );
+            let count_text = (count > 0).then(|| {
+                format!("({} conflict{})", count, if count == 1 { "" } else { "s" })
             });
-        });
-    });
+            // The path is shortened with "…" to leave room for the conflict count.
+            let body = egui::TextStyle::Body.resolve(ui.style());
+            let count_width = count_text.as_deref().map_or(0.0, |text| {
+                crate::fit::text_width(ui, text, body.clone()) + ui.spacing().item_spacing.x
+            });
+            let path_width = (ui.available_width() - count_width).max(0.0);
+            ui.allocate_ui_with_layout(
+                vec2(path_width, ui.available_height()),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(&state.path).strong().size(15.0)).truncate())
+                        .on_hover_text(&state.path);
+                },
+            );
+            if let Some(text) = count_text {
+                ui.label(egui::RichText::new(text).color(CONFLICT_ACCENT));
+            }
+        },
+    );
 }
 
 /// "Output", the conflict navigator and the per-conflict shortcuts.
 fn render_output_toolbar(ui: &mut Ui, state: &mut ConflictEditorState, selections_enabled: bool) {
     let total = state.conflict_count();
     let active = state.active_conflict;
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Output").size(17.0).color(TEXT_COLOR));
-        ui.label(
-            egui::RichText::new(format!("{} of {} resolved", state.resolved_count(), total))
-                .color(Color32::GRAY),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    let resolved = state.resolved_count();
+    crate::fit::row_with_trailing(
+        ui,
+        "merge_tool_output_toolbar",
+        170.0,
+        |ui| {
             if ui
                 .add_enabled(selections_enabled, egui::Button::new("Clear Selections"))
                 .on_hover_text("Remove the lines picked for this conflict")
@@ -903,8 +911,17 @@ fn render_output_toolbar(ui: &mut Ui, state: &mut ConflictEditorState, selection
                 egui::RichText::new(format!("conflict {} of {}", active + 1, total))
                     .color(CONFLICT_ACCENT),
             );
-        });
-    });
+        },
+        |ui| {
+            ui.label(egui::RichText::new("Output").size(17.0).color(TEXT_COLOR));
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("{resolved} of {total} resolved")).color(Color32::GRAY),
+                )
+                .truncate(),
+            );
+        },
+    );
 }
 
 fn monospace_char_width(ui: &Ui) -> f32 {
@@ -1104,22 +1121,24 @@ fn render_pane_header(
                         None => (spec.label, "", None),
                     },
                 };
-                ui.label(egui::RichText::new(commit).color(TEXT_COLOR));
-                if let Some(place) = place {
-                    ui.label(egui::RichText::new(joiner).color(Color32::GRAY));
-                    egui::Frame::new()
-                        .fill(spec.color.linear_multiply(0.18))
-                        .stroke(Stroke::new(1.0, spec.color.linear_multiply(0.7)))
-                        .corner_radius(CornerRadius::same(3))
-                        .inner_margin(Margin::symmetric(5, 1))
-                        .show(ui, |ui| {
-                            ui.set_max_width((ui.available_width() - 12.0).max(24.0));
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(place).color(spec.color))
-                                    .truncate(),
-                            )
-                            .on_hover_text(place);
-                        });
+                // The commit keeps its full width if it can; the branch takes what is left,
+                // shortened, and is left out when not even a few characters would fit.
+                let body = egui::TextStyle::Body.resolve(ui.style());
+                let spacing = ui.spacing().item_spacing.x;
+                let commit_width = crate::fit::text_width(ui, commit, body.clone());
+                if commit_width > ui.available_width() {
+                    ui.add(egui::Label::new(egui::RichText::new(commit).color(TEXT_COLOR)).truncate())
+                        .on_hover_text(spec.label);
+                } else {
+                    ui.label(egui::RichText::new(commit).color(TEXT_COLOR)).on_hover_text(spec.label);
+                    if let Some(place) = place {
+                        let joiner_width = crate::fit::text_width(ui, joiner, body.clone()) + spacing;
+                        let room = ui.available_width() - joiner_width;
+                        if room >= 40.0 {
+                            ui.label(egui::RichText::new(joiner).color(Color32::GRAY));
+                            crate::fit::chip_within(ui, None, place, spec.color, body, ui.available_width());
+                        }
+                    }
                 }
             });
         },
@@ -1561,6 +1580,46 @@ mod tests {
         assert!(!state.completed[0]);
         let (rows, _) = output_rows(&state);
         assert_eq!(rows[1].origin, Origin::Unresolved(0));
+    }
+
+    #[test]
+    fn a_long_path_leaves_room_for_the_conflict_count_beside_the_buttons() {
+        let text = "<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\nmid\n<<<<<<< ours\nc\n=======\nd\n>>>>>>> theirs\n";
+        let path = "code/TC_5781002/TC_5781002_very_long_folder_name/sub/dir/with/a/really/long/path/file.c";
+        let mut state = ConflictEditorState::new(path.into(), versions(text));
+        state.external_tool = Some("VS Code".into());
+        let ctx = egui::Context::default();
+        let mut output = None;
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(620.0, 600.0))),
+                ..Default::default()
+            };
+            let mut rendered = ctx.run_ui(input, |ui| {
+                render_conflict_merge(ui, &mut state);
+            });
+            rendered.textures_delta.clear();
+            output = Some(rendered);
+        }
+        let output = output.expect("rendered");
+        let text_rect = |wanted: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(shape) if shape.galley.job.text == wanted => {
+                        Some(egui::Rect::from_min_size(shape.pos, shape.galley.size()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("`{wanted}` not rendered"))
+        };
+        let count = text_rect("(2 conflicts)");
+        let button = text_rect("Open in VS Code");
+        assert!(
+            count.right() <= button.left(),
+            "the conflict count {count:?} overlaps the button {button:?}"
+        );
     }
 
     #[test]

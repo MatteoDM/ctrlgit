@@ -168,6 +168,24 @@ Colors match the professional VS Code Dark+ developer palette:
 - `COLOR_DANGER`: `#f14c4c` (Destructive actions)
 - `COLOR_SUCCESS`: `#89d185` (Clean / added lines)
 
+### 4.5 Text That Fits (`fit.rs`)
+Branch, tag, remote and file names have no length limit, so variable text never decides the
+layout. Three rules, each with a helper in `fit.rs`:
+- **One line, shortened**: names in rows and headers are cut with "…" to the room they have
+  (`Label::truncate`, `fit::elided`, `fit::paint_elided`), with the full text on hover.
+- **Chips** (`fit::chip`, `fit::chip_within`): a ref chip never wraps inside. In a wrapping row
+  it moves whole to the next line, and a chip wider than the row is shortened. A chip that would
+  not show a few characters is left out.
+- **Controls first** (`fit::row_with_trailing`): buttons on the right are laid out before the
+  text on the left, which gets what is left. When that is less than a minimum, the row splits:
+  the text on one line, the buttons below, right-aligned and wrapping.
+
+`e2e_layout_survives_very_long_names` opens repositories with very long branch, remote, tag,
+author and path names at 1440, 1100 and 860 px wide, on the graph, the commit card, the working
+changes, Compare, the conflicts panel and the merge tool, and fails on any text drawn over other
+text or squeezed into one or two characters per row (`Driver::layout_problems`). A new panel or
+header with variable text should be added to it.
+
 ---
 
 ## 5. Concurrency & Safety Model

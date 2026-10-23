@@ -104,17 +104,29 @@ struct TextHit {
     clip: Rect,
     /// Where the text itself is drawn.
     rect: Rect,
+    /// Characters on each laid-out row, to spot text squeezed into a too narrow column.
+    rows: Vec<usize>,
 }
 
 fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>) {
     match shape {
         Shape::Text(text) => {
-            let rect = Rect::from_min_size(text.pos, text.galley.rect.size());
+            // The glyphs' extent: a label continuing a wrapped row has a galley that starts at
+            // the row's left edge, with its text indented after the previous widget.
+            let rect = text
+                .galley
+                .rows
+                .iter()
+                .filter(|row| row.char_count_excluding_newline().0 > 0)
+                .map(|row| row.rect_without_leading_space().translate(text.pos.to_vec2()))
+                .reduce(|a, b| a.union(b))
+                .unwrap_or_else(|| Rect::from_min_size(text.pos, text.galley.rect.size()));
             out.push(TextHit {
                 text: text.galley.job.text.clone(),
                 center: rect.center(),
                 clip,
                 rect,
+                rows: text.galley.rows.iter().map(|row| row.char_count_excluding_newline().0).collect(),
             })
         }
         Shape::Vec(shapes) => {
@@ -143,6 +155,8 @@ struct Driver {
     app: CtrlGitApp,
     widgets: Vec<Widget>,
     texts: Vec<TextHit>,
+    /// Window size; the layout audit varies it.
+    viewport: Vec2,
 }
 
 impl Driver {
@@ -164,6 +178,7 @@ impl Driver {
             app,
             widgets: Vec::new(),
             texts: Vec::new(),
+            viewport: VIEWPORT,
         };
         driver.run_until("repository state with a working-tree change", |app| {
             app.repo_state.as_ref().is_some_and(|repo| repo.changes > 0)
@@ -173,7 +188,7 @@ impl Driver {
 
     fn step(&mut self, events: Vec<Event>) {
         let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, VIEWPORT)),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.viewport)),
             focused: true,
             events,
             ..Default::default()
@@ -327,7 +342,7 @@ impl Driver {
     }
 
     fn widget_matches(&self, label: &str) -> Vec<&Widget> {
-        let viewport = Rect::from_min_size(Pos2::ZERO, VIEWPORT);
+        let viewport = Rect::from_min_size(Pos2::ZERO, self.viewport);
         self.widgets
             .iter()
             .filter(|w| w.label == label && viewport.contains(w.center))
@@ -402,6 +417,34 @@ impl Driver {
             panic!("no visible `{label}`; visible: {:?}", self.visible_labels())
         });
         self.click_with(pos, PointerButton::Secondary);
+    }
+
+    /// Text drawn over other text, or squeezed into a column so narrow that it runs down one or
+    /// two characters per row. Each problem names the texts and where they are.
+    fn layout_problems(&self) -> Vec<String> {
+        let visible: Vec<(&TextHit, Rect)> = self
+            .texts
+            .iter()
+            .filter(|t| !t.text.trim().is_empty())
+            .map(|t| (t, t.rect.intersect(t.clip)))
+            .filter(|(_, r)| r.width() > 0.5 && r.height() > 0.5)
+            .collect();
+        let mut problems = Vec::new();
+        for (text, rect) in &visible {
+            let rows = &text.rows;
+            if rows.len() >= 3 && rows[..rows.len() - 1].iter().all(|&chars| chars <= 2) {
+                problems.push(format!("`{}` is squeezed into one or two characters per row at {rect:?}", text.text));
+            }
+        }
+        for (i, (a, ra)) in visible.iter().enumerate() {
+            for (b, rb) in &visible[i + 1..] {
+                let overlap = ra.intersect(*rb);
+                if overlap.width() > 2.0 && overlap.height() > 2.0 {
+                    problems.push(format!("`{}` {ra:?} overlaps `{}` {rb:?}", a.text, b.text));
+                }
+            }
+        }
+        problems
     }
 
     fn click_label(&mut self, label: &str) {
@@ -2231,5 +2274,129 @@ fn e2e_rebase_editor_cherry_picks_selected_commits_dropping_one() {
 
         assert_eq!(git_stdout(&repo, &["log", "--format=%s", "main"]).trim(), "topic one\nsecond\nbase");
         assert_eq!(git_stdout(&repo, &["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+    });
+}
+
+const LONG_BRANCH: &str = "fix/GEN-5908_sin_cos_fusa_diagnostic_with_a_branch_name_far_longer_than_any_panel";
+const LONG_RELEASE: &str = "release/EVIVCU_D010_00_0_integration_candidate_for_the_quarterly_delivery";
+const LONG_TAG: &str = "gen2vi_R_INT_DEV_20261019T150901Z_nightly_integration_build";
+const LONG_PATH: &str =
+    "code/TC_5781002/TC_5781002_very_long_component_folder/src/drivers/cdd/sensor_fusion_diagnostics.c";
+
+/// A repository whose names are all far too long for their columns: branches, a remote branch,
+/// tags, a deep path, a long subject, a merge and a working-tree change.
+fn long_names_repo(area: &Path) -> PathBuf {
+    let repo = area.join("repo");
+    fs::create_dir_all(&repo).expect("create repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Thibault, Vincent Alexandre Maximilian"]);
+    git(&repo, &["config", "user.email", "vincent.alexandre.maximilian.thibault@an-example-company.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    let file = repo.join(LONG_PATH);
+    fs::create_dir_all(file.parent().unwrap()).expect("create deep folders");
+    fs::write(&file, "int a = 1;\n").expect("write deep file");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "Merged PR 29611: Feature/fix pipfile for standard odms core POST with a subject long enough to need wrapping in every panel"]);
+    git(&repo, &["checkout", "-qb", LONG_BRANCH]);
+    fs::write(&file, "int a = 2;\n").expect("edit deep file");
+    git(&repo, &["commit", "-qam", "Fix sin/cos FuSa diagnostic"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["checkout", "-qb", LONG_RELEASE]);
+    fs::write(repo.join("other.txt"), "x\n").expect("write other file");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "Prepare release"]);
+    git(&repo, &["merge", "-q", "--no-ff", "-m", &format!("Merge branch '{LONG_BRANCH}' into '{LONG_RELEASE}'"), LONG_BRANCH]);
+    git(&repo, &["update-ref", &format!("refs/remotes/origin/{LONG_RELEASE}"), "HEAD"]);
+    git(&repo, &["update-ref", &format!("refs/remotes/origin/{LONG_BRANCH}"), LONG_BRANCH]);
+    git(&repo, &["tag", LONG_TAG]);
+    git(&repo, &["tag", "v1.2.3-rc.1+build.20261019.with.metadata"]);
+    fs::write(&file, "int a = 3;\n").expect("change deep file");
+    canonical_path(&repo).expect("canonicalize repository")
+}
+
+/// A merge of two long-named branches stopped at a conflict in a deeply nested file.
+fn long_names_conflict_repo(area: &Path) -> PathBuf {
+    let repo = area.join("conflict");
+    fs::create_dir_all(&repo).expect("create repository");
+    git(&repo, &["init", "-q", "-b", LONG_RELEASE]);
+    git(&repo, &["config", "user.name", "Marzo, Pierluigi Giovanni Battista"]);
+    git(&repo, &["config", "user.email", "pierluigi.giovanni.battista.marzo@an-example-company.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    let file = repo.join(LONG_PATH);
+    fs::create_dir_all(file.parent().unwrap()).expect("create deep folders");
+    fs::write(&file, "before\nbase\nafter\n").expect("write base");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-qb", LONG_BRANCH]);
+    fs::write(&file, "before\nincoming change with a long line of code that keeps going\nafter\n").expect("write incoming");
+    git(&repo, &["commit", "-qam", "Fix sin/cos FuSa diagnostic thresholds for the sensor fusion component"]);
+    git(&repo, &["checkout", "-q", LONG_RELEASE]);
+    fs::write(&file, "before\ncurrent change\nafter\n").expect("write current");
+    git(&repo, &["commit", "-qam", "Prepare the release candidate with the integration fixes"]);
+    let merge = Command::new("git")
+        .args(["merge", LONG_BRANCH])
+        .current_dir(&repo)
+        .output()
+        .expect("start the merge");
+    assert!(!merge.status.success(), "the merge stops at a conflict");
+    canonical_path(&repo).expect("canonicalize repository")
+}
+
+/// No text drawn over other text, nor squeezed one character per row, with very long names, at
+/// several window sizes: graph, commit card, working changes, sidebar, Compare, the conflicts
+/// panel and the merge tool.
+#[test]
+fn e2e_layout_survives_very_long_names() {
+    run_isolated("e2e_layout_survives_very_long_names", |area| {
+        let repo = long_names_repo(area);
+        let head_short = git_stdout(&repo, &["rev-parse", "--short=7", "HEAD"]).trim().to_string();
+        let mut problems = Vec::new();
+        for size in [vec2(1440.0, 900.0), vec2(1100.0, 760.0), vec2(860.0, 600.0)] {
+            let mut d = Driver::open_with(&repo, |app| {
+                app.sidebar_state.branches_open = true;
+                app.sidebar_state.remotes_open = true;
+                app.sidebar_state.tags_open = true;
+            });
+            d.viewport = size;
+            d.settle();
+            let check = |d: &Driver, screen: &str, problems: &mut Vec<String>| {
+                for problem in d.layout_problems() {
+                    problems.push(format!("[{}x{} {screen}] {problem}", size.x, size.y));
+                }
+            };
+            check(&d, "graph", &mut problems);
+            if let Some(pos) = d.text_center(&head_short) {
+                d.click(pos);
+                d.run_until("the commit detail to load", |app| app.commit_detail.is_some());
+                d.settle();
+                check(&d, "commit card", &mut problems);
+            } else {
+                problems.push(format!("[{}x{}] commit {head_short} not visible", size.x, size.y));
+            }
+            d.click_label("Changes");
+            d.settle();
+            check(&d, "changes", &mut problems);
+            d.click_label("Compare");
+            d.settle();
+            check(&d, "compare", &mut problems);
+        }
+        let conflict = long_names_conflict_repo(area);
+        for size in [vec2(1440.0, 900.0), vec2(1100.0, 760.0), vec2(860.0, 600.0)] {
+            let mut d = Driver::open_with(&conflict, |app| app.sidebar_state.branches_open = true);
+            d.viewport = size;
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            for problem in d.layout_problems() {
+                problems.push(format!("[{}x{} conflicts panel] {problem}", size.x, size.y));
+            }
+            d.click_label(&format!("C {LONG_PATH}"));
+            d.settle();
+            assert!(d.app.inspector_state.conflict_editor.is_some(), "the merge tool opens");
+            for problem in d.layout_problems() {
+                problems.push(format!("[{}x{} merge tool] {problem}", size.x, size.y));
+            }
+        }
+        problems.dedup();
+        assert!(problems.is_empty(), "{} layout problems:\n{}", problems.len(), problems.join("\n"));
     });
 }

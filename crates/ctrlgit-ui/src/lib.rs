@@ -2,6 +2,7 @@ pub mod app;
 pub mod branch_menu;
 pub mod console;
 pub mod dialog;
+pub mod fit;
 pub mod graph;
 pub mod icons;
 pub mod inspector;
