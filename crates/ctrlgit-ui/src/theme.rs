@@ -1,6 +1,6 @@
 use egui::{Color32, FontId, Stroke, Visuals};
 
-// VS Code Dark+ / GitKraken Dark Theme Palette
+// VS Code Dark+ style dark theme palette
 pub const COLOR_BG_PRIMARY: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x1e); // #1e1e1e
 pub const COLOR_BG_SECONDARY: Color32 = Color32::from_rgb(0x25, 0x25, 0x26); // #252526
 pub const COLOR_BG_TERTIARY: Color32 = Color32::from_rgb(0x2d, 0x2d, 0x2d); // #2d2d2d
@@ -9,7 +9,7 @@ pub const COLOR_BG_ACTIVE: Color32 = Color32::from_rgb(0x32, 0x38, 0x42); // #32
 pub const COLOR_BG_SELECTED: Color32 = Color32::from_rgb(0x04, 0x39, 0x5e); // #04395e
 pub const COLOR_BG_SELECTED_INACTIVE: Color32 = Color32::from_rgb(0x37, 0x37, 0x3d);
 
-// Azzurrino / Light Azure Selection (GitKraken / Modern IDE multi-selection style)
+// Azzurrino / Light Azure Selection (modern IDE multi-selection style)
 pub const COLOR_SELECTION_AZZURRINO_BG: Color32 = Color32::from_rgb(18, 64, 105); // #124069
 pub const COLOR_SELECTION_AZZURRINO_BORDER: Color32 = Color32::from_rgb(56, 160, 248); // #38a0f8
 pub const COLOR_SELECTION_AZZURRINO_STRIPE: Color32 = Color32::from_rgb(64, 180, 255); // #40b4ff
@@ -67,7 +67,7 @@ pub const COLOR_BG_VIOLET_SELECTED: Color32 = Color32::from_rgb(0x3b, 0x2a, 0x52
 pub const COLOR_BUTTON_VIOLET: Color32 = Color32::from_rgb(0x6b, 0x4f, 0xa0); // #6b4fa0
 pub const COLOR_ACCENT_ORANGE: Color32 = Color32::from_rgb(0xe5, 0xa1, 0x3a);
 
-// 16 Signature Graph Lane Colors (from Git Graph / GitKraken / VS Code)
+// 16 Signature Graph Lane Colors (from Git Graph / VS Code)
 pub const GRAPH_PALETTE: [Color32; 16] = [
     Color32::from_rgb(0x4c, 0x9d, 0xf3), // 0: #4c9df3
     Color32::from_rgb(0xb5, 0x7e, 0xdc), // 1: #b57edc

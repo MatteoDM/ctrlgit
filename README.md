@@ -18,7 +18,7 @@
 
 **CtrlGit** is a native, keyboard-friendly desktop Git workbench written entirely in pure Rust. Built with [`eframe`](https://github.com/emilk/egui/tree/master/crates/eframe) and [`wgpu`](https://wgpu.rs/), CtrlGit bypasses the heavy web stacks (Electron, WebKit, Chromium) to achieve instantaneous startup, negligible memory overhead (< 60 MB RAM), and consistent 60+ FPS immediate-mode GPU rendering.
 
-Inspired by the polished visual organization of modern tools like GitKraken and VS Code, CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-level partial staging, deep stash and worktree integration, and bulletproof safety guardrails.
+Inspired by the polished visual organization of modern tools like VS Code, CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-level partial staging, deep stash and worktree integration, and bulletproof safety guardrails.
 
 ---
 

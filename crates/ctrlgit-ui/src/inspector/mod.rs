@@ -626,9 +626,9 @@ pub fn render_inspector(
         // A merge, rebase, cherry-pick or revert is in progress: its conflicts and how to finish it.
         requested_action = operation_panel::render_operation_panel(ui, state, repo, &kind);
     } else {
-        // Working Directory / WIP changes mode (GitKraken-Style Right Toolbar)
+        // Working Directory / WIP changes mode (right toolbar)
         ui.vertical(|ui| {
-            // Header Bar (GitKraken: "3 file changes on b-6" + view switcher)
+            // Header Bar ("3 file changes on b-6" + view switcher)
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
                 let is_compact = avail_w < 270.0;
@@ -769,7 +769,7 @@ pub fn render_inspector(
             let commit_box_h = 184.0;
             let files_area_h = (ui.available_height() - commit_box_h - 10.0).max(60.0);
 
-            // Files Scroll Area: UNSTAGED FIRST, STAGED SECOND (GitKraken Layout)
+            // Files Scroll Area: UNSTAGED FIRST, STAGED SECOND
             egui::ScrollArea::vertical()
                 .id_salt("inspector_wip_files_scroll")
                 .auto_shrink([false, false])
@@ -1157,7 +1157,7 @@ pub fn render_inspector(
                                 }
                             });
 
-                            // Clean GitKraken status indicator
+                            // Clean status indicator
                             let (status_symbol, status_color) = match file.status.as_str() {
                                 "C" => ("C", Color32::from_rgb(100, 230, 222)),
                                 "A" => ("+", COLOR_SUCCESS),
@@ -1503,7 +1503,7 @@ pub fn render_inspector(
                                 }
                             });
 
-                            // Clean GitKraken status indicator
+                            // Clean status indicator
                             let (status_symbol, status_color) = match file.status.as_str() {
                                 "C" => ("C", Color32::from_rgb(100, 230, 222)),
                                 "A" => ("+", COLOR_SUCCESS),
@@ -1569,7 +1569,7 @@ pub fn render_inspector(
             ui.separator();
             ui.add_space(2.0);
 
-            // Pinned Bottom Commit Box (GitKraken Commit Panel Action Area)
+            // Pinned Bottom Commit Box (commit panel action area)
             ui.vertical(|commit_ui| {
                 let staged_count = repo.working.staged.len();
                 let can_commit =
@@ -1616,7 +1616,7 @@ pub fn render_inspector(
 
                 commit_ui.add_space(6.0);
 
-                // GitKraken Full-Width Commit Button
+                // Full-width commit button
                 let btn_text = if !can_commit {
                     "Type a message to commit".to_string()
                 } else if state.amend {

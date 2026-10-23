@@ -784,7 +784,7 @@ impl CtrlGitApp {
                     }
                     ui.separator();
 
-                    // Fetch / pull: the arrow chooses what the button runs, like GitKraken.
+                    // Fetch / pull: the arrow chooses what the button runs.
                     let mode = ToolbarFetchMode::from_config(&self.config.toolbar_fetch_action);
                     let (icon, label) = if mode == ToolbarFetchMode::FetchAll {
                         (Codicon::RepoFetch, "Fetch")
@@ -2454,7 +2454,7 @@ impl eframe::App for CtrlGitApp {
             }
         }
 
-        // Top Toolbar & Menu Bar (GitKraken Layout)
+        // Top Toolbar & Menu Bar
         egui::Panel::top("top_menu").show(ui, |ui| {
             let avail_w = ui.available_width();
 
@@ -3650,7 +3650,7 @@ impl eframe::App for CtrlGitApp {
                         let mut close_diff = false;
                         let mut diff_action = None;
                         ui.vertical(|ui| {
-                            // Center-Stage Diff Top Bar (GitKraken Tabbed Editor)
+                            // Center-Stage Diff Top Bar (tabbed editor)
                             let total_w = ui.available_width();
                             let is_working_tree = self.inspector_state.is_working_tree;
                             let is_staged = self.inspector_state.is_staged;
@@ -4251,7 +4251,7 @@ impl eframe::App for CtrlGitApp {
                 }
             }
             AppTab::Changes => {
-                // Working Changes seamlessly integrates into the Right Toolbar & Central Diff View (GitKraken-Style)
+                // Working Changes seamlessly integrates into the Right Toolbar & Central Diff View
                 self.active_tab = AppTab::Graph;
                 self.selected_hashes.clear();
                 self.selected_hashes.insert("WORKTREE".to_string());

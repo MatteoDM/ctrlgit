@@ -1314,7 +1314,7 @@ fn render_appearance_section(
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Theme:").strong());
                     ui.label(
-                        egui::RichText::new("VS Code Dark+ & GitKraken Precision Palette")
+                        egui::RichText::new("VS Code Dark+ Precision Palette")
                             .color(COLOR_ACCENT_CYAN),
                     );
                 });

@@ -1207,7 +1207,7 @@ pub fn render_sidebar(
             ui.add_space(4.0);
         }
 
-        // Local Branches (GitKraken: LOCAL)
+        // Local Branches (LOCAL)
         let mut add_branch_clicked = false;
         let branches_id = ui.make_persistent_id("sidebar_branches_section");
         let mut branches_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), branches_id, state.branches_open);
@@ -1342,7 +1342,7 @@ pub fn render_sidebar(
 
         ui.add_space(6.0);
 
-        // Remote Branches (GitKraken: REMOTE)
+        // Remote Branches (REMOTE)
         if !repo.remote_branches.is_empty() {
             let remotes_id = ui.make_persistent_id("sidebar_remotes_section");
             let mut remotes_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), remotes_id, state.remotes_open);
@@ -1447,7 +1447,7 @@ pub fn render_sidebar(
             ui.add_space(6.0);
         }
 
-        // Submodules with status badges (GitKraken: SUBMODULES)
+        // Submodules with status badges (SUBMODULES)
         if !repo.submodules.is_empty() {
             let submodules_id = ui.make_persistent_id("sidebar_submodules_section");
             let mut submodules_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), submodules_id, state.submodules_open);
@@ -1587,7 +1587,7 @@ pub fn render_sidebar(
             ui.add_space(6.0);
         }
 
-        // Tags (GitKraken: TAGS): local tags, then tags that exist only on a remote.
+        // Tags (TAGS): local tags, then tags that exist only on a remote.
         if !repo.tags.is_empty() || !repo.remote_only_tags.is_empty() {
             let mut add_tag_clicked = false;
             let tags_id = ui.make_persistent_id("sidebar_tags_section");
@@ -1749,7 +1749,7 @@ pub fn render_sidebar(
             ui.add_space(6.0);
         }
 
-        // Worktrees (GitKraken: WORKTREES)
+        // Worktrees (WORKTREES)
         {
             let mut add_wt_clicked = false;
             let worktrees_id = ui.make_persistent_id("sidebar_worktrees_section");

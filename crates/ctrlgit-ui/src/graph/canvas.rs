@@ -923,7 +923,7 @@ pub fn render_graph_canvas(
                         graph_painter.circle_stroke(dot_center, DOT_RADIUS + 1.0, Stroke::new(2.0, COLOR_SUCCESS));
                     }
 
-                    // GitKraken WIP Badge & Label
+                    // WIP badge & label
                     let badge_x = rect.left() + graph_col_width + 4.0;
                     let stat_text = format!("+{}", repo.changes);
                     let stat_w = stat_text.len() as f32 * 7.0 + 10.0;
