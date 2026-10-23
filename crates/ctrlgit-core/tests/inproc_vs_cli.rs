@@ -1240,3 +1240,101 @@ fn refresh_reads_match_git_test() {
     fx.git(&["checkout", "-q", "--detach", "HEAD~1"]);
     refresh_reads_match_git(fx.root(), "a detached HEAD");
 }
+
+#[test]
+fn diffs_and_details_between_fixed_commits_are_cached_until_the_config_changes() {
+    use ctrlgit_core::ops::{cached_file_diff, get_file_diff};
+    use ctrlgit_core::repo::{cached_commit_detail, get_commit_detail};
+    let fx = Fixture::new("result_cache");
+    fx.write("a.txt", "one\n");
+    fx.commit("first");
+    fx.write("a.txt", "one\ntwo\n");
+    fx.commit("second");
+    let hash = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let parent = fx.git(&["rev-parse", "HEAD~1"]).trim().to_string();
+    let source = DiffSource::Commit {
+        hash: hash.clone(),
+        parent: Some(parent.clone()),
+    };
+
+    assert!(cached_file_diff(fx.root(), &source, "a.txt").is_none());
+    let diff = get_file_diff(fx.root(), &source, "a.txt", "M").expect("diff");
+    assert_eq!(
+        diff,
+        get_file_diff_cli(fx.root(), &source, "a.txt", "M").expect("git diff")
+    );
+    assert_eq!(cached_file_diff(fx.root(), &source, "a.txt").as_deref(), Some(diff.as_str()));
+    let detail = get_commit_detail(fx.root(), &hash).expect("detail").expect("commit");
+    assert_eq!(
+        cached_commit_detail(fx.root(), &hash).map(|d| d.files.len()),
+        Some(detail.files.len())
+    );
+
+    // A branch name can move: never cached.
+    let by_name = DiffSource::Compare {
+        from: parent.clone(),
+        to: "main".into(),
+    };
+    get_file_diff(fx.root(), &by_name, "a.txt", "M").expect("diff by name");
+    assert!(cached_file_diff(fx.root(), &by_name, "a.txt").is_none());
+
+    // Any configuration change may change diffs (a driver, the algorithm): start over.
+    let config = fx.path().join(".git").join("config");
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    fs::File::options()
+        .append(true)
+        .open(&config)
+        .and_then(|f| f.set_modified(later))
+        .expect("touch config");
+    assert!(cached_file_diff(fx.root(), &source, "a.txt").is_none());
+    assert!(cached_commit_detail(fx.root(), &hash).is_none());
+}
+
+#[test]
+fn prefetch_fills_the_cache_in_the_background() {
+    use ctrlgit_core::ops::cached_file_diff;
+    use ctrlgit_core::prefetch::{PrefetchTask, prefetch};
+    use ctrlgit_core::repo::cached_commit_detail;
+    let fx = Fixture::new("prefetch");
+    fx.write("a.txt", "one\n");
+    fx.write("b.txt", "uno\n");
+    fx.commit("first");
+    fx.write("a.txt", "one\ntwo\n");
+    fx.write("b.txt", "uno\ndue\n");
+    fx.commit("second");
+    let hash = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let parent = fx.git(&["rev-parse", "HEAD~1"]).trim().to_string();
+    let source = DiffSource::Commit {
+        hash: hash.clone(),
+        parent: Some(parent.clone()),
+    };
+    let tasks = vec![
+        PrefetchTask::FileDiff {
+            source: source.clone(),
+            path: "a.txt".into(),
+        },
+        PrefetchTask::CommitDetail {
+            hash: parent.clone(),
+        },
+        PrefetchTask::FileDiff {
+            source: source.clone(),
+            path: "b.txt".into(),
+        },
+    ];
+    // Another test may replace the queue meanwhile; submit again until it lands.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        prefetch(fx.root(), tasks.clone());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let done = cached_commit_detail(fx.root(), &parent).is_some()
+            && cached_file_diff(fx.root(), &source, "b.txt").is_some();
+        if done {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "prefetch never ran");
+    }
+    assert_eq!(
+        cached_file_diff(fx.root(), &source, "a.txt"),
+        Some(get_file_diff_cli(fx.root(), &source, "a.txt", "M").expect("git diff"))
+    );
+}

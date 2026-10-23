@@ -26,6 +26,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Operations started from dialogs and menus (create, rename and delete branches and tags, push
   tags, delete remote branches, merge, rebase, reset, revert, undo/redo, worktrees, bisect) run in
   the background instead of freezing the window while `git` works.
+- Selecting a commit and opening its files' diffs is faster: once a commit is shown, the diffs of
+  its files and the details of the commits next to it are read ahead in the background; commits
+  and diffs seen before open instantly (up to 256 MB kept in memory, dropped when the git
+  configuration changes); reads reuse a cache of decompressed objects instead of starting cold
+  every click; and results appear as soon as they are ready instead of up to 100 ms later.
 - One mouse-wheel notch scrolls 100 points, like browsers, GitKraken or VS Code, instead of about
   one graph row.
 

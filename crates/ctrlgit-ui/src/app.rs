@@ -5,7 +5,10 @@ use ctrlgit_core::git_exec;
 use ctrlgit_core::interactive_rebase::{branch_rebase_plan, cherry_pick_plan, run_interactive_rebase};
 use ctrlgit_core::mergetool::{MergeToolOutcome, effective_merge_tool, merge_tool_name, run_merge_tool};
 use ctrlgit_core::ops::*;
-use ctrlgit_core::repo::{RefreshCursor, RefreshOutcome, get_commit_detail, refresh_repo_state};
+use ctrlgit_core::prefetch::{PrefetchTask, prefetch};
+use ctrlgit_core::repo::{
+    RefreshCursor, RefreshOutcome, cached_commit_detail, get_commit_detail, refresh_repo_state,
+};
 use ctrlgit_core::types::{CommitDetail, DiffSource, FileChange, Filter, RepoState, Row, Scope};
 use ctrlgit_core::watcher::{WatcherHandle, start_watcher};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -396,6 +399,8 @@ pub struct CtrlGitApp {
     pub commit_detail_loading: Option<String>,
     /// Open the first changed file once the loading commit details arrive (double click).
     pub open_first_file_on_detail: bool,
+    /// Wakes the window when a background read finishes, instead of waiting for the next poll.
+    pub repaint: egui::Context,
     pub window_focused: bool,
 
     /// Results of the external merge tool: the file and what happened once the tool closed.
@@ -586,6 +591,7 @@ impl CtrlGitApp {
             commit_detail_request_id: 0,
             commit_detail_loading: None,
             open_first_file_on_detail: false,
+            repaint: ctx.clone(),
             window_focused: true,
             auto_fetch_tx,
             auto_fetch_rx,
@@ -1469,11 +1475,20 @@ impl CtrlGitApp {
     fn request_file_diff(&mut self, source: DiffSource, file: &FileChange, show_loading: bool) {
         self.diff_request_id += 1;
         let id = self.diff_request_id;
+        if let Some(diff) = cached_file_diff(&self.repo_root, &source, &file.path) {
+            // Seen before or prefetched: it shows on the next frame, without a spinner.
+            self.diff_loading = false;
+            let root = self.repo_root.clone();
+            let _ = self.diff_tx.send((id, root, file.path.clone(), Ok(diff)));
+            self.repaint.request_repaint();
+            return;
+        }
         if show_loading {
             self.diff_loading = true;
             self.inspector_state.diff_content = Some(String::new());
         }
         let tx = self.diff_tx.clone();
+        let repaint = self.repaint.clone();
         let root = self.repo_root.clone();
         let path = file.path.clone();
         let status = file.status.clone();
@@ -1483,6 +1498,7 @@ impl CtrlGitApp {
                 let result =
                     get_file_diff(&root, &source, &path, &status).map_err(|e| e.to_string());
                 let _ = tx.send((id, root, path, result));
+                repaint.request_repaint();
             });
         if spawned.is_err() {
             self.diff_loading = false;
@@ -1533,8 +1549,17 @@ impl CtrlGitApp {
     fn request_commit_detail(&mut self, hash: &str) {
         self.commit_detail_request_id += 1;
         let id = self.commit_detail_request_id;
+        if let Some(detail) = cached_commit_detail(&self.repo_root, hash) {
+            // Seen before or prefetched: it shows on the next frame, without a spinner.
+            self.commit_detail_loading = None;
+            let root = self.repo_root.clone();
+            let _ = self.commit_detail_tx.send((id, root, hash.to_string(), Ok(Some(detail))));
+            self.repaint.request_repaint();
+            return;
+        }
         self.commit_detail_loading = Some(hash.to_string());
         let tx = self.commit_detail_tx.clone();
+        let repaint = self.repaint.clone();
         let root = self.repo_root.clone();
         let hash = hash.to_string();
         let spawned = std::thread::Builder::new()
@@ -1542,10 +1567,51 @@ impl CtrlGitApp {
             .spawn(move || {
                 let result = get_commit_detail(&root, &hash).map_err(|e| e.to_string());
                 let _ = tx.send((id, root, hash, result));
+                repaint.request_repaint();
             });
         if spawned.is_err() {
             self.commit_detail_loading = None;
         }
+    }
+
+    /// Reads ahead what the next click on the shown commit will likely want: its files' diffs
+    /// and the details of the commits next to it in the graph.
+    fn prefetch_around_commit(&mut self) {
+        /// Files read before the neighbours (the ones clicked first), and in all.
+        const FIRST_FILES: usize = 6;
+        const MAX_FILES: usize = 80;
+        let Some(detail) = self.commit_detail.as_ref() else {
+            return;
+        };
+        let source = DiffSource::Commit {
+            hash: detail.hash.clone(),
+            parent: detail.parents.first().cloned(),
+        };
+        let file_task = |file: &FileChange| PrefetchTask::FileDiff {
+            source: source.clone(),
+            path: file.path.clone(),
+        };
+        let mut tasks: Vec<PrefetchTask> =
+            detail.files.iter().take(FIRST_FILES).map(file_task).collect();
+        if let Some(repo) = self.repo_state.as_ref()
+            && let Some(index) = repo.rows.iter().position(|row| row.hash == detail.hash)
+        {
+            let neighbours = [index + 1, index.wrapping_sub(1), index + 2, index.wrapping_sub(2)];
+            tasks.extend(neighbours.iter().filter_map(|&i| repo.rows.get(i)).map(|row| {
+                PrefetchTask::CommitDetail {
+                    hash: row.hash.clone(),
+                }
+            }));
+        }
+        tasks.extend(
+            detail
+                .files
+                .iter()
+                .skip(FIRST_FILES)
+                .take(MAX_FILES - FIRST_FILES)
+                .map(file_task),
+        );
+        prefetch(&self.repo_root, tasks);
     }
 
     /// Opens the first changed file of the commit shown in the inspector.
@@ -2280,6 +2346,7 @@ impl eframe::App for CtrlGitApp {
                 Ok(detail) => {
                     self.commit_detail = detail;
                     self.multi_commit_detail = None;
+                    self.prefetch_around_commit();
                     if std::mem::take(&mut self.open_first_file_on_detail) {
                         self.open_first_commit_file();
                     }

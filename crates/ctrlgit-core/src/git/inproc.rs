@@ -43,37 +43,108 @@ pub fn enabled() -> bool {
     !env_off && IN_PROCESS.load(Ordering::Relaxed)
 }
 
-/// Opens `root` once and reuses it: opening reads every configuration file. Objects written
-/// later (commits, fetches) are still found, since the object database rescans its packs when
-/// an object is missing. A change to the repository's or the user's configuration (say
-/// `core.autocrlf` from Settings) opens it again.
-pub(crate) fn open(root: &str) -> InprocResult<gix::Repository> {
-    type Cached = (
-        Vec<Option<std::time::SystemTime>>,
-        gix::ThreadSafeRepository,
-    );
-    static REPOS: OnceLock<Mutex<HashMap<PathBuf, Cached>>> = OnceLock::new();
+/// Memory one repository handle may use for delta bases it has already resolved. Without it,
+/// every object read from a pack re-inflates its whole delta chain, which in large, densely
+/// packed repositories is most of the time spent selecting a commit or opening a diff.
+const PACK_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// Memory one repository handle may use for fully decoded objects (trees and blobs that the
+/// next click reads again).
+const OBJECT_CACHE_BYTES: usize = 32 * 1024 * 1024;
+/// Idle handles kept per repository: enough for the reads that run at the same time (a click,
+/// the prefetch and a refresh) to each find a warm one.
+const IDLE_HANDLES: usize = 3;
+
+struct Pooled {
+    stamp: Vec<Option<std::time::SystemTime>>,
+    shared: gix::ThreadSafeRepository,
+    idle: Vec<gix::Repository>,
+}
+
+static REPOS: OnceLock<Mutex<HashMap<PathBuf, Pooled>>> = OnceLock::new();
+
+/// A repository handle borrowed from the pool [`open`] keeps; dropping it returns the handle,
+/// caches and all, for the next read.
+pub(crate) struct Repo {
+    repo: Option<gix::Repository>,
+    key: PathBuf,
+    stamp: Vec<Option<std::time::SystemTime>>,
+}
+
+impl std::ops::Deref for Repo {
+    type Target = gix::Repository;
+    fn deref(&self) -> &gix::Repository {
+        self.repo.as_ref().expect("handle present until drop")
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let Some(repo) = self.repo.take() else {
+            return;
+        };
+        let Some(repos) = REPOS.get() else {
+            return;
+        };
+        let Ok(mut repos) = repos.lock() else {
+            return;
+        };
+        if let Some(pooled) = repos.get_mut(&self.key)
+            && pooled.stamp == self.stamp
+            && pooled.idle.len() < IDLE_HANDLES
+        {
+            pooled.idle.push(repo);
+        }
+    }
+}
+
+/// Opens `root` once and reuses it: opening reads every configuration file, and a handle that
+/// served the previous click still holds the objects and delta bases the next one needs.
+/// Objects written later (commits, fetches) are still found, since the object database rescans
+/// its packs when an object is missing. A change to the repository's or the user's
+/// configuration (say `core.autocrlf` from Settings) opens it again.
+pub(crate) fn open(root: &str) -> InprocResult<Repo> {
     let key = PathBuf::from(root);
     let stamp = config_stamp(&key);
     let mut repos = REPOS.get_or_init(Default::default).lock().map_err(err)?;
-    let repo = match repos.get(&key) {
-        Some((cached, repo)) if *cached == stamp => repo.to_thread_local(),
+    let pooled = match repos.get_mut(&key) {
+        Some(pooled) if pooled.stamp == stamp => pooled,
         _ => {
-            let repo = gix::ThreadSafeRepository::open(&key).map_err(err)?;
-            let local = repo.to_thread_local();
-            repos.insert(key, (stamp, repo));
-            local
+            let shared = gix::ThreadSafeRepository::open(&key).map_err(err)?;
+            repos.insert(
+                key.clone(),
+                Pooled {
+                    stamp: stamp.clone(),
+                    shared,
+                    idle: Vec::new(),
+                },
+            );
+            repos.get_mut(&key).expect("just inserted")
+        }
+    };
+    let repo = match pooled.idle.pop() {
+        Some(repo) => repo,
+        None => {
+            let mut repo = pooled.shared.to_thread_local();
+            repo.objects.set_pack_cache(|| {
+                Box::new(gix::odb::pack::cache::lru::MemoryCappedHashmap::new(
+                    PACK_CACHE_BYTES,
+                ))
+            });
+            repo.object_cache_size(OBJECT_CACHE_BYTES);
+            repo
         }
     };
     drop(repos);
-    let mut repo = repo;
-    repo.object_cache_size_if_unset(8 * 1024 * 1024);
-    Ok(repo)
+    Ok(Repo {
+        repo: Some(repo),
+        key,
+        stamp,
+    })
 }
 
 /// Modification times of the configuration files git reads for `root`: the repository's own
 /// and the user's global ones.
-fn config_stamp(root: &std::path::Path) -> Vec<Option<std::time::SystemTime>> {
+pub(crate) fn config_stamp(root: &std::path::Path) -> Vec<Option<std::time::SystemTime>> {
     let mut files = Vec::new();
     if let Some(dirs) = crate::git::gitdir::resolve_git_dirs(root) {
         files.push(dirs.common_dir.join("config"));

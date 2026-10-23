@@ -1116,7 +1116,67 @@ pub fn update_submodules(root: &str, paths: Option<&[String]>, recursive: bool) 
     Ok(())
 }
 
+/// The two commits a diff of `source` compares, when both are fixed (full object ids) and its
+/// result can be cached: `(from, to)`, `from` being `None` for the empty tree.
+fn fixed_revisions(source: &DiffSource) -> Option<(Option<&str>, &str)> {
+    use crate::git::inproc_cache::is_object_id;
+    let (from, to) = match source {
+        DiffSource::Commit { hash, parent } => (parent.as_deref(), hash.as_str()),
+        DiffSource::Compare { from, to } => (Some(from.as_str()), to.as_str()),
+        _ => return None,
+    };
+    (is_object_id(to) && from.is_none_or(is_object_id)).then_some((from, to))
+}
+
+/// A file's diff. Diffs between two commits are remembered, so opening a file seen before, or
+/// one [`prefetch_file_diff`] read, is instant.
 pub fn get_file_diff(
+    root: &str,
+    source: &DiffSource,
+    file_path: &str,
+    status: &str,
+) -> AppResult<String> {
+    use crate::git::inproc_cache;
+    let fixed = fixed_revisions(source).filter(|_| status != "?");
+    if let Some((from, to)) = fixed
+        && let Some(diff) = inproc_cache::file_diff(root, from, to, file_path)
+    {
+        return Ok(diff);
+    }
+    let diff = read_file_diff(root, source, file_path, status)?;
+    // An empty result may be git failing to start; it is cheap to read again anyway.
+    if let Some((from, to)) = fixed
+        && !diff.is_empty()
+    {
+        inproc_cache::put_file_diff(root, from, to, file_path, &diff);
+    }
+    Ok(diff)
+}
+
+/// The diff of a file between two commits if it is already cached; never reads the repository.
+pub fn cached_file_diff(root: &str, source: &DiffSource, file_path: &str) -> Option<String> {
+    let (from, to) = fixed_revisions(source)?;
+    crate::git::inproc_cache::file_diff(root, from, to, file_path)
+}
+
+/// Reads and caches the diff of a file between two commits in process, for a later click;
+/// does nothing for other sources or when that would take a `git` process.
+pub fn prefetch_file_diff(root: &str, source: &DiffSource, file_path: &str) {
+    use crate::git::{inproc, inproc_cache};
+    let Some((from, to)) = fixed_revisions(source) else {
+        return;
+    };
+    if !inproc::enabled() || inproc_cache::has_file_diff(root, from, to, file_path) {
+        return;
+    }
+    if let Ok(diff) = inproc::tree_file_diff(root, from, to, file_path)
+        && !diff.is_empty()
+    {
+        inproc_cache::put_file_diff(root, from, to, file_path, &diff);
+    }
+}
+
+fn read_file_diff(
     root: &str,
     source: &DiffSource,
     file_path: &str,

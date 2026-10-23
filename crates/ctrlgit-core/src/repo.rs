@@ -635,7 +635,38 @@ pub fn working_status(root: &str) -> AppResult<String> {
     git_exec(root, STATUS_ARGS)
 }
 
+/// A commit's details and changed files. Commits named by full id are remembered, so going
+/// back to one, or to one [`prefetch_commit_detail`] read, is instant.
 pub fn get_commit_detail(root: &str, hash: &str) -> AppResult<Option<CommitDetail>> {
+    use crate::git::inproc_cache;
+    if let Some(detail) = inproc_cache::commit_detail(root, hash) {
+        return Ok(Some(detail));
+    }
+    let detail = read_commit_detail(root, hash)?;
+    if let Some(detail) = &detail {
+        inproc_cache::put_commit_detail(root, hash, detail);
+    }
+    Ok(detail)
+}
+
+/// The details of commit `hash` if they are already cached; never reads the repository.
+pub fn cached_commit_detail(root: &str, hash: &str) -> Option<CommitDetail> {
+    crate::git::inproc_cache::commit_detail(root, hash)
+}
+
+/// Reads and caches the details of commit `hash` in process, for a later click; does nothing
+/// when that would take a `git` process.
+pub fn prefetch_commit_detail(root: &str, hash: &str) {
+    use crate::git::{inproc, inproc_cache};
+    if !inproc::enabled() || inproc_cache::commit_detail(root, hash).is_some() {
+        return;
+    }
+    if let Ok(Some(detail)) = inproc::commit_detail(root, hash) {
+        inproc_cache::put_commit_detail(root, hash, &detail);
+    }
+}
+
+fn read_commit_detail(root: &str, hash: &str) -> AppResult<Option<CommitDetail>> {
     if crate::git::inproc::enabled() {
         match crate::git::inproc::commit_detail(root, hash) {
             Ok(detail) => return Ok(detail),

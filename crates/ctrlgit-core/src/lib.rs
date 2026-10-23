@@ -4,6 +4,7 @@ pub mod git;
 pub mod interactive_rebase;
 pub mod mergetool;
 pub mod ops;
+pub mod prefetch;
 pub mod remote_tags;
 pub mod repo;
 pub mod types;
