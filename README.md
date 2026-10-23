@@ -194,6 +194,26 @@ The in-app cheat sheet lives under *Settings → Shortcuts*.
 
 ---
 
+## 📥 Installation
+
+Download the file for your system from the [latest release](https://github.com/MatteoDM/gitardo-app/releases/latest). CtrlGit runs the `git` command for every operation, so Git must be installed and on `PATH`.
+
+| System | File | How |
+|---|---|---|
+| **Windows** (x64) | `ctrlgit-vX.Y.Z-windows-x86_64-setup.exe` | Run it and keep **Install for me only**: it installs into `%LOCALAPPDATA%\Programs\CtrlGit` with a Start menu entry and an uninstall entry under *Installed apps*, and **needs no administrator rights**. *Install for all users* puts it in `Program Files` and asks for them. Silent installs: `/VERYSILENT /CURRENTUSER` (or `/ALLUSERS`). |
+| Windows, portable | `ctrlgit-vX.Y.Z-windows-x86_64-portable.zip` | Unzip anywhere and run `ctrlgit.exe`; nothing is installed. |
+| **macOS** (Apple Silicon / Intel) | `ctrlgit-vX.Y.Z-macos-arm64.dmg` / `-macos-x86_64.dmg` | Open it and drag **CtrlGit** onto *Applications* (or into `~/Applications`, which needs no administrator password). |
+| **Debian / Ubuntu** | `ctrlgit-vX.Y.Z-linux-<arch>.deb` | `sudo apt install ./ctrlgit-vX.Y.Z-linux-x86_64.deb` |
+| **Fedora / openSUSE** | `ctrlgit-vX.Y.Z-linux-<arch>.rpm` | `sudo dnf install ./ctrlgit-vX.Y.Z-linux-x86_64.rpm` |
+| **Arch Linux** | `ctrlgit-vX.Y.Z-linux-<arch>.pkg.tar.zst` | `sudo pacman -U ctrlgit-vX.Y.Z-linux-x86_64.pkg.tar.zst` |
+| **Any Linux** | `ctrlgit-vX.Y.Z-linux-<arch>.AppImage` | `chmod +x ctrlgit-*.AppImage` and run it; nothing is installed. |
+
+Linux packages are built for `x86_64` and `aarch64`, and install `ctrlgit` in `/usr/bin` with a menu entry and icon.
+
+**First launch warnings.** The Windows installer and the macOS app are not signed with a paid certificate yet:
+- Windows SmartScreen may show *Windows protected your PC*: click **More info → Run anyway**.
+- macOS may say the app cannot be checked: right-click **CtrlGit** in *Applications* and choose **Open** (once).
+
 ## 🚀 Building & Running
 
 ### Prerequisites
@@ -241,14 +261,19 @@ git push origin vX.Y.Z
 ```
 Tags containing a `-` (for example `v0.3.0-rc.1`) are published as prereleases.
 The tag must match the Cargo version, otherwise the release stops before building. The workflow publishes
-a GitHub release with these archives and a `SHA256SUMS.txt`:
-- `ctrlgit-vX.Y.Z-linux-x86_64.tar.gz` and `ctrlgit-vX.Y.Z-linux-aarch64.tar.gz`
-- `ctrlgit-vX.Y.Z-windows-x86_64.zip`
-- `ctrlgit-vX.Y.Z-macos-arm64.tar.gz` and `ctrlgit-vX.Y.Z-macos-x86_64.tar.gz` (each contains `CtrlGit.app`)
+a GitHub release with the files listed under [Installation](#-installation) and a `SHA256SUMS.txt`:
+- Windows: the Inno Setup installer built from `packaging/windows/ctrlgit.iss` and a portable zip
+- macOS: a `.dmg` per architecture with `CtrlGit.app` (ad-hoc signed, not notarized)
+- Linux: `.deb`, `.rpm`, `.pkg.tar.zst` (from `packaging/linux/nfpm.yaml`) and `.AppImage`, per architecture
 
-Every archive includes `LICENSE`; the Linux and Windows ones also include `README.md`. On Windows the release `ctrlgit.exe` is a GUI application: it opens no console window (debug builds keep it for logs).
+Before uploading, each build job installs what it produced and checks it: the Windows installer is
+installed per user and uninstalled, the `.deb` is installed with `apt`, the `.rpm`, pacman package and
+AppImage contents are inspected, and the `.dmg` is mounted. On Windows the release `ctrlgit.exe` is a
+GUI application with the CtrlGit icon embedded (`apps/ctrlgit/build.rs`): it opens no console window
+(debug builds keep it for logs).
 
-The macOS app is ad-hoc signed, not notarized. On first launch macOS may block it: right-click the app and choose *Open*.
+To package locally, see `scripts/package.sh` (Linux needs [nFPM](https://nfpm.goreleaser.com) and
+[appimagetool](https://github.com/AppImage/appimagetool); Windows needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)).
 
 The UI suite includes a headless end-to-end conflict-resolution test. It creates an isolated temporary Git repository, drives real pointer events through the egui editor, checks that both merge sides and the output are visible in the viewport, saves the selected result, and verifies the Git index and working tree. Run only this scenario with:
 ```bash

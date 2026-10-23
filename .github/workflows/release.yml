@@ -115,7 +115,41 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev \
-            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev rpm
+
+      # Pinned versions, checked against their SHA256 before use.
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        env:
+          NFPM_VERSION: 2.47.0
+          APPIMAGETOOL_VERSION: 1.9.1
+        run: |
+          tools="$RUNNER_TEMP/packaging-tools"
+          mkdir -p "$tools"
+          case "$(uname -m)" in
+            x86_64)
+              nfpm_asset=nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz
+              nfpm_sha=0660ca602b2d2d2ae4781a06c692b3eeb9d437ffea05b831d76e41f4a3188783
+              appimage_asset=appimagetool-x86_64.AppImage
+              appimage_sha=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+              ;;
+            aarch64)
+              nfpm_asset=nfpm_${NFPM_VERSION}_Linux_arm64.tar.gz
+              nfpm_sha=1c0f5f2999b9a974bfb04fdb0cc3306096de530ac5dbb25d739cc5f5219c919c
+              appimage_asset=appimagetool-aarch64.AppImage
+              appimage_sha=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+              ;;
+          esac
+          curl -fsSL -o "$tools/$nfpm_asset" \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/$nfpm_asset"
+          curl -fsSL -o "$tools/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/$appimage_asset"
+          echo "$nfpm_sha  $tools/$nfpm_asset" | sha256sum -c -
+          echo "$appimage_sha  $tools/appimagetool" | sha256sum -c -
+          tar -xzf "$tools/$nfpm_asset" -C "$tools" nfpm
+          chmod +x "$tools/nfpm" "$tools/appimagetool"
+          echo "NFPM=$tools/nfpm" >> "$GITHUB_ENV"
+          echo "APPIMAGETOOL=$tools/appimagetool" >> "$GITHUB_ENV"
 
       - name: Build release binary
         run: cargo build --release --locked -p ctrlgit --target ${{ matrix.target }}
@@ -135,7 +169,71 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force dist | Out-Null
           $name = "ctrlgit-v$env:VERSION-$env:LABEL"
-          Compress-Archive -Path "target/$env:TARGET/release/ctrlgit.exe", README.md, LICENSE -DestinationPath "dist/$name.zip" -Force
+          $exe = "target/$env:TARGET/release/ctrlgit.exe"
+          # Portable build: unzip anywhere and run, nothing installed.
+          Compress-Archive -Path $exe, README.md, LICENSE -DestinationPath "dist/$name-portable.zip" -Force
+          # Installer (packaging/windows/ctrlgit.iss); Inno Setup comes with the runner image,
+          # otherwise it is installed from Chocolatey.
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "Could not install Inno Setup" }
+          }
+          & $iscc /Qp "/DAppVersion=$env:VERSION" "/DSourceExe=$((Resolve-Path $exe).Path)" "/DOutputDir=$((Resolve-Path dist).Path)" packaging/windows/ctrlgit.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      # Each installer is installed and removed again, so a broken package never gets published.
+      - name: Smoke test the installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Get-ChildItem dist/*-setup.exe).FullName
+          # /CURRENTUSER: the per-user install, the one that needs no administrator rights.
+          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER' -Wait
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\CtrlGit\ctrlgit.exe'
+          $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\CtrlGit.lnk'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{BE9F6326-E9C2-4796-AC00-CEBE4E38DC03}_is1'
+          foreach ($path in @($exe, $shortcut, $key)) {
+            if (-not (Test-Path $path)) { throw "Missing after a per-user install: $path" }
+          }
+          $uninstaller = (Get-ItemProperty $key).UninstallString.Trim('"')
+          Start-Process $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          # The uninstaller hands over to a copy of itself in %TEMP%, so wait for the files to go.
+          for ($i = 0; $i -lt 60 -and (Test-Path $exe); $i++) { Start-Sleep -Seconds 1 }
+          foreach ($path in @($exe, $shortcut, $key)) {
+            if (Test-Path $path) { throw "Still present after uninstalling: $path" }
+          }
+          Write-Host "Installed per user and removed cleanly"
+
+      - name: Smoke test the packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y ./dist/ctrlgit-*.deb
+          test -x /usr/bin/ctrlgit
+          test -f /usr/share/applications/ctrlgit.desktop
+          test -f /usr/share/icons/hicolor/256x256/apps/ctrlgit.png
+          sudo apt-get remove -y ctrlgit
+          rpm -qlp dist/ctrlgit-*.rpm | grep -qx /usr/bin/ctrlgit
+          rpm -qp --requires dist/ctrlgit-*.rpm | grep -qx git
+          tar --zstd -tf dist/ctrlgit-*.pkg.tar.zst | grep -qx usr/bin/ctrlgit
+          tar --zstd -xOf dist/ctrlgit-*.pkg.tar.zst .PKGINFO | grep -qx 'depend = git'
+          appimage=$(realpath dist/ctrlgit-*.AppImage)
+          (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract >/dev/null && test -x squashfs-root/usr/bin/ctrlgit && test -f squashfs-root/ctrlgit.desktop)
+          echo "deb installed and removed; rpm, pacman and AppImage contents checked"
+
+      - name: Smoke test the disk image (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          mount="$RUNNER_TEMP/ctrlgit-dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" dist/ctrlgit-*.dmg
+          test -x "$mount/CtrlGit.app/Contents/MacOS/ctrlgit"
+          test -L "$mount/Applications"
+          codesign --verify "$mount/CtrlGit.app"
+          hdiutil detach "$mount"
+          echo "dmg mounts with a signed CtrlGit.app and an Applications link"
 
       - uses: actions/upload-artifact@v5
         with:

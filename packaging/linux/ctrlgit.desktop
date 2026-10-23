@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CtrlGit
+GenericName=Git Client
+Comment=Fast Git client with a commit graph, diffs and conflict resolution
+Exec=ctrlgit %F
+Icon=ctrlgit
+Terminal=false
+Categories=Development;RevisionControl;
+Keywords=git;version control;commit;branch;merge;
+StartupWMClass=ctrlgit

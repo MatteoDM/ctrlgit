@@ -28,6 +28,8 @@ fn main() -> eframe::Result {
 
     let mut viewport = ViewportBuilder::default()
         .with_title("CtrlGit")
+        // Matches ctrlgit.desktop, so Wayland/X11 docks show the installed icon for the window.
+        .with_app_id("ctrlgit")
         .with_inner_size(vec2(1280.0, 820.0))
         .with_min_inner_size(vec2(800.0, 500.0));
 

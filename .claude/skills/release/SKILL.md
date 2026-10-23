@@ -1,6 +1,6 @@
 ---
 name: release
-description: Cut a CtrlGit release — bump the workspace version, verify, commit, tag vX.Y.Z and push so the CI and Release workflow builds Linux/Windows/macOS archives and publishes the GitHub release; also covers packaging locally with scripts/package.sh and fixing a failed release run. Use when asked to release, publish, tag, bump the version, or package binaries.
+description: Cut a CtrlGit release — bump the workspace version, verify, commit, tag vX.Y.Z and push so the CI and Release workflow builds the Linux/Windows/macOS installers and publishes the GitHub release; also covers packaging locally with scripts/package.sh and fixing a failed release run. Use when asked to release, publish, tag, bump the version, or package binaries.
 ---
 
 # Release CtrlGit
@@ -10,8 +10,16 @@ just a version bump plus a matching tag.
 
 Pipeline: `test` (Linux, Windows, macOS) → `prepare` (reads the `ctrlgit` package version with
 `cargo metadata`; fails if the tag is not exactly `v<version>`) → `build` (5 targets:
-linux x86_64/aarch64, windows x86_64, macOS arm64/x86_64) → `release` (only on `v*` tags: creates
-the GitHub release with generated notes, uploads archives and `SHA256SUMS.txt`). A tag with a `-`
+linux x86_64/aarch64, windows x86_64, macOS arm64/x86_64; each one packages and then smoke-tests
+what it produced) → `release` (only on `v*` tags: creates the GitHub release with the CHANGELOG
+notes, uploads the files and `SHA256SUMS.txt`).
+
+Files per release: Windows `…-windows-x86_64-setup.exe` (Inno Setup, `packaging/windows/ctrlgit.iss`;
+per-user install without admin by default) and `…-windows-x86_64-portable.zip`; macOS
+`…-macos-{arm64,x86_64}.dmg`; Linux `…-linux-{x86_64,aarch64}.{deb,rpm,pkg.tar.zst,AppImage}`
+(nFPM `packaging/linux/nfpm.yaml` + appimagetool). nfpm and appimagetool versions and SHA256s are
+pinned in the workflow's *Install Linux packaging tools* step; bump both together. Never change the
+`AppId` GUID in `ctrlgit.iss`: Windows uses it to upgrade and uninstall. A tag with a `-`
 (e.g. `v0.3.0-rc.1`) is published as a prerelease. `workflow_dispatch` builds artifacts without
 publishing.
 
@@ -43,8 +51,8 @@ publishing.
    git push origin vX.Y.Z
    ```
 7. Follow the run with `gh run list --workflow release.yml --limit 3` /
-   `gh run watch <id>`; when it finishes, `gh release view vX.Y.Z` should list 5 archives plus
-   `SHA256SUMS.txt`.
+   `gh run watch <id>`; when it finishes, `gh release view vX.Y.Z` should list 14 files (2 Windows,
+   2 macOS, 4 per Linux architecture) plus `SHA256SUMS.txt`.
 
 ## When a release run fails
 
@@ -63,6 +71,9 @@ scripts/package.sh "" linux-x86_64 "$(cargo metadata --no-deps --format-version 
 ```
 
 The first argument is the Rust target triple (empty for the host build in `target/release`). On
-macOS the script builds `CtrlGit.app` with `Info.plist` and the icon and ad-hoc signs it
-(not notarized); elsewhere it tars the binary with `README.md`. Output goes to `dist/`
-(not tracked; don't commit it). Windows archives are created by the workflow's PowerShell step.
+macOS the script builds `CtrlGit.app` (Info.plist, icon, ad-hoc signature, not notarized) inside a
+`.dmg`. On Linux it builds the `.deb`, `.rpm`, `.pkg.tar.zst` and `.AppImage`; it needs `nfpm` and
+`appimagetool` on `PATH` or in the `NFPM` / `APPIMAGETOOL` variables (download the versions pinned
+in the workflow). Output goes to `dist/` (not tracked; don't commit it). The Windows installer is
+built by the workflow's PowerShell step with Inno Setup 6
+(`iscc /DAppVersion=X.Y.Z /DSourceExe=<path>\ctrlgit.exe packaging\windows\ctrlgit.iss`).

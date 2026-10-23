@@ -5,6 +5,15 @@ as the GitHub release notes, so add a `## [X.Y.Z]` section before tagging `vX.Y.
 
 ## [Unreleased]
 
+### Added
+- Installers for every platform. Windows: a setup that installs for the current user only by
+  default, with no administrator rights (or for all users, with them), plus a portable zip.
+  macOS: a `.dmg` to drag CtrlGit into Applications. Linux: `.deb`, `.rpm`, Arch `.pkg.tar.zst`
+  and `.AppImage`, for x86_64 and aarch64.
+- `ctrlgit.exe` carries the CtrlGit icon, and on Linux the window is matched to its menu entry
+  and icon.
+- Long commit messages scroll in an area you resize by dragging the grip below them.
+
 ### Changed
 - Large diffs open and scroll smoothly: the unified diff view draws only the rows on screen
   (a 12,000-line diff went from ~230 ms for the first frame and ~25 ms per frame to ~9 ms and
@@ -20,6 +29,13 @@ as the GitHub release notes, so add a `## [X.Y.Z]` section before tagging `vX.Y.
   just before it, and several quick clicks are queued instead of rejected.
 
 ### Fixed
+- Rebase, reword, cherry-pick and revert no longer stop on every commit in repositories whose
+  hooks read the branch name or check an issue id in the message; Continue no longer fails the
+  same way. Normal commits still run the hooks.
+- Commits already replayed by a rebase or cherry-pick in progress appear in the graph after
+  each Continue.
+- Opening a repository that was deleted or moved removes it from the list and falls back to
+  one that exists.
 - Sidebar sections (LOCAL, REMOTE, SUBMODULES, TAGS, WORKTREES, STASHES) remember whether they
   are expanded or collapsed when switching repositories or submodules and across restarts;
   LOCAL and SUBMODULES are no longer forced open on every repository switch.

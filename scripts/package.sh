@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Packages a release build into dist/ for Linux or macOS.
+# Packages a release build into dist/ for Linux or macOS (Windows: packaging/windows/ctrlgit.iss).
 # Usage: scripts/package.sh <rust-target|""> <platform-label> <version>
+#
+#   macOS: ctrlgit-v<version>-<label>.dmg with CtrlGit.app (ad-hoc signed, not notarized) and a
+#          link to /Applications to drag it onto.
+#   Linux: ctrlgit-v<version>-<label>.{deb,rpm,pkg.tar.zst,AppImage}. Needs nfpm and appimagetool,
+#          from PATH or from the NFPM and APPIMAGETOOL environment variables.
 set -euo pipefail
 
 target=$1
@@ -21,14 +26,13 @@ mkdir -p "$dist"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
-case "$(uname -s)" in
-  Darwin)
-    app="$stage/CtrlGit.app"
-    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-    cp "$bin" "$app/Contents/MacOS/ctrlgit"
-    cp "$root/apps/ctrlgit/assets/icon.icns" "$app/Contents/Resources/icon.icns"
-    cp "$root/LICENSE" "$app/Contents/Resources/LICENSE"
-    cat > "$app/Contents/Info.plist" <<PLIST
+package_macos() {
+  local app="$stage/dmg/CtrlGit.app"
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+  cp "$bin" "$app/Contents/MacOS/ctrlgit"
+  cp "$root/apps/ctrlgit/assets/icon.icns" "$app/Contents/Resources/icon.icns"
+  cp "$root/LICENSE" "$app/Contents/Resources/LICENSE"
+  cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -46,15 +50,57 @@ case "$(uname -s)" in
 </dict>
 </plist>
 PLIST
-    # Ad-hoc signature: the app runs on Apple Silicon and is not quarantined as a broken bundle.
-    codesign --force --sign - "$app"
-    tar -C "$stage" -czf "$dist/$name.tar.gz" CtrlGit.app
-    ;;
-  *)
-    cp "$bin" "$stage/ctrlgit"
-    cp "$root/README.md" "$root/LICENSE" "$stage/"
-    tar -C "$stage" -czf "$dist/$name.tar.gz" ctrlgit README.md LICENSE
-    ;;
-esac
+  # Ad-hoc signature: the app runs on Apple Silicon and is not quarantined as a broken bundle.
+  codesign --force --sign - "$app"
+  ln -s /Applications "$stage/dmg/Applications"
+  hdiutil create -volname "CtrlGit ${version}" -srcfolder "$stage/dmg" -ov -format UDZO \
+    "$dist/$name.dmg" >/dev/null
+  echo "packaged $dist/$name.dmg"
+}
 
-echo "packaged $dist/$name.tar.gz"
+package_linux() {
+  local nfpm=${NFPM:-nfpm} appimagetool=${APPIMAGETOOL:-appimagetool}
+  local pkg_arch appimage_arch
+  case "$label" in
+    *x86_64*) pkg_arch=amd64 appimage_arch=x86_64 ;;
+    *aarch64*) pkg_arch=arm64 appimage_arch=aarch64 ;;
+    *) echo "unknown Linux architecture in label: $label" >&2; exit 1 ;;
+  esac
+
+  # deb, rpm and pacman from one nFPM configuration (paths in it are relative to the root, and
+  # it takes the binary from target/package, whatever target it was built for).
+  mkdir -p "$root/target/package"
+  cp "$bin" "$root/target/package/ctrlgit"
+  local format extension
+  for format in deb rpm archlinux; do
+    case "$format" in
+      deb) extension=deb ;;
+      rpm) extension=rpm ;;
+      archlinux) extension=pkg.tar.zst ;;
+    esac
+    (cd "$root" && CTRLGIT_VERSION="$version" CTRLGIT_ARCH="$pkg_arch" \
+      "$nfpm" package --config packaging/linux/nfpm.yaml --packager "$format" \
+      --target "$dist/$name.$extension" >/dev/null)
+    echo "packaged $dist/$name.$extension"
+  done
+
+  # AppImage: a single executable that runs without installing anything.
+  local appdir="$stage/CtrlGit.AppDir"
+  mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" \
+    "$appdir/usr/share/icons/hicolor/256x256/apps"
+  cp "$bin" "$appdir/usr/bin/ctrlgit"
+  cp "$root/packaging/linux/ctrlgit.desktop" "$appdir/ctrlgit.desktop"
+  cp "$root/packaging/linux/ctrlgit.desktop" "$appdir/usr/share/applications/ctrlgit.desktop"
+  cp "$root/apps/ctrlgit/assets/icon.png" "$appdir/ctrlgit.png"
+  cp "$root/apps/ctrlgit/assets/icon.png" "$appdir/usr/share/icons/hicolor/256x256/apps/ctrlgit.png"
+  ln -s usr/bin/ctrlgit "$appdir/AppRun"
+  # Extract-and-run: no FUSE needed on build machines and CI runners.
+  ARCH="$appimage_arch" "$appimagetool" --appimage-extract-and-run --no-appstream \
+    "$appdir" "$dist/$name.AppImage" >/dev/null
+  echo "packaged $dist/$name.AppImage"
+}
+
+case "$(uname -s)" in
+  Darwin) package_macos ;;
+  *) package_linux ;;
+esac

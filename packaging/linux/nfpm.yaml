@@ -1,0 +1,55 @@
+# nFPM configuration for the .deb, .rpm and Arch (pacman) packages, built by scripts/package.sh:
+#   CTRLGIT_VERSION=0.3.0 CTRLGIT_ARCH=amd64 \
+#     nfpm package -f packaging/linux/nfpm.yaml -p deb -t dist/ctrlgit.deb
+# Paths are relative to the repository root, where the script runs nfpm. nFPM does not expand
+# variables in paths, so the script copies the binary to target/package/ctrlgit first.
+#
+# The binary only links libc: windowing (Wayland/X11), keyboard maps and OpenGL/EGL are loaded at
+# run time, so they are declared here as dependencies, together with git, which CtrlGit runs for
+# every operation.
+name: ctrlgit
+version: ${CTRLGIT_VERSION}
+arch: ${CTRLGIT_ARCH}
+platform: linux
+section: devel
+priority: optional
+maintainer: Matteo Dal Molin <matteodalmo@gmail.com>
+description: |
+  Fast Git client with a commit graph, diffs, partial staging and conflict resolution.
+homepage: https://github.com/MatteoDM/gitardo-app
+license: MIT
+
+contents:
+  - src: target/package/ctrlgit
+    dst: /usr/bin/ctrlgit
+    file_info:
+      mode: 0755
+  - src: packaging/linux/ctrlgit.desktop
+    dst: /usr/share/applications/ctrlgit.desktop
+  - src: apps/ctrlgit/assets/32x32.png
+    dst: /usr/share/icons/hicolor/32x32/apps/ctrlgit.png
+  - src: apps/ctrlgit/assets/128x128.png
+    dst: /usr/share/icons/hicolor/128x128/apps/ctrlgit.png
+  - src: apps/ctrlgit/assets/icon.png
+    dst: /usr/share/icons/hicolor/256x256/apps/ctrlgit.png
+  - src: LICENSE
+    dst: /usr/share/licenses/ctrlgit/LICENSE
+
+overrides:
+  deb:
+    depends:
+      - git
+      - libxkbcommon0
+      - libegl1
+      - libgl1
+  rpm:
+    depends:
+      - git
+      - libxkbcommon
+      - mesa-libEGL
+      - mesa-libGL
+  archlinux:
+    depends:
+      - git
+      - libxkbcommon
+      - libglvnd
