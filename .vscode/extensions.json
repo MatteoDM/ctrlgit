@@ -1,0 +1,4 @@
+{
+  // rust-analyzer: code navigation, inline errors, and the $rustc problem matcher the tasks use.
+  "recommendations": ["rust-lang.rust-analyzer"]
+}

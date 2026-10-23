@@ -115,6 +115,8 @@ ctrlgit-app/
 ├── .claude/skills/               # Claude Code skills for working on this repository
 ├── .github/workflows/release.yml # CI (tests on Linux/Windows/macOS) and release pipeline
 ├── scripts/package.sh            # Packages release binaries (CtrlGit.app on macOS)
+├── scripts/demo-repo.sh          # Throwaway repository to try the app on
+├── .vscode/tasks.json            # VS Code tasks: build, run, test, lint, package
 ├── apps/
 │   └── ctrlgit/                  # Main desktop entry point
 │       ├── assets/               # Application icons and desktop assets
@@ -159,6 +161,7 @@ ctrlgit-app/
 │           └── theme.rs          # VS Code Dark+ color palette & typography
 └── docs/                         # Detailed architectural & user guides
     ├── ARCHITECTURE.md           # Deep dive into engine internals, lanes, and memory model
+    ├── DEVELOPMENT.md            # Building, running, testing and packaging; the VS Code tasks
     └── USER_GUIDE.md             # Complete user guide and workflow tutorials
 ```
 
@@ -217,6 +220,10 @@ Linux packages are built for `x86_64` and `aarch64`, and install `ctrlgit` in `/
 - macOS may say the app cannot be checked: right-click **CtrlGit** in *Applications* and choose **Open** (once).
 
 ## 🚀 Building & Running
+
+> **Using VS Code?** The repository ships tasks for every step below (*Terminal → Run Task…*, all
+> named `CtrlGit: …`), including a safe run on a throwaway repository. What each one does:
+> [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ### Prerequisites
 - **Rust Toolchain**: Rust 2024 edition (version 1.85 or newer recommended).

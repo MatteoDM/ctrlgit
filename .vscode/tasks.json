@@ -1,0 +1,170 @@
+// CtrlGit tasks for VS Code: Terminal → Run Task… (or Ctrl+Shift+P → "Tasks: Run Task").
+// Ctrl+Shift+B runs the default build task, and "Tasks: Run Test Task" the default test task.
+// What each task does and when to use it: docs/DEVELOPMENT.md.
+{
+  "version": "2.0.0",
+  "tasks": [
+    // ── Build ────────────────────────────────────────────────────────────────────────────────
+    {
+      "label": "CtrlGit: Build (debug)",
+      "detail": "Compiles the app with debug info into target/debug/ctrlgit. Fast to build, slower to run. Ctrl+Shift+B.",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["build", "-p", "ctrlgit"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "CtrlGit: Check workspace",
+      "detail": "Type-checks every crate, test and example without producing binaries. The quickest way to see compile errors.",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["check", "--workspace", "--all-targets", "--locked"],
+      "group": "build",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "CtrlGit: Build (release)",
+      "detail": "Optimized build into target/release/ctrlgit, the same binary the installers ship. Takes a few minutes.",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["build", "--release", "--locked", "-p", "ctrlgit"],
+      "group": "build",
+      "problemMatcher": ["$rustc"]
+    },
+
+    // ── Run ──────────────────────────────────────────────────────────────────────────────────
+    {
+      "label": "CtrlGit: Create demo repository",
+      "detail": "Recreates target/demo-repo: a throwaway repository with branches, an uncommitted change and a ready-made merge conflict.",
+      "type": "shell",
+      "command": "bash",
+      "args": ["scripts/demo-repo.sh"],
+      "problemMatcher": []
+    },
+    {
+      "label": "CtrlGit: Run on demo repository (safe)",
+      "detail": "Rebuilds the demo repository and opens it in a debug build, with its own settings (on Linux), so no real repository or preference is touched.",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["run", "-p", "ctrlgit", "--", "${workspaceFolder}/target/demo-repo"],
+      "options": {
+        "env": {
+          "XDG_CONFIG_HOME": "${workspaceFolder}/target/demo-config",
+          "RUST_BACKTRACE": "1"
+        }
+      },
+      "dependsOn": ["CtrlGit: Create demo repository"],
+      "presentation": { "panel": "dedicated" },
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "CtrlGit: Run on a repository…",
+      "detail": "Opens a repository you choose in a debug build. Git operations are real: use it on repositories you can afford to change.",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["run", "-p", "ctrlgit", "--", "${input:repositoryPath}"],
+      "options": { "env": { "RUST_BACKTRACE": "1" } },
+      "presentation": { "panel": "dedicated" },
+      "problemMatcher": ["$rustc"]
+    },
+
+    // ── Test ─────────────────────────────────────────────────────────────────────────────────
+    {
+      "label": "CtrlGit: Test everything (as CI)",
+      "detail": "cargo test --workspace --locked: the exact suite CI runs on Linux, Windows and macOS before any release.",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["test", "--workspace", "--locked"],
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "CtrlGit: Test core",
+      "detail": "Tests ctrlgit-core: git operations and parsers, against temporary repositories.",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["test", "-p", "ctrlgit-core", "--locked"],
+      "group": "test",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "CtrlGit: Test UI end-to-end",
+      "detail": "Headless tests that drive the whole app with synthetic clicks and keys (app::e2e_tests), no window needed.",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["test", "-p", "ctrlgit-ui", "--lib", "--locked", "app::e2e_tests"],
+      "group": "test",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "CtrlGit: Test matching a name…",
+      "detail": "Runs only the tests whose name contains the text you type (for example rebase_editor), across the workspace.",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["test", "--workspace", "--locked", "${input:testFilter}"],
+      "group": "test",
+      "problemMatcher": ["$rustc"]
+    },
+
+    // ── Quality ──────────────────────────────────────────────────────────────────────────────
+    {
+      "label": "CtrlGit: Clippy",
+      "detail": "Lints the workspace. The codebase already has some warnings: look only at the files you changed.",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["clippy", "--workspace", "--all-targets", "--locked"],
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "CtrlGit: Format current file",
+      "detail": "rustfmt on the open file only. Not on the whole workspace: it is not rustfmt-clean and would rewrite unrelated code.",
+      "type": "shell",
+      "command": "rustfmt",
+      "args": ["--edition", "2024", "${file}"],
+      "problemMatcher": []
+    },
+    {
+      "label": "CtrlGit: Verify before commit",
+      "detail": "Runs the full test suite, then Clippy: what to check before committing or opening a pull request.",
+      "dependsOrder": "sequence",
+      "dependsOn": ["CtrlGit: Test everything (as CI)", "CtrlGit: Clippy"],
+      "problemMatcher": []
+    },
+
+    // ── Package ──────────────────────────────────────────────────────────────────────────────
+    {
+      "label": "CtrlGit: Package for this platform",
+      "detail": "Release build plus installers in dist/: AppImage, deb, rpm and pacman on Linux, dmg on macOS, the setup on Windows (needs Inno Setup 6).",
+      "type": "shell",
+      "command": "bash",
+      "args": ["scripts/package.sh"],
+      "windows": {
+        "command": "$v = (cargo pkgid -p ctrlgit) -replace '.*[#@]', ''; cargo build --release --locked -p ctrlgit; if ($LASTEXITCODE -eq 0) { & \"${env:ProgramFiles(x86)}\\Inno Setup 6\\ISCC.exe\" /Qp \"/DAppVersion=$v\" \"/DSourceExe=${workspaceFolder}\\target\\release\\ctrlgit.exe\" \"/DOutputDir=${workspaceFolder}\\dist\" packaging\\windows\\ctrlgit.iss }",
+        "args": [],
+        "options": { "shell": { "executable": "powershell.exe", "args": ["-NoProfile", "-Command"] } }
+      },
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "CtrlGit: Clean",
+      "detail": "Deletes target/ (all builds, several GB) and dist/ (packages). The next build starts from scratch.",
+      "type": "shell",
+      "command": "cargo clean && rm -rf dist",
+      "windows": { "command": "cargo clean; if (Test-Path dist) { Remove-Item -Recurse -Force dist }" },
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "repositoryPath",
+      "type": "promptString",
+      "description": "Path of the Git repository to open (absolute, or relative to this folder)"
+    },
+    {
+      "id": "testFilter",
+      "type": "promptString",
+      "description": "Part of the test name to run (for example: rebase_editor, stash, conflict)"
+    }
+  ]
+}
