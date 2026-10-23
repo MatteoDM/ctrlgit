@@ -13,6 +13,11 @@ as the GitHub release notes, so add a `## [X.Y.Z]` section before tagging `vX.Y.
 - `ctrlgit.exe` carries the CtrlGit icon, and on Linux the window is matched to its menu entry
   and icon.
 - Long commit messages scroll in an area you resize by dragging the grip below them.
+- An interactive rebase editor, shown in place of the graph: reorder commits by dragging or
+  with `Ctrl+↑/↓`, and pick, reword, squash or drop each one (`P`/`R`/`S`/`D`). It opens for a
+  cherry-pick of the selected commits onto HEAD, for *Interactive rebase from here...* on a
+  commit of the current branch, and for *Edit messages of N commits...* to reword several
+  commits at once. It runs as one `git rebase -i`, so a conflict stops it like any rebase.
 
 ### Changed
 - Large diffs open and scroll smoothly: the unified diff view draws only the rows on screen

@@ -1,0 +1,392 @@
+//! Interactive rebases planned in the UI: replaying selected commits on top of HEAD with a new
+//! order, messages, squashes and drops (an interactive cherry-pick), or rewriting the current
+//! branch from a base the same way. Both run as one `git rebase -i` with a todo list written by
+//! CtrlGit, so a conflict stops the rebase like any other and is resolved, continued or aborted
+//! from the operation banner.
+
+use crate::error::{AppError, AppResult};
+use crate::git::exec::{git_exec, git_exec_env};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// What happens to one commit of an interactive rebase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RebaseAction {
+    Pick,
+    /// Pick it with a new message.
+    Reword,
+    /// Combine it with the commit applied before it, keeping both messages.
+    Squash,
+    Drop,
+}
+
+impl RebaseAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            RebaseAction::Pick => "Pick",
+            RebaseAction::Reword => "Reword",
+            RebaseAction::Squash => "Squash",
+            RebaseAction::Drop => "Drop",
+        }
+    }
+}
+
+/// One commit of an interactive rebase, in the order the steps are applied (oldest first).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStep {
+    pub hash: String,
+    pub action: RebaseAction,
+    /// The new message of a reworded commit; ignored for the other actions.
+    pub message: Option<String>,
+}
+
+/// Where the steps are replayed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RebaseTarget {
+    /// On top of HEAD: an interactive cherry-pick.
+    OntoHead,
+    /// The current branch rewritten from `base` (exclusive), or from its root commit.
+    Branch { base: Option<String> },
+}
+
+/// A commit listed in the interactive rebase editor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanCommit {
+    pub hash: String,
+    pub author: String,
+    pub email: String,
+    pub date: i64,
+    /// The full message: subject and body.
+    pub message: String,
+}
+
+impl PlanCommit {
+    pub fn subject(&self) -> &str {
+        self.message.lines().next().unwrap_or("")
+    }
+}
+
+const RECORD: char = '\u{1e}';
+const PLAN_FORMAT: &str = "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%B%x1e";
+
+/// Reads commits printed with `PLAN_FORMAT`, refusing merge commits: they cannot be picked or
+/// replayed from a flat todo list.
+fn parse_plan_commits(output: &str) -> AppResult<Vec<PlanCommit>> {
+    let mut commits = Vec::new();
+    for record in output.split(RECORD) {
+        let record = record.trim_start_matches('\n');
+        if record.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = record.splitn(6, '\0').collect();
+        let [hash, parents, author, email, date, message] = fields[..] else {
+            return Err(AppError::GitError(format!(
+                "Could not read commit: {record}"
+            )));
+        };
+        if parents.split_whitespace().count() > 1 {
+            return Err(AppError::GitError(format!(
+                "Commit {} is a merge; merges cannot be replayed in an interactive rebase.",
+                &hash[..7.min(hash.len())]
+            )));
+        }
+        commits.push(PlanCommit {
+            hash: hash.to_string(),
+            author: author.to_string(),
+            email: email.to_string(),
+            date: date.trim().parse().unwrap_or(0),
+            message: message.trim_end().to_string(),
+        });
+    }
+    Ok(commits)
+}
+
+/// The commits of an interactive cherry-pick, oldest first.
+pub fn cherry_pick_plan(root: &str, hashes: &[String]) -> AppResult<Vec<PlanCommit>> {
+    if hashes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let full: Vec<String> = hashes
+        .iter()
+        .map(|hash| {
+            git_exec(
+                root,
+                &["rev-parse", "--verify", &format!("{hash}^{{commit}}")],
+            )
+            .map(|full| full.trim().to_string())
+        })
+        .collect::<AppResult<_>>()?;
+    // Parents before children, which commit dates alone do not guarantee; commits HEAD already
+    // contains are not walked and follow by date.
+    let mut walk = vec!["rev-list", "--topo-order", "--reverse"];
+    walk.extend(full.iter().map(String::as_str));
+    walk.extend(["--not", "HEAD"]);
+    let mut sorted: Vec<String> = git_exec(root, &walk)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|hash| full.contains(hash))
+        .collect();
+    let mut by_date = vec!["rev-list", "--no-walk=sorted", "--reverse"];
+    by_date.extend(full.iter().map(String::as_str));
+    for hash in git_exec(root, &by_date)?.lines().map(str::trim) {
+        if !hash.is_empty() && !sorted.iter().any(|known| known == hash) {
+            sorted.push(hash.to_string());
+        }
+    }
+    let mut log_args = vec!["log", "--no-walk=unsorted", PLAN_FORMAT];
+    log_args.extend(sorted.iter().map(String::as_str));
+    parse_plan_commits(&git_exec(root, &log_args)?)
+}
+
+/// The base and commits of an interactive rebase of the current branch that reaches back to the
+/// oldest of `hashes`: every commit from it to HEAD, oldest first. The base is its parent, or
+/// `None` when it is the root commit.
+pub fn branch_rebase_plan(
+    root: &str,
+    hashes: &[String],
+) -> AppResult<(Option<String>, Vec<PlanCommit>)> {
+    let branch = current_branch(root)?;
+    let head = git_exec(root, &["rev-parse", "HEAD"])?.trim().to_string();
+    let mut oldest: Option<String> = None;
+    let mut oldest_depth = 0usize;
+    for hash in hashes {
+        if git_exec(root, &["merge-base", "--is-ancestor", hash, &head]).is_err() {
+            return Err(AppError::GitError(format!(
+                "Commit {} is not part of '{branch}', so it cannot be rebased from here.",
+                &hash[..7.min(hash.len())]
+            )));
+        }
+        let depth = git_exec(root, &["rev-list", "--count", &format!("{hash}..HEAD")])?
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        if oldest.is_none() || depth > oldest_depth {
+            oldest = Some(hash.clone());
+            oldest_depth = depth;
+        }
+    }
+    let oldest = oldest.ok_or_else(|| AppError::General("No commit selected.".to_string()))?;
+    let base = git_exec(
+        root,
+        &["rev-parse", "--verify", "--quiet", &format!("{oldest}^")],
+    )
+    .ok()
+    .map(|base| base.trim().to_string())
+    .filter(|base| !base.is_empty());
+    let range = match &base {
+        Some(base) => format!("{base}..HEAD"),
+        None => "HEAD".to_string(),
+    };
+    let output = git_exec(
+        root,
+        &["log", "--reverse", "--topo-order", PLAN_FORMAT, &range],
+    )?;
+    Ok((base, parse_plan_commits(&output)?))
+}
+
+fn current_branch(root: &str) -> AppResult<String> {
+    git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .ok()
+        .map(|branch| branch.trim().to_string())
+        .filter(|branch| !branch.is_empty())
+        .ok_or_else(|| AppError::GitError("Check out a branch to rebase it.".to_string()))
+}
+
+/// Why `steps` cannot run, as a sentence for the editor, or `None` when they can.
+pub fn validate_rebase_steps(steps: &[PlanStep], target: &RebaseTarget) -> Option<String> {
+    let kept: Vec<&PlanStep> = steps
+        .iter()
+        .filter(|s| s.action != RebaseAction::Drop)
+        .collect();
+    if kept.is_empty() && *target == RebaseTarget::OntoHead {
+        return Some("Every commit is dropped: there is nothing to cherry-pick.".to_string());
+    }
+    if kept
+        .first()
+        .is_some_and(|step| step.action == RebaseAction::Squash)
+    {
+        return Some(
+            "The oldest commit cannot be squashed: there is no earlier commit to combine it with."
+                .to_string(),
+        );
+    }
+    if kept.iter().any(|step| {
+        step.action == RebaseAction::Reword
+            && step
+                .message
+                .as_deref()
+                .is_none_or(|message| message.trim().is_empty())
+    }) {
+        return Some("A reworded commit needs a message.".to_string());
+    }
+    None
+}
+
+/// Quotes `path` for the POSIX shell git runs editors and `exec` lines with (Git for Windows
+/// included, which also takes forward slashes).
+fn shell_quote(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    format!("'{}'", path.replace('\'', r"'\''"))
+}
+
+/// The todo list for `steps`, writing each new message to a file in `message_dir` that the
+/// `exec` line after its pick amends the commit with.
+fn build_todo(steps: &[PlanStep], message_dir: &Path) -> AppResult<String> {
+    let mut todo = String::new();
+    for (index, step) in steps.iter().enumerate() {
+        match step.action {
+            RebaseAction::Pick => todo.push_str(&format!("pick {}\n", step.hash)),
+            RebaseAction::Squash => todo.push_str(&format!("squash {}\n", step.hash)),
+            RebaseAction::Drop => todo.push_str(&format!("drop {}\n", step.hash)),
+            RebaseAction::Reword => {
+                let file = message_dir.join(format!("message-{index}"));
+                let message = step.message.as_deref().unwrap_or("").trim();
+                std::fs::write(&file, format!("{message}\n"))?;
+                todo.push_str(&format!("pick {}\n", step.hash));
+                todo.push_str(&format!(
+                    "exec git commit --amend --allow-empty --cleanup=strip --no-verify -F {}\n",
+                    shell_quote(&file)
+                ));
+            }
+        }
+    }
+    if todo.is_empty() {
+        todo.push_str("noop\n");
+    }
+    Ok(todo)
+}
+
+fn rebase_work_dir(root: &str) -> AppResult<PathBuf> {
+    let git_dir = git_exec(root, &["rev-parse", "--absolute-git-dir"])?;
+    Ok(PathBuf::from(git_dir.trim()).join("ctrlgit-rebase"))
+}
+
+/// Runs `steps` as one interactive rebase. Uncommitted changes are stashed meanwhile. When a
+/// commit conflicts the rebase stops there, in progress, and the error says so.
+pub fn run_interactive_rebase(
+    root: &str,
+    target: &RebaseTarget,
+    steps: &[PlanStep],
+) -> AppResult<()> {
+    if let Some(problem) = validate_rebase_steps(steps, target) {
+        return Err(AppError::General(problem));
+    }
+    if crate::git::gitdir::detect_operation(Path::new(root)).is_some() {
+        return Err(AppError::GitError(
+            "Finish or abort the operation in progress first.".to_string(),
+        ));
+    }
+    let mut args = vec!["rebase", "-i", "--autostash"];
+    match target {
+        RebaseTarget::OntoHead => args.push("HEAD"),
+        RebaseTarget::Branch { base: Some(base) } => args.push(base),
+        RebaseTarget::Branch { base: None } => args.push("--root"),
+    }
+    if let RebaseTarget::Branch { .. } = target {
+        current_branch(root)?;
+    }
+
+    let work_dir = rebase_work_dir(root)?;
+    let _ = std::fs::remove_dir_all(&work_dir);
+    std::fs::create_dir_all(&work_dir)?;
+    let todo_file = work_dir.join("todo");
+    std::fs::write(&todo_file, build_todo(steps, &work_dir)?)?;
+    let sequence_editor = format!("cp {}", shell_quote(&todo_file));
+
+    let result = git_exec_env(
+        root,
+        &args,
+        &[
+            ("GIT_SEQUENCE_EDITOR", sequence_editor.as_str()),
+            // Squashes keep both messages without asking.
+            ("GIT_EDITOR", "true"),
+        ],
+    );
+    match result {
+        Ok(_) => {
+            let _ = std::fs::remove_dir_all(&work_dir);
+            Ok(())
+        }
+        // The message files stay: the remaining `exec` lines read them on continue.
+        Err(error)
+            if crate::git::gitdir::detect_operation(Path::new(root)).as_deref()
+                == Some("rebase") =>
+        {
+            Err(AppError::GitError(format!(
+                "The rebase stopped on a conflict; resolve it and continue, or abort. {error}"
+            )))
+        }
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&work_dir);
+            Err(error)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(hash: &str, action: RebaseAction, message: Option<&str>) -> PlanStep {
+        PlanStep {
+            hash: hash.into(),
+            action,
+            message: message.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn validation_rejects_squashing_the_oldest_commit_empty_rewords_and_all_drops() {
+        let onto = RebaseTarget::OntoHead;
+        let branch = RebaseTarget::Branch { base: None };
+        assert!(validate_rebase_steps(&[step("a", RebaseAction::Pick, None)], &onto).is_none());
+        let squash_first = [
+            step("a", RebaseAction::Drop, None),
+            step("b", RebaseAction::Squash, None),
+        ];
+        assert!(
+            validate_rebase_steps(&squash_first, &onto)
+                .unwrap()
+                .contains("squashed")
+        );
+        let empty = [step("a", RebaseAction::Reword, Some("  "))];
+        assert!(
+            validate_rebase_steps(&empty, &onto)
+                .unwrap()
+                .contains("message")
+        );
+        let dropped = [step("a", RebaseAction::Drop, None)];
+        assert!(validate_rebase_steps(&dropped, &onto).is_some());
+        assert!(validate_rebase_steps(&dropped, &branch).is_none());
+    }
+
+    #[test]
+    fn todo_amends_reworded_commits_from_quoted_message_files() {
+        let dir = std::env::temp_dir().join(format!("ctrlgit_todo_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let todo = build_todo(
+            &[
+                step("aaa", RebaseAction::Pick, None),
+                step("bbb", RebaseAction::Reword, Some(" new message \n")),
+                step("ccc", RebaseAction::Squash, None),
+                step("ddd", RebaseAction::Drop, None),
+            ],
+            &dir,
+        )
+        .unwrap();
+        let lines: Vec<&str> = todo.lines().collect();
+        assert_eq!(lines[0], "pick aaa");
+        assert_eq!(lines[1], "pick bbb");
+        assert!(lines[2].starts_with("exec git commit --amend"));
+        assert!(lines[2].ends_with("message-1'"));
+        assert_eq!(lines[3], "squash ccc");
+        assert_eq!(lines[4], "drop ddd");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("message-1")).unwrap(),
+            "new message\n"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(shell_quote(Path::new("/a/it's")), r"'/a/it'\''s'");
+    }
+}

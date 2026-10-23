@@ -251,6 +251,10 @@ pub enum GraphAction {
     CopySubject(String),
     /// Edit the message of a commit of the checked-out branch.
     RewordCommit(String),
+    /// Edit the messages of several commits of the current branch in the rebase editor.
+    RewordCommits(Vec<String>),
+    /// Open the rebase editor for the current branch from this commit.
+    InteractiveRebase(String),
     OpenWorkingChanges,
     StashChanges,
     StashStaged,
@@ -1215,13 +1219,46 @@ pub fn render_graph_canvas(
                         && repo.head.as_deref().is_some_and(|head| {
                             crate::branch_menu::is_ancestor(repo, &row.hash, head) != Some(false)
                         });
-                    if on_branch
+                    let selected_on_branch: Vec<String> = if is_selected && selected_hashes.len() > 1 {
+                        selected_hashes
+                            .iter()
+                            .filter(|hash| {
+                                hash.as_str() != "WORKTREE"
+                                    && repo.branch.is_some()
+                                    && repo.head.as_deref().is_some_and(|head| {
+                                        crate::branch_menu::is_ancestor(repo, hash, head) != Some(false)
+                                    })
+                            })
+                            .cloned()
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    if selected_on_branch.len() > 1 && selected_on_branch.len() == selected_hashes.len() {
+                        if ui
+                            .button(format!("✏ Edit messages of {} commits...", selected_on_branch.len()))
+                            .on_hover_text("Reword the selected commits together in the interactive rebase editor")
+                            .clicked()
+                        {
+                            requested_action = Some(GraphAction::RewordCommits(selected_on_branch.clone()));
+                            ui.close();
+                        }
+                    } else if on_branch
                         && ui
                             .button("✏ Edit commit message...")
                             .on_hover_text("Reword this commit; older commits are rewritten with a rebase")
                             .clicked()
                     {
                         requested_action = Some(GraphAction::RewordCommit(row.hash.clone()));
+                        ui.close();
+                    }
+                    if on_branch
+                        && ui
+                            .button("Interactive rebase from here...")
+                            .on_hover_text("Reorder, reword, squash or drop the commits from this one to HEAD")
+                            .clicked()
+                    {
+                        requested_action = Some(GraphAction::InteractiveRebase(row.hash.clone()));
                         ui.close();
                     }
                     if ui.button("+ Create Branch Here...").clicked() {

@@ -1,17 +1,21 @@
 use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::ops::{
-    InteractiveCherryPickItem, bisect_bad, bisect_good, bisect_reset, bisect_start, checkout,
+    bisect_bad, bisect_good, bisect_reset, bisect_start, checkout,
     cherry_pick, cherry_pick_multiple, clone_repository, commit_changes, create_branch, create_tag,
     delete_branch, delete_remote_branch, delete_remote_tag, delete_tag, discard_all, discard_files,
     discard_hunk, discard_selected_patch, extract_repo_name_from_url, fast_forward, fetch,
     get_blame, get_commit_diff, get_compare_diff, get_compare_file_diff, get_compare_files,
     get_file_blame, get_file_content, get_file_diff, get_repo_files, get_unresolved_conflict_paths,
-    interactive_cherry_pick, merge, open_in_editor, open_terminal, push_tag, rebase, rebase_abort,
+    merge, open_in_editor, open_terminal, push_tag, rebase, rebase_abort,
     rebase_continue, rename_branch, reset, revert, revert_multiple, reword_commit, search_commits,
     stage_all, stage_files, stage_hunk, stage_selected_patch, stash_apply, stash_branch,
     stash_clear, stash_drop, stash_pop, stash_push, stash_push_with_options, undo, unstage_all,
     unstage_files, unstage_hunk, unstage_selected_patch, update_submodules, worktree_add,
     worktree_lock, worktree_prune, worktree_remove, worktree_unlock,
+};
+use ctrlgit_core::interactive_rebase::{
+    PlanStep, RebaseAction, RebaseTarget, branch_rebase_plan, cherry_pick_plan,
+    run_interactive_rebase,
 };
 use ctrlgit_core::repo::assemble_repo_state;
 use ctrlgit_core::{DiffSource, git_exec};
@@ -663,20 +667,15 @@ fn history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo() {
     assert!(repo.join("first.txt").exists());
     assert!(repo.join("second.txt").exists());
 
-    interactive_cherry_pick(
+    let plan = cherry_pick_plan(root(&repo), std::slice::from_ref(&fifth)).expect("plan a cherry-pick");
+    run_interactive_rebase(
         root(&repo),
-        &[
-            InteractiveCherryPickItem {
-                hash: fifth.clone(),
-                action: "drop".into(),
-                message: None,
-            },
-            InteractiveCherryPickItem {
-                hash: fifth.clone(),
-                action: "reword".into(),
-                message: Some("reworded cherry-pick".into()),
-            },
-        ],
+        &RebaseTarget::OntoHead,
+        &[PlanStep {
+            hash: plan[0].hash.clone(),
+            action: RebaseAction::Reword,
+            message: Some("reworded cherry-pick".into()),
+        }],
     )
     .expect("apply interactive pick actions");
     assert!(repo.join("fifth.txt").exists());
@@ -1168,4 +1167,128 @@ fn history_shows_commits_replayed_on_a_detached_head() {
         "the commit replayed so far is in the graph"
     );
     rebase_abort(root(&repo)).unwrap();
+}
+
+fn step(hash: &str, action: RebaseAction, message: Option<&str>) -> PlanStep {
+    PlanStep {
+        hash: hash.to_string(),
+        action,
+        message: message.map(Into::into),
+    }
+}
+
+#[test]
+fn interactive_cherry_pick_reorders_rewords_squashes_and_drops_onto_head() {
+    let area = TestArea::new("interactive_cherry_pick");
+    let repo = area.repo("pick");
+    commit_file(&repo, "base.txt", "base\n", "base");
+    git(&repo, &["checkout", "-qb", "topic"]);
+    let first = commit_file(&repo, "first.txt", "first\n", "first");
+    let second = commit_file(&repo, "second.txt", "second\n", "second");
+    let third = commit_file(&repo, "third.txt", "third\n", "third");
+    let fourth = commit_file(&repo, "fourth.txt", "fourth\n", "fourth");
+    git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("base.txt"), "uncommitted\n").unwrap();
+
+    let plan = cherry_pick_plan(root(&repo), &[third.clone(), first.clone(), fourth.clone(), second.clone()])
+        .expect("plan the cherry-pick");
+    let order: Vec<&str> = plan.iter().map(|commit| commit.subject()).collect();
+    assert_eq!(order, ["first", "second", "third", "fourth"], "oldest first");
+
+    run_interactive_rebase(
+        root(&repo),
+        &RebaseTarget::OntoHead,
+        &[
+            step(&third, RebaseAction::Reword, Some("third, reworded\n\nwith a body")),
+            step(&first, RebaseAction::Pick, None),
+            step(&second, RebaseAction::Squash, None),
+            step(&fourth, RebaseAction::Drop, None),
+        ],
+    )
+    .expect("run the interactive cherry-pick");
+
+    assert_eq!(git(&repo, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(
+        git(&repo, &["log", "--format=%s", "main"]),
+        "first\nthird, reworded\nbase"
+    );
+    assert_eq!(git(&repo, &["log", "-1", "--format=%B", "HEAD~1"]), "third, reworded\n\nwith a body");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%B"]), "first\n\nsecond", "squash keeps both messages");
+    assert!(repo.join("second.txt").exists());
+    assert!(!repo.join("fourth.txt").exists());
+    assert_eq!(fs::read_to_string(repo.join("base.txt")).unwrap(), "uncommitted\n", "changes are restored");
+    let git_dir = git(&repo, &["rev-parse", "--absolute-git-dir"]);
+    assert!(!Path::new(&git_dir).join("ctrlgit-rebase").exists(), "work files are removed");
+}
+
+#[test]
+fn branch_rebase_rewords_several_older_commits_and_keeps_their_content() {
+    let area = TestArea::new("interactive_branch_rebase");
+    let repo = area.repo("reword");
+    let root_commit = commit_file(&repo, "a.txt", "a\n", "root");
+    let second = commit_file(&repo, "b.txt", "b\n", "second");
+    let third = commit_file(&repo, "c.txt", "c\n", "third");
+    let tree = git(&repo, &["rev-parse", "HEAD^{tree}"]);
+
+    let (base, plan) = branch_rebase_plan(root(&repo), &[second.clone(), third.clone()])
+        .expect("plan from the oldest selected commit");
+    assert_eq!(base.as_deref(), Some(root_commit.as_str()));
+    assert_eq!(plan.iter().map(|c| c.hash.as_str()).collect::<Vec<_>>(), [second.as_str(), third.as_str()]);
+
+    run_interactive_rebase(
+        root(&repo),
+        &RebaseTarget::Branch { base },
+        &[
+            step(&second, RebaseAction::Reword, Some("second, reworded")),
+            step(&third, RebaseAction::Reword, Some("third, reworded")),
+        ],
+    )
+    .expect("reword both commits");
+    assert_eq!(git(&repo, &["log", "--format=%s"]), "third, reworded\nsecond, reworded\nroot");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD^{tree}"]), tree);
+
+    // From the root commit, with nothing before it.
+    let (base, plan) = branch_rebase_plan(root(&repo), std::slice::from_ref(&root_commit)).expect("plan from root");
+    assert_eq!(base, None);
+    assert_eq!(plan.len(), 3);
+    let mut steps: Vec<PlanStep> = plan.iter().map(|c| step(&c.hash, RebaseAction::Pick, None)).collect();
+    steps[0] = step(&plan[0].hash, RebaseAction::Reword, Some("new root"));
+    steps[2].action = RebaseAction::Squash;
+    run_interactive_rebase(root(&repo), &RebaseTarget::Branch { base }, &steps).expect("rebase from the root");
+    assert_eq!(git(&repo, &["log", "--format=%s"]), "second, reworded\nnew root");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD^{tree}"]), tree);
+}
+
+#[test]
+fn interactive_rebase_stops_on_a_conflict_and_finishes_rewording_after_continue() {
+    let area = TestArea::new("interactive_rebase_conflict");
+    let repo = area.repo("conflict");
+    commit_file(&repo, "file.txt", "base\n", "base");
+    git(&repo, &["checkout", "-qb", "topic"]);
+    let theirs = commit_file(&repo, "file.txt", "topic\n", "topic change");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "file.txt", "main\n", "main change");
+
+    let error = run_interactive_rebase(
+        root(&repo),
+        &RebaseTarget::OntoHead,
+        &[step(&theirs, RebaseAction::Reword, Some("resolved and reworded"))],
+    )
+    .expect_err("the pick conflicts");
+    assert!(error.to_string().contains("conflict"), "{error}");
+    assert!(get_unresolved_conflict_paths(root(&repo)).expect("conflicts").contains(&"file.txt".to_string()));
+
+    fs::write(repo.join("file.txt"), "resolved\n").unwrap();
+    git(&repo, &["add", "file.txt"]);
+    rebase_continue(root(&repo)).expect("continue after resolving");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "resolved and reworded");
+    assert_eq!(git(&repo, &["symbolic-ref", "--short", "HEAD"]), "main");
+
+    let merge_parent = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["checkout", "-qb", "side", "HEAD~1"]);
+    commit_file(&repo, "side.txt", "side\n", "side");
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+    let error = branch_rebase_plan(root(&repo), &[merge_parent]).expect_err("merges are refused");
+    assert!(error.to_string().contains("merge"), "{error}");
 }

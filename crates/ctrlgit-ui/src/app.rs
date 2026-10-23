@@ -2,6 +2,7 @@ use crossbeam_channel::{Receiver, unbounded};
 use ctrlgit_core::config::{CtrlGitConfig, load_config};
 use ctrlgit_core::git::discover::canonical_path;
 use ctrlgit_core::git_exec;
+use ctrlgit_core::interactive_rebase::{branch_rebase_plan, cherry_pick_plan, run_interactive_rebase};
 use ctrlgit_core::mergetool::{MergeToolOutcome, effective_merge_tool, merge_tool_name, run_merge_tool};
 use ctrlgit_core::ops::*;
 use ctrlgit_core::repo::{RefreshCursor, RefreshOutcome, get_commit_detail, refresh_repo_state};
@@ -27,8 +28,10 @@ use crate::inspector::diff_view::{DiffAction, DiffMode, render_diff_content, ren
 use crate::inspector::file_tree::{TreeNode, render_tree_node};
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
 use crate::modals::{
-    CherryPickModalItem, CherryPickModalState, CloneRepoModal, OpenRepoModal,
-    PreferencesModalState, render_cherry_pick_modal, render_preferences_modal,
+    CloneRepoModal, OpenRepoModal, PreferencesModalState, render_preferences_modal,
+};
+use crate::rebase_editor::{
+    RebaseEditorAction, RebaseEditorKind, RebaseEditorState, render_rebase_editor,
 };
 use crate::settings::{SettingsState, render_settings_content, render_settings_sidebar};
 use crate::sidebar::{SidebarAction, SidebarState, render_sidebar};
@@ -280,7 +283,8 @@ pub struct CtrlGitApp {
     pub graph_state: GraphCanvasState,
     pub sidebar_state: SidebarState,
     pub inspector_state: InspectorState,
-    pub cherry_pick_modal: CherryPickModalState,
+    /// The interactive cherry-pick / rebase editor, shown in place of the graph while open.
+    pub rebase_editor: Option<RebaseEditorState>,
     pub preferences_modal: PreferencesModalState,
     pub settings_state: SettingsState,
     pub open_repo_modal: OpenRepoModal,
@@ -483,7 +487,7 @@ impl CtrlGitApp {
             graph_state,
             sidebar_state,
             inspector_state: InspectorState::default(),
-            cherry_pick_modal: CherryPickModalState::default(),
+            rebase_editor: None,
             preferences_modal: PreferencesModalState::default(),
             settings_state: SettingsState::default(),
             open_repo_modal: OpenRepoModal::new(initial_repo),
@@ -1204,6 +1208,89 @@ impl CtrlGitApp {
         self.prompt_modal = Some(PromptModal::RewordCommit { hash, message, impact });
     }
 
+    /// Opens the interactive cherry-pick editor for `hashes`, applied on top of HEAD.
+    fn open_cherry_pick_editor(&mut self, hashes: &[String]) {
+        let commits = match cherry_pick_plan(&self.repo_root, hashes) {
+            Ok(commits) if !commits.is_empty() => commits,
+            Ok(_) => return,
+            Err(error) => {
+                self.set_status(format!("Cannot cherry-pick: {error}"));
+                return;
+            }
+        };
+        let repo = self.repo_state.as_ref();
+        let onto = repo
+            .and_then(|repo| repo.branch.clone())
+            .or_else(|| repo.and_then(|repo| repo.head.as_deref()).map(|head| head[..7.min(head.len())].to_string()))
+            .unwrap_or_else(|| "HEAD".to_string());
+        self.active_tab = AppTab::Graph;
+        self.rebase_editor = Some(RebaseEditorState::new(
+            RebaseEditorKind::CherryPick { onto },
+            commits,
+            &HashSet::new(),
+        ));
+    }
+
+    /// Opens the interactive rebase editor for the current branch, from the oldest of `hashes`
+    /// to HEAD; with `reword` those commits start as Reword.
+    fn open_branch_rebase_editor(&mut self, hashes: &[String], reword: bool) {
+        let (base, commits) = match branch_rebase_plan(&self.repo_root, hashes) {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.set_status(format!("Cannot rebase: {error}"));
+                return;
+            }
+        };
+        let Some(branch) = self.repo_state.as_ref().and_then(|repo| repo.branch.clone()) else {
+            self.set_status("Check out a branch to rebase it.");
+            return;
+        };
+        let base_label = match base.as_deref() {
+            Some(base) => {
+                let subject = commit_message(&self.repo_root, base)
+                    .ok()
+                    .and_then(|message| message.lines().next().map(str::to_string))
+                    .unwrap_or_default();
+                format!("{} {subject}", &base[..7.min(base.len())])
+            }
+            None => "its root commit".to_string(),
+        };
+        let published = commits.first().is_some_and(|oldest| {
+            reword_impact(&self.repo_root, &oldest.hash).is_ok_and(|impact| impact.published)
+        });
+        let reworded: HashSet<String> = if reword {
+            commits
+                .iter()
+                .filter(|commit| hashes.iter().any(|hash| commit.hash.starts_with(hash.as_str())))
+                .map(|commit| commit.hash.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        self.active_tab = AppTab::Graph;
+        self.rebase_editor = Some(RebaseEditorState::new(
+            RebaseEditorKind::Branch { branch, base, base_label, published },
+            commits,
+            &reworded,
+        ));
+    }
+
+    /// Runs the plan of the open rebase editor in the background and closes the editor.
+    fn start_rebase_editor(&mut self) {
+        let Some(editor) = self.rebase_editor.take() else {
+            return;
+        };
+        let target = editor.target();
+        let steps = editor.steps();
+        let label = match editor.kind {
+            RebaseEditorKind::CherryPick { .. } => "Interactive cherry-pick",
+            RebaseEditorKind::Branch { .. } => "Interactive rebase",
+        };
+        self.run_git_action_async(label, move |root| {
+            run_interactive_rebase(&root, &target, &steps).map_err(|error| error.to_string())
+        });
+    }
+
     /// Brings the conflicts panel into view (the inspector, on the working changes) and opens the
     /// next conflicted file in the merge tool.
     fn show_operation_panel(&mut self) {
@@ -1655,6 +1742,7 @@ impl CtrlGitApp {
             .map(|index| self.repo_cache.remove(index));
 
         self.repo_root = path.clone();
+        self.rebase_editor = None;
         self.last_periodic_refresh = Instant::now();
         self.solo_branch = None; // a branch filter from another repository would hide everything
         self.redo_available = false;
@@ -3535,8 +3623,16 @@ impl eframe::App for CtrlGitApp {
                     }
                 }
 
-                // Central View: Center-Stage Diff Viewer OR Graph Canvas
+                // Central View: Rebase Editor, Center-Stage Diff Viewer OR Graph Canvas
                 egui::CentralPanel::default().show(ui, |ui| {
+                    if let Some(editor) = self.rebase_editor.as_mut() {
+                        match render_rebase_editor(ui, editor) {
+                            Some(RebaseEditorAction::Start) => self.start_rebase_editor(),
+                            Some(RebaseEditorAction::Cancel) => self.rebase_editor = None,
+                            None => {}
+                        }
+                        return;
+                    }
                     self.render_git_action_toolbar(ui);
                     ui.add_space(6.0);
                     if let (Some(file), Some(editor)) = (
@@ -4122,23 +4218,13 @@ impl eframe::App for CtrlGitApp {
                                     self.request_destructive(DestructiveAction::DiscardAll);
                                 }
                                 GraphAction::CherryPick(hashes) => {
-                                    let mut items = Vec::new();
-                                    for h in &hashes {
-                                        let subject = repo
-                                            .rows
-                                            .iter()
-                                            .find(|r| &r.hash == h)
-                                            .map(|r| r.subject.clone())
-                                            .unwrap_or_default();
-                                        items.push(CherryPickModalItem {
-                                            hash: h.clone(),
-                                            subject: subject.clone(),
-                                            action: "pick".to_string(),
-                                            message: subject,
-                                        });
-                                    }
-                                    self.cherry_pick_modal.items = items;
-                                    self.cherry_pick_modal.is_open = true;
+                                    self.open_cherry_pick_editor(&hashes);
+                                }
+                                GraphAction::RewordCommits(hashes) => {
+                                    self.open_branch_rebase_editor(&hashes, true);
+                                }
+                                GraphAction::InteractiveRebase(hash) => {
+                                    self.open_branch_rebase_editor(&[hash], false);
                                 }
                                 GraphAction::Revert(hashes) => {
                                     let _ = revert_multiple(&self.repo_root, &hashes);
@@ -5061,15 +5147,6 @@ impl eframe::App for CtrlGitApp {
         }
 
         // Modals
-        if let Some(items) = render_cherry_pick_modal(&ctx, &mut self.cherry_pick_modal) {
-            match interactive_cherry_pick(&self.repo_root, &items) {
-                Ok(_) => {
-                    self.set_status("Cherry-pick completed");
-                    self.refresh_state();
-                }
-                Err(e) => self.set_status(format!("Cherry-pick failed: {}", e)),
-            }
-        }
 
         let active_operation = self
             .repo_state
@@ -7273,27 +7350,6 @@ mod tests {
         app.open_repo_modal.is_open = true;
         app.clone_repo_modal.is_open = true;
         app.preferences_modal.is_open = true;
-        app.cherry_pick_modal.is_open = true;
-        app.cherry_pick_modal.items = vec![
-            CherryPickModalItem {
-                hash: "0123456789abcdef".into(),
-                subject: "pick message".into(),
-                action: "pick".into(),
-                message: String::new(),
-            },
-            CherryPickModalItem {
-                hash: "abcdef0123456789".into(),
-                subject: "drop message".into(),
-                action: "drop".into(),
-                message: String::new(),
-            },
-            CherryPickModalItem {
-                hash: "fedcba9876543210".into(),
-                subject: "reword message".into(),
-                action: "reword".into(),
-                message: "edited message".into(),
-            },
-        ];
         app.prompt_modal = Some(PromptModal::ForcePushConfirm {
             branch: "feature".into(),
             reason: "Remote contains additional commits".into(),

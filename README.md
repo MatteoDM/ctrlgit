@@ -128,6 +128,7 @@ ctrlgit-app/
 │   │   │   │   ├── discover.rs   # Repository discovery and root detection
 │   │   │   │   ├── exec.rs       # Command runner with safe UTF-8 boundaries & logging
 │   │   │   │   └── parse.rs      # Streaming parsers for log, diffs, refs, status, worktrees
+│   │   │   ├── interactive_rebase.rs # Interactive cherry-pick / rebase plans run as one `git rebase -i`
 │   │   │   ├── ops.rs            # Staging, partial diff patches, branch, stash, worktree, conflict ops
 │   │   │   ├── repo.rs           # Repository state assembler & commit detail builder
 │   │   │   ├── types.rs          # Data transfer objects (Row, Branch, Stash, Diff, FileChange)
@@ -151,7 +152,8 @@ ctrlgit-app/
 │           │   ├── diff_view.rs  # Unified & Side-by-Side diff renderer with drag-selection
 │           │   ├── file_tree.rs  # Hierarchical stage tree & flat file list
 │           │   └── mod.rs        # Commit detail, multi-commit compare, stage controls
-│           ├── modals/           # Cherry-pick, clone, open-repository and preferences modals
+│           ├── modals/           # Clone, open-repository and preferences modals
+│           ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
 │           ├── settings.rs       # Settings content, categories, shortcuts, and filter search
 │           ├── sidebar/          # Dual-tab sidebar (Refs tree and File Explorer)
 │           └── theme.rs          # VS Code Dark+ color palette & typography

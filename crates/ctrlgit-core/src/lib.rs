@@ -1,6 +1,7 @@
 pub mod config;
 pub mod error;
 pub mod git;
+pub mod interactive_rebase;
 pub mod mergetool;
 pub mod ops;
 pub mod remote_tags;
@@ -14,6 +15,7 @@ pub use git::exec::{
     GitCommandLogEntry, clear_git_command_log, get_git_command_log, get_git_command_log_summary,
     git_exec, git_exec_env, git_exec_stdin, git_exec_stdin_env, log_git_command,
 };
+pub use interactive_rebase::*;
 pub use ops::*;
 pub use repo::*;
 pub use types::*;

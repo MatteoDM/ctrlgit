@@ -2123,3 +2123,67 @@ fn e2e_startup_reopens_the_last_opened_repository() {
         assert_ne!(start(ctrlgit_core::config::load_config()).repo_root, other);
     });
 }
+
+#[test]
+fn e2e_rebase_editor_rewords_several_selected_commits() {
+    run_isolated("e2e_rebase_editor_rewords_several_selected_commits", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let commits: HashSet<String> =
+            ["HEAD", "HEAD~1"].iter().map(|rev| git_stdout(&repo, &["rev-parse", rev]).trim().to_string()).collect();
+        d.app.selected_hashes = commits;
+
+        d.context_click_label("second");
+        d.click_label("✏ Edit messages of 2 commits...");
+        assert!(d.app.rebase_editor.is_some(), "the editor replaces the graph");
+        d.target("Start Rebase").expect("the editor is shown");
+
+        // The newest reworded commit's message is focused: replace it.
+        d.key(Key::A, Modifiers::COMMAND);
+        d.type_text("second, reworded");
+        d.click_label("Start Rebase");
+        d.run_until("the rebase to finish", |app| app.rebase_editor.is_none() && !app.git_action_running);
+
+        assert_eq!(git_stdout(&repo, &["log", "--format=%s"]).trim(), "second, reworded\nbase");
+        assert_eq!(
+            fs::read_to_string(repo.join("dir/b.txt")).unwrap(),
+            "bee changed\n",
+            "uncommitted changes are kept"
+        );
+    });
+}
+
+#[test]
+fn e2e_rebase_editor_cherry_picks_selected_commits_dropping_one() {
+    run_isolated("e2e_rebase_editor_cherry_picks_selected_commits_dropping_one", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["stash", "-q"]);
+        git(&repo, &["checkout", "-qb", "topic", "HEAD~1"]);
+        fs::write(repo.join("one.txt"), "one\n").unwrap();
+        git(&repo, &["add", "one.txt"]);
+        git(&repo, &["commit", "-qm", "topic one"]);
+        fs::write(repo.join("two.txt"), "two\n").unwrap();
+        git(&repo, &["add", "two.txt"]);
+        git(&repo, &["commit", "-qm", "topic two"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        git(&repo, &["stash", "pop", "-q"]);
+        let mut d = Driver::open(&repo);
+        d.app.selected_hashes =
+            ["topic", "topic~1"].iter().map(|rev| git_stdout(&repo, &["rev-parse", rev]).trim().to_string()).collect();
+
+        d.context_click_label("topic two");
+        d.click_label("Cherry-Pick 2 commit(s)...");
+        d.target("Start Cherry-Pick").expect("the editor is shown");
+        // The newest row is selected: drop it.
+        d.key(Key::D, Modifiers::NONE);
+        assert_eq!(
+            d.app.rebase_editor.as_ref().map(|editor| editor.rows[0].action),
+            Some(ctrlgit_core::RebaseAction::Drop)
+        );
+        d.click_label("Start Cherry-Pick");
+        d.run_until("the cherry-pick to finish", |app| app.rebase_editor.is_none() && !app.git_action_running);
+
+        assert_eq!(git_stdout(&repo, &["log", "--format=%s", "main"]).trim(), "topic one\nsecond\nbase");
+        assert_eq!(git_stdout(&repo, &["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+    });
+}

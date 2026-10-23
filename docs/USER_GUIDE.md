@@ -10,7 +10,7 @@ This guide provides an exhaustive walkthrough of all features, interactions, and
 3. [Branching, Tracking & Fast-Forward](#3-branching-tracking--fast-forward)
 4. [Diff Viewer & Line-Level Partial Staging](#4-diff-viewer--line-level-partial-staging)
 5. [Stash Operations & Management](#5-stash-operations--management)
-6. [Interactive Cherry-Pick & Reword](#6-interactive-cherry-pick--reword)
+6. [Interactive Cherry-Pick, Rebase & Reword](#6-interactive-cherry-pick-rebase--reword)
 7. [Safe Force Push with Lease](#7-safe-force-push-with-lease)
 8. [Worktrees & Multi-Directory Development](#8-worktrees--multi-directory-development)
 9. [Submodule Intelligence](#9-submodule-intelligence)
@@ -167,16 +167,26 @@ The **Output** below is an editable text editor: every line keeps the colour and
 
 ---
 
-## 6. Interactive Cherry-Pick & Reword
+## 6. Interactive Cherry-Pick, Rebase & Reword
 
-When cherry-picking one or more commits (`Ctrl + Click` commits in graph → Right-click → **"Cherry-Pick N commit(s)..."**):
-1. An interactive cherry-pick modal opens.
-2. Each commit is listed in sequence with its SHA and subject.
-3. You can:
-   - **Reword**: Click to edit the commit message before applying it.
-   - **Pick**: Apply the commit as-is.
-   - **Skip**: Omit the commit from this cherry-pick sequence.
-4. Click **Apply Cherry-Pick** to execute the pipeline.
+The interactive editor replaces the graph while it is open. It lists one row per commit, newest at the top like the graph (the commits are applied bottom to top), with its action, author, short hash and subject. It opens from the right-click menu of the graph:
+
+- **Cherry-Pick N commit(s)...** (`Ctrl + Click` several commits first): the selected commits are applied on top of HEAD. The header reads *Applying N commits onto <branch>*.
+- **Interactive rebase from here...** on a commit of the checked-out branch: every commit from that one to HEAD is rewritten. The header reads *Rebasing <branch> onto <parent commit>* (or *its root commit*) and warns when some of them are already on a remote, since the branch will then need a force push.
+- **Edit messages of N commits...** when several commits of the checked-out branch are selected: the same rebase, from the oldest selected commit, with the selected commits already set to *Reword*.
+
+For each commit choose an action from its menu or with a key on the selected row:
+
+| Action | Key | Effect |
+| --- | --- | --- |
+| **Pick** | `P` | Apply the commit as-is. |
+| **Reword** | `R` | Apply it with a new message, edited in the box under the row (body included). |
+| **Squash** | `S` | Combine it with the kept commit below it, keeping both messages. Not available for the bottom commit. |
+| **Drop** | `D` | Leave the commit out. |
+
+Reorder rows by dragging the `⠿` handle or with `Ctrl + ↑` / `Ctrl + ↓` (`⌘` on macOS); `↑` / `↓` move the selection. **Reset** restores the original list, **Cancel** (or `Esc`) closes the editor without changing anything, and **Start Cherry-Pick** / **Start Rebase** runs the plan in the background. It is disabled, with the reason shown, while the plan cannot run (for example a reworded commit with an empty message, or every commit of a cherry-pick dropped). Merge commits cannot be replayed, so a range that contains one is refused.
+
+The plan runs as one `git rebase -i` with uncommitted changes stashed and restored meanwhile. If a commit conflicts, the rebase stops like any other: resolve it in the conflicts panel and **Continue Rebase** (the remaining rewords are still applied) or **Abort**.
 
 ### Editing any commit message
 Right-click a commit of the checked-out branch → **Edit commit message...** (or **Reword** in the commit details) opens its full message, body included. The last commit is amended. An older commit is rewritten with a rebase: it is recreated with the new message (same content, author and date) and the commits after it are replayed on top — merges are kept and uncommitted changes are stashed and restored meanwhile. The dialog says how many commits are replayed and warns when they were already pushed, since the branch will then need a force push.

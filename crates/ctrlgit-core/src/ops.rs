@@ -4,13 +4,6 @@ use crate::git::parse::*;
 use crate::types::*;
 use std::path::Path;
 
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone)]
-pub struct InteractiveCherryPickItem {
-    pub hash: String,
-    pub action: String, // "pick" | "reword" | "drop"
-    pub message: Option<String>,
-}
-
 pub fn fetch(root: &str) -> AppResult<()> {
     git_exec(root, &["fetch", "--all", "--prune"])?;
     // Tags removed locally are not fetched again; list what the remotes still have.
@@ -348,25 +341,6 @@ pub fn cherry_pick_multiple(root: &str, hashes: &[String]) -> AppResult<()> {
         cp_args.push(h.as_str());
     }
     git_exec(root, &cp_args)?;
-    Ok(())
-}
-
-pub fn interactive_cherry_pick(root: &str, items: &[InteractiveCherryPickItem]) -> AppResult<()> {
-    for item in items {
-        if item.action == "drop" {
-            continue;
-        }
-        if item.action == "reword" {
-            git_exec(root, &["cherry-pick", &item.hash])?;
-            if let Some(ref msg) = item.message {
-                if !msg.trim().is_empty() {
-                    git_exec(root, &["commit", "--amend", "-m", msg])?;
-                }
-            }
-        } else {
-            git_exec(root, &["cherry-pick", &item.hash])?;
-        }
-    }
     Ok(())
 }
 

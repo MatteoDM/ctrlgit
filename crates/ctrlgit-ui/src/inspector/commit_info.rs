@@ -65,7 +65,7 @@ fn avatar_color(email: &str) -> Color32 {
     PALETTE[hash as usize % PALETTE.len()]
 }
 
-fn avatar(ui: &mut Ui, name: &str, email: &str, size: f32) {
+pub fn avatar(ui: &mut Ui, name: &str, email: &str, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     let color = avatar_color(email);
     ui.painter().circle_filled(rect.center(), size / 2.0, color.linear_multiply(0.85));

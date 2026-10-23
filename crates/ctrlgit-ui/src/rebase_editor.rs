@@ -1,0 +1,655 @@
+//! The interactive rebase editor, shown in place of the graph: one row per commit with its
+//! action (pick, reword, squash, drop), reordered by dragging or with the keyboard, and the new
+//! message of each reworded commit edited in place.
+
+use crate::inspector::commit_info::avatar;
+use crate::theme::*;
+use ctrlgit_core::interactive_rebase::{PlanCommit, PlanStep, RebaseAction, RebaseTarget};
+use egui::{Color32, CornerRadius, Key, Modifiers, RichText, Sense, Stroke, vec2};
+use std::collections::HashSet;
+
+const ACTIONS: [RebaseAction; 4] = [
+    RebaseAction::Pick,
+    RebaseAction::Reword,
+    RebaseAction::Squash,
+    RebaseAction::Drop,
+];
+
+/// What the editor replays, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RebaseEditorKind {
+    /// Selected commits applied on top of HEAD (`onto` names it: the branch or a short hash).
+    CherryPick { onto: String },
+    /// The current branch rewritten from `base` (`None`: from its root commit).
+    Branch {
+        branch: String,
+        base: Option<String>,
+        base_label: String,
+        /// Some rewritten commit is already on a remote branch.
+        published: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct RebaseEditorRow {
+    pub commit: PlanCommit,
+    pub action: RebaseAction,
+    /// The message a reworded commit gets.
+    pub message: String,
+}
+
+pub struct RebaseEditorState {
+    pub kind: RebaseEditorKind,
+    /// Newest first, like the graph; the steps run bottom to top.
+    pub rows: Vec<RebaseEditorRow>,
+    original: Vec<RebaseEditorRow>,
+    pub selected: usize,
+    dragging: Option<usize>,
+    focus_message: Option<usize>,
+    /// A message box had the keyboard focus in the last frame.
+    editing_message: bool,
+}
+
+pub enum RebaseEditorAction {
+    Start,
+    Cancel,
+}
+
+impl RebaseEditorState {
+    /// `commits` oldest first; those in `reword` start as Reword with their message focused.
+    pub fn new(kind: RebaseEditorKind, commits: Vec<PlanCommit>, reword: &HashSet<String>) -> Self {
+        let rows: Vec<RebaseEditorRow> = commits
+            .into_iter()
+            .rev()
+            .map(|commit| RebaseEditorRow {
+                action: if reword.contains(&commit.hash) {
+                    RebaseAction::Reword
+                } else {
+                    RebaseAction::Pick
+                },
+                message: commit.message.clone(),
+                commit,
+            })
+            .collect();
+        let first_reword = rows
+            .iter()
+            .position(|row| row.action == RebaseAction::Reword);
+        Self {
+            kind,
+            original: rows.clone(),
+            rows,
+            selected: first_reword.unwrap_or(0),
+            dragging: None,
+            focus_message: first_reword,
+            editing_message: false,
+        }
+    }
+
+    pub fn target(&self) -> RebaseTarget {
+        match &self.kind {
+            RebaseEditorKind::CherryPick { .. } => RebaseTarget::OntoHead,
+            RebaseEditorKind::Branch { base, .. } => RebaseTarget::Branch { base: base.clone() },
+        }
+    }
+
+    /// The steps in the order they run (oldest first).
+    pub fn steps(&self) -> Vec<PlanStep> {
+        self.rows
+            .iter()
+            .rev()
+            .map(|row| PlanStep {
+                hash: row.commit.hash.clone(),
+                action: row.action,
+                message: (row.action == RebaseAction::Reword).then(|| row.message.clone()),
+            })
+            .collect()
+    }
+
+    pub fn reset(&mut self) {
+        self.rows = self.original.clone();
+        self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+    }
+
+    pub fn set_action(&mut self, index: usize, action: RebaseAction) {
+        if action == RebaseAction::Squash && !self.can_squash(index) {
+            return;
+        }
+        if let Some(row) = self.rows.get_mut(index) {
+            if action == RebaseAction::Reword && row.action != RebaseAction::Reword {
+                self.focus_message = Some(index);
+            }
+            row.action = action;
+        }
+    }
+
+    /// Whether row `index` has an older kept commit below it to be squashed into.
+    fn can_squash(&self, index: usize) -> bool {
+        self.rows
+            .iter()
+            .skip(index + 1)
+            .any(|row| row.action != RebaseAction::Drop)
+    }
+
+    fn move_row(&mut self, from: usize, to: usize) {
+        if from >= self.rows.len() || to >= self.rows.len() || from == to {
+            return;
+        }
+        let row = self.rows.remove(from);
+        self.rows.insert(to, row);
+        self.selected = to;
+        // A squash that ended up with nothing below it becomes a pick.
+        for index in 0..self.rows.len() {
+            if self.rows[index].action == RebaseAction::Squash && !self.can_squash(index) {
+                self.rows[index].action = RebaseAction::Pick;
+            }
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        match self.kind {
+            RebaseEditorKind::CherryPick { .. } => "Interactive Cherry-Pick",
+            RebaseEditorKind::Branch { .. } => "Interactive Rebase",
+        }
+    }
+
+    fn start_label(&self) -> &'static str {
+        match self.kind {
+            RebaseEditorKind::CherryPick { .. } => "Start Cherry-Pick",
+            RebaseEditorKind::Branch { .. } => "Start Rebase",
+        }
+    }
+}
+
+fn action_color(action: RebaseAction) -> Color32 {
+    match action {
+        RebaseAction::Pick => COLOR_SUCCESS,
+        RebaseAction::Reword => COLOR_WARNING,
+        RebaseAction::Squash => COLOR_ACCENT_PURPLE,
+        RebaseAction::Drop => COLOR_DANGER,
+    }
+}
+
+fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
+    egui::Frame::new()
+        .fill(color.linear_multiply(0.25))
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(egui::Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(text)
+                    .font(font_body())
+                    .color(COLOR_TEXT_BRIGHT),
+            );
+        });
+}
+
+fn outlined_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    color: Color32,
+    enabled: bool,
+) -> egui::Response {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(
+            RichText::new(label)
+                .font(font_body())
+                .color(COLOR_TEXT_PRIMARY),
+        )
+        .fill(COLOR_BG_SECONDARY)
+        .stroke(Stroke::new(1.0, color))
+        .min_size(vec2(96.0, 28.0)),
+    )
+}
+
+fn command_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl"
+    }
+}
+
+pub fn render_rebase_editor(
+    ui: &mut egui::Ui,
+    state: &mut RebaseEditorState,
+) -> Option<RebaseEditorAction> {
+    let mut result = None;
+    handle_keys(ui, state, &mut result);
+    state.editing_message = false;
+
+    // Header: what is replayed onto what.
+    egui::Frame::new()
+        .fill(COLOR_BG_TERTIARY)
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(state.title()).font(font_heading()).strong().color(COLOR_TEXT_BRIGHT));
+                ui.add_space(12.0);
+                match &state.kind {
+                    RebaseEditorKind::CherryPick { onto } => {
+                        let count = state.rows.len();
+                        ui.label(RichText::new(format!(
+                            "Applying {count} commit{} onto",
+                            if count == 1 { "" } else { "s" }
+                        ))
+                        .color(COLOR_TEXT_SECONDARY));
+                        chip(ui, onto, COLOR_ACCENT_CYAN);
+                    }
+                    RebaseEditorKind::Branch { branch, base_label, .. } => {
+                        ui.label(RichText::new("Rebasing").color(COLOR_TEXT_SECONDARY));
+                        chip(ui, branch, COLOR_ACCENT_CYAN);
+                        ui.label(RichText::new("onto").color(COLOR_TEXT_SECONDARY));
+                        chip(ui, base_label, COLOR_ACCENT_PURPLE);
+                    }
+                }
+            });
+            if let RebaseEditorKind::Branch { published: true, .. } = state.kind {
+                ui.label(
+                    RichText::new("Some of these commits are already on a remote: the branch will need a force push.")
+                        .font(font_small())
+                        .color(COLOR_WARNING),
+                );
+            }
+        });
+    ui.add_space(8.0);
+
+    let footer_height = 64.0;
+    let list_height = (ui.available_height() - footer_height).max(80.0);
+    let mut row_rects = Vec::with_capacity(state.rows.len());
+    let mut drag_target = None;
+    egui::ScrollArea::vertical()
+        .id_salt("rebase_editor_rows")
+        .max_height(list_height)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for index in 0..state.rows.len() {
+                let rect = render_row(ui, state, index);
+                row_rects.push(rect);
+            }
+            if let (Some(from), Some(pointer)) = (state.dragging, ui.ctx().pointer_interact_pos()) {
+                let to = row_rects
+                    .iter()
+                    .position(|rect| pointer.y < rect.center().y)
+                    .unwrap_or(row_rects.len())
+                    .min(row_rects.len().saturating_sub(1));
+                if let Some(rect) = row_rects.get(to) {
+                    let y = if to > from { rect.bottom() } else { rect.top() };
+                    ui.painter().hline(
+                        rect.x_range(),
+                        y,
+                        Stroke::new(2.0, COLOR_SELECTION_AZZURRINO_BORDER),
+                    );
+                }
+                drag_target = Some((from, to));
+            }
+        });
+    if let Some((from, to)) = drag_target
+        && ui.input(|input| !input.pointer.any_down())
+    {
+        state.dragging = None;
+        state.move_row(from, to);
+    }
+
+    // Footer: shortcuts, then Reset / Cancel / Start.
+    let problem = ctrlgit_core::validate_rebase_steps(&state.steps(), &state.target());
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            if let Some(problem) = &problem {
+                ui.label(RichText::new(problem).font(font_small()).color(COLOR_WARNING));
+            }
+            ui.label(RichText::new("Shortcuts:").font(font_small()).color(COLOR_TEXT_MUTED));
+            let cmd = command_key();
+            ui.label(
+                RichText::new(format!(
+                    "P Pick   R Reword   S Squash   D Drop   {cmd}+↑ Move Up   {cmd}+↓ Move Down   Drag ⠿ to reorder"
+                ))
+                .font(font_small())
+                .color(COLOR_TEXT_SECONDARY),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if outlined_button(ui, state.start_label(), COLOR_SUCCESS, problem.is_none()).clicked() {
+                result = Some(RebaseEditorAction::Start);
+            }
+            if outlined_button(ui, "Cancel", COLOR_DANGER, true).clicked() {
+                result = Some(RebaseEditorAction::Cancel);
+            }
+            if outlined_button(ui, "Reset", COLOR_ACCENT, true).clicked() {
+                state.reset();
+            }
+        });
+    });
+    result
+}
+
+fn handle_keys(
+    ui: &egui::Ui,
+    state: &mut RebaseEditorState,
+    result: &mut Option<RebaseEditorAction>,
+) {
+    if ui.ctx().egui_wants_keyboard_input() || state.rows.is_empty() {
+        return;
+    }
+    let selected = state.selected.min(state.rows.len() - 1);
+    ui.input_mut(|input| {
+        if input.consume_key(Modifiers::COMMAND, Key::ArrowUp) && selected > 0 {
+            state.move_row(selected, selected - 1);
+        } else if input.consume_key(Modifiers::COMMAND, Key::ArrowDown) {
+            state.move_row(selected, selected + 1);
+        } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+            state.selected = selected.saturating_sub(1);
+        } else if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+            state.selected = (selected + 1).min(state.rows.len() - 1);
+        } else if input.consume_key(Modifiers::NONE, Key::Escape) {
+            // egui drops the focus of a text box on Escape before this runs: that Escape only
+            // leaves the message, it does not throw the whole plan away.
+            if !state.editing_message {
+                *result = Some(RebaseEditorAction::Cancel);
+            }
+        } else {
+            for (key, action) in [
+                (Key::P, RebaseAction::Pick),
+                (Key::R, RebaseAction::Reword),
+                (Key::S, RebaseAction::Squash),
+                (Key::D, RebaseAction::Drop),
+            ] {
+                if input.consume_key(Modifiers::NONE, key) {
+                    state.set_action(selected, action);
+                }
+            }
+        }
+    });
+}
+
+/// One commit row; returns its rect for drag-and-drop.
+fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) -> egui::Rect {
+    let selected = state.selected == index;
+    let can_squash = state.can_squash(index);
+    let squashed_into_below = state.rows[index].action == RebaseAction::Squash;
+    let row = &state.rows[index];
+    let action = row.action;
+    let fill = if selected {
+        COLOR_BG_SELECTED
+    } else if index.is_multiple_of(2) {
+        COLOR_BG_SECONDARY
+    } else {
+        COLOR_BG_PRIMARY
+    };
+    let mut new_action = None;
+    let mut select = false;
+    let mut drag_started = false;
+    let focus_message = state.focus_message == Some(index);
+
+    let response = egui::Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let handle = ui
+                    .add(
+                        egui::Label::new(RichText::new("⠿").color(COLOR_TEXT_MUTED))
+                            .sense(Sense::drag()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::Grab)
+                    .on_hover_text("Drag to reorder");
+                drag_started = handle.drag_started();
+
+                egui::Frame::new()
+                    .stroke(Stroke::new(1.0, action_color(action)))
+                    .corner_radius(CornerRadius::same(4))
+                    .show(ui, |ui| {
+                        egui::ComboBox::from_id_salt(("rebase_action", index))
+                            .selected_text(
+                                RichText::new(action.label()).color(action_color(action)),
+                            )
+                            .width(88.0)
+                            .show_ui(ui, |ui| {
+                                for option in ACTIONS {
+                                    let enabled = option != RebaseAction::Squash || can_squash;
+                                    let button = egui::Button::selectable(
+                                        action == option,
+                                        RichText::new(option.label()).color(action_color(option)),
+                                    );
+                                    if ui.add_enabled(enabled, button).clicked() {
+                                        new_action = Some(option);
+                                    }
+                                }
+                            });
+                    });
+                ui.add_space(6.0);
+                avatar(ui, &row.commit.author, &row.commit.email, 22.0);
+                ui.label(
+                    RichText::new(&row.commit.hash[..7.min(row.commit.hash.len())])
+                        .font(font_code())
+                        .color(COLOR_TEXT_MUTED),
+                );
+                let (prefix, color) = match action {
+                    RebaseAction::Drop => ("", COLOR_TEXT_DIM),
+                    RebaseAction::Squash => ("↳ ", COLOR_TEXT_SECONDARY),
+                    _ if selected => ("", COLOR_TEXT_BRIGHT),
+                    _ => ("", COLOR_TEXT_PRIMARY),
+                };
+                let mut subject = RichText::new(format!("{prefix}{}", row.commit.subject()))
+                    .font(font_body())
+                    .color(color);
+                if action == RebaseAction::Drop {
+                    subject = subject.strikethrough();
+                }
+                let subject = ui.add(egui::Label::new(subject).truncate().sense(Sense::click()));
+                if squashed_into_below {
+                    subject.on_hover_text("Combined with the commit below; both messages are kept");
+                } else if subject.clicked() {
+                    select = true;
+                }
+            });
+        });
+
+    let rect = response.response.rect;
+    if ui
+        .interact(
+            rect,
+            ui.scope_id().with(("rebase_row", index)),
+            Sense::click(),
+        )
+        .clicked()
+    {
+        select = true;
+    }
+
+    if action == RebaseAction::Reword {
+        egui::Frame::new()
+            .fill(fill)
+            .inner_margin(egui::Margin {
+                left: 40,
+                right: 8,
+                top: 0,
+                bottom: 6,
+            })
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new("New message:")
+                        .font(font_small())
+                        .color(COLOR_WARNING),
+                );
+                let edit = ui.add(
+                    egui::TextEdit::multiline(&mut state.rows[index].message)
+                        .id_salt(("rebase_message", index))
+                        .font(font_code())
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+                if focus_message {
+                    edit.request_focus();
+                    state.focus_message = None;
+                }
+                if edit.gained_focus() {
+                    select = true;
+                }
+                if edit.has_focus() {
+                    state.editing_message = true;
+                }
+            });
+    }
+    ui.add_space(2.0);
+
+    if select {
+        state.selected = index;
+    }
+    if drag_started {
+        state.dragging = Some(index);
+        state.selected = index;
+    }
+    if let Some(action) = new_action {
+        state.selected = index;
+        state.set_action(index, action);
+    }
+    rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn commit(hash: &str, message: &str) -> PlanCommit {
+        PlanCommit {
+            hash: hash.into(),
+            author: "Ada Lovelace".into(),
+            email: "ada@example.invalid".into(),
+            date: 0,
+            message: message.into(),
+        }
+    }
+
+    fn editor(reword: &[&str]) -> RebaseEditorState {
+        RebaseEditorState::new(
+            RebaseEditorKind::CherryPick {
+                onto: "main".into(),
+            },
+            vec![
+                commit("a", "oldest"),
+                commit("b", "middle"),
+                commit("c", "newest"),
+            ],
+            &reword.iter().map(|hash| hash.to_string()).collect(),
+        )
+    }
+
+    #[test]
+    fn rows_are_newest_first_and_steps_oldest_first_with_reworded_messages() {
+        let mut state = editor(&["b"]);
+        assert_eq!(
+            state
+                .rows
+                .iter()
+                .map(|r| r.commit.hash.as_str())
+                .collect::<Vec<_>>(),
+            ["c", "b", "a"]
+        );
+        assert_eq!(state.selected, 1, "the first reworded commit is selected");
+        state.rows[1].message = "middle, reworded".into();
+        let steps = state.steps();
+        assert_eq!(
+            steps.iter().map(|s| s.hash.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+        assert_eq!(steps[1].action, RebaseAction::Reword);
+        assert_eq!(steps[1].message.as_deref(), Some("middle, reworded"));
+        assert_eq!(steps[0].message, None);
+    }
+
+    #[test]
+    fn squash_needs_a_kept_commit_below_and_moving_keeps_that_true() {
+        let mut state = editor(&[]);
+        state.set_action(2, RebaseAction::Squash);
+        assert_eq!(
+            state.rows[2].action,
+            RebaseAction::Pick,
+            "the oldest cannot be squashed"
+        );
+        state.set_action(0, RebaseAction::Squash);
+        assert_eq!(state.rows[0].action, RebaseAction::Squash);
+        state.move_row(0, 2);
+        assert_eq!(state.rows[2].commit.hash, "c");
+        assert_eq!(
+            state.rows[2].action,
+            RebaseAction::Pick,
+            "a squash moved to the bottom is a pick"
+        );
+        assert_eq!(state.selected, 2);
+        state.reset();
+        assert_eq!(state.rows[0].commit.hash, "c");
+    }
+
+    /// Runs one frame of the editor with `key` pressed.
+    fn press(
+        ctx: &egui::Context,
+        state: &mut RebaseEditorState,
+        key: Key,
+        modifiers: Modifiers,
+    ) -> Option<RebaseEditorAction> {
+        let mut action = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1000.0, 700.0),
+                )),
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    action = render_rebase_editor(ui, state);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        action
+    }
+
+    #[test]
+    fn keyboard_changes_actions_and_order_of_the_selected_row() {
+        let ctx = egui::Context::default();
+        let mut state = editor(&[]);
+        press(&ctx, &mut state, Key::D, Modifiers::NONE);
+        assert_eq!(state.rows[0].action, RebaseAction::Drop);
+        press(&ctx, &mut state, Key::ArrowDown, Modifiers::COMMAND);
+        assert_eq!(state.rows[1].commit.hash, "c");
+        assert_eq!(state.selected, 1);
+        press(&ctx, &mut state, Key::ArrowDown, Modifiers::NONE);
+        press(&ctx, &mut state, Key::R, Modifiers::NONE);
+        assert_eq!(state.rows[2].action, RebaseAction::Reword);
+    }
+
+    #[test]
+    fn escape_in_a_message_only_leaves_it_and_a_second_escape_cancels() {
+        let ctx = egui::Context::default();
+        let mut state = editor(&["b"]);
+        // The first frame focuses the reworded commit's message.
+        assert!(press(&ctx, &mut state, Key::F1, Modifiers::NONE).is_none());
+        assert!(ctx.egui_wants_keyboard_input(), "the message is focused");
+        assert!(
+            press(&ctx, &mut state, Key::Escape, Modifiers::NONE).is_none(),
+            "Escape while typing a message keeps the plan"
+        );
+        assert!(
+            !ctx.egui_wants_keyboard_input(),
+            "the message lost the focus"
+        );
+        assert!(matches!(
+            press(&ctx, &mut state, Key::Escape, Modifiers::NONE),
+            Some(RebaseEditorAction::Cancel)
+        ));
+    }
+}

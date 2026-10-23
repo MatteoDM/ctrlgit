@@ -6,6 +6,7 @@ pub mod graph;
 pub mod icons;
 pub mod inspector;
 pub mod modals;
+pub mod rebase_editor;
 pub mod settings;
 pub mod sidebar;
 pub mod theme;

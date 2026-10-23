@@ -23,8 +23,8 @@ use ctrlgit_ui::inspector::file_tree::{
     TreeNode, render_repo_tree_node, render_tree_node, render_working_tree_node,
 };
 use ctrlgit_ui::inspector::{InspectorState, MultiCommitDetail, render_inspector};
-use ctrlgit_ui::modals::cherry_pick::{
-    CherryPickModalItem, CherryPickModalState, render_cherry_pick_modal,
+use ctrlgit_ui::rebase_editor::{
+    RebaseEditorKind, RebaseEditorState, render_rebase_editor,
 };
 use ctrlgit_ui::modals::clone_repo::CloneRepoModal;
 use ctrlgit_ui::modals::open_repo::OpenRepoModal;
@@ -267,23 +267,31 @@ fn app_panels_settings_and_modals_render_headlessly() {
     clone_repo.folder_name_input = "clone-target".into();
     assert_eq!(clone_repo.target_directory(), area.join("clone-target"));
     let mut preferences = PreferencesModalState { is_open: true };
-    let mut cherry_pick = CherryPickModalState {
-        is_open: true,
-        items: vec![
-            CherryPickModalItem {
+    let mut rebase_editor = RebaseEditorState::new(
+        RebaseEditorKind::Branch {
+            branch: "main".into(),
+            base: None,
+            base_label: "its root commit".into(),
+            published: true,
+        },
+        vec![
+            ctrlgit_core::PlanCommit {
                 hash: "abcdef1234567890".into(),
-                subject: "first commit".into(),
-                action: "pick".into(),
-                message: String::new(),
+                author: "Ada Lovelace".into(),
+                email: "ada@example.invalid".into(),
+                date: 0,
+                message: "first commit".into(),
             },
-            CherryPickModalItem {
+            ctrlgit_core::PlanCommit {
                 hash: "1234567890abcdef".into(),
-                subject: "second commit".into(),
-                action: "reword".into(),
-                message: "edited message".into(),
+                author: "Ada Lovelace".into(),
+                email: "ada@example.invalid".into(),
+                date: 0,
+                message: "second commit".into(),
             },
         ],
-    };
+        &["1234567890abcdef".to_string()].into_iter().collect(),
+    );
 
     assert_eq!(SettingsCategory::all().len(), 8);
     for category in SettingsCategory::all() {
@@ -309,7 +317,7 @@ fn app_panels_settings_and_modals_render_headlessly() {
             &mut preferences,
             &mut config
         ));
-        assert!(render_cherry_pick_modal(&ctx, &mut cherry_pick).is_none());
+        assert!(render_rebase_editor(ui, &mut rebase_editor).is_none());
     });
 
     open_repo.close();
