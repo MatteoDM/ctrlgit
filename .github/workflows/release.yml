@@ -80,7 +80,9 @@ jobs:
     needs: prepare
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: true
+      # Every platform finishes its build and smoke test, so one failure does not hide another.
+      # The release job still needs all of them to succeed.
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-22.04
@@ -215,10 +217,17 @@ jobs:
           test -f /usr/share/applications/ctrlgit.desktop
           test -f /usr/share/icons/hicolor/256x256/apps/ctrlgit.png
           sudo apt-get remove -y ctrlgit
-          rpm -qlp dist/ctrlgit-*.rpm | grep -qx /usr/bin/ctrlgit
-          rpm -qp --requires dist/ctrlgit-*.rpm | grep -qx git
-          tar --zstd -tf dist/ctrlgit-*.pkg.tar.zst | grep -qx usr/bin/ctrlgit
-          tar --zstd -xOf dist/ctrlgit-*.pkg.tar.zst .PKGINFO | grep -qx 'depend = git'
+          # Listings go to files first: `cmd | grep -q` stops reading at the first match, and
+          # with pipefail the writer's broken pipe would fail the step.
+          listing="$RUNNER_TEMP/listing.txt"
+          rpm -qlp dist/ctrlgit-*.rpm > "$listing"
+          grep -qx /usr/bin/ctrlgit "$listing"
+          rpm -qp --requires dist/ctrlgit-*.rpm > "$listing"
+          grep -qx git "$listing"
+          tar --zstd -tf dist/ctrlgit-*.pkg.tar.zst > "$listing"
+          grep -qx usr/bin/ctrlgit "$listing"
+          tar --zstd -xOf dist/ctrlgit-*.pkg.tar.zst .PKGINFO > "$listing"
+          grep -qx 'depend = git' "$listing"
           appimage=$(realpath dist/ctrlgit-*.AppImage)
           (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract >/dev/null && test -x squashfs-root/usr/bin/ctrlgit && test -f squashfs-root/ctrlgit.desktop)
           echo "deb installed and removed; rpm, pacman and AppImage contents checked"
