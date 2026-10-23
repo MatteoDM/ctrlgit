@@ -2100,3 +2100,26 @@ fn e2e_a_repository_that_no_longer_exists_is_forgotten() {
         assert!(!listed(&d.app, &gone));
     });
 }
+
+#[test]
+fn e2e_startup_reopens_the_last_opened_repository() {
+    run_isolated("e2e_startup_reopens_the_last_opened_repository", |area| {
+        let repo = fixture_repo(area);
+        let other = area.join("other");
+        fs::create_dir_all(&other).unwrap();
+        git(&other, &["init", "-q", "-b", "main"]);
+        let other = canonical_path(&other).unwrap().to_string_lossy().into_owned();
+        let mut d = Driver::open(&repo);
+        d.app.open_repository(other.clone());
+        let start = |config| CtrlGitApp::from_context(&egui::Context::default(), None, config);
+
+        // Started without a path, the app opens the repository saved on the last switch.
+        let saved = ctrlgit_core::config::load_config();
+        assert_eq!(saved.last_opened_repo.as_deref(), Some(other.as_str()));
+        assert_eq!(start(saved).repo_root, other);
+
+        // One that is no longer a repository is skipped.
+        fs::remove_dir_all(Path::new(&other).join(".git")).unwrap();
+        assert_ne!(start(ctrlgit_core::config::load_config()).repo_root, other);
+    });
+}

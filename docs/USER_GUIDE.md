@@ -218,6 +218,7 @@ CtrlGit provides first-class support for Git linked worktrees:
 - **Recursive Updates**: Right-click any submodule to update recursively (`git submodule update --init --recursive`).
 - **Open Submodule**: Opens the submodule directory directly in a new CtrlGit window.
 
+- **Reopening at startup**: started without a path (`ctrlgit /path/to/repo`), CtrlGit opens the repository that was open last, if it still exists; otherwise it opens the current directory.
 - **Missing repositories**: opening a repository that was deleted or moved removes it from the recent list and its group; CtrlGit stays on the repository that is open or, if that one is gone too, opens the first listed repository that still exists.
 - **Fast switching**: opening a submodule and coming back (or switching between recent repositories) shows the last known graph at once, then checks the repository in the background. If commits, branches, tags, remote refs or submodule states changed meanwhile, the view is updated within a moment; nothing stale stays on screen.
 ---

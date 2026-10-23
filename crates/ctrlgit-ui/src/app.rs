@@ -374,11 +374,17 @@ impl CtrlGitApp {
             .as_ref()
             .and_then(|p| canonical_path(p).ok())
             .map(|p| p.to_string_lossy().to_string())
+            .or_else(|| last_opened_repo(&config))
             .unwrap_or_else(|| {
                 std::env::current_dir()
                     .map(|d| d.to_string_lossy().to_string())
                     .unwrap_or_default()
             });
+
+        let mut config = config;
+        if std::path::Path::new(&root_str).join(".git").exists() {
+            config.last_opened_repo = Some(root_str.clone());
+        }
 
         let (tx, rx) = unbounded();
         let watcher_handle = if !root_str.is_empty() {
@@ -1711,6 +1717,7 @@ impl CtrlGitApp {
 
         // Track in recent_repos & repo_groups
         self.config.ensure_repo_in_group(&path, None);
+        self.config.last_opened_repo = Some(path.clone());
         if self.config.recent_repos.len() > 15 {
             self.config.recent_repos.truncate(15);
         }
@@ -5173,6 +5180,15 @@ impl eframe::App for CtrlGitApp {
             }
         }
     }
+}
+
+/// The repository to reopen at startup when none is given: the last one opened, if it is still
+/// a Git repository.
+fn last_opened_repo(config: &CtrlGitConfig) -> Option<String> {
+    config
+        .last_opened_repo
+        .clone()
+        .filter(|repo| std::path::Path::new(repo).join(".git").exists())
 }
 
 fn new_conflict_editor(repo_root: &str, path: &str) -> Result<ConflictEditorState, String> {

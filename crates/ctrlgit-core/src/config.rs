@@ -259,6 +259,11 @@ pub struct AppConfig {
 
     #[serde(rename = "ctrlgit.repoGroups", default)]
     pub repo_groups: Vec<RepoGroup>,
+
+    /// The repository open when the app last switched repositories, reopened at startup when
+    /// no path is given on the command line.
+    #[serde(rename = "ctrlgit.lastOpenedRepo", default)]
+    pub last_opened_repo: Option<String>,
 }
 
 impl AppConfig {
@@ -273,6 +278,9 @@ impl AppConfig {
             paths.retain(|path| seen.insert(path.clone()));
         }
         normalize(&mut self.recent_repos);
+        if let Some(last) = &mut self.last_opened_repo {
+            *last = plain_path(last);
+        }
         for group in &mut self.repo_groups {
             normalize(&mut group.repos);
         }
@@ -301,6 +309,9 @@ impl AppConfig {
 
     pub fn remove_repo(&mut self, repo_path: &str) {
         self.recent_repos.retain(|p| p != repo_path);
+        if self.last_opened_repo.as_deref() == Some(repo_path) {
+            self.last_opened_repo = None;
+        }
         for group in &mut self.repo_groups {
             group.repos.retain(|p| p != repo_path);
         }
@@ -497,6 +508,7 @@ impl Default for AppConfig {
             show_sha: default_true(),
             recent_repos: Vec::new(),
             repo_groups: Vec::new(),
+            last_opened_repo: None,
         }
     }
 }
