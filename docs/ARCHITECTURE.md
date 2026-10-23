@@ -172,7 +172,9 @@ Colors match the professional VS Code Dark+ developer palette:
 Branch, tag, remote and file names have no length limit, so variable text never decides the
 layout. Three rules, each with a helper in `fit.rs`:
 - **One line, shortened**: names in rows and headers are cut with "…" to the room they have
-  (`Label::truncate`, `fit::elided`, `fit::paint_elided`), with the full text on hover.
+  (`Label::truncate`, `fit::elided`, `fit::paint_elided`, `fit::paint_elided_clipped`,
+  `fit::paint_name_and_suffix` for "name (3)"), with the full text on hover where it is a
+  widget. Painted rows never rely on a clip rect alone: clipping cuts characters in half.
 - **Chips** (`fit::chip`, `fit::chip_within`): a ref chip never wraps inside. In a wrapping row
   it moves whole to the next line, and a chip wider than the row is shortened. A chip that would
   not show a few characters is left out.
@@ -183,8 +185,12 @@ layout. Three rules, each with a helper in `fit.rs`:
 `e2e_layout_survives_very_long_names` opens repositories with very long branch, remote, tag,
 author and path names at 1440, 1100 and 860 px wide, on the graph, the commit card, the working
 changes, Compare, the conflicts panel and the merge tool, and fails on any text drawn over other
-text or squeezed into one or two characters per row (`Driver::layout_problems`). A new panel or
-header with variable text should be added to it.
+text, squeezed into one or two characters per row, or cut off at the edge of its area instead of
+shortened (`Driver::layout_problems`; code and text fields, which scroll sideways, are exempt from
+the last rule). `e2e_menus_dialogs_and_settings_survive_very_long_names` does the same for branch
+and commit menus, the rename and delete dialogs and Settings, comparing only what each menu or
+dialog adds (`Driver::overlay_problems`). A new panel or header with variable text should be
+added to them.
 
 ---
 

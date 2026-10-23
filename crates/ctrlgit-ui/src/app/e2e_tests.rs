@@ -106,6 +106,8 @@ struct TextHit {
     rect: Rect,
     /// Characters on each laid-out row, to spot text squeezed into a too narrow column.
     rows: Vec<usize>,
+    /// Code (diffs, merge panes) scrolls sideways like in an editor, so its clipping is expected.
+    monospace: bool,
 }
 
 fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>) {
@@ -127,6 +129,12 @@ fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>) {
                 clip,
                 rect,
                 rows: text.galley.rows.iter().map(|row| row.char_count_excluding_newline().0).collect(),
+                monospace: text
+                    .galley
+                    .job
+                    .sections
+                    .iter()
+                    .all(|section| section.format.font_id.family == egui::FontFamily::Monospace),
             })
         }
         Shape::Vec(shapes) => {
@@ -136,6 +144,43 @@ fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>) {
         }
         _ => {}
     }
+}
+
+/// Problems among `texts`: pairs drawn over each other, and texts squeezed one or two
+/// characters per row.
+fn text_problems<'a>(texts: impl Iterator<Item = &'a TextHit>, inputs: &[Rect]) -> Vec<String> {
+    let visible: Vec<(&TextHit, Rect)> = texts
+        .filter(|t| !t.text.trim().is_empty())
+        .map(|t| (t, t.rect.intersect(t.clip)))
+        .filter(|(_, r)| r.width() > 0.5 && r.height() > 0.5)
+        .collect();
+    let mut problems = Vec::new();
+    for (text, rect) in &visible {
+        // Cut by its clip rect instead of shortened with "…": part of a character or word just
+        // disappears at the edge of a column or panel.
+        let hidden_right = text.rect.right() - text.clip.right();
+        let hidden_left = text.clip.left() - text.rect.left();
+        let in_text_field = inputs.iter().any(|field| field.contains(rect.center()));
+        if (hidden_right > 3.0 || hidden_left > 3.0) && text.rows.len() == 1 && !text.monospace && !in_text_field {
+            problems.push(format!(
+                "`{}` is cut off at the edge of its area instead of shortened with … ({rect:?} of {:?})",
+                text.text, text.rect
+            ));
+        }
+        let rows = &text.rows;
+        if rows.len() >= 3 && rows[..rows.len() - 1].iter().all(|&chars| chars <= 2) {
+            problems.push(format!("`{}` is squeezed into one or two characters per row at {rect:?}", text.text));
+        }
+    }
+    for (i, (a, ra)) in visible.iter().enumerate() {
+        for (b, rb) in &visible[i + 1..] {
+            let overlap = ra.intersect(*rb);
+            if overlap.width() > 2.0 && overlap.height() > 2.0 {
+                problems.push(format!("`{}` {ra:?} overlaps `{}` {rb:?}", a.text, b.text));
+            }
+        }
+    }
+    problems
 }
 
 /// A widget exposed through AccessKit: its accessible name, role, centre and toggle state.
@@ -155,6 +200,8 @@ struct Driver {
     app: CtrlGitApp,
     widgets: Vec<Widget>,
     texts: Vec<TextHit>,
+    /// Text fields, whose text scrolls inside them when longer than the field.
+    inputs: Vec<Rect>,
     /// Window size; the layout audit varies it.
     viewport: Vec2,
 }
@@ -178,6 +225,7 @@ impl Driver {
             app,
             widgets: Vec::new(),
             texts: Vec::new(),
+            inputs: Vec::new(),
             viewport: VIEWPORT,
         };
         driver.run_until("repository state with a working-tree change", |app| {
@@ -202,6 +250,13 @@ impl Driver {
         output.textures_delta.clear();
 
         if let Some(update) = output.platform_output.accesskit_update.take() {
+            self.inputs = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| matches!(node.role(), Role::TextInput | Role::MultilineTextInput | Role::SearchInput))
+                .filter_map(|(_, node)| node.bounds())
+                .map(|b| Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32)))
+                .collect();
             self.widgets = update
                 .nodes
                 .iter()
@@ -422,29 +477,18 @@ impl Driver {
     /// Text drawn over other text, or squeezed into a column so narrow that it runs down one or
     /// two characters per row. Each problem names the texts and where they are.
     fn layout_problems(&self) -> Vec<String> {
-        let visible: Vec<(&TextHit, Rect)> = self
-            .texts
-            .iter()
-            .filter(|t| !t.text.trim().is_empty())
-            .map(|t| (t, t.rect.intersect(t.clip)))
-            .filter(|(_, r)| r.width() > 0.5 && r.height() > 0.5)
-            .collect();
-        let mut problems = Vec::new();
-        for (text, rect) in &visible {
-            let rows = &text.rows;
-            if rows.len() >= 3 && rows[..rows.len() - 1].iter().all(|&chars| chars <= 2) {
-                problems.push(format!("`{}` is squeezed into one or two characters per row at {rect:?}", text.text));
-            }
-        }
-        for (i, (a, ra)) in visible.iter().enumerate() {
-            for (b, rb) in &visible[i + 1..] {
-                let overlap = ra.intersect(*rb);
-                if overlap.width() > 2.0 && overlap.height() > 2.0 {
-                    problems.push(format!("`{}` {ra:?} overlaps `{}` {rb:?}", a.text, b.text));
-                }
-            }
-        }
-        problems
+        text_problems(self.texts.iter(), &self.inputs)
+    }
+
+    /// The same check limited to what appeared since `before` was taken: a menu or dialog
+    /// covers the window on purpose, so only its own texts are compared with each other.
+    fn overlay_problems(&self, before: &[TextHit]) -> Vec<String> {
+        let is_new = |t: &&TextHit| {
+            !before
+                .iter()
+                .any(|b| b.text == t.text && (b.rect.min - t.rect.min).length() < 1.0)
+        };
+        text_problems(self.texts.iter().filter(is_new), &self.inputs)
     }
 
     fn click_label(&mut self, label: &str) {
@@ -2394,6 +2438,71 @@ fn e2e_layout_survives_very_long_names() {
             assert!(d.app.inspector_state.conflict_editor.is_some(), "the merge tool opens");
             for problem in d.layout_problems() {
                 problems.push(format!("[{}x{} merge tool] {problem}", size.x, size.y));
+            }
+        }
+        problems.dedup();
+        assert!(problems.is_empty(), "{} layout problems:\n{}", problems.len(), problems.join("\n"));
+    });
+}
+
+/// Menus, dialogs and Settings with very long names: nothing in them is drawn over other text of
+/// theirs or squeezed into a narrow column.
+#[test]
+fn e2e_menus_dialogs_and_settings_survive_very_long_names() {
+    run_isolated("e2e_menus_dialogs_and_settings_survive_very_long_names", |area| {
+        let repo = long_names_repo(area);
+        // Outside any folder, so its row is listed directly under LOCAL, and with a commit of
+        // its own, so deleting it asks for confirmation instead of running at once.
+        let hotfix = "EVIVCU_D010_00_0_hotfix_for_the_customer_escalation_with_a_very_long_name";
+        let tree = git_stdout(&repo, &["rev-parse", "main^{tree}"]).trim().to_string();
+        let commit = Command::new("git")
+            .args(["commit-tree", &tree, "-p", "main", "-m", "Hotfix for the customer escalation"])
+            .current_dir(&repo)
+            .output()
+            .expect("create the hotfix commit");
+        let commit = String::from_utf8_lossy(&commit.stdout).trim().to_string();
+        git(&repo, &["branch", hotfix, &commit]);
+        let fix_short = git_stdout(&repo, &["rev-parse", "--short=7", LONG_BRANCH]).trim().to_string();
+        let mut problems = Vec::new();
+        for size in [vec2(1440.0, 900.0), vec2(1100.0, 760.0), vec2(860.0, 600.0)] {
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.branches_open = true);
+            d.viewport = size;
+            d.settle();
+            let tag = |what: &str| format!("[{}x{} {what}]", size.x, size.y);
+            let mut overlay = |d: &mut Driver, what: &str, open: &dyn Fn(&mut Driver)| {
+                let before = d.texts.clone();
+                open(d);
+                d.settle();
+                for problem in d.overlay_problems(&before) {
+                    problems.push(format!("{} {problem}", tag(what)));
+                }
+            };
+
+            let branch_row = format!("Local branch {hotfix}");
+            overlay(&mut d, "branch menu", &|d| d.context_click_label(&branch_row));
+            overlay(&mut d, "rename dialog", &|d| d.click_label("✏ Rename Branch..."));
+            d.click_label("Cancel");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none(), "the rename dialog closes");
+            overlay(&mut d, "branch menu again", &|d| d.context_click_label(&branch_row));
+            overlay(&mut d, "delete dialog", &|d| d.click_label("🗑 Delete Branch"));
+            d.click_label("Cancel (Esc)");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none(), "the delete dialog closes");
+            overlay(&mut d, "commit menu", &|d| {
+                let pos = d.text_center(&fix_short).expect("commit row visible");
+                d.click_with(pos, PointerButton::Secondary);
+            });
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            for category in ["General", "Git & Identity", "Diff & Blame", "Editor & Line Endings"] {
+                d.click_label(category);
+                d.settle();
+                for problem in d.layout_problems() {
+                    problems.push(format!("{} {problem}", tag(&format!("settings {category}"))));
+                }
             }
         }
         problems.dedup();

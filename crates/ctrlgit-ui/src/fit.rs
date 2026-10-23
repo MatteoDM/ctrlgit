@@ -18,6 +18,17 @@ use std::sync::Arc;
 
 /// `text` laid out on one line no wider than `max_width`, cut with "…" when it is longer.
 pub fn elided(ui: &Ui, text: &str, font: FontId, color: Color32, max_width: f32) -> Arc<Galley> {
+    elided_with(ui.painter(), text, font, color, max_width)
+}
+
+/// [`elided`] for code that paints with a [`egui::Painter`].
+pub fn elided_with(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_width: f32,
+) -> Arc<Galley> {
     let mut job = LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(font, color));
     job.wrap = TextWrapping {
         max_width: max_width.max(0.0),
@@ -25,7 +36,7 @@ pub fn elided(ui: &Ui, text: &str, font: FontId, color: Color32, max_width: f32)
         break_anywhere: true,
         overflow_character: Some('…'),
     };
-    ui.painter().layout_job(job)
+    painter.layout_job(job)
 }
 
 /// Width of `text` on one line, unshortened.
@@ -33,24 +44,70 @@ pub fn text_width(ui: &Ui, text: &str, font: FontId) -> f32 {
     ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x
 }
 
-/// Paints `text` at `pos` (left, vertically centred on `pos.y`), shortened to `max_width`.
-/// Returns whether it had to be shortened.
+/// Paints `text` on one line within `max_width`, shortened with "…" when longer. `anchor` is the
+/// left edge (`align` [`egui::Align::Min`]) or the right edge ([`egui::Align::Max`]), and the
+/// vertical centre. Columns of painted rows (the graph) use it instead of clipping, which cuts
+/// characters in half.
 pub fn paint_elided(
     painter: &egui::Painter,
-    ui: &Ui,
-    pos: egui::Pos2,
+    anchor: egui::Pos2,
+    align: egui::Align,
     text: &str,
     font: FontId,
     color: Color32,
     max_width: f32,
-) -> bool {
-    if max_width < 6.0 {
-        return !text.is_empty();
+) {
+    if max_width < 6.0 || text.is_empty() {
+        return;
     }
-    let galley = elided(ui, text, font.clone(), color, max_width);
-    let shortened = galley.size().x + 0.5 < text_width(ui, text, font);
-    painter.galley(egui::pos2(pos.x, pos.y - galley.size().y / 2.0), galley, color);
-    shortened
+    let galley = elided_with(painter, text, font, color, max_width);
+    let x = match align {
+        egui::Align::Max => anchor.x - galley.size().x,
+        _ => anchor.x,
+    };
+    painter.galley(egui::pos2(x, anchor.y - galley.size().y / 2.0), galley, color);
+}
+
+/// [`paint_elided`] left-aligned at `anchor`, as wide as the painter's clip rect allows: the
+/// drop-in for `clipped_painter.text(anchor, Align2::LEFT_CENTER, ...)`, which cuts characters.
+pub fn paint_elided_clipped(
+    painter: &egui::Painter,
+    anchor: egui::Pos2,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) {
+    let max_width = painter.clip_rect().right() - anchor.x;
+    paint_elided(painter, anchor, egui::Align::Min, text, font, color, max_width);
+}
+
+/// A name followed by a small suffix such as a count, "name (3)": the suffix always shows, right
+/// after the name, and the name is shortened with "…" to leave it room before `right`.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_name_and_suffix(
+    painter: &egui::Painter,
+    left: f32,
+    center_y: f32,
+    right: f32,
+    name: &str,
+    font: FontId,
+    color: Color32,
+    suffix: &str,
+    suffix_font: FontId,
+    suffix_color: Color32,
+) {
+    const GAP: f32 = 6.0;
+    let suffix_galley = painter.layout_no_wrap(suffix.to_owned(), suffix_font, suffix_color);
+    let name_room = right - left - suffix_galley.size().x - GAP;
+    if name_room < 12.0 {
+        paint_elided(painter, egui::pos2(left, center_y), egui::Align::Min, name, font, color, right - left);
+        return;
+    }
+    let name_galley = elided_with(painter, name, font, color, name_room);
+    let name_width = name_galley.size().x;
+    painter.galley(egui::pos2(left, center_y - name_galley.size().y / 2.0), name_galley, color);
+    let suffix_pos = egui::pos2(left + name_width + GAP, center_y - suffix_galley.size().y / 2.0);
+    painter.galley(suffix_pos, suffix_galley, suffix_color);
 }
 
 const CHIP_PAD_X: f32 = 5.0;

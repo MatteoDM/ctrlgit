@@ -36,6 +36,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
     branch in the A/B pane headers no longer runs under *Take all*, and in a narrow window the
     header and output toolbar move their buttons to a second line instead of overlapping.
   - In Compare, the file count no longer runs under *Expand All*.
+  - Names that don't fit are shortened with "…" instead of being cut mid-character at the edge
+    of their column: commit messages, authors and SHAs in the graph (a SHA used to lose its first
+    characters), remote branches, tags and stashes in the sidebar, file and folder names in the
+    file trees (folder counts now always follow the name), and file headers in Compare.
 
 ## [0.4.0] - 2026-10-23
 

@@ -58,9 +58,9 @@ fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, color: Color32, selecte
     );
     ui.painter().text(badge_rect.center(), Align2::CENTER_CENTER, badge, font_small(), color);
     let clipped = ui.painter().with_clip_rect(Rect::from_min_max(pos2(row.left() + 26.0, row.top()), row.max));
-    clipped.text(
+    crate::fit::paint_elided_clipped(
+        &clipped,
         pos2(row.left() + 26.0, row.center().y),
-        Align2::LEFT_CENTER,
         &file.path,
         font_small(),
         if selected { Color32::WHITE } else { COLOR_TEXT_PRIMARY },

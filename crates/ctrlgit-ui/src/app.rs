@@ -4743,16 +4743,20 @@ impl eframe::App for CtrlGitApp {
                                                             status_color,
                                                         );
 
-                                                        // File path
-                                                        ui.painter().text(
+                                                        // File path, shortened to the header's width
+                                                        crate::fit::paint_elided(
+                                                            ui.painter(),
                                                             pos2(
                                                                 h_rect.left() + 48.0,
                                                                 h_rect.center().y,
                                                             ),
-                                                            Align2::LEFT_CENTER,
+                                                            egui::Align::Min,
                                                             file_path,
                                                             font_body(),
                                                             COLOR_TEXT_BRIGHT,
+                                                            h_rect.right().min(ui.clip_rect().right())
+                                                                - 8.0
+                                                                - (h_rect.left() + 48.0),
                                                         );
 
                                                         if h_resp.clicked() {

@@ -190,31 +190,18 @@ pub fn render_repo_tree_node(
             } else {
                 COLOR_TEXT_PRIMARY
             };
-            let name_galley = ui
-                .painter()
-                .layout_no_wrap(name.clone(), font_body(), text_color);
-            let text_w = name_galley.size().x;
-            let clip_rect = Rect::from_min_max(
-                pos2(name_left, row_rect.top()),
-                pos2(row_rect.right() - 40.0, row_rect.bottom()),
-            );
-            ui.painter().with_clip_rect(clip_rect).galley(
-                pos2(name_left, row_rect.center().y - name_galley.size().y * 0.5),
-                name_galley,
+            crate::fit::paint_name_and_suffix(
+                ui.painter(),
+                name_left,
+                row_rect.center().y,
+                row_rect.right().min(ui.clip_rect().right()) - 10.0,
+                name,
+                font_body(),
                 text_color,
+                &format!("({})", file_count),
+                font_small(),
+                COLOR_TEXT_MUTED,
             );
-
-            // Count badge
-            let count_pos = pos2(name_left + text_w + 6.0, row_rect.center().y);
-            if count_pos.x < row_rect.right() - 10.0 {
-                ui.painter().text(
-                    count_pos,
-                    Align2::LEFT_CENTER,
-                    format!("({})", file_count),
-                    font_small(),
-                    COLOR_TEXT_MUTED,
-                );
-            }
 
             // Render children if folder is open
             if is_open {
@@ -266,9 +253,9 @@ pub fn render_repo_tree_node(
                         pos2(text_left, row_rect.top()),
                         pos2(row_rect.right() - 8.0, row_rect.bottom()),
                     )));
-            text_clip.text(
+            crate::fit::paint_elided_clipped(
+                &text_clip,
                 pos2(text_left, row_rect.center().y),
-                Align2::LEFT_CENTER,
                 name,
                 font_body(),
                 text_color,
@@ -364,21 +351,15 @@ pub fn render_tree_node(
                         vec2(16.0, 14.0),
                     );
                     paint_folder_icon(ui.painter(), icon_rect, is_open);
-                    ui.painter().text(
-                        pos2(row_rect.left() + 20.0, row_rect.center().y),
-                        Align2::LEFT_CENTER,
+                    crate::fit::paint_name_and_suffix(
+                        ui.painter(),
+                        row_rect.left() + 20.0,
+                        row_rect.center().y,
+                        row_rect.right().min(ui.clip_rect().right()) - 6.0,
                         name,
                         font_body(),
                         COLOR_TEXT_PRIMARY,
-                    );
-                    let count_text = format!("({})", file_count);
-                    ui.painter().text(
-                        pos2(
-                            row_rect.left() + 20.0 + name.len() as f32 * 7.5 + 8.0,
-                            row_rect.center().y,
-                        ),
-                        Align2::LEFT_CENTER,
-                        count_text,
+                        &format!("({})", file_count),
                         font_small(),
                         COLOR_TEXT_MUTED,
                     );
@@ -464,9 +445,9 @@ pub fn render_tree_node(
                 pos2(row_rect.left() + 42.0, row_rect.top()),
                 row_rect.max,
             ));
-            text_clip.text(
+            crate::fit::paint_elided_clipped(
+                &text_clip,
                 pos2(row_rect.left() + 42.0, row_rect.center().y),
-                Align2::LEFT_CENTER,
                 name,
                 font_small(),
                 text_color,
@@ -531,21 +512,15 @@ pub fn render_working_tree_node(
                         vec2(16.0, 14.0),
                     );
                     paint_folder_icon(ui.painter(), icon_rect, is_open);
-                    ui.painter().text(
-                        pos2(row_rect.left() + 20.0, row_rect.center().y),
-                        Align2::LEFT_CENTER,
+                    crate::fit::paint_name_and_suffix(
+                        ui.painter(),
+                        row_rect.left() + 20.0,
+                        row_rect.center().y,
+                        row_rect.right().min(ui.clip_rect().right()) - 6.0,
                         name,
                         font_body(),
                         COLOR_TEXT_PRIMARY,
-                    );
-                    let count_text = format!("({})", file_count);
-                    ui.painter().text(
-                        pos2(
-                            row_rect.left() + 20.0 + name.len() as f32 * 7.5 + 8.0,
-                            row_rect.center().y,
-                        ),
-                        Align2::LEFT_CENTER,
-                        count_text,
+                        &format!("({})", file_count),
                         font_small(),
                         COLOR_TEXT_MUTED,
                     );
@@ -751,9 +726,9 @@ pub fn render_working_tree_node(
                 pos2(row_rect.left() + 42.0, row_rect.top()),
                 pos2(row_rect.right() - text_right_margin, row_rect.bottom()),
             ));
-            text_clip.text(
+            crate::fit::paint_elided_clipped(
+                &text_clip,
                 pos2(row_rect.left() + 42.0, row_rect.center().y),
-                Align2::LEFT_CENTER,
                 name,
                 font_small(),
                 if is_selected {

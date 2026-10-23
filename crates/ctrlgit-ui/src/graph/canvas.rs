@@ -662,12 +662,14 @@ pub fn render_graph_canvas(
             pos2(desc_left, h_rect.top()),
             pos2(desc_right, h_rect.bottom()),
         );
-        h_painter.with_clip_rect(desc_clip).text(
+        crate::fit::paint_elided(
+            &h_painter.with_clip_rect(desc_clip),
             pos2(desc_left, h_rect.center().y),
-            Align2::LEFT_CENTER,
+            egui::Align::Min,
             "COMMIT MESSAGE",
             font_small(),
             COLOR_TEXT_MUTED,
+            desc_right - desc_left,
         );
     }
 
@@ -947,7 +949,15 @@ pub fn render_graph_canvas(
                         ));
                         text_painter.text(pos2(wip_text_x, y_mid), Align2::LEFT_CENTER, "// WIP", font_body(), COLOR_ACCENT_PURPLE);
                         let sub_text = format!(": Uncommitted changes ({} file{} modified)", repo.changes, if repo.changes == 1 { "" } else { "s" });
-                        text_painter.text(pos2(wip_text_x + 46.0, y_mid), Align2::LEFT_CENTER, &sub_text, font_body(), COLOR_TEXT_DIM);
+                        crate::fit::paint_elided(
+                            &text_painter,
+                            pos2(wip_text_x + 46.0, y_mid),
+                            egui::Align::Min,
+                            &sub_text,
+                            font_body(),
+                            COLOR_TEXT_DIM,
+                            max_wip_x - (wip_text_x + 46.0),
+                        );
                     }
 
                     continue;
@@ -1520,7 +1530,15 @@ pub fn render_graph_canvas(
                     let left_x = (right_cursor - col_w).max(rect.left());
                     let short_sha = &row.hash[..7.min(row.hash.len())];
                     let clip = Rect::from_min_max(pos2(left_x, rect.top()), pos2(right_cursor, rect.bottom()));
-                    row_painter.with_clip_rect(clip).text(pos2(right_cursor - 8.0, y_mid), Align2::RIGHT_CENTER, short_sha, font_code(), COLOR_TEXT_DIM);
+                    crate::fit::paint_elided(
+                        &row_painter.with_clip_rect(clip),
+                        pos2(right_cursor - 8.0, y_mid),
+                        egui::Align::Max,
+                        short_sha,
+                        font_code(),
+                        COLOR_TEXT_DIM,
+                        right_cursor - 8.0 - (left_x + 4.0),
+                    );
                     right_cursor = left_x;
                 }
 
@@ -1541,7 +1559,15 @@ pub fn render_graph_canvas(
                     let col_w = columns.author_width;
                     let left_x = (right_cursor - col_w).max(rect.left());
                     let clip = Rect::from_min_max(pos2(left_x, rect.top()), pos2(right_cursor, rect.bottom()));
-                    row_painter.with_clip_rect(clip).text(pos2(right_cursor - 8.0, y_mid), Align2::RIGHT_CENTER, &row.author, font_small(), COLOR_TEXT_MUTED);
+                    crate::fit::paint_elided(
+                        &row_painter.with_clip_rect(clip),
+                        pos2(right_cursor - 8.0, y_mid),
+                        egui::Align::Max,
+                        &row.author,
+                        font_small(),
+                        COLOR_TEXT_MUTED,
+                        right_cursor - 8.0 - (left_x + 4.0),
+                    );
                     right_cursor = left_x;
                 }
 
@@ -2062,7 +2088,15 @@ pub fn render_graph_canvas(
                         pos2(content_x, rect.top()),
                         pos2(max_content_x, rect.bottom()),
                     ));
-                    subject_painter.text(pos2(content_x, y_mid), Align2::LEFT_CENTER, &row.subject, font_body(), subject_color);
+                    crate::fit::paint_elided(
+                        &subject_painter,
+                        pos2(content_x, y_mid),
+                        egui::Align::Min,
+                        &row.subject,
+                        font_body(),
+                        subject_color,
+                        max_content_x - content_x,
+                    );
                 }
             }
         });

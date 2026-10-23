@@ -1392,12 +1392,14 @@ pub fn render_sidebar(
                         pos2(row_rect.left() + 24.0, row_rect.top()),
                         pos2(row_rect.right() - 8.0, row_rect.bottom()),
                     ));
-                    text_clip.text(
+                    crate::fit::paint_elided(
+                        &text_clip,
                         pos2(row_rect.left() + 24.0, row_rect.center().y),
-                        Align2::LEFT_CENTER,
+                        egui::Align::Min,
                         &rb_name,
                         font_small(),
                         COLOR_TEXT_MUTED,
+                        row_rect.right() - 8.0 - (row_rect.left() + 24.0),
                     );
 
                     resp.context_menu(|ui| {
@@ -1635,12 +1637,14 @@ pub fn render_sidebar(
                         pos2(row_rect.left() + 24.0, row_rect.top()),
                         pos2(row_rect.right() - 8.0, row_rect.bottom()),
                     ));
-                    text_clip.text(
+                    crate::fit::paint_elided(
+                        &text_clip,
                         pos2(row_rect.left() + 24.0, row_rect.center().y),
-                        Align2::LEFT_CENTER,
+                        egui::Align::Min,
                         &t.name,
                         font_small(),
                         COLOR_WARNING,
+                        row_rect.right() - 8.0 - (row_rect.left() + 24.0),
                     );
 
                     let tag_name = t.name.clone();
@@ -1941,12 +1945,14 @@ pub fn render_sidebar(
                         pos2(row_rect.left() + 24.0, row_rect.top()),
                         pos2(row_rect.right() - 8.0, row_rect.bottom()),
                     ));
-                    text_clip.text(
+                    crate::fit::paint_elided(
+                        &text_clip,
                         pos2(row_rect.left() + 24.0, row_rect.center().y),
-                        Align2::LEFT_CENTER,
+                        egui::Align::Min,
                         &format!("{} - {}", s.r#ref, s.message),
                         font_small(),
                         COLOR_TEXT_PRIMARY,
+                        row_rect.right() - 8.0 - (row_rect.left() + 24.0),
                     );
 
                     resp.context_menu(|ui| {
