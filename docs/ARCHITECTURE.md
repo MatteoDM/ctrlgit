@@ -30,6 +30,7 @@ ctrlgit-app/
     │   │   ├── error.rs          # AppError & AppResult error types
     │   │   ├── git/
     │   │   │   ├── exec.rs       # Git CLI execution, logging, and safe UTF-8 boundaries
+    │   │   │   ├── inproc.rs     # In-process reads (gix): commit details and commit diffs
     │   │   │   └── parse.rs      # High-performance zero-copy parsers
     │   │   ├── interactive_rebase.rs # Interactive cherry-pick / rebase plans run as one `git rebase -i`
     │   │   ├── ops.rs            # Atomic Git operations & partial patch generator
@@ -83,7 +84,29 @@ ctrlgit-app/
   ```
 - Command Diagnostic Log: Every execution is logged to a thread-safe ring buffer recording command line, timestamp, execution latency in milliseconds, exit status, and truncated stdout/stderr.
 
-### 3.2 High-Performance Streaming Parsers (`git/parse.rs`)
+### 3.2 In-Process Reads (`git/inproc.rs`)
+Starting a `git` process has a fixed cost: a few milliseconds on Linux, but up to a second on
+Windows machines whose antivirus inspects every process start. The reads behind a click run
+inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide) instead:
+- `get_commit_detail` (selecting a commit: message, people, dates, changed files, a stash's
+  untracked files).
+- `get_file_diff` between two commits (`DiffSource::Commit` and `DiffSource::Compare`) and
+  `get_compare_file_diff`.
+
+Their output matches the `git` commands they replace (`show -s`, `diff-tree -r --name-status`,
+`diff -U5 --submodule=short`), so parsers and the UI don't change. Diffs use git's algorithm
+from `diff.algorithm` (Myers by default) with its indent heuristic, git's hunk headers and
+function names, binary detection and `-diff` attributes. Whatever is not reproduced faithfully
+(`patience`, external diff drivers, textconv, non-UTF-8 commit encodings, type changes, mode-only
+changes) returns an error and the caller runs `git` as before. `CTRLGIT_NO_INPROC=1` forces
+`git` everywhere. Writes and anything involving the index or the working tree still use `git`.
+
+`tests/inproc_vs_cli.rs` checks both paths give the same result on every commit and changed file
+of fixture repositories. Run with `--ignored` and `CTRLGIT_COMPARE_REPO=<path>` it compares a
+real history; on large rewrites the diff may align a few lines differently from git, and the test
+then checks that the diff still turns the old file into the new one.
+
+### 3.3 High-Performance Streaming Parsers (`git/parse.rs`)
 CtrlGit uses custom parsing pipelines designed for minimal allocation:
 - **`parse_log`**: Uses null-byte delimiter (`%x00`) to parse raw commit logs into `Row` structs without string mangling.
 - **`parse_diff_stat`**: Parses `--name-status -z` outputs into `FileChange` structs.
@@ -91,7 +114,7 @@ CtrlGit uses custom parsing pipelines designed for minimal allocation:
 - **`parse_stashes`**: Extracts stash reference (`stash@{N}`), commit hash, parent hash, subject message, and timestamp.
 - **`parse_worktrees`**: Parses `git worktree list --porcelain` into `Worktree` records with branch, path, and lock indicators.
 
-### 3.3 Partial Diff Patch Generation (`ops.rs`)
+### 3.4 Partial Diff Patch Generation (`ops.rs`)
 When a user selects specific lines in the diff viewer to stage or discard:
 1. `build_selected_patch` receives:
    - The original file diff

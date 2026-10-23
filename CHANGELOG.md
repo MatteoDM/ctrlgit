@@ -12,6 +12,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- Selecting a commit, opening a file's diff in a commit and comparing two commits no longer
+  start a `git` process: CtrlGit reads the repository itself, with the same result. On Windows
+  machines where every `git` command takes about a second (often because of antivirus
+  scanning), these are now instant. Set `CTRLGIT_NO_INPROC=1` to go back to `git` for them.
+
 ## [0.4.0] - 2026-10-23
 
 ### Added

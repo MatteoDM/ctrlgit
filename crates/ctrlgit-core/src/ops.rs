@@ -1026,6 +1026,30 @@ pub fn get_file_diff(
     file_path: &str,
     status: &str,
 ) -> AppResult<String> {
+    // Diffs between two commits read only objects, so they run in process; diffs involving the
+    // index or the working tree still go through git.
+    let revisions = match source {
+        DiffSource::Commit { hash, parent } => Some((parent.as_deref(), hash.as_str())),
+        DiffSource::Compare { from, to } => Some((Some(from.as_str()), to.as_str())),
+        _ => None,
+    };
+    if let Some((from, to)) = revisions.filter(|_| crate::git::inproc::enabled()) {
+        match crate::git::inproc::tree_file_diff(root, from, to, file_path) {
+            Ok(diff) => return Ok(diff),
+            Err(e) => log::debug!("in-process diff of {file_path} fell back to git: {e}"),
+        }
+    }
+    get_file_diff_cli(root, source, file_path, status)
+}
+
+/// [`get_file_diff`] through `git diff`; tests compare both paths.
+#[doc(hidden)]
+pub fn get_file_diff_cli(
+    root: &str,
+    source: &DiffSource,
+    file_path: &str,
+    status: &str,
+) -> AppResult<String> {
     let mut args = vec![
         "diff",
         "-U5",
@@ -1400,6 +1424,12 @@ pub fn get_compare_file_diff(
     target: &str,
     path: &str,
 ) -> AppResult<String> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::tree_file_diff(root, Some(base), target, path) {
+            Ok(diff) => return Ok(diff),
+            Err(e) => log::debug!("in-process compare diff of {path} fell back to git: {e}"),
+        }
+    }
     let output = git_exec(
         root,
         &["diff", "-U5", "--no-color", base, target, "--", path],

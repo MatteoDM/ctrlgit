@@ -535,6 +535,18 @@ pub fn get_commits(root: &str, offset: usize, limit: usize) -> AppResult<Vec<Row
 }
 
 pub fn get_commit_detail(root: &str, hash: &str) -> AppResult<Option<CommitDetail>> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::commit_detail(root, hash) {
+            Ok(detail) => return Ok(detail),
+            Err(e) => log::debug!("in-process commit detail of {hash} fell back to git: {e}"),
+        }
+    }
+    get_commit_detail_cli(root, hash)
+}
+
+/// [`get_commit_detail`] through `git show` and `git diff-tree`; tests compare both paths.
+#[doc(hidden)]
+pub fn get_commit_detail_cli(root: &str, hash: &str) -> AppResult<Option<CommitDetail>> {
     let format_arg = format!("--format={}", DETAIL_FORMAT);
     let detail_out = git_exec(root, &["show", "-s", "-z", &format_arg, hash])?;
 
