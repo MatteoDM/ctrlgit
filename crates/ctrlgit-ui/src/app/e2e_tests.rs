@@ -2465,6 +2465,63 @@ fn e2e_conflicts_panel_buttons_stay_above_the_status_bar() {
 }
 
 #[test]
+fn e2e_console_resize_handle_stays_reachable_at_minimum_height() {
+    run_isolated("e2e_console_resize_handle_stays_reachable_at_minimum_height", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        // A failed fetch fills the details pane with its badge, cwd/cmd card and stderr.
+        ctrlgit_core::log_git_command(
+            &repo,
+            &["fetch", "--all", "--prune"],
+            1067,
+            false,
+            Some(1),
+            "",
+            "fatal: unable to access remote",
+        );
+        d.key(Key::J, Modifiers::CTRL);
+        d.settle_until_still();
+        assert!(d.app.console_state.is_open);
+        // The resize handle is the first thing at the top of the drawer.
+        let drawer_top = |d: &Driver| {
+            d.texts
+                .iter()
+                .find(|hit| hit.text == "Git Console & Diagnostics")
+                .map(|hit| hit.clip.min.y)
+                .expect("console title")
+        };
+        let x = VIEWPORT.x / 2.0;
+
+        // Shrink to the minimum: the contents are taller than that and used to push the
+        // panel's top edge, with the handle, under the graph.
+        let handle_y = drawer_top(&d) + 3.0;
+        d.drag(pos2(x, handle_y), pos2(x, VIEWPORT.y));
+        let min_height = d.app.console_state.height;
+        assert_eq!(min_height, 140.0);
+
+        // The panels above stop where the drawer starts instead of covering its top edge.
+        let top = drawer_top(&d);
+        for hit in d.texts.iter().filter(|hit| hit.clip.min.y < top) {
+            assert!(
+                hit.clip.max.y <= top + 1.0,
+                "{:?} is drawn down to {} over the drawer starting at {top}",
+                hit.text,
+                hit.clip.max.y
+            );
+        }
+
+        // The handle is still where the drawer's top edge is, so it can be grown back.
+        let handle_y = top + 3.0;
+        d.drag(pos2(x, handle_y), pos2(x, handle_y - 100.0));
+        assert!(
+            (d.app.console_state.height - (min_height + 100.0)).abs() < 2.0,
+            "grew to {}",
+            d.app.console_state.height
+        );
+    });
+}
+
+#[test]
 fn e2e_settings_choose_a_merge_tool_preset() {
     run_isolated("e2e_settings_choose_a_merge_tool_preset", |area| {
         let repo = fixture_repo(area);

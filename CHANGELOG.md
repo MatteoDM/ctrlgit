@@ -12,6 +12,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- Shrinking the Git Console toward its minimum height no longer slides its top edge, with the
+  resize handle, under the graph, where it could not be grabbed again until a restart.
+
 ## [0.6.0] - 2026-10-24
 
 ### Added

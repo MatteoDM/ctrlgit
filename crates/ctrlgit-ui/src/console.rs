@@ -39,6 +39,19 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
         return;
     }
 
+    // The drawer is an `exact_size` bottom panel: if its contents grew taller than
+    // the panel, egui would trim the panel from the top, sliding the resize handle
+    // under the central panel where it can no longer be grabbed. Lay the contents
+    // out in a clipped child that is never reported back to the panel.
+    let panel_rect = ui.max_rect();
+    let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(panel_rect));
+    content_ui.shrink_clip_rect(panel_rect);
+    render_console_contents(&mut content_ui, state);
+    ui.advance_cursor_after_rect(panel_rect);
+}
+
+fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
+
     let all_logs = get_git_command_log();
     let error_count = all_logs
         .iter()
