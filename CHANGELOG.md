@@ -85,6 +85,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   one graph row.
 
 ### Fixed
+- Solo mode shows only the soloed branch: the graph is laid out again from the new rows (it
+  could keep the lanes of every branch when the soloed one was the newest and the history longer
+  than the commit limit), other branches' labels are hidden, and the branch's upstream stays in
+  view with its label, so commits not yet pulled or pushed are shown. *Solo this Branch in Graph*
+  on a remote branch works (it showed an empty graph), a refresh started before entering or
+  leaving solo mode no longer flashes the wrong history, and deleting the soloed branch returns
+  to every branch.
+- Remote branch labels in the graph no longer vanish when the commit message column is narrow:
+  a branch's upstream on the same commit is a cloud on the branch's own label, and remote labels
+  that don't fit are counted in a "+N" chip that lists them on hover.
 - Bisect works: *Mark as Good* / *Mark as Bad* ran `git bisect good` / `bad` without
   `git bisect start`, so Git refused, and the bisect bar ignored errors, never showed how many
   commits were left nor the first bad commit, and had no Skip.

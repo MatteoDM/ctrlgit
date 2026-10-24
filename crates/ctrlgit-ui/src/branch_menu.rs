@@ -305,9 +305,80 @@ pub fn paint_drag_ghost(ctx: &egui::Context) {
     );
 }
 
+/// The ref solo mode walks for local branch `name`.
+pub fn local_solo_ref(name: &str) -> String {
+    format!("refs/heads/{name}")
+}
+
+/// The ref solo mode walks for remote branch `name` (`origin/topic`).
+pub fn remote_solo_ref(name: &str) -> String {
+    format!("refs/remotes/{name}")
+}
+
+/// The branch name `solo_ref` shows in the graph: `topic` or `origin/topic`.
+pub fn solo_ref_name(solo_ref: &str) -> &str {
+    solo_ref
+        .strip_prefix("refs/heads/")
+        .or_else(|| solo_ref.strip_prefix("refs/remotes/"))
+        .unwrap_or(solo_ref)
+}
+
+/// Whether `full_ref` (`refs/heads/…` or `refs/remotes/…`) is a branch of the loaded refs.
+pub fn branch_ref_exists(repo: &RepoState, full_ref: &str) -> bool {
+    if let Some(name) = full_ref.strip_prefix("refs/heads/") {
+        repo.branches.iter().any(|b| b.name == name)
+    } else if let Some(name) = full_ref.strip_prefix("refs/remotes/") {
+        repo.remote_branches.iter().any(|b| b.name == name)
+    } else {
+        false
+    }
+}
+
+/// The refs solo mode on `solo_ref` walks, `solo_ref` first: with a local branch its upstream,
+/// with a remote branch the local branches tracking it, so commits not yet pulled or pushed
+/// stay in view.
+pub fn solo_refs(repo: &RepoState, solo_ref: &str) -> Vec<String> {
+    let mut refs = vec![solo_ref.to_string()];
+    let upstream_ref = |branch: &Branch| {
+        branch.upstream.as_ref().map(|up| {
+            if up.remote == "." {
+                local_solo_ref(&up.name)
+            } else {
+                remote_solo_ref(&up.name)
+            }
+        })
+    };
+    if let Some(name) = solo_ref.strip_prefix("refs/heads/") {
+        refs.extend(repo.branches.iter().filter(|b| b.name == name).filter_map(upstream_ref));
+    } else if solo_ref.starts_with("refs/remotes/") {
+        refs.extend(
+            repo.branches
+                .iter()
+                .filter(|b| upstream_ref(b).as_deref() == Some(solo_ref))
+                .map(|b| local_solo_ref(&b.name)),
+        );
+    }
+    let mut seen = HashSet::new();
+    refs.retain(|r| seen.insert(r.clone()) && (r == solo_ref || branch_ref_exists(repo, r)));
+    refs
+}
+
+/// The refs the loaded graph is in solo mode on, the soloed one first; `None` outside solo mode.
+pub fn solo_scope_refs(repo: &RepoState) -> Option<&[String]> {
+    match &repo.scope {
+        Some(Scope::Refs { refs }) => Some(refs),
+        _ => None,
+    }
+}
+
+/// Whether the graph is in solo mode on `full_ref`.
+pub fn is_solo_ref(repo: &RepoState, full_ref: &str) -> bool {
+    solo_scope_refs(repo).and_then(|refs| refs.first()).is_some_and(|r| r == full_ref)
+}
+
 /// Whether the graph is in solo mode on local branch `name`.
 pub fn is_solo(repo: &RepoState, name: &str) -> bool {
-    matches!(&repo.scope, Some(Scope::Refs { refs }) if refs.len() == 1 && refs[0] == format!("refs/heads/{name}"))
+    is_solo_ref(repo, &local_solo_ref(name))
 }
 
 /// The right-click menu of local branch `branch`, with the actions that apply to it now.
@@ -436,6 +507,50 @@ mod tests {
 
     fn local(name: &str) -> BranchDragPayload {
         BranchDragPayload { name: name.into(), remote: false }
+    }
+
+    fn tracking(mut branch: Branch, remote: &str, name: &str) -> Branch {
+        branch.upstream = Some(ctrlgit_core::types::Upstream {
+            name: name.into(),
+            remote: remote.into(),
+            branch: name.rsplit('/').next().unwrap_or(name).into(),
+            ahead: 0,
+            behind: 0,
+            gone: false,
+        });
+        branch
+    }
+
+    #[test]
+    fn solo_walks_the_branch_and_its_counterpart() {
+        let mut repo = repo();
+        repo.branches[1] = tracking(branch("feature", "c", false), "origin", "origin/feature");
+        repo.branches[2] = tracking(branch("other", "d", false), ".", "main");
+        repo.branches[3] = tracking(branch("old", "a", false), "origin", "origin/gone");
+        repo.remote_branches = vec![
+            ctrlgit_core::types::NamedRef { name: "origin/feature".into(), hash: "e".into() },
+            ctrlgit_core::types::NamedRef { name: "origin/main".into(), hash: "b".into() },
+        ];
+
+        assert_eq!(
+            solo_refs(&repo, "refs/heads/feature"),
+            ["refs/heads/feature", "refs/remotes/origin/feature"]
+        );
+        assert_eq!(solo_refs(&repo, "refs/heads/other"), ["refs/heads/other", "refs/heads/main"]);
+        assert_eq!(solo_refs(&repo, "refs/heads/main"), ["refs/heads/main"], "no upstream");
+        assert_eq!(solo_refs(&repo, "refs/heads/old"), ["refs/heads/old"], "upstream deleted");
+        assert_eq!(
+            solo_refs(&repo, "refs/remotes/origin/feature"),
+            ["refs/remotes/origin/feature", "refs/heads/feature"]
+        );
+        assert_eq!(solo_refs(&repo, "refs/remotes/origin/main"), ["refs/remotes/origin/main"]);
+
+        repo.scope = Some(Scope::Refs { refs: solo_refs(&repo, "refs/heads/feature") });
+        assert!(is_solo(&repo, "feature"));
+        assert!(!is_solo(&repo, "main"));
+        assert!(!is_solo_ref(&repo, "refs/remotes/origin/feature"), "the counterpart is not soloed");
+        assert_eq!(solo_ref_name("refs/remotes/origin/feature"), "origin/feature");
+        assert_eq!(solo_ref_name("refs/heads/feature"), "feature");
     }
 
     #[test]

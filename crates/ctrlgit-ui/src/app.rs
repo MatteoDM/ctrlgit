@@ -365,7 +365,9 @@ pub struct CtrlGitApp {
     pub search_query: String,
     pub graph_search_open: bool,
     pub graph_search_focus: bool,
-    pub solo_branch: Option<String>,
+    /// The branch the graph is in solo mode on, as a full ref (`refs/heads/topic`,
+    /// `refs/remotes/origin/topic`).
+    pub solo_ref: Option<String>,
     pub prompt_modal: Option<PromptModal>,
     /// The menu opened where a branch was dropped on another one.
     pub branch_drop_menu: Option<BranchDropMenu>,
@@ -618,7 +620,7 @@ impl CtrlGitApp {
             search_query: String::new(),
             graph_search_open: false,
             graph_search_focus: false,
-            solo_branch: None,
+            solo_ref: None,
             prompt_modal: None,
             branch_drop_menu: None,
 
@@ -2288,9 +2290,7 @@ impl CtrlGitApp {
             self.refresh_cursor.clone()
         };
 
-        let scope = self.solo_branch.as_ref().map(|b| Scope::Refs {
-            refs: vec![format!("refs/heads/{}", b)],
-        });
+        let scope = self.solo_scope();
         let filter = if !self.search_query.trim().is_empty() {
             Some(Filter::Message {
                 query: self.search_query.trim().to_string(),
@@ -2313,6 +2313,23 @@ impl CtrlGitApp {
                 let _ = tx.send((epoch, root, res.ok(), announce));
             })
             .ok();
+    }
+
+    /// What the graph walks for the solo setting: the soloed branch and its counterpart, as
+    /// known from the loaded refs.
+    fn solo_scope(&self) -> Option<Scope> {
+        let solo = self.solo_ref.as_deref()?;
+        let refs = match &self.repo_state {
+            Some(repo) => crate::branch_menu::solo_refs(repo, solo),
+            None => vec![solo.to_string()],
+        };
+        Some(Scope::Refs { refs })
+    }
+
+    /// Shows only `full_ref`'s history in the graph, or every branch with `None`.
+    fn set_solo(&mut self, full_ref: Option<String>) {
+        self.solo_ref = full_ref;
+        self.refresh_state();
     }
 
     /// Starts a background `git fetch --all --prune` when the configured interval elapsed.
@@ -2438,7 +2455,7 @@ impl CtrlGitApp {
         let previous_state = self.repo_state.take();
         let previous_cursor = self.refresh_cursor.take();
         if let (Some(state), Some(cursor)) = (previous_state, previous_cursor) {
-            let unfiltered = self.search_query.trim().is_empty() && self.solo_branch.is_none();
+            let unfiltered = self.search_query.trim().is_empty() && self.solo_ref.is_none();
             if unfiltered && self.commit_limit == initial_limit && self.repo_root != path {
                 self.repo_cache.retain(|cached| cached.root != self.repo_root);
                 self.repo_cache.push(CachedRepo {
@@ -2460,7 +2477,7 @@ impl CtrlGitApp {
         self.repo_root = path.clone();
         self.rebase_editor = None;
         self.last_periodic_refresh = Instant::now();
-        self.solo_branch = None; // a branch filter from another repository would hide everything
+        self.solo_ref = None; // a branch filter from another repository would hide everything
         self.redo_available = false;
         self.selected_hashes.clear();
         self.commit_detail = None;
@@ -2597,13 +2614,9 @@ impl CtrlGitApp {
                 self.prompt_modal = Some(PromptModal::CreateTag { at, name: String::new() });
             }
             BranchAction::Solo(branch) => {
-                self.solo_branch = Some(branch);
-                self.refresh_state();
+                self.set_solo(Some(crate::branch_menu::local_solo_ref(&branch)));
             }
-            BranchAction::ExitSolo => {
-                self.solo_branch = None;
-                self.refresh_state();
-            }
+            BranchAction::ExitSolo => self.set_solo(None),
             BranchAction::RenamePrompt(old) => {
                 self.prompt_modal = Some(PromptModal::RenameBranch { old, new: String::new() });
             }
@@ -3019,8 +3032,19 @@ impl eframe::App for CtrlGitApp {
             }
             self.is_refreshing = false;
             let maybe_state = match result {
+                Some((RefreshOutcome::Full(state), _))
+                    if crate::branch_menu::solo_scope_refs(&state).and_then(|refs| refs.first())
+                        != self.solo_ref.as_ref() =>
+                {
+                    // Started before solo mode was entered or left: load what is asked now.
+                    self.pending_full_refresh = true;
+                    continue;
+                }
                 Some((RefreshOutcome::Full(state), cursor)) => {
                     self.refresh_cursor = Some(cursor);
+                    // New rows can match the old ones in count, first commit and HEAD while
+                    // holding other commits, which the graph's own cache keys would miss.
+                    self.graph_state.invalidate_cache();
                     Some(*state)
                 }
                 Some((RefreshOutcome::Working(snapshot), cursor)) => {
@@ -3053,6 +3077,22 @@ impl eframe::App for CtrlGitApp {
                 }
             };
             if let Some(new_state) = maybe_state {
+                if let Some(solo) = self.solo_ref.clone() {
+                    if !crate::branch_menu::branch_ref_exists(&new_state, &solo) {
+                        let name = crate::branch_menu::solo_ref_name(&solo).to_string();
+                        self.repo_state = Some(new_state);
+                        self.status_after_refresh =
+                            Some(format!("'{name}' no longer exists; showing every branch"));
+                        self.set_solo(None);
+                        ctx.request_repaint();
+                        continue;
+                    }
+                    // The upstream may have been set or removed since the scope was chosen.
+                    let wanted = crate::branch_menu::solo_refs(&new_state, &solo);
+                    if crate::branch_menu::solo_scope_refs(&new_state) != Some(wanted.as_slice()) {
+                        self.pending_full_refresh = true;
+                    }
+                }
                 let has_filter = !self.search_query.trim().is_empty();
                 let first_match = if has_filter {
                     new_state.rows.first().map(|r| r.hash.clone())
@@ -3540,8 +3580,17 @@ impl eframe::App for CtrlGitApp {
 
         // Solo Mode Banner
         if self.active_tab != AppTab::Settings {
-            if let Some(ref solo) = self.solo_branch {
-                let solo_name = solo.clone();
+            if let Some(ref solo) = self.solo_ref {
+                let shown: Vec<String> = self
+                    .repo_state
+                    .as_ref()
+                    .and_then(crate::branch_menu::solo_scope_refs)
+                    .filter(|refs| refs.first() == Some(solo))
+                    .unwrap_or(std::slice::from_ref(solo))
+                    .iter()
+                    .map(|r| format!("'{}'", crate::branch_menu::solo_ref_name(r)))
+                    .collect();
+                let solo_name = shown.join(" and ");
                 egui::Panel::top("solo_banner")
                     .frame(
                         egui::Frame::new()
@@ -3558,7 +3607,7 @@ impl eframe::App for CtrlGitApp {
                             );
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(format!("Showing only the history of '{}'", solo_name))
+                                    egui::RichText::new(format!("Showing only the history of {}", solo_name))
                                         .color(text_primary()),
                                 )
                                 .truncate(),
@@ -3571,8 +3620,7 @@ impl eframe::App for CtrlGitApp {
                                     )
                                     .on_hover_text("Exit solo mode and show every branch in the graph");
                                 if exit.clicked() {
-                                    self.solo_branch = None;
-                                    self.refresh_state();
+                                    self.set_solo(None);
                                 }
                             });
                         });
@@ -3812,10 +3860,10 @@ impl eframe::App for CtrlGitApp {
                             SidebarAction::CreateTagPrompt(at) => {
                                 self.prompt_modal = Some(PromptModal::CreateTag { at, name: String::new() });
                             }
-                            SidebarAction::SoloBranch(branch) => {
-                                self.solo_branch = Some(branch);
-                                self.refresh_state();
+                            SidebarAction::SoloRemoteBranch(branch) => {
+                                self.set_solo(Some(crate::branch_menu::remote_solo_ref(&branch)));
                             }
+                            SidebarAction::ExitSolo => self.set_solo(None),
                             SidebarAction::DeleteRemoteBranch(name) => {
                                 self.queue_local_job(&format!("Deleting remote branch '{name}'"), None, move |root| {
                                     delete_remote_branch(root, &name)

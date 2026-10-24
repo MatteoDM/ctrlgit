@@ -12,7 +12,9 @@ pub enum SidebarAction {
     CheckoutBranch(String),
     CreateBranchPrompt(String),
     CreateTagPrompt(String),
-    SoloBranch(String),
+    /// Solo mode on a remote branch (`origin/topic`).
+    SoloRemoteBranch(String),
+    ExitSolo,
     MergeBranch(String),
     /// An action on one local branch, from its menu or a drag and drop.
     Branch(BranchAction),
@@ -1307,6 +1309,7 @@ pub fn render_sidebar(
                     let current_branch = repo.branch.clone();
 
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click_and_drag());
+                    let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Remote branch {rb_name}"));
                     let _ = branch_drag_and_drop(ui, &resp, row_rect, &rb_name, true);
                     if resp.hovered() {
                         ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
@@ -1369,8 +1372,13 @@ pub fn render_sidebar(
                             }
                         }
                         ui.separator();
-                        if ui.button("🎯 Solo this Branch in Graph").clicked() {
-                            requested_action = Some(SidebarAction::SoloBranch(rb_name.clone()));
+                        if crate::branch_menu::is_solo_ref(repo, &crate::branch_menu::remote_solo_ref(&rb_name)) {
+                            if ui.button("✕ Show All Branches (exit solo)").clicked() {
+                                requested_action = Some(SidebarAction::ExitSolo);
+                                ui.close();
+                            }
+                        } else if ui.button("🎯 Solo this Branch in Graph").clicked() {
+                            requested_action = Some(SidebarAction::SoloRemoteBranch(rb_name.clone()));
                             ui.close();
                         }
                         ui.separator();

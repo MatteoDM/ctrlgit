@@ -431,13 +431,21 @@ impl GraphCanvasState {
             wt.path.hash(&mut hasher);
             wt.branch.hash(&mut hasher);
         }
+        let solo_refs = crate::branch_menu::solo_scope_refs(repo);
+        solo_refs.hash(&mut hasher);
         let refs_hash = hasher.finish();
 
         if refs_hash != self.last_refs_hash || self.branches_by_hash.is_empty() {
             self.last_refs_hash = refs_hash;
+            // In solo mode only the soloed branch and its counterpart are labelled: another
+            // branch pointing into that history is not part of what was asked to be shown.
+            let shown = |full_ref: String| solo_refs.is_none_or(|refs| refs.contains(&full_ref));
 
             self.branches_by_hash.clear();
             for b in &repo.branches {
+                if !shown(crate::branch_menu::local_solo_ref(&b.name)) {
+                    continue;
+                }
                 self.branches_by_hash
                     .entry(b.hash.clone())
                     .or_default()
@@ -445,7 +453,11 @@ impl GraphCanvasState {
             }
 
             self.remote_branches_by_hash.clear();
-            for rb in &repo.remote_branches {
+            for rb in repo
+                .remote_branches
+                .iter()
+                .filter(|rb| shown(crate::branch_menu::remote_solo_ref(&rb.name)))
+            {
                 self.remote_branches_by_hash
                     .entry(rb.hash.clone())
                     .or_default()
@@ -478,7 +490,11 @@ impl GraphCanvasState {
 
             self.worktrees_by_hash.clear();
             for wt in &repo.worktrees {
-                if !wt.hash.is_empty() {
+                let soloed = wt
+                    .branch
+                    .as_deref()
+                    .is_some_and(|branch| shown(crate::branch_menu::local_solo_ref(branch)));
+                if !wt.hash.is_empty() && (solo_refs.is_none() || soloed) {
                     self.worktrees_by_hash
                         .entry(wt.hash.clone())
                         .or_default()
@@ -1679,22 +1695,37 @@ pub fn render_graph_canvas(
                 let max_content_x = right_cursor - 8.0;
 
                 // Branch Chips (colored identically to the graph point's lane color)
+                let remotes_here = state.remote_branches_by_hash.get(row.hash.as_str());
+                // Upstreams on the same commit as their branch: a cloud on the branch's chip
+                // instead of a chip of their own, which a narrow column would push out of view.
+                let mut synced_remotes: Vec<&str> = Vec::new();
                 if let Some(branches) = state.branches_by_hash.get(row.hash.as_str()) {
                     let mut hidden_branches = 0;
                     for (i, b) in branches.iter().enumerate() {
                         let is_current = b.current;
                         let chip_color = dot_color;
+                        let synced = b.upstream.as_ref().and_then(|up| {
+                            remotes_here?.iter().find(|rb| rb.name == up.name).map(|rb| rb.name.as_str())
+                        });
 
                         let label_text = if is_current { format!("✓ {}", b.name) } else { b.name.clone() };
-                        let chip_width = label_text.len() as f32 * 6.5 + 14.0;
+                        let cloud_width = if synced.is_some() { REMOTE_BRANCH_ICON_WIDTH + 2.0 } else { 0.0 };
+                        let chip_width = label_text.len() as f32 * 6.5 + 14.0 + cloud_width;
                         if content_x + chip_width + 4.0 <= max_content_x {
+                            synced_remotes.extend(synced);
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
                             let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "b", b.name.as_str())), egui::Sense::click_and_drag());
                             let chip_resp = accessible(chip_resp, egui::Role::Button, Some(is_current), &format!("Branch label {}", b.name))
-                                .on_hover_text(if is_current {
-                                    format!("Current branch: '{}'\nRight-click for actions, drag onto another branch to merge or rebase", b.name)
-                                } else {
-                                    format!("Double-click to checkout branch '{}'\nRight-click for actions, drag onto another branch to merge or rebase", b.name)
+                                .on_hover_text({
+                                    let mut text = if is_current {
+                                        format!("Current branch: '{}'\nRight-click for actions, drag onto another branch to merge or rebase", b.name)
+                                    } else {
+                                        format!("Double-click to checkout branch '{}'\nRight-click for actions, drag onto another branch to merge or rebase", b.name)
+                                    };
+                                    if let Some(remote) = synced {
+                                        text.push_str(&format!("\nIn sync with '{remote}'"));
+                                    }
+                                    text
                                 });
                             let is_chip_hovered = chip_resp.hovered();
                             if is_chip_hovered {
@@ -1706,13 +1737,21 @@ pub fn render_graph_canvas(
 
                             row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
                             row_painter.rect_stroke(c_rect, CornerRadius::same(3), border_stroke, egui::epaint::StrokeKind::Inside);
+                            let text_rect = Rect::from_min_max(c_rect.min, pos2(c_rect.right() - cloud_width, c_rect.bottom()));
                             row_painter.text(
-                                c_rect.center(),
+                                text_rect.center(),
                                 Align2::CENTER_CENTER,
                                 &label_text,
                                 font_small(),
                                 text_color,
                             );
+                            if synced.is_some() {
+                                let icon_rect = Rect::from_min_size(
+                                    pos2(text_rect.right() - 4.0, c_rect.center().y - 6.0),
+                                    vec2(12.0, 12.0),
+                                );
+                                paint_codicon(&row_painter, icon_rect, Codicon::Cloud, text_color);
+                            }
 
                             chip_resp.context_menu(|ui| {
                                 if let Some(action) = local_branch_menu(ui, repo, b) {
@@ -1790,10 +1829,14 @@ pub fn render_graph_canvas(
                 }
 
                 // Remote Branch Chips
-                if let Some(r_branches) = state.remote_branches_by_hash.get(row.hash.as_str()) {
-                    for rb in r_branches {
+                if let Some(r_branches) = remotes_here {
+                    // Remote labels that don't fit are counted in a "+N" chip, never dropped unseen.
+                    let mut hidden_remotes: Vec<&str> = Vec::new();
+                    for rb in r_branches.iter().filter(|rb| !synced_remotes.contains(&rb.name.as_str())) {
                         let chip_width = rb.name.len() as f32 * 6.5 + REMOTE_BRANCH_ICON_WIDTH + 14.0;
-                        if content_x + chip_width + 30.0 < max_content_x {
+                        if !hidden_remotes.is_empty() || content_x + chip_width + 4.0 > max_content_x {
+                            hidden_remotes.push(&rb.name);
+                        } else {
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
                             let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "rb", rb.name.as_str())), egui::Sense::click_and_drag());
                             let chip_resp = accessible(chip_resp, egui::Role::Button, None, &format!("Remote branch label {}", rb.name))
@@ -1908,6 +1951,28 @@ pub fn render_graph_canvas(
                             }
 
                             content_x += chip_width + 5.0;
+                        }
+                    }
+
+                    if !hidden_remotes.is_empty() {
+                        let more_label = format!("+{}", hidden_remotes.len());
+                        let more_w = more_label.len() as f32 * 6.5 + REMOTE_BRANCH_ICON_WIDTH + 10.0;
+                        // Up to the column's edge: the count is all that's left to show.
+                        if content_x + more_w <= right_cursor {
+                            let m_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(more_w, 18.0));
+                            let m_resp = ui.interact(m_rect, ui.make_persistent_id((row.hash.as_str(), "rb_more")), egui::Sense::click());
+                            let m_resp = accessible(m_resp, egui::Role::Button, None, &format!("{} more remote branches", hidden_remotes.len()))
+                                .on_hover_text(format!("More remote branches on this commit:\n{}", hidden_remotes.join("\n")));
+                            row_painter.rect_filled(m_rect, CornerRadius::same(3), text_muted().linear_multiply(0.18));
+                            row_painter.rect_stroke(m_rect, CornerRadius::same(3), Stroke::new(1.0, text_muted()), egui::epaint::StrokeKind::Inside);
+                            let icon_rect = Rect::from_min_size(pos2(m_rect.left() + 4.0, m_rect.center().y - 6.0), vec2(12.0, 12.0));
+                            paint_codicon(&row_painter, icon_rect, Codicon::Cloud, text_muted());
+                            row_painter.text(pos2(icon_rect.right() + 3.0, m_rect.center().y), Align2::LEFT_CENTER, &more_label, font_small(), text_primary());
+                            if m_resp.clicked() {
+                                requested_action = Some(GraphAction::SelectCommit(row.hash.clone()));
+                                state.last_clicked_index = Some(row_idx);
+                            }
+                            content_x += more_w + 4.0;
                         }
                     }
                 }

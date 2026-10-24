@@ -1962,7 +1962,7 @@ fn e2e_solo_mode_has_a_visible_exit_button() {
 
         d.context_click_label("Branch label topic");
         d.click_label("🎯 Solo this Branch in Graph");
-        d.run_until("solo mode", |app| app.solo_branch.as_deref() == Some("topic") && !app.is_refreshing);
+        d.run_until("solo mode", |app| app.solo_ref.as_deref() == Some("refs/heads/topic") && !app.is_refreshing);
         d.settle();
         // The branch's menu now offers the way out too.
         d.context_click_label("Branch label topic");
@@ -1970,7 +1970,212 @@ fn e2e_solo_mode_has_a_visible_exit_button() {
         d.key(Key::Escape, Modifiers::NONE);
 
         d.click_label("✕ Show All Branches");
-        assert!(d.app.solo_branch.is_none());
+        assert!(d.app.solo_ref.is_none());
+    });
+}
+
+/// Commits `file` on the checked-out branch with committer date `date`, so the graph's order
+/// does not depend on commits made within the same second.
+fn commit_at(repo: &Path, date: &str, file: &str) -> String {
+    fs::write(repo.join(file), format!("{file} {date}\n")).expect("write commit file");
+    git(repo, &["add", "--", file]);
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["commit", "-qm", &format!("{file} work")])
+        .env("GIT_COMMITTER_DATE", date)
+        .env("GIT_AUTHOR_DATE", date)
+        .output()
+        .expect("run git commit");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    git_stdout(repo, &["rev-parse", "HEAD"]).trim().to_string()
+}
+
+/// Every row hash of the graph, newest first.
+fn graph_hashes(app: &CtrlGitApp) -> Vec<String> {
+    app.repo_state
+        .as_ref()
+        .map(|r| r.rows.iter().map(|row| row.hash.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// The graph shows what the solo setting asks for, solo or not, and nothing is loading.
+fn solo_loaded(app: &CtrlGitApp) -> bool {
+    !app.is_refreshing
+        && !app.pending_full_refresh
+        && app.repo_state.as_ref().is_some_and(|r| r.scope.is_some() == app.solo_ref.is_some())
+}
+
+#[test]
+fn e2e_graph_is_laid_out_again_after_every_history_reload() {
+    run_isolated("e2e_graph_is_laid_out_again_after_every_history_reload", |area| {
+        let repo = fixture_repo(area);
+        commit_on_branch(&repo, "topic", "topic.txt");
+        let mut d = Driver::open(&repo);
+        d.settle();
+        assert_eq!(d.app.graph_state.max_lanes, 2);
+
+        // A reload can bring rows that start at the same commit, with the same count and HEAD
+        // (solo mode on the newest branch of a history longer than the commit limit): what
+        // the graph shows must come from the new rows, never from the old layout.
+        d.app.graph_state.max_lanes = 99;
+        d.app.refresh_state();
+        d.run_until("the reload", solo_loaded);
+        d.settle();
+        assert_eq!(d.app.graph_state.max_lanes, 2);
+    });
+}
+
+#[test]
+fn e2e_solo_mode_lays_out_only_the_branch() {
+    run_isolated("e2e_solo_mode_lays_out_only_the_branch", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["stash", "-q"]);
+        git(&repo, &["checkout", "-q", "-b", "topic"]);
+        let topic = commit_at(&repo, "2030-01-01T10:00:00", "topic.txt");
+        git(&repo, &["checkout", "-q", "main"]);
+        let newest = commit_at(&repo, "2030-01-02T10:00:00", "main.txt");
+        git(&repo, &["stash", "pop", "-q"]);
+
+        let mut d = Driver::open(&repo);
+        d.settle();
+        assert_eq!(d.app.graph_state.max_lanes, 2);
+
+        d.context_click_label("Branch label main");
+        d.click_label("🎯 Solo this Branch in Graph");
+        d.run_until("solo mode on main", solo_loaded);
+        d.settle();
+        let rows = graph_hashes(&d.app);
+        assert_eq!(rows.first(), Some(&newest));
+        assert!(!rows.contains(&topic), "topic's commit is not main's history: {rows:?}");
+        assert_eq!(d.app.graph_state.max_lanes, 1, "one lane for one branch");
+        assert!(!d.has("Branch label topic"), "{:?}", d.visible_labels());
+    });
+}
+
+#[test]
+fn e2e_solo_mode_shows_the_upstream_and_hides_other_branches() {
+    run_isolated("e2e_solo_mode_shows_the_upstream_and_hides_other_branches", |area| {
+        let repo = fixture_repo(area);
+        git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        let remote = area.join("origin.git");
+        git(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+        git(&repo, &["push", "-q", "-u", "origin", "main"]);
+        git(&repo, &["stash", "-q"]);
+        git(&repo, &["checkout", "-q", "-b", "topic"]);
+        commit_at(&repo, "2030-01-01T10:00:00", "topic.txt");
+        // origin/topic has a commit topic has not pulled yet.
+        let pushed = commit_at(&repo, "2030-01-02T10:00:00", "pushed.txt");
+        git(&repo, &["push", "-q", "-u", "origin", "topic"]);
+        git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        // A branch of its own, newer than everything else.
+        git(&repo, &["checkout", "-q", "-b", "other"]);
+        let other = commit_at(&repo, "2030-01-03T10:00:00", "other.txt");
+        git(&repo, &["checkout", "-q", "main"]);
+        git(&repo, &["stash", "pop", "-q"]);
+
+        let mut d = Driver::open(&repo);
+        d.settle();
+        d.context_click_label("Branch label topic");
+        d.click_label("🎯 Solo this Branch in Graph");
+        d.run_until("solo mode on topic", solo_loaded);
+        d.settle();
+
+        let rows = graph_hashes(&d.app);
+        assert!(rows.contains(&pushed), "the upstream's commit stays in view: {rows:?}");
+        assert!(!rows.contains(&other), "another branch's commit is hidden: {rows:?}");
+        let labels = d.visible_labels();
+        assert!(d.has("Branch label topic"), "{labels:?}");
+        assert!(d.has("Remote branch label origin/topic"), "{labels:?}");
+        // main and origin/main point into topic's history, but they are other branches.
+        assert!(!d.has("Branch label main"), "{labels:?}");
+        assert!(!d.has("Remote branch label origin/main"), "{labels:?}");
+        assert!(
+            d.app.graph_state.worktrees_by_hash.is_empty(),
+            "the worktree of main is not labelled either"
+        );
+
+        d.click_label("✕ Show All Branches");
+        d.run_until("every branch again", solo_loaded);
+        d.settle();
+        assert!(graph_hashes(&d.app).contains(&other));
+        assert!(d.has("Branch label main"));
+    });
+}
+
+#[test]
+fn e2e_remote_branch_labels_never_vanish_in_a_narrow_graph() {
+    run_isolated("e2e_remote_branch_labels_never_vanish_in_a_narrow_graph", |area| {
+        let repo = fixture_repo(area);
+        git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        let remote = area.join("origin.git");
+        git(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+        git(&repo, &["push", "-q", "-u", "origin", "main"]);
+        // A second name for main's commit on the remote, tracked by no branch.
+        git(&repo, &["push", "-q", "origin", "main:refs/heads/a-rather-long-release-branch"]);
+        ctrlgit_core::ops::fetch(&repo.to_string_lossy()).expect("fetch remote branches");
+
+        let mut d = Driver::open(&repo);
+        d.settle();
+        let labels = d.visible_labels();
+        // origin/main is main's upstream on the same commit: a cloud on main's own label.
+        assert!(d.has("Branch label main"), "{labels:?}");
+        assert!(!d.has("Remote branch label origin/main"), "{labels:?}");
+        // The other one doesn't fit next to it, and is counted instead of dropped.
+        assert!(
+            d.has("Remote branch label origin/a-rather-long-release-branch")
+                || d.has("1 more remote branches"),
+            "{labels:?}"
+        );
+    });
+}
+
+#[test]
+fn e2e_solo_mode_on_a_remote_branch_shows_its_history() {
+    run_isolated("e2e_solo_mode_on_a_remote_branch_shows_its_history", |area| {
+        let repo = fixture_repo(area);
+        git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        let remote = area.join("origin.git");
+        git(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+        git(&repo, &["stash", "-q"]);
+        git(&repo, &["checkout", "-q", "-b", "feature"]);
+        let feature = commit_at(&repo, "2030-01-01T10:00:00", "feature.txt");
+        git(&repo, &["push", "-q", "origin", "feature"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        git(&repo, &["branch", "-q", "-D", "feature"]);
+        let newer = commit_at(&repo, "2030-01-02T10:00:00", "main.txt");
+        git(&repo, &["stash", "pop", "-q"]);
+
+        let mut d = Driver::open_with(&repo, |app| app.sidebar_state.remotes_open = true);
+        d.settle();
+        d.context_click_label("Remote branch origin/feature");
+        d.click_label("🎯 Solo this Branch in Graph");
+        d.run_until("solo mode on origin/feature", solo_loaded);
+        d.settle();
+
+        let rows = graph_hashes(&d.app);
+        assert_eq!(rows.first(), Some(&feature), "{rows:?}");
+        assert!(!rows.contains(&newer), "{rows:?}");
+        assert!(d.has("✕ Show All Branches"), "{:?}", d.visible_labels());
+    });
+}
+
+#[test]
+fn e2e_solo_mode_ends_when_the_branch_is_deleted() {
+    run_isolated("e2e_solo_mode_ends_when_the_branch_is_deleted", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["branch", "topic", "HEAD~1"]);
+        let mut d = Driver::open(&repo);
+        d.settle();
+        d.context_click_label("Branch label topic");
+        d.click_label("🎯 Solo this Branch in Graph");
+        d.run_until("solo mode on topic", solo_loaded);
+
+        git(&repo, &["branch", "-q", "-D", "topic"]);
+        d.app.refresh_state();
+        d.run_until("solo mode to end", |app| app.solo_ref.is_none() && solo_loaded(app));
+        assert_eq!(graph_hashes(&d.app).len(), 2, "every commit again");
     });
 }
 
