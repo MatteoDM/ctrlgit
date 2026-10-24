@@ -35,6 +35,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   first crumb of the top bar, `↖ main-repo › submodule › branch`, which shrinks to `↖` on a narrow
   window instead of disappearing (with *Repository → Return to Main Repo*, `Alt + Up` and the
   mouse's back button). A detached HEAD shows its commit instead of `HEAD`.
+- Icons are sharper and consistent: they come from the Phosphor icon set (bundled, MIT) instead
+  of shapes drawn with lines; the toolbar's Stash and Pop, Pull and Push form matching pairs.
+- A file's status in every file list (changes, commit and comparison files, conflicts, the diff
+  header) is the same small tinted square with a symbol — a pencil for modified, + for added or
+  untracked, − for deleted, an arrow for renamed, a warning for a conflict — instead of letters in
+  outlined boxes or bare symbols, which differed from list to list.
 - Buttons look the same everywhere: one corner radius and padding, and the same filled style for
   a dialog's or panel's main action (commit, delete, force push, compare, clone) and the same
   outlined style for actions on a list (stage all, discard selected lines).

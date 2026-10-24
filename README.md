@@ -367,3 +367,6 @@ Invoke one explicitly with `/<skill-name>`, or just describe the task and Claude
 
 CtrlGit is distributed under the [MIT License](LICENSE).
 Copyright © 2024-2026 Matteo Dal Molin and Contributors.
+
+Icons are from [Phosphor Icons](https://phosphoricons.com/) (MIT), bundled as
+[`crates/ctrlgit-ui/assets/fonts/Phosphor.ttf`](crates/ctrlgit-ui/assets/fonts/LICENSE-Phosphor.txt).

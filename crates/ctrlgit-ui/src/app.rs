@@ -4295,19 +4295,8 @@ impl eframe::App for CtrlGitApp {
                                     if render_tab_item(ui, false, Codicon::GitCommit, "Graph (Esc)", None) {
                                         close_diff = true;
                                     }
-
-                                    let status_color = match file.status.as_str() {
-                                        "C" => conflict(),
-                                        "A" => success(),
-                                        "D" => danger(),
-                                        "M" => warning(),
-                                        "R" => purple(),
-                                        _ => text_muted(),
-                                    };
                                     let (b_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                    ui.painter().rect_filled(b_rect, CornerRadius::same(3), status_color.linear_multiply(0.2));
-                                    ui.painter().rect_stroke(b_rect, CornerRadius::same(3), Stroke::new(1.0, status_color), egui::epaint::StrokeKind::Inside);
-                                    ui.painter().text(b_rect.center(), Align2::CENTER_CENTER, &file.status, font_small(), status_color);
+                                    paint_file_status(ui.painter(), b_rect, &file.status);
 
                                     ui.add(egui::Label::new(egui::RichText::new(&file.path).font(font_heading()).strong()).truncate());
                                 });
@@ -5114,13 +5103,6 @@ impl eframe::App for CtrlGitApp {
                                                         let status_str = file_entry
                                                             .map(|f| f.status.as_str())
                                                             .unwrap_or("M");
-                                                        let status_color = match status_str {
-                                                            "A" => success(),
-                                                            "D" => danger(),
-                                                            "M" => warning(),
-                                                            "R" => info(),
-                                                            _ => text_muted(),
-                                                        };
 
                                                         let header_h = 28.0;
                                                         let (h_rect, h_resp) = ui
@@ -5187,24 +5169,7 @@ impl eframe::App for CtrlGitApp {
                                                             ),
                                                             vec2(16.0, 16.0),
                                                         );
-                                                        ui.painter().rect_filled(
-                                                            b_r,
-                                                            CornerRadius::same(2),
-                                                            status_color.linear_multiply(0.2),
-                                                        );
-                                                        ui.painter().rect_stroke(
-                                                            b_r,
-                                                            CornerRadius::same(2),
-                                                            Stroke::new(1.0, status_color),
-                                                            egui::epaint::StrokeKind::Inside,
-                                                        );
-                                                        ui.painter().text(
-                                                            b_r.center(),
-                                                            Align2::CENTER_CENTER,
-                                                            status_str,
-                                                            font_small(),
-                                                            status_color,
-                                                        );
+                                                        paint_file_status(ui.painter(), b_r, status_str);
 
                                                         // File path, shortened to the header's width
                                                         crate::fit::paint_elided(
@@ -5511,15 +5476,6 @@ impl eframe::App for CtrlGitApp {
                                                                     egui::CursorIcon::PointingHand,
                                                                 );
                                                             }
-
-                                                            let status_color =
-                                                                match f.status.as_str() {
-                                                                    "A" => success(),
-                                                                    "D" => danger(),
-                                                                    "M" => warning(),
-                                                                    "R" => info(),
-                                                                    _ => text_muted(),
-                                                                };
                                                             let b_rect = Rect::from_min_size(
                                                                 pos2(
                                                                     row_rect.left() + 4.0,
@@ -5527,24 +5483,7 @@ impl eframe::App for CtrlGitApp {
                                                                 ),
                                                                 vec2(16.0, 16.0),
                                                             );
-                                                            ui.painter().rect_filled(
-                                                                b_rect,
-                                                                CornerRadius::same(2),
-                                                                status_color.linear_multiply(0.2),
-                                                            );
-                                                            ui.painter().rect_stroke(
-                                                                b_rect,
-                                                                CornerRadius::same(2),
-                                                                Stroke::new(1.0, status_color),
-                                                                egui::epaint::StrokeKind::Inside,
-                                                            );
-                                                            ui.painter().text(
-                                                                b_rect.center(),
-                                                                Align2::CENTER_CENTER,
-                                                                &f.status,
-                                                                font_small(),
-                                                                status_color,
-                                                            );
+                                                            paint_file_status(ui.painter(), b_rect, &f.status);
 
                                                             let text_clip =
                                                                 ui.painter().with_clip_rect(

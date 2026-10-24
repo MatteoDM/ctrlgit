@@ -834,6 +834,7 @@ pub fn apply_theme(ctx: &egui::Context, colors: &ThemeColors) {
 }
 
 pub fn configure_theme(ctx: &egui::Context) {
+    crate::icons::install_icon_font(ctx);
     apply_theme(ctx, &DARK_PLUS);
     ctx.all_styles_mut(|style| {
         style.spacing.button_padding = egui::vec2(8.0, 3.0);

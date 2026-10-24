@@ -858,21 +858,8 @@ fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<C
             }
         },
         |ui| {
-            let (badge, _) = ui.allocate_exact_size(vec2(18.0, 16.0), egui::Sense::hover());
-            ui.painter().rect_filled(badge, CornerRadius::same(3), conflict().linear_multiply(0.18));
-            ui.painter().rect_stroke(
-                badge,
-                CornerRadius::same(3),
-                Stroke::new(1.0, conflict()),
-                egui::epaint::StrokeKind::Inside,
-            );
-            ui.painter().text(
-                badge.center(),
-                egui::Align2::CENTER_CENTER,
-                "C",
-                FontId::proportional(11.0),
-                conflict(),
-            );
+            let (badge, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+            crate::icons::paint_file_status(ui.painter(), badge, "C");
             let count_text = (count > 0).then(|| {
                 format!("({} conflict{})", count, if count == 1 { "" } else { "s" })
             });

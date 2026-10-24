@@ -48,7 +48,8 @@ ctrlgit-app/
             │   ├── canvas.rs     # GPU painter, interactive chips, column splitters
             │   ├── lanes.rs      # Topological routing, merge convergence, and Bézier curves
             │   └── mod.rs        # Graph view state
-            ├── icons.rs          # Vector-painted Codicons
+            ├── buttons.rs        # Solid, tinted and segment buttons
+            ├── icons.rs          # Icons (bundled Phosphor icon font) and file status badges
             ├── inspector/
             │   ├── blame_view.rs # Interactive blame viewer
             │   ├── diff_view.rs  # Unified & Side-by-Side diff renderer with drag-selection
@@ -59,7 +60,8 @@ ctrlgit-app/
             ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
             ├── settings.rs       # Settings content, category navigation, search filter
             ├── sidebar/          # Dual-tab sidebar (Git Refs & File Explorer)
-            └── theme.rs          # Theme configuration & VS Code Dark+ color palette
+            ├── theme.rs          # Theme presets, derived palette, egui visuals, fonts
+            └── theme_picker.rs   # Settings > Appearance theme gallery and custom editor
 ```
 
 ---
@@ -168,17 +170,26 @@ The commit graph uses a multi-lane routing algorithm:
   - Floating action pill is computed dynamically based on the selection bounding rectangle.
 - **Side-by-Side (Split) Metrics**: Computes column bounds and aligns deletion/addition blocks horizontally.
 
-### 4.4 Theme & Typography (`theme.rs`)
-Colors match the professional VS Code Dark+ developer palette:
-- `COLOR_BG_PRIMARY`: `#1e1e1e` (Main workspace background)
-- `COLOR_BG_SECONDARY`: `#252526` (Sidebar and panels)
-- `COLOR_BG_TERTIARY`: `#2d2d2d` (Headers and containers)
-- `COLOR_BG_SELECTED`: `#04395e` (Active row selection)
-- `COLOR_ACCENT`: `#007acc` (Primary action blue)
-- `COLOR_ACCENT_PURPLE`: `#b57edc` (Stashes)
-- `COLOR_WARNING`: `#cca700` (Tags & caution)
-- `COLOR_DANGER`: `#f14c4c` (Destructive actions)
-- `COLOR_SUCCESS`: `#89d185` (Clean / added lines)
+### 4.4 Theme, Buttons & Icons (`theme.rs`, `buttons.rs`, `icons.rs`)
+- **Colors**: a theme picks 19 colors (`ThemeColors`: surfaces, text, accents, diff added and
+  removed) and a lane set for the graph (`LaneSet`). `Palette::derive` computes every other color
+  from them (diff tints, selection, borders, hover, text on filled buttons), lightening tints and
+  darkening fixed colors on a light theme. The current palette lives in atomics and is read with
+  plain functions (`text_muted()`, `diff_add_code_bg()`, `lane_color(i)`), so a new theme applies
+  on the next frame. Never hard-code a `Color32` for UI chrome: use these, `mix`, `overlay` or
+  `adapt` (fixed colors such as file-type icons).
+- **Presets** (`PRESETS`) and the custom theme come from `ctrlgit.ui.theme` /
+  `ctrlgit.ui.customTheme` via `resolve_theme`; `CtrlGitApp::logic` re-applies on change.
+  `apply_theme` installs the same egui visuals for the light and the dark OS theme and pins the
+  preference, so the operating system's mode never changes the app.
+- **Buttons**: plain buttons take egui's visuals; colored ones come from `buttons.rs`
+  (`solid_button` with a `Tone` for a main action, `tinted_button` for list and section actions,
+  `segment_button` for small switches), all with `RADIUS` corners.
+- **Icons**: `Codicon` names an icon; `paint_codicon` draws its glyph from the bundled Phosphor
+  font (`assets/fonts/Phosphor.ttf`, regular weight, MIT), centred on the glyph's drawn bounds.
+  `install_icon_font` puts the font after the text font in the proportional family (it also maps
+  a-z). `paint_file_status` draws a file's git status (M, A, D, R, ?, C) as a tinted square with
+  a symbol; use it for every file list.
 
 ### 4.5 Text That Fits (`fit.rs`)
 Branch, tag, remote and file names have no length limit, so variable text never decides the

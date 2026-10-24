@@ -300,14 +300,6 @@ pub fn render_inspector(
                     } else {
                         for file in &md.files {
                             let is_selected = selected_path == Some(&file.path);
-                            let status_color = match file.status.as_str() {
-                                "C" => conflict(),
-                                "A" => success(),
-                                "D" => danger(),
-                                "M" => warning(),
-                                "R" => purple(),
-                                _ => text_muted(),
-                            };
 
                             if panel_kit::skip_offscreen_row(ui, 20.0) {
                                 continue;
@@ -335,24 +327,7 @@ pub fn render_inspector(
                                 egui::pos2(row_rect.left() + 2.0, row_rect.center().y - 8.0),
                                 vec2(16.0, 16.0),
                             );
-                            ui.painter().rect_filled(
-                                s_rect,
-                                CornerRadius::same(2),
-                                status_color.linear_multiply(0.2),
-                            );
-                            ui.painter().rect_stroke(
-                                s_rect,
-                                CornerRadius::same(2),
-                                Stroke::new(1.0, status_color),
-                                egui::epaint::StrokeKind::Inside,
-                            );
-                            ui.painter().text(
-                                s_rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                &file.status,
-                                font_small(),
-                                status_color,
-                            );
+                            paint_file_status(ui.painter(), s_rect, &file.status);
 
                             let text_clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
                                 egui::pos2(row_rect.left() + 24.0, row_rect.top()),
@@ -560,14 +535,6 @@ pub fn render_inspector(
                     } else {
                         for file in &d.files {
                             let is_selected = selected_path == Some(&file.path);
-                            let status_color = match file.status.as_str() {
-                                "C" => conflict(),
-                                "A" => success(),
-                                "D" => danger(),
-                                "M" => warning(),
-                                "R" => purple(),
-                                _ => text_muted(),
-                            };
 
                             if panel_kit::skip_offscreen_row(ui, 20.0) {
                                 continue;
@@ -595,24 +562,7 @@ pub fn render_inspector(
                                 egui::pos2(row_rect.left() + 2.0, row_rect.center().y - 8.0),
                                 vec2(16.0, 16.0),
                             );
-                            ui.painter().rect_filled(
-                                s_rect,
-                                CornerRadius::same(2),
-                                status_color.linear_multiply(0.2),
-                            );
-                            ui.painter().rect_stroke(
-                                s_rect,
-                                CornerRadius::same(2),
-                                Stroke::new(1.0, status_color),
-                                egui::epaint::StrokeKind::Inside,
-                            );
-                            ui.painter().text(
-                                s_rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                &file.status,
-                                font_small(),
-                                status_color,
-                            );
+                            paint_file_status(ui.painter(), s_rect, &file.status);
 
                             let text_clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
                                 egui::pos2(row_rect.left() + 24.0, row_rect.top()),
@@ -798,25 +748,7 @@ pub fn render_inspector(
                                 pos2(row_rect.left() + 3.0, row_rect.center().y - 8.0),
                                 vec2(18.0, 16.0),
                             );
-                            let conflict_color = conflict();
-                            ui.painter().rect_filled(
-                                badge_rect,
-                                CornerRadius::same(3),
-                                conflict_color.linear_multiply(0.18),
-                            );
-                            ui.painter().rect_stroke(
-                                badge_rect,
-                                CornerRadius::same(3),
-                                Stroke::new(1.0, conflict_color),
-                                egui::epaint::StrokeKind::Inside,
-                            );
-                            ui.painter().text(
-                                badge_rect.center(),
-                                Align2::CENTER_CENTER,
-                                "C",
-                                font_small(),
-                                conflict_color,
-                            );
+                            paint_file_status(ui.painter(), badge_rect, "C");
                             let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
                                 pos2(row_rect.left() + 26.0, row_rect.top()),
                                 row_rect.max,
@@ -1147,27 +1079,11 @@ pub fn render_inspector(
                                 }
                             });
 
-                            // Clean status indicator
-                            let (status_symbol, status_color) = match file.status.as_str() {
-                                "C" => ("C", conflict()),
-                                "A" => ("+", success()),
-                                "D" => ("-", danger()),
-                                "M" => ("●", warning()),
-                                "R" => ("→", purple()),
-                                _ => ("•", text_muted()),
-                            };
-
                             let s_rect = Rect::from_min_size(
-                                pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0),
-                                vec2(14.0, 16.0),
+                                pos2(row_rect.left() + 3.0, row_rect.center().y - 8.0),
+                                vec2(16.0, 16.0),
                             );
-                            ui.painter().text(
-                                s_rect.center(),
-                                Align2::CENTER_CENTER,
-                                status_symbol,
-                                font_body(),
-                                status_color,
-                            );
+                            paint_file_status(ui.painter(), s_rect, &file.status);
 
                             // File path text
                             let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
@@ -1490,27 +1406,11 @@ pub fn render_inspector(
                                 }
                             });
 
-                            // Clean status indicator
-                            let (status_symbol, status_color) = match file.status.as_str() {
-                                "C" => ("C", conflict()),
-                                "A" => ("+", success()),
-                                "D" => ("-", danger()),
-                                "M" => ("●", warning()),
-                                "R" => ("→", purple()),
-                                _ => ("•", text_muted()),
-                            };
-
                             let s_rect = Rect::from_min_size(
-                                pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0),
-                                vec2(14.0, 16.0),
+                                pos2(row_rect.left() + 3.0, row_rect.center().y - 8.0),
+                                vec2(16.0, 16.0),
                             );
-                            ui.painter().text(
-                                s_rect.center(),
-                                Align2::CENTER_CENTER,
-                                status_symbol,
-                                font_body(),
-                                status_color,
-                            );
+                            paint_file_status(ui.painter(), s_rect, &file.status);
 
                             // File path text
                             let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(

@@ -112,6 +112,10 @@ struct TextHit {
 
 fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>) {
     match shape {
+        // Icons are glyphs of the icon font (Private Use Area), not text to read or click.
+        Shape::Text(text)
+            if !text.galley.job.text.is_empty()
+                && text.galley.job.text.chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)) => {}
         Shape::Text(text) => {
             // The glyphs' extent: a label continuing a wrapped row has a galley that starts at
             // the row's left edge, with its text indented after the previous widget.

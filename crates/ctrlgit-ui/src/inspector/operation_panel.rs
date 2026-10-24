@@ -7,7 +7,7 @@ use crate::inspector::panel_kit::*;
 use crate::inspector::{InspectorAction, InspectorState};
 use crate::theme::*;
 use ctrlgit_core::types::{FileChange, RepoState};
-use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{CornerRadius, Rect, Sense, Ui, pos2, vec2};
 
 /// Title, subtitle and the label of the finishing button for `kind`.
 pub fn operation_texts(repo: &RepoState, kind: &str) -> (String, String, String) {
@@ -39,7 +39,7 @@ pub fn operation_texts(repo: &RepoState, kind: &str) -> (String, String, String)
 }
 
 /// One file row: badge, path, selection highlight. Returns the row's response.
-fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, color: Color32, selected: bool) -> egui::Response {
+fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, selected: bool) -> egui::Response {
     let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
     if selected {
         paint_azzurrino_selection(ui.painter(), row);
@@ -47,14 +47,7 @@ fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, color: Color32, selecte
         ui.painter().rect_filled(row, CornerRadius::same(2), bg_hover());
     }
     let badge_rect = Rect::from_min_size(pos2(row.left() + 3.0, row.center().y - 8.0), vec2(18.0, 16.0));
-    ui.painter().rect_filled(badge_rect, CornerRadius::same(3), color.linear_multiply(0.18));
-    ui.painter().rect_stroke(
-        badge_rect,
-        CornerRadius::same(3),
-        Stroke::new(1.0, color),
-        egui::epaint::StrokeKind::Inside,
-    );
-    ui.painter().text(badge_rect.center(), Align2::CENTER_CENTER, badge, font_small(), color);
+    paint_file_status(ui.painter(), badge_rect, badge);
     let clipped = ui.painter().with_clip_rect(Rect::from_min_max(pos2(row.left() + 26.0, row.top()), row.max));
     crate::fit::paint_elided_clipped(
         &clipped,
@@ -191,7 +184,7 @@ pub fn render_operation_panel(
                     }
                     for file in conflicts {
                         let selected = selected_path.as_deref() == Some(file.path.as_str());
-                        let response = file_row(ui, file, "C", conflict(), selected);
+                        let response = file_row(ui, file, "C", selected);
                         if response.clicked() {
                             action = Some(InspectorAction::SelectConflictFile(file.clone()));
                         }
@@ -218,7 +211,7 @@ pub fn render_operation_panel(
                     }
                     for file in &repo.working.staged {
                         let selected = selected_path.as_deref() == Some(file.path.as_str()) && state.is_staged;
-                        if file_row(ui, file, &file.status, success(), selected).clicked() {
+                        if file_row(ui, file, &file.status, selected).clicked() {
                             action = Some(InspectorAction::SelectWorkingFile {
                                 file: file.clone(),
                                 is_staged: true,
@@ -240,7 +233,7 @@ pub fn render_operation_panel(
                         });
                         for file in &repo.working.unstaged {
                             let selected = selected_path.as_deref() == Some(file.path.as_str()) && !state.is_staged;
-                            if file_row(ui, file, &file.status, warning(), selected).clicked() {
+                            if file_row(ui, file, &file.status, selected).clicked() {
                                 action = Some(InspectorAction::SelectWorkingFile {
                                     file: file.clone(),
                                     is_staged: false,

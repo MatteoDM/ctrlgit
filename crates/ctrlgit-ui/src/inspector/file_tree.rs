@@ -1,7 +1,7 @@
 use crate::icons::*;
 use crate::inspector::InspectorAction;
 use crate::theme::*;
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Color32, CornerRadius, CursorIcon, Rect, Sense, Ui, pos2, vec2};
 use ctrlgit_core::types::FileChange;
 use std::collections::{BTreeMap, HashSet};
 
@@ -401,38 +401,12 @@ pub fn render_tree_node(
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
-            let status_color = match file.status.as_str() {
-                "C" => conflict(),
-                "A" => success(),
-                "D" => danger(),
-                "M" => warning(),
-                "R" => purple(),
-                _ => text_muted(),
-            };
-
             // Status badge
             let s_rect = Rect::from_min_size(
                 pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0),
                 vec2(16.0, 16.0),
             );
-            ui.painter().rect_filled(
-                s_rect,
-                CornerRadius::same(2),
-                status_color.linear_multiply(0.2),
-            );
-            ui.painter().rect_stroke(
-                s_rect,
-                CornerRadius::same(2),
-                Stroke::new(1.0, status_color),
-                egui::epaint::StrokeKind::Inside,
-            );
-            ui.painter().text(
-                s_rect.center(),
-                Align2::CENTER_CENTER,
-                &file.status,
-                font_small(),
-                status_color,
-            );
+            paint_file_status(ui.painter(), s_rect, &file.status);
 
             // File icon
             let f_rect = Rect::from_min_size(
@@ -691,36 +665,11 @@ pub fn render_working_tree_node(
             });
 
             // Status badge
-            let status_color = match file.status.as_str() {
-                "C" => conflict(),
-                "A" => success(),
-                "D" => danger(),
-                "M" => warning(),
-                "R" => purple(),
-                _ => text_muted(),
-            };
             let s_rect = Rect::from_min_size(
                 pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0),
                 vec2(16.0, 16.0),
             );
-            ui.painter().rect_filled(
-                s_rect,
-                CornerRadius::same(2),
-                status_color.linear_multiply(0.2),
-            );
-            ui.painter().rect_stroke(
-                s_rect,
-                CornerRadius::same(2),
-                Stroke::new(1.0, status_color),
-                egui::epaint::StrokeKind::Inside,
-            );
-            ui.painter().text(
-                s_rect.center(),
-                Align2::CENTER_CENTER,
-                &file.status,
-                font_small(),
-                status_color,
-            );
+            paint_file_status(ui.painter(), s_rect, &file.status);
 
             // File icon
             let f_rect = Rect::from_min_size(
