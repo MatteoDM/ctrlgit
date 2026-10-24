@@ -85,6 +85,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   one graph row.
 
 ### Fixed
+- Aborting a merge, rebase, cherry-pick or revert while a conflicted file is open in the 3-way
+  merge editor closes it and returns to the graph (it stayed on the last state of the file). The
+  same happens whenever the open file stops being conflicted, also after `git rebase --abort` or
+  `--skip` run from a terminal.
 - Solo mode shows only the soloed branch: the graph is laid out again from the new rows (it
   could keep the lanes of every branch when the soloed one was the newest and the history longer
   than the commit limit), other branches' labels are hidden, and the branch's upstream stays in

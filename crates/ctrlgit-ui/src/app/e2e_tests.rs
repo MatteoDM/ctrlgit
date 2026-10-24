@@ -2384,6 +2384,48 @@ fn e2e_merge_can_be_aborted_from_the_conflicts_panel() {
 }
 
 #[test]
+fn e2e_aborting_closes_the_open_conflict_editor() {
+    run_isolated("e2e_aborting_closes_the_open_conflict_editor", |area| {
+        let repo = merge_conflict_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+
+        d.click_label("C conflict.txt");
+        assert!(d.app.inspector_state.conflict_editor.is_some());
+        d.click_label("Abort");
+        assert!(matches!(d.app.prompt_modal, Some(PromptModal::AbortOperationConfirm { .. })));
+        d.click_label("Abort merge");
+        d.run_until("the editor to close after the abort", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.operation.is_none())
+                && !app.is_refreshing
+                && app.inspector_state.conflict_editor.is_none()
+                && app.inspector_state.selected_file.is_none()
+        });
+        d.settle();
+        assert!(!d.has("Save and mark resolved"), "{:?}", d.visible_labels());
+    });
+}
+
+#[test]
+fn e2e_aborting_from_a_terminal_closes_the_open_conflict_editor() {
+    run_isolated("e2e_aborting_from_a_terminal_closes_the_open_conflict_editor", |area| {
+        let repo = merge_conflict_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+
+        d.click_label("C conflict.txt");
+        assert!(d.app.inspector_state.conflict_editor.is_some());
+        git(&repo, &["merge", "--abort"]);
+        d.app.refresh_state();
+        d.run_until("the editor to close after the refresh", |app| {
+            !app.is_refreshing && app.inspector_state.conflict_editor.is_none()
+        });
+    });
+}
+
+#[test]
 fn e2e_conflicts_panel_buttons_stay_above_the_status_bar() {
     run_isolated("e2e_conflicts_panel_buttons_stay_above_the_status_bar", |area| {
         let repo = merge_conflict_repo(area);

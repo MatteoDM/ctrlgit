@@ -2365,7 +2365,17 @@ impl CtrlGitApp {
     }
 
     fn refresh_selected_working_diff(&mut self, repo: &RepoState) -> Option<String> {
-        if !self.inspector_state.is_working_tree || self.inspector_state.conflict_editor.is_some() {
+        // The open file is no longer conflicted (operation aborted or skipped, here or from a
+        // terminal): there is nothing left to merge, so the editor closes back to the graph.
+        if let Some(editor) = self.inspector_state.conflict_editor.as_ref() {
+            if !repo.working.conflicts.iter().any(|file| file.path == editor.path) {
+                self.inspector_state.conflict_editor = None;
+                self.inspector_state.selected_file = None;
+                self.inspector_state.diff_content = None;
+            }
+            return None;
+        }
+        if !self.inspector_state.is_working_tree {
             return None;
         }
 
