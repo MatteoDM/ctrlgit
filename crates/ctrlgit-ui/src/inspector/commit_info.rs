@@ -87,17 +87,17 @@ fn person_row(ui: &mut Ui, role: &str, name: &str, email: &str, date: i64, now: 
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.horizontal(|ui| {
                 ui.add(
-                    egui::Label::new(egui::RichText::new(name).font(font_body()).strong().color(COLOR_TEXT_BRIGHT))
+                    egui::Label::new(egui::RichText::new(name).font(font_body()).strong().color(text_bright()))
                         .truncate(),
                 )
                 .on_hover_text(format!("{role}: {name} <{email}>"));
             });
-            ui.add(egui::Label::new(egui::RichText::new(email).font(font_small()).color(COLOR_TEXT_MUTED)).truncate());
+            ui.add(egui::Label::new(egui::RichText::new(email).font(font_small()).color(text_muted())).truncate());
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(format!("{role} {} · {}", format_date(date), relative_age(date, now)))
                         .font(font_small())
-                        .color(COLOR_TEXT_DIM),
+                        .color(text_dim()),
                 )
                 .truncate(),
             );
@@ -110,7 +110,7 @@ fn chip(ui: &mut Ui, icon: Codicon, text: &str, color: Color32) -> egui::Respons
 }
 
 fn small_heading(ui: &mut Ui, text: &str) {
-    ui.label(egui::RichText::new(text).font(font_small()).color(COLOR_TEXT_DIM));
+    ui.label(egui::RichText::new(text).font(font_small()).color(text_dim()));
 }
 
 /// The description scrolls once it is taller than `state.message_height` and shrinks to fit when
@@ -127,7 +127,7 @@ fn message_body(ui: &mut Ui, state: &mut InspectorState, hash: &str, description
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.add(
-                        egui::Label::new(egui::RichText::new(description).font(font_small()).color(COLOR_TEXT_MUTED))
+                        egui::Label::new(egui::RichText::new(description).font(font_small()).color(text_muted()))
                             .wrap(),
                     );
                 })
@@ -144,11 +144,11 @@ fn message_body(ui: &mut Ui, state: &mut InspectorState, hash: &str, description
     }
     // A short grip, more visible while the message is cut off or the handle is in use.
     let color = if active {
-        COLOR_ACCENT
+        accent()
     } else if overflows {
-        COLOR_TEXT_DIM
+        text_dim()
     } else {
-        COLOR_BORDER
+        border()
     };
     let center = rect.center();
     ui.painter().line_segment(
@@ -194,7 +194,7 @@ pub fn render_commit_info(
 
     ui.add_space(4.0);
     ui.add(
-        egui::Label::new(egui::RichText::new(&d.subject).font(font_heading()).strong().color(Color32::WHITE))
+        egui::Label::new(egui::RichText::new(&d.subject).font(font_heading()).strong().color(text_bright()))
             .wrap(),
     );
     let description = message_description(&d.body);
@@ -226,13 +226,13 @@ pub fn render_commit_info(
         small_heading(ui, "On");
         ui.horizontal_wrapped(|ui| {
             for name in branches {
-                chip(ui, Codicon::GitBranch, name, COLOR_ACCENT);
+                chip(ui, Codicon::GitBranch, name, accent());
             }
             for name in remotes {
-                chip(ui, Codicon::Cloud, name, COLOR_TEXT_MUTED);
+                chip(ui, Codicon::Cloud, name, text_muted());
             }
             for name in tags {
-                chip(ui, Codicon::Tag, name, COLOR_WARNING);
+                chip(ui, Codicon::Tag, name, warning());
             }
         });
     }
@@ -246,7 +246,7 @@ pub fn render_commit_info(
                 let short = &parent[..7.min(parent.len())];
                 let response = ui
                     .add(
-                        egui::Button::new(egui::RichText::new(short).font(font_code()).color(COLOR_ACCENT_CYAN))
+                        egui::Button::new(egui::RichText::new(short).font(font_code()).color(info()))
                             .frame(false),
                     )
                     .on_hover_text(format!("Select parent {parent}"));
@@ -260,10 +260,10 @@ pub fn render_commit_info(
     // What changed, by kind, in the same colours as the file list.
     let count = |status: &str| d.files.iter().filter(|file| file.status == status).count();
     let kinds = [
-        ("added", count("A"), COLOR_SUCCESS),
-        ("modified", count("M"), COLOR_WARNING),
-        ("deleted", count("D"), COLOR_DANGER),
-        ("renamed", count("R"), COLOR_ACCENT_PURPLE),
+        ("added", count("A"), success()),
+        ("modified", count("M"), warning()),
+        ("deleted", count("D"), danger()),
+        ("renamed", count("R"), purple()),
     ];
     if kinds.iter().any(|(_, n, _)| *n > 0) {
         ui.add_space(6.0);

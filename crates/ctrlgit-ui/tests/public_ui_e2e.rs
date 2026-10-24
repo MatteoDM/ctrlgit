@@ -35,7 +35,7 @@ use ctrlgit_ui::settings::{
 };
 use ctrlgit_ui::sidebar::{SidebarState, render_sidebar};
 use ctrlgit_ui::theme::{
-    COLOR_ACCENT, configure_theme, font_body, font_code, font_heading, font_small, lane_color,
+    accent, configure_theme, font_body, font_code, font_heading, font_small, lane_color,
     paint_azzurrino_selection,
 };
 use std::collections::HashSet;
@@ -94,18 +94,18 @@ fn drawing_and_graph_public_apis_render_without_a_window() {
     frame(&ctx, |ui| {
         let rect = Rect::from_min_size(ui.min_rect().min, vec2(50.0, 20.0));
         paint_azzurrino_selection(ui.painter(), rect);
-        paint_codicon(ui.painter(), rect, Codicon::GitCommit, COLOR_ACCENT);
-        ui_codicon(ui, Codicon::Search, 16.0, COLOR_ACCENT);
+        paint_codicon(ui.painter(), rect, Codicon::GitCommit, accent());
+        ui_codicon(ui, Codicon::Search, 16.0, accent());
         codicon_button(ui, Codicon::GitCommit, "Commit");
         codicon_icon_button(ui, Codicon::Close, 12.0, "Close");
         codicon_icon_toggle_button(ui, Codicon::Eye, 12.0, true, "Toggle");
-        paint_dashed_rect(ui.painter(), rect, COLOR_ACCENT);
+        paint_dashed_rect(ui.painter(), rect, accent());
         paint_dashed_vertical_line(
             ui.painter(),
             rect.left(),
             rect.top(),
             rect.bottom(),
-            Stroke::new(1.0, COLOR_ACCENT),
+            Stroke::new(1.0, accent()),
         );
         paint_dashed_bezier(
             ui.painter(),
@@ -113,7 +113,7 @@ fn drawing_and_graph_public_apis_render_without_a_window() {
             rect.center_top(),
             rect.center_bottom(),
             rect.right_bottom(),
-            Stroke::new(1.0, COLOR_ACCENT),
+            Stroke::new(1.0, accent()),
         );
         assert!(render_graph_canvas(ui, &mut canvas_state, &repo, &selected, true, true).is_none());
     });

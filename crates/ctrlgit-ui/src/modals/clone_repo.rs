@@ -1,4 +1,5 @@
 use crate::icons::*;
+use crate::buttons::*;
 use crate::theme::*;
 use egui::{Align2, Key, Sense, vec2};
 use ctrlgit_core::extract_repo_name_from_url;
@@ -252,10 +253,10 @@ impl CloneRepoModal {
             // Header info
             ui.horizontal(|ui| {
                 let (icon_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                paint_codicon(ui.painter(), icon_rect, Codicon::Cloud, COLOR_ACCENT_CYAN);
+                paint_codicon(ui.painter(), icon_rect, Codicon::Cloud, info());
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Clone Remote Repository").font(font_heading()).strong().color(COLOR_TEXT_BRIGHT));
-                    ui.label(egui::RichText::new("Download and set up a Git repository from GitHub, GitLab, or any remote URL").font(font_small()).color(COLOR_TEXT_MUTED));
+                    ui.label(egui::RichText::new("Clone Remote Repository").font(font_heading()).strong().color(text_bright()));
+                    ui.label(egui::RichText::new("Download and set up a Git repository from GitHub, GitLab, or any remote URL").font(font_small()).color(text_muted()));
                 });
             });
 
@@ -264,7 +265,7 @@ impl CloneRepoModal {
             ui.add_space(8.0);
 
             // 1. Repository URL
-            ui.label(egui::RichText::new("Repository URL (HTTPS or SSH):").font(font_body()).strong().color(COLOR_TEXT_PRIMARY));
+            ui.label(egui::RichText::new("Repository URL (HTTPS or SSH):").font(font_body()).strong().color(text_primary()));
             let url_edit = ui.add(
                 egui::TextEdit::singleline(&mut self.url_input)
                     .hint_text("https://github.com/owner/repository.git or git@github.com:owner/repository.git")
@@ -283,7 +284,7 @@ impl CloneRepoModal {
             ui.add_space(8.0);
 
             // 2. Destination Folder (Parent Directory)
-            ui.label(egui::RichText::new("Destination Folder:").font(font_body()).strong().color(COLOR_TEXT_PRIMARY));
+            ui.label(egui::RichText::new("Destination Folder:").font(font_body()).strong().color(text_primary()));
             ui.horizontal(|ui| {
                 let text_w = (ui.available_width() - 170.0).max(120.0);
                 ui.add(
@@ -301,7 +302,7 @@ impl CloneRepoModal {
             ui.add_space(8.0);
 
             // 3. Target Directory Name
-            ui.label(egui::RichText::new("Repository Folder Name:").font(font_body()).strong().color(COLOR_TEXT_PRIMARY));
+            ui.label(egui::RichText::new("Repository Folder Name:").font(font_body()).strong().color(text_primary()));
             ui.add(
                 egui::TextEdit::singleline(&mut self.folder_name_input)
                     .hint_text("repo-name")
@@ -319,14 +320,14 @@ impl CloneRepoModal {
             ui.horizontal(|ui| {
                 let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                 if !parent_exists {
-                    paint_codicon(ui.painter(), icon_rect, Codicon::Error, COLOR_DANGER);
-                    ui.label(egui::RichText::new(format!("Parent folder does not exist: {}", &self.parent_dir_input)).font(font_small()).color(COLOR_DANGER));
+                    paint_codicon(ui.painter(), icon_rect, Codicon::Error, danger());
+                    ui.label(egui::RichText::new(format!("Parent folder does not exist: {}", &self.parent_dir_input)).font(font_small()).color(danger()));
                 } else if target_exists {
-                    paint_codicon(ui.painter(), icon_rect, Codicon::Warning, COLOR_WARNING);
-                    ui.label(egui::RichText::new(format!("Destination already exists: {}", &target_str)).font(font_small()).color(COLOR_WARNING));
+                    paint_codicon(ui.painter(), icon_rect, Codicon::Warning, warning());
+                    ui.label(egui::RichText::new(format!("Destination already exists: {}", &target_str)).font(font_small()).color(warning()));
                 } else {
-                    paint_codicon(ui.painter(), icon_rect, Codicon::Folder, COLOR_ACCENT_GREEN);
-                    ui.label(egui::RichText::new(format!("Will be cloned to: {}", &target_str)).font(font_small()).color(COLOR_TEXT_MUTED));
+                    paint_codicon(ui.painter(), icon_rect, Codicon::Folder, success());
+                    ui.label(egui::RichText::new(format!("Will be cloned to: {}", &target_str)).font(font_small()).color(text_muted()));
                 }
             });
 
@@ -343,19 +344,19 @@ impl CloneRepoModal {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(egui::RichText::new("Cloning repository in background... Please wait.").font(font_body()).color(COLOR_ACCENT_CYAN).strong());
+                    ui.label(egui::RichText::new("Cloning repository in background... Please wait.").font(font_body()).color(info()).strong());
                 });
             } else if let Some(ref err) = self.error_msg {
                 ui.add_space(6.0);
                 ui.group(|ui| {
                     ui.horizontal(|ui| {
                         let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                        paint_codicon(ui.painter(), icon_rect, Codicon::Error, COLOR_DANGER);
-                        ui.label(egui::RichText::new("Clone Error:").font(font_small()).strong().color(COLOR_DANGER));
+                        paint_codicon(ui.painter(), icon_rect, Codicon::Error, danger());
+                        ui.label(egui::RichText::new("Clone Error:").font(font_small()).strong().color(danger()));
                     });
                     ui.add_space(2.0);
                     egui::ScrollArea::vertical().max_height(80.0).show(ui, |ui| {
-                        ui.label(egui::RichText::new(err).font(font_small()).color(COLOR_DANGER));
+                        ui.label(egui::RichText::new(err).font(font_small()).color(danger()));
                     });
                 });
             }
@@ -374,12 +375,7 @@ impl CloneRepoModal {
 
                     let clone_btn = ui.add_enabled(
                         can_clone,
-                        egui::Button::new(
-                            egui::RichText::new("⬇ Clone Repository")
-                                .font(font_body())
-                                .strong()
-                                .color(if can_clone { egui::Color32::WHITE } else { COLOR_TEXT_MUTED })
-                        ).fill(if can_clone { COLOR_ACCENT } else { COLOR_BG_HOVER })
+                        solid_button("⬇ Clone Repository", Tone::Accent)
                     );
 
                     if (clone_btn.clicked() || (enter_pressed && can_clone)) && !self.is_cloning {

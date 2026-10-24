@@ -50,7 +50,7 @@ pub fn render_diff_viewer(
             ui.label(
                 egui::RichText::new("Binary file or no differences.")
                     .font(font_heading())
-                    .color(COLOR_TEXT_DIM),
+                    .color(text_dim()),
             );
         });
         return None;
@@ -105,7 +105,7 @@ pub fn render_diff_content(ui: &mut Ui, diff_text: &str, file_path: &str, mode: 
             ui.label(
                 egui::RichText::new("Binary file or no differences.")
                     .font(font_body())
-                    .color(COLOR_TEXT_DIM),
+                    .color(text_dim()),
             );
         });
         return;
@@ -204,30 +204,6 @@ pub fn parse_diff(diff_text: &str) -> Vec<ParsedHunk<'_>> {
     hunks
 }
 
-// Professional GitHub / VS Code diff styling palette
-const COLOR_DIFF_BG_CODE: Color32 = Color32::from_rgb(22, 24, 29);
-const COLOR_DIFF_BG_GUTTER: Color32 = Color32::from_rgb(17, 19, 23);
-const COLOR_DIFF_GUTTER_SEP: Color32 = Color32::from_rgb(44, 49, 58);
-
-const COLOR_DIFF_ADD_CODE_BG: Color32 = Color32::from_rgb(26, 46, 35);
-const COLOR_DIFF_ADD_GUTTER_BG: Color32 = Color32::from_rgb(21, 35, 27);
-const COLOR_DIFF_ADD_STRIPE: Color32 = Color32::from_rgb(63, 185, 80);
-const COLOR_DIFF_ADD_TEXT: Color32 = Color32::from_rgb(230, 252, 235);
-const COLOR_DIFF_ADD_SIGN: Color32 = Color32::from_rgb(63, 185, 80);
-
-const COLOR_DIFF_DEL_CODE_BG: Color32 = Color32::from_rgb(52, 28, 33);
-const COLOR_DIFF_DEL_GUTTER_BG: Color32 = Color32::from_rgb(42, 23, 27);
-const COLOR_DIFF_DEL_STRIPE: Color32 = Color32::from_rgb(248, 81, 73);
-const COLOR_DIFF_DEL_TEXT: Color32 = Color32::from_rgb(255, 225, 227);
-const COLOR_DIFF_DEL_SIGN: Color32 = Color32::from_rgb(248, 81, 73);
-
-const COLOR_DIFF_CTX_TEXT: Color32 = Color32::from_rgb(205, 217, 229);
-const COLOR_DIFF_LINENUM: Color32 = Color32::from_rgb(115, 125, 140);
-const COLOR_DIFF_EMPTY_BG: Color32 = Color32::from_rgb(16, 18, 22);
-
-const COLOR_HUNK_BG: Color32 = Color32::from_rgb(26, 35, 52);
-const COLOR_HUNK_BORDER: Color32 = Color32::from_rgb(42, 58, 82);
-const COLOR_HUNK_TEXT: Color32 = Color32::from_rgb(88, 166, 255);
 
 pub fn render_unified(
     ui: &mut Ui,
@@ -283,11 +259,11 @@ pub fn render_unified(
             pos2(view_right, h_rect.bottom()),
         );
         ui.painter()
-            .rect_filled(h_draw_rect, CornerRadius::same(3), COLOR_HUNK_BG);
+            .rect_filled(h_draw_rect, CornerRadius::same(3), hunk_bg());
         ui.painter().rect_stroke(
             h_draw_rect,
             CornerRadius::same(3),
-            Stroke::new(1.0, COLOR_HUNK_BORDER),
+            Stroke::new(1.0, hunk_border()),
             egui::epaint::StrokeKind::Inside,
         );
         ui.painter().text(
@@ -295,7 +271,7 @@ pub fn render_unified(
             Align2::LEFT_CENTER,
             hunk.header,
             font_editor(),
-            COLOR_HUNK_TEXT,
+            hunk_text(),
         );
 
         ui.add_space(2.0);
@@ -308,19 +284,19 @@ pub fn render_unified(
             }
             let (gutter_bg, code_bg, stripe_color, text_color, l_old, l_new, prefix) = match line {
                 DiffLine::Add { new_num, .. } => (
-                    COLOR_DIFF_ADD_GUTTER_BG,
-                    COLOR_DIFF_ADD_CODE_BG,
-                    Some(COLOR_DIFF_ADD_STRIPE),
-                    COLOR_DIFF_ADD_TEXT,
+                    diff_add_gutter_bg(),
+                    diff_add_code_bg(),
+                    Some(diff_add()),
+                    diff_add_text(),
                     String::new(),
                     new_num.to_string(),
                     "+",
                 ),
                 DiffLine::Del { old_num, .. } => (
-                    COLOR_DIFF_DEL_GUTTER_BG,
-                    COLOR_DIFF_DEL_CODE_BG,
-                    Some(COLOR_DIFF_DEL_STRIPE),
-                    COLOR_DIFF_DEL_TEXT,
+                    diff_del_gutter_bg(),
+                    diff_del_code_bg(),
+                    Some(diff_del()),
+                    diff_del_text(),
                     old_num.to_string(),
                     String::new(),
                     "-",
@@ -328,10 +304,10 @@ pub fn render_unified(
                 DiffLine::Context {
                     old_num, new_num, ..
                 } => (
-                    COLOR_DIFF_BG_GUTTER,
-                    COLOR_DIFF_BG_CODE,
+                    diff_gutter_bg(),
+                    diff_code_bg(),
                     None,
-                    COLOR_DIFF_CTX_TEXT,
+                    text_primary(),
                     old_num.to_string(),
                     new_num.to_string(),
                     " ",
@@ -519,7 +495,7 @@ pub fn render_unified(
                     ui.painter().rect_filled(
                         full_row,
                         CornerRadius::ZERO,
-                        Color32::from_white_alpha(10),
+                        overlay(10),
                     );
                 }
             }
@@ -533,7 +509,7 @@ pub fn render_unified(
             let text_painter = ui.painter().with_clip_rect(code_clip);
             let clean_text = expand_tabs(text);
             let effective_text_color = if is_selected {
-                Color32::WHITE
+                text_bright()
             } else {
                 text_color
             };
@@ -554,7 +530,7 @@ pub fn render_unified(
                 ui.painter().rect_filled(
                     gutter_rect,
                     CornerRadius::ZERO,
-                    COLOR_SELECTION_AZZURRINO_BG.linear_multiply(0.85),
+                    selection_bg().linear_multiply(0.85),
                 );
             } else {
                 ui.painter()
@@ -570,7 +546,7 @@ pub fn render_unified(
                 ui.painter().rect_filled(
                     stripe_rect,
                     CornerRadius::ZERO,
-                    COLOR_SELECTION_AZZURRINO_STRIPE,
+                    selection_stripe(),
                 );
             } else if let Some(stripe) = stripe_color {
                 let stripe_rect = Rect::from_min_max(
@@ -583,9 +559,9 @@ pub fn render_unified(
 
             // 5. Gutter Line Numbers (old line number, new line number)
             let effective_linenum_color = if is_selected {
-                Color32::from_rgb(175, 215, 255)
+                mix(info(), text_bright(), 0.6)
             } else {
-                COLOR_DIFF_LINENUM
+                diff_linenum()
             };
             if !l_old.is_empty() {
                 ui.painter().text(
@@ -612,16 +588,16 @@ pub fn render_unified(
                     pos2(view_left + gutter_w, row_rect.top()),
                     pos2(view_left + gutter_w, draw_bottom),
                 ],
-                Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+                Stroke::new(1.0, diff_gutter_sep()),
             );
 
             // 7. Margin Marker (+ / -)
             let sign_color = if is_selected {
-                Color32::WHITE
+                text_bright()
             } else if prefix == "+" {
-                COLOR_DIFF_ADD_SIGN
+                diff_add()
             } else if prefix == "-" {
-                COLOR_DIFF_DEL_SIGN
+                diff_del()
             } else {
                 Color32::TRANSPARENT
             };
@@ -900,7 +876,7 @@ fn render_side_by_side_viewer(
                 pos2(div_center_x, start_pos.y),
                 pos2(div_center_x, start_pos.y + avail_h),
             ],
-            Stroke::new(2.0, COLOR_ACCENT),
+            Stroke::new(2.0, accent()),
         );
     }
     if div_resp.dragged() {
@@ -1067,11 +1043,11 @@ fn render_split_diff_table(
         let h_clip = h_rect.intersect(ui.clip_rect());
         if h_clip.is_positive() {
             ui.painter()
-                .rect_filled(h_rect, CornerRadius::same(3), COLOR_HUNK_BG);
+                .rect_filled(h_rect, CornerRadius::same(3), hunk_bg());
             ui.painter().rect_stroke(
                 h_rect,
                 CornerRadius::same(3),
-                Stroke::new(1.0, COLOR_HUNK_BORDER),
+                Stroke::new(1.0, hunk_border()),
                 egui::epaint::StrokeKind::Inside,
             );
             ui.painter().with_clip_rect(h_clip).text(
@@ -1079,7 +1055,7 @@ fn render_split_diff_table(
                 Align2::LEFT_CENTER,
                 hunk.header,
                 font_editor(),
-                COLOR_HUNK_TEXT,
+                hunk_text(),
             );
         }
 
@@ -1301,19 +1277,19 @@ fn render_split_diff_table(
                 let (gutter_bg, code_bg, stripe_color, text_color, sign, sign_color) =
                     if left.is_change {
                         (
-                            COLOR_DIFF_DEL_GUTTER_BG,
-                            COLOR_DIFF_DEL_CODE_BG,
-                            Some(COLOR_DIFF_DEL_STRIPE),
-                            COLOR_DIFF_DEL_TEXT,
+                            diff_del_gutter_bg(),
+                            diff_del_code_bg(),
+                            Some(diff_del()),
+                            diff_del_text(),
                             "-",
-                            COLOR_DIFF_DEL_SIGN,
+                            diff_del(),
                         )
                     } else {
                         (
-                            COLOR_DIFF_BG_GUTTER,
-                            COLOR_DIFF_BG_CODE,
+                            diff_gutter_bg(),
+                            diff_code_bg(),
                             None,
-                            COLOR_DIFF_CTX_TEXT,
+                            text_primary(),
                             "",
                             Color32::TRANSPARENT,
                         )
@@ -1333,7 +1309,7 @@ fn render_split_diff_table(
                             ui.painter().rect_filled(
                                 left_rect,
                                 CornerRadius::ZERO,
-                                Color32::from_white_alpha(7),
+                                overlay(7),
                             );
                         }
                     }
@@ -1352,7 +1328,7 @@ fn render_split_diff_table(
                         left.text.trim_end_matches(['\r', '\n']),
                     );
                     let effective_text_color = if is_selected {
-                        Color32::WHITE
+                        text_bright()
                     } else {
                         text_color
                     };
@@ -1374,7 +1350,7 @@ fn render_split_diff_table(
                     ui.painter().rect_filled(
                         gutter_rect,
                         CornerRadius::ZERO,
-                        COLOR_SELECTION_AZZURRINO_BG.linear_multiply(0.85),
+                        selection_bg().linear_multiply(0.85),
                     );
                 } else {
                     ui.painter()
@@ -1389,7 +1365,7 @@ fn render_split_diff_table(
                     ui.painter().rect_filled(
                         stripe_rect,
                         CornerRadius::ZERO,
-                        COLOR_SELECTION_AZZURRINO_STRIPE,
+                        selection_stripe(),
                     );
                 } else if let Some(stripe) = stripe_color {
                     let stripe_rect = Rect::from_min_max(
@@ -1401,9 +1377,9 @@ fn render_split_diff_table(
                 }
 
                 let effective_linenum_color = if is_selected {
-                    Color32::from_rgb(175, 215, 255)
+                    mix(info(), text_bright(), 0.6)
                 } else {
-                    COLOR_DIFF_LINENUM
+                    diff_linenum()
                 };
 
                 ui.painter().text(
@@ -1415,7 +1391,7 @@ fn render_split_diff_table(
                 );
 
                 let effective_sign_color = if is_selected {
-                    Color32::WHITE
+                    text_bright()
                 } else {
                     sign_color
                 };
@@ -1435,35 +1411,35 @@ fn render_split_diff_table(
                         pos2(left_rect.left() + gutter_w, left_rect.top()),
                         pos2(left_rect.left() + gutter_w, draw_bottom),
                     ],
-                    Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+                    Stroke::new(1.0, diff_gutter_sep()),
                 );
             } else {
                 ui.painter()
-                    .rect_filled(left_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+                    .rect_filled(left_rect, CornerRadius::ZERO, diff_empty_bg());
                 let gutter_rect = Rect::from_min_max(
                     left_rect.min,
                     pos2(left_rect.left() + gutter_w, draw_bottom),
                 );
                 ui.painter()
-                    .rect_filled(gutter_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+                    .rect_filled(gutter_rect, CornerRadius::ZERO, diff_empty_bg());
                 ui.painter().line_segment(
                     [
                         pos2(left_rect.left() + gutter_w, left_rect.top()),
                         pos2(left_rect.left() + gutter_w, draw_bottom),
                     ],
-                    Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+                    Stroke::new(1.0, diff_gutter_sep()),
                 );
             }
 
             // 2. Render Divider
             ui.painter()
-                .rect_filled(div_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+                .rect_filled(div_rect, CornerRadius::ZERO, diff_empty_bg());
             ui.painter().line_segment(
                 [
                     pos2(div_rect.center().x, div_rect.top()),
                     pos2(div_rect.center().x, draw_bottom),
                 ],
-                Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+                Stroke::new(1.0, diff_gutter_sep()),
             );
 
             // 3. Render Right Cell
@@ -1658,19 +1634,19 @@ fn render_split_diff_table(
                 let (gutter_bg, code_bg, stripe_color, text_color, sign, sign_color) =
                     if right.is_change {
                         (
-                            COLOR_DIFF_ADD_GUTTER_BG,
-                            COLOR_DIFF_ADD_CODE_BG,
-                            Some(COLOR_DIFF_ADD_STRIPE),
-                            COLOR_DIFF_ADD_TEXT,
+                            diff_add_gutter_bg(),
+                            diff_add_code_bg(),
+                            Some(diff_add()),
+                            diff_add_text(),
                             "+",
-                            COLOR_DIFF_ADD_SIGN,
+                            diff_add(),
                         )
                     } else {
                         (
-                            COLOR_DIFF_BG_GUTTER,
-                            COLOR_DIFF_BG_CODE,
+                            diff_gutter_bg(),
+                            diff_code_bg(),
                             None,
-                            COLOR_DIFF_CTX_TEXT,
+                            text_primary(),
                             "",
                             Color32::TRANSPARENT,
                         )
@@ -1690,7 +1666,7 @@ fn render_split_diff_table(
                             ui.painter().rect_filled(
                                 right_rect,
                                 CornerRadius::ZERO,
-                                Color32::from_white_alpha(7),
+                                overlay(7),
                             );
                         }
                     }
@@ -1709,7 +1685,7 @@ fn render_split_diff_table(
                         right.text.trim_end_matches(['\r', '\n']),
                     );
                     let effective_text_color = if is_selected {
-                        Color32::WHITE
+                        text_bright()
                     } else {
                         text_color
                     };
@@ -1731,7 +1707,7 @@ fn render_split_diff_table(
                     ui.painter().rect_filled(
                         gutter_rect,
                         CornerRadius::ZERO,
-                        COLOR_SELECTION_AZZURRINO_BG.linear_multiply(0.85),
+                        selection_bg().linear_multiply(0.85),
                     );
                 } else {
                     ui.painter()
@@ -1746,7 +1722,7 @@ fn render_split_diff_table(
                     ui.painter().rect_filled(
                         stripe_rect,
                         CornerRadius::ZERO,
-                        COLOR_SELECTION_AZZURRINO_STRIPE,
+                        selection_stripe(),
                     );
                 } else if let Some(stripe) = stripe_color {
                     let stripe_rect = Rect::from_min_max(
@@ -1758,9 +1734,9 @@ fn render_split_diff_table(
                 }
 
                 let effective_linenum_color = if is_selected {
-                    Color32::from_rgb(175, 215, 255)
+                    mix(info(), text_bright(), 0.6)
                 } else {
-                    COLOR_DIFF_LINENUM
+                    diff_linenum()
                 };
 
                 ui.painter().text(
@@ -1772,7 +1748,7 @@ fn render_split_diff_table(
                 );
 
                 let effective_sign_color = if is_selected {
-                    Color32::WHITE
+                    text_bright()
                 } else {
                     sign_color
                 };
@@ -1792,23 +1768,23 @@ fn render_split_diff_table(
                         pos2(right_rect.left() + gutter_w, right_rect.top()),
                         pos2(right_rect.left() + gutter_w, draw_bottom),
                     ],
-                    Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+                    Stroke::new(1.0, diff_gutter_sep()),
                 );
             } else {
                 ui.painter()
-                    .rect_filled(right_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+                    .rect_filled(right_rect, CornerRadius::ZERO, diff_empty_bg());
                 let gutter_rect = Rect::from_min_max(
                     right_rect.min,
                     pos2(right_rect.left() + gutter_w, draw_bottom),
                 );
                 ui.painter()
-                    .rect_filled(gutter_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+                    .rect_filled(gutter_rect, CornerRadius::ZERO, diff_empty_bg());
                 ui.painter().line_segment(
                     [
                         pos2(right_rect.left() + gutter_w, right_rect.top()),
                         pos2(right_rect.left() + gutter_w, draw_bottom),
                     ],
-                    Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+                    Stroke::new(1.0, diff_gutter_sep()),
                 );
             }
         }
@@ -1844,10 +1820,10 @@ fn render_slide_bar(
 
     // Background track & top border
     ui.painter()
-        .rect_filled(bar_rect, CornerRadius::ZERO, Color32::from_rgb(18, 20, 24));
+        .rect_filled(bar_rect, CornerRadius::ZERO, diff_empty_bg());
     ui.painter().line_segment(
         [pos2(bar_left, bar_top), pos2(bar_rect.right(), bar_top)],
-        Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+        Stroke::new(1.0, diff_gutter_sep()),
     );
 
     // Left Column Slide Area
@@ -1856,13 +1832,13 @@ fn render_slide_bar(
         pos2(bar_left + gutter_w, bar_bottom),
     );
     ui.painter()
-        .rect_filled(left_gutter_corner, CornerRadius::ZERO, COLOR_DIFF_BG_GUTTER);
+        .rect_filled(left_gutter_corner, CornerRadius::ZERO, diff_gutter_bg());
     ui.painter().line_segment(
         [
             pos2(bar_left + gutter_w, bar_top),
             pos2(bar_left + gutter_w, bar_bottom),
         ],
-        Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+        Stroke::new(1.0, diff_gutter_sep()),
     );
 
     let left_track_rect = Rect::from_min_max(
@@ -1903,11 +1879,11 @@ fn render_slide_bar(
         }
 
         let thumb_color = if slide_resp.dragged() {
-            Color32::from_rgb(130, 140, 165)
+            mix(diff_code_bg(), text_muted(), 0.95)
         } else if slide_resp.hovered() {
-            Color32::from_rgb(95, 105, 125)
+            mix(diff_code_bg(), text_muted(), 0.6)
         } else {
-            Color32::from_rgb(60, 68, 82)
+            mix(diff_code_bg(), text_muted(), 0.3)
         };
         ui.painter()
             .rect_filled(thumb_rect, CornerRadius::same(3), thumb_color);
@@ -1919,13 +1895,13 @@ fn render_slide_bar(
         pos2(bar_left + left_w + divider_w, bar_bottom),
     );
     ui.painter()
-        .rect_filled(div_bottom_rect, CornerRadius::ZERO, COLOR_DIFF_EMPTY_BG);
+        .rect_filled(div_bottom_rect, CornerRadius::ZERO, diff_empty_bg());
     ui.painter().line_segment(
         [
             pos2(div_bottom_rect.center().x, bar_top),
             pos2(div_bottom_rect.center().x, bar_bottom),
         ],
-        Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+        Stroke::new(1.0, diff_gutter_sep()),
     );
 
     // Right Column Slide Area
@@ -1936,14 +1912,14 @@ fn render_slide_bar(
     ui.painter().rect_filled(
         right_gutter_corner,
         CornerRadius::ZERO,
-        COLOR_DIFF_BG_GUTTER,
+        diff_gutter_bg(),
     );
     ui.painter().line_segment(
         [
             pos2(bar_left + left_w + divider_w + gutter_w, bar_top),
             pos2(bar_left + left_w + divider_w + gutter_w, bar_bottom),
         ],
-        Stroke::new(1.0, COLOR_DIFF_GUTTER_SEP),
+        Stroke::new(1.0, diff_gutter_sep()),
     );
 
     let right_track_rect = Rect::from_min_max(
@@ -1985,11 +1961,11 @@ fn render_slide_bar(
         }
 
         let thumb_color = if slide_resp.dragged() {
-            Color32::from_rgb(130, 140, 165)
+            mix(diff_code_bg(), text_muted(), 0.95)
         } else if slide_resp.hovered() {
-            Color32::from_rgb(95, 105, 125)
+            mix(diff_code_bg(), text_muted(), 0.6)
         } else {
-            Color32::from_rgb(60, 68, 82)
+            mix(diff_code_bg(), text_muted(), 0.3)
         };
         ui.painter()
             .rect_filled(thumb_rect, CornerRadius::same(3), thumb_color);

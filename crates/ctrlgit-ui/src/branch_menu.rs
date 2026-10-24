@@ -5,7 +5,7 @@
 use crate::icons::*;
 use crate::theme::*;
 use ctrlgit_core::types::{Branch, RepoState, Scope};
-use egui::{Color32, CornerRadius, Pos2, Response, Stroke, Ui, pos2, vec2};
+use egui::{CornerRadius, Pos2, Response, Stroke, Ui, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 
 /// What is carried while a branch label or sidebar row is dragged.
@@ -197,7 +197,7 @@ pub fn render_drop_menu(ctx: &egui::Context, menu: &BranchDropMenu) -> DropMenuO
                 ui.set_min_width(240.0);
                 ui.horizontal(|ui| {
                     let (icon, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
-                    paint_codicon(ui.painter(), icon, Codicon::GitMerge, COLOR_ACCENT);
+                    paint_codicon(ui.painter(), icon, Codicon::GitMerge, accent());
                     ui.label(
                         egui::RichText::new(format!("'{}' → '{}'", menu.source, menu.target))
                             .font(font_heading()),
@@ -218,7 +218,7 @@ pub fn render_drop_menu(ctx: &egui::Context, menu: &BranchDropMenu) -> DropMenuO
                         }
                     }
                     if let Some(note) = &menu.note {
-                        ui.label(egui::RichText::new(note).font(font_small()).color(COLOR_TEXT_DIM));
+                        ui.label(egui::RichText::new(note).font(font_small()).color(text_dim()));
                     }
                     ui.separator();
                     if ui.button("Cancel").clicked() {
@@ -261,7 +261,7 @@ pub fn branch_drag_and_drop(
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(3),
-            Stroke::new(2.0, COLOR_ACCENT),
+            Stroke::new(2.0, accent()),
             egui::epaint::StrokeKind::Inside,
         );
     }
@@ -283,25 +283,25 @@ pub fn paint_drag_ghost(ctx: &egui::Context) {
         egui::Order::Tooltip,
         egui::Id::unique("branch_drag_ghost"),
     ));
-    let galley = painter.layout_no_wrap(payload.name.clone(), font_small(), COLOR_TEXT_BRIGHT);
+    let galley = painter.layout_no_wrap(payload.name.clone(), font_small(), text_bright());
     let rect = egui::Rect::from_min_size(
         pointer + vec2(14.0, 6.0),
         vec2(galley.size().x + 30.0, 20.0),
     );
-    painter.rect_filled(rect, CornerRadius::same(3), COLOR_BG_SELECTED);
+    painter.rect_filled(rect, CornerRadius::same(3), bg_selected());
     painter.rect_stroke(
         rect,
         CornerRadius::same(3),
-        Stroke::new(1.0, COLOR_ACCENT),
+        Stroke::new(1.0, accent()),
         egui::epaint::StrokeKind::Inside,
     );
     let icon = egui::Rect::from_min_size(pos2(rect.left() + 5.0, rect.center().y - 6.0), vec2(12.0, 12.0));
     let icon_kind = if payload.remote { Codicon::Cloud } else { Codicon::GitBranch };
-    paint_codicon(&painter, icon, icon_kind, COLOR_ACCENT);
+    paint_codicon(&painter, icon, icon_kind, accent());
     painter.galley(
         pos2(icon.right() + 6.0, rect.center().y - galley.size().y / 2.0),
         galley,
-        Color32::WHITE,
+        text_bright(),
     );
 }
 
@@ -323,7 +323,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
     ui.set_min_width(240.0);
     ui.horizontal(|ui| {
         let (icon, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
-        paint_codicon(ui.painter(), icon, Codicon::GitBranch, COLOR_ACCENT);
+        paint_codicon(ui.painter(), icon, Codicon::GitBranch, accent());
         ui.label(egui::RichText::new(name).font(font_heading()));
     });
     ui.separator();
@@ -369,7 +369,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
                 ui.label(
                     egui::RichText::new(format!("'{current}' already contains '{name}'"))
                         .font(font_small())
-                        .color(COLOR_TEXT_DIM),
+                        .color(text_dim()),
                 );
             }
         }
@@ -390,7 +390,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
         item(ui, "🗑 Delete Branch".into(), BranchAction::Delete(name.clone()));
         item(
             ui,
-            egui::RichText::new("🗑 Force Delete (-D)...").color(COLOR_DANGER).into(),
+            egui::RichText::new("🗑 Force Delete (-D)...").color(danger()).into(),
             BranchAction::ForceDeletePrompt(name.clone()),
         );
     }

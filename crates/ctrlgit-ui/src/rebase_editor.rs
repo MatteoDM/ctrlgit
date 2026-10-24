@@ -165,10 +165,10 @@ impl RebaseEditorState {
 
 fn action_color(action: RebaseAction) -> Color32 {
     match action {
-        RebaseAction::Pick => COLOR_SUCCESS,
-        RebaseAction::Reword => COLOR_WARNING,
-        RebaseAction::Squash => COLOR_ACCENT_PURPLE,
-        RebaseAction::Drop => COLOR_DANGER,
+        RebaseAction::Pick => success(),
+        RebaseAction::Reword => warning(),
+        RebaseAction::Squash => purple(),
+        RebaseAction::Drop => danger(),
     }
 }
 
@@ -181,7 +181,7 @@ fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
             ui.label(
                 RichText::new(text)
                     .font(font_body())
-                    .color(COLOR_TEXT_BRIGHT),
+                    .color(text_bright()),
             );
         });
 }
@@ -197,9 +197,9 @@ fn outlined_button(
         egui::Button::new(
             RichText::new(label)
                 .font(font_body())
-                .color(COLOR_TEXT_PRIMARY),
+                .color(text_primary()),
         )
-        .fill(COLOR_BG_SECONDARY)
+        .fill(bg_secondary())
         .stroke(Stroke::new(1.0, color))
         .min_size(vec2(96.0, 28.0)),
     )
@@ -223,12 +223,12 @@ pub fn render_rebase_editor(
 
     // Header: what is replayed onto what.
     egui::Frame::new()
-        .fill(COLOR_BG_TERTIARY)
+        .fill(bg_tertiary())
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(state.title()).font(font_heading()).strong().color(COLOR_TEXT_BRIGHT));
+                ui.label(RichText::new(state.title()).font(font_heading()).strong().color(text_bright()));
                 ui.add_space(12.0);
                 match &state.kind {
                     RebaseEditorKind::CherryPick { onto } => {
@@ -237,14 +237,14 @@ pub fn render_rebase_editor(
                             "Applying {count} commit{} onto",
                             if count == 1 { "" } else { "s" }
                         ))
-                        .color(COLOR_TEXT_SECONDARY));
-                        chip(ui, onto, COLOR_ACCENT_CYAN);
+                        .color(text_secondary()));
+                        chip(ui, onto, info());
                     }
                     RebaseEditorKind::Branch { branch, base_label, .. } => {
-                        ui.label(RichText::new("Rebasing").color(COLOR_TEXT_SECONDARY));
-                        chip(ui, branch, COLOR_ACCENT_CYAN);
-                        ui.label(RichText::new("onto").color(COLOR_TEXT_SECONDARY));
-                        chip(ui, base_label, COLOR_ACCENT_PURPLE);
+                        ui.label(RichText::new("Rebasing").color(text_secondary()));
+                        chip(ui, branch, info());
+                        ui.label(RichText::new("onto").color(text_secondary()));
+                        chip(ui, base_label, purple());
                     }
                 }
             });
@@ -252,7 +252,7 @@ pub fn render_rebase_editor(
                 ui.label(
                     RichText::new("Some of these commits are already on a remote: the branch will need a force push.")
                         .font(font_small())
-                        .color(COLOR_WARNING),
+                        .color(warning()),
                 );
             }
         });
@@ -282,7 +282,7 @@ pub fn render_rebase_editor(
                     ui.painter().hline(
                         rect.x_range(),
                         y,
-                        Stroke::new(2.0, COLOR_SELECTION_AZZURRINO_BORDER),
+                        Stroke::new(2.0, selection_border()),
                     );
                 }
                 drag_target = Some((from, to));
@@ -305,26 +305,26 @@ pub fn render_rebase_editor(
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             if let Some(problem) = &problem {
-                ui.label(RichText::new(problem).font(font_small()).color(COLOR_WARNING));
+                ui.label(RichText::new(problem).font(font_small()).color(warning()));
             }
-            ui.label(RichText::new("Shortcuts:").font(font_small()).color(COLOR_TEXT_MUTED));
+            ui.label(RichText::new("Shortcuts:").font(font_small()).color(text_muted()));
             let cmd = command_key();
             ui.label(
                 RichText::new(format!(
                     "P Pick   R Reword   S Squash   D Drop   {cmd}+↑ Move Up   {cmd}+↓ Move Down   Drag a row to reorder"
                 ))
                 .font(font_small())
-                .color(COLOR_TEXT_SECONDARY),
+                .color(text_secondary()),
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if outlined_button(ui, state.start_label(), COLOR_SUCCESS, problem.is_none()).clicked() {
+            if outlined_button(ui, state.start_label(), success(), problem.is_none()).clicked() {
                 result = Some(RebaseEditorAction::Start);
             }
-            if outlined_button(ui, "Cancel", COLOR_DANGER, true).clicked() {
+            if outlined_button(ui, "Cancel", danger(), true).clicked() {
                 result = Some(RebaseEditorAction::Cancel);
             }
-            if outlined_button(ui, "Reset", COLOR_ACCENT, true).clicked() {
+            if outlined_button(ui, "Reset", accent(), true).clicked() {
                 state.reset();
             }
         });
@@ -379,11 +379,11 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
     let row = &state.rows[index];
     let action = row.action;
     let fill = if selected {
-        COLOR_BG_SELECTED
+        bg_selected()
     } else if index.is_multiple_of(2) {
-        COLOR_BG_SECONDARY
+        bg_secondary()
     } else {
-        COLOR_BG_PRIMARY
+        bg_primary()
     };
     let mut new_action = None;
     let mut select = false;
@@ -403,7 +403,7 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::Label::new(RichText::new("⠿").color(COLOR_TEXT_MUTED))
+                        egui::Label::new(RichText::new("⠿").color(text_muted()))
                             .selectable(false),
                     );
 
@@ -444,15 +444,15 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
                         egui::Label::new(
                             RichText::new(&row.commit.hash[..7.min(row.commit.hash.len())])
                                 .font(font_code())
-                                .color(COLOR_TEXT_MUTED),
+                                .color(text_muted()),
                         )
                         .selectable(false),
                     );
                     let (prefix, color) = match action {
-                        RebaseAction::Drop => ("", COLOR_TEXT_DIM),
-                        RebaseAction::Squash => ("↳ ", COLOR_TEXT_SECONDARY),
-                        _ if selected => ("", COLOR_TEXT_BRIGHT),
-                        _ => ("", COLOR_TEXT_PRIMARY),
+                        RebaseAction::Drop => ("", text_dim()),
+                        RebaseAction::Squash => ("↳ ", text_secondary()),
+                        _ if selected => ("", text_bright()),
+                        _ => ("", text_primary()),
                     };
                     let mut subject = RichText::new(format!("{prefix}{}", row.commit.subject()))
                         .font(font_body())
@@ -490,7 +490,7 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
                 ui.label(
                     RichText::new("New message:")
                         .font(font_small())
-                        .color(COLOR_WARNING),
+                        .color(warning()),
                 );
                 let edit = ui.add(
                     egui::TextEdit::multiline(&mut state.rows[index].message)

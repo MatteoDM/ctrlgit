@@ -1,14 +1,20 @@
+use crate::theme::*;
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Stroke, Ui, Vec2, vec2};
 use ctrlgit_core::ops::ConflictVersions;
 
-const CONFLICT_ACCENT: Color32 = Color32::from_rgb(100, 230, 222);
-const CURRENT_COLOR: Color32 = Color32::from_rgb(64, 190, 200);
-const INCOMING_COLOR: Color32 = Color32::from_rgb(230, 186, 62);
-const UNRESOLVED_COLOR: Color32 = Color32::from_rgb(214, 84, 140);
-const TEXT_COLOR: Color32 = Color32::from_rgb(220, 226, 232);
-const PANE_FILL: Color32 = Color32::from_rgb(18, 20, 24);
-const FRAME_STROKE: Color32 = Color32::from_rgb(64, 70, 80);
-const SELECTED_COLOR: Color32 = Color32::from_rgb(76, 194, 92);
+/// The two sides of a conflict and the lines still to resolve.
+fn current_color() -> Color32 {
+    info()
+}
+
+fn incoming_color() -> Color32 {
+    warning()
+}
+
+fn unresolved_color() -> Color32 {
+    mix(danger(), purple(), 0.4)
+}
+
 const ACCENT_BAR_WIDTH: f32 = 3.0;
 const LINE_NUMBER_WIDTH: f32 = 46.0;
 const SELECT_WIDTH: f32 = 22.0;
@@ -663,11 +669,7 @@ struct PaneSpec<'a> {
 
 /// A filled button in the style of the merge tool's toolbar ("Take all", "A only", ...).
 fn tool_button(ui: &mut Ui, text: &str, fill: Color32, enabled: bool) -> egui::Response {
-    let text_color = if fill.r() as u16 + fill.g() as u16 + fill.b() as u16 > 400 {
-        Color32::from_rgb(20, 22, 26)
-    } else {
-        Color32::WHITE
-    };
+    let text_color = text_on(fill);
     ui.add_enabled(
         enabled,
         egui::Button::new(egui::RichText::new(text).strong().color(text_color))
@@ -775,7 +777,7 @@ pub fn render_conflict_merge(
         if state.has_manual_edits() {
             ui.horizontal(|ui| {
                 ui.colored_label(
-                    INCOMING_COLOR,
+                    incoming_color(),
                     "✎ Output edited by hand: A/B selections are paused so they do not overwrite your edits.",
                 );
                 if ui.small_button("Discard edits").clicked() {
@@ -793,8 +795,8 @@ pub fn render_conflict_merge(
             }
         }
         Frame::new()
-            .fill(PANE_FILL)
-            .stroke(Stroke::new(1.0, FRAME_STROKE))
+            .fill(diff_code_bg())
+            .stroke(Stroke::new(1.0, border()))
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::same(FRAME_MARGIN))
             .show(ui, |ui| {
@@ -822,7 +824,7 @@ fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<C
                 *action = Some(ConflictMergeAction::Close);
             }
             if count > 0 {
-                let save = tool_button(ui, "Save and mark resolved", SELECTED_COLOR, state.can_save())
+                let save = tool_button(ui, "Save and mark resolved", diff_add(), state.can_save())
                     .on_hover_text("Write the output to the file and stage it as resolved")
                     .on_disabled_hover_text(if state.has_manual_edits() {
                         "Remove the remaining conflict markers from the output first"
@@ -857,11 +859,11 @@ fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<C
         },
         |ui| {
             let (badge, _) = ui.allocate_exact_size(vec2(18.0, 16.0), egui::Sense::hover());
-            ui.painter().rect_filled(badge, CornerRadius::same(3), CONFLICT_ACCENT.linear_multiply(0.18));
+            ui.painter().rect_filled(badge, CornerRadius::same(3), conflict().linear_multiply(0.18));
             ui.painter().rect_stroke(
                 badge,
                 CornerRadius::same(3),
-                Stroke::new(1.0, CONFLICT_ACCENT),
+                Stroke::new(1.0, conflict()),
                 egui::epaint::StrokeKind::Inside,
             );
             ui.painter().text(
@@ -869,7 +871,7 @@ fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<C
                 egui::Align2::CENTER_CENTER,
                 "C",
                 FontId::proportional(11.0),
-                CONFLICT_ACCENT,
+                conflict(),
             );
             let count_text = (count > 0).then(|| {
                 format!("({} conflict{})", count, if count == 1 { "" } else { "s" })
@@ -889,7 +891,7 @@ fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<C
                 },
             );
             if let Some(text) = count_text {
-                ui.label(egui::RichText::new(text).color(CONFLICT_ACCENT));
+                ui.label(egui::RichText::new(text).color(conflict()));
             }
         },
     );
@@ -912,13 +914,13 @@ fn render_output_toolbar(ui: &mut Ui, state: &mut ConflictEditorState, selection
             {
                 state.clear_conflict(active);
             }
-            if tool_button(ui, "B only", INCOMING_COLOR, selections_enabled)
+            if tool_button(ui, "B only", incoming_color(), selections_enabled)
                 .on_hover_text("Resolve this conflict with B's lines")
                 .clicked()
             {
                 state.choose_side(active, Side::Incoming);
             }
-            if tool_button(ui, "A only", CURRENT_COLOR, selections_enabled)
+            if tool_button(ui, "A only", current_color(), selections_enabled)
                 .on_hover_text("Resolve this conflict with A's lines")
                 .clicked()
             {
@@ -945,11 +947,11 @@ fn render_output_toolbar(ui: &mut Ui, state: &mut ConflictEditorState, selection
             }
             ui.label(
                 egui::RichText::new(format!("conflict {} of {}", active + 1, total))
-                    .color(CONFLICT_ACCENT),
+                    .color(conflict()),
             );
         },
         |ui| {
-            ui.label(egui::RichText::new("Output").size(17.0).color(TEXT_COLOR));
+            ui.label(egui::RichText::new("Output").size(17.0).color(text_primary()));
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(format!("{resolved} of {total} resolved")).color(Color32::GRAY),
@@ -1030,7 +1032,7 @@ fn render_panes(
         let left = PaneSpec {
             side: Side::Current,
             label: &labels.0,
-            color: CURRENT_COLOR,
+            color: current_color(),
             width,
             height,
             row_height,
@@ -1044,7 +1046,7 @@ fn render_panes(
         let right = PaneSpec {
             side: Side::Incoming,
             label: &labels.1,
-            color: INCOMING_COLOR,
+            color: incoming_color(),
             ..left
         };
         offsets.1 = render_pane(ui, state, rows, &right, events);
@@ -1070,8 +1072,8 @@ fn render_pane(
 ) -> Vec2 {
     let mut offset = Vec2::ZERO;
     let frame = Frame::new()
-        .fill(PANE_FILL)
-        .stroke(Stroke::new(1.0, FRAME_STROKE))
+        .fill(diff_code_bg())
+        .stroke(Stroke::new(1.0, border()))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::same(FRAME_MARGIN));
     ui.allocate_ui_with_layout(
@@ -1138,7 +1140,7 @@ fn render_pane_header(
             let button = tool_button(
                 ui,
                 if taken { "✓ Taken" } else { "Take all" },
-                SELECTED_COLOR,
+                diff_add(),
                 spec.enabled && !taken,
             )
             .on_hover_text(format!("Resolve every conflict with {name}'s lines"));
@@ -1163,10 +1165,10 @@ fn render_pane_header(
                 let spacing = ui.spacing().item_spacing.x;
                 let commit_width = crate::fit::text_width(ui, commit, body.clone());
                 if commit_width > ui.available_width() {
-                    ui.add(egui::Label::new(egui::RichText::new(commit).color(TEXT_COLOR)).truncate())
+                    ui.add(egui::Label::new(egui::RichText::new(commit).color(text_primary())).truncate())
                         .on_hover_text(spec.label);
                 } else {
-                    ui.label(egui::RichText::new(commit).color(TEXT_COLOR)).on_hover_text(spec.label);
+                    ui.label(egui::RichText::new(commit).color(text_primary())).on_hover_text(spec.label);
                     if let Some(place) = place {
                         let joiner_width = crate::fit::text_width(ui, joiner, body.clone()) + spacing;
                         let room = ui.available_width() - joiner_width;
@@ -1238,16 +1240,16 @@ fn pane_cell(
         let check = egui::Rect::from_center_size(cell.center(), vec2(14.0, 14.0));
         let hovered = response.hovered();
         if selected {
-            ui.painter().rect_filled(check, CornerRadius::same(3), SELECTED_COLOR);
+            ui.painter().rect_filled(check, CornerRadius::same(3), diff_add());
             ui.painter().text(
                 check.center(),
                 egui::Align2::CENTER_CENTER,
                 "✓",
                 FontId::proportional(12.0),
-                Color32::WHITE,
+                text_on(diff_add()),
             );
         } else {
-            let stroke_color = if hovered { Color32::WHITE } else { spec.color.linear_multiply(0.9) };
+            let stroke_color = if hovered { text_bright() } else { spec.color.linear_multiply(0.9) };
             ui.painter().rect_stroke(
                 check,
                 CornerRadius::same(3),
@@ -1289,7 +1291,7 @@ fn pane_cell(
     }
 
     let text = line.text.trim_end_matches(['\r', '\n']);
-    let color = if selected { Color32::WHITE } else { TEXT_COLOR };
+    let color = if selected { text_bright() } else { text_primary() };
     ui.add(egui::Label::new(egui::RichText::new(text).monospace().color(color)).extend());
 }
 
@@ -1322,7 +1324,7 @@ fn render_output_editor(
                 let job = egui::text::LayoutJob::simple(
                     text.as_str().to_owned(),
                     font.clone(),
-                    TEXT_COLOR,
+                    text_primary(),
                     f32::INFINITY,
                 );
                 ui.fonts_mut(|fonts| fonts.layout_job(job))
@@ -1360,8 +1362,8 @@ fn render_output_editor(
             for (index, origin) in layout.origins.iter().enumerate() {
                 let Some((top, bottom)) = row_y(index) else { break };
                 let (fill, letter, color) = match origin {
-                    Origin::Side(Side::Current) => (Some(CURRENT_COLOR), "A", CURRENT_COLOR),
-                    Origin::Side(Side::Incoming) => (Some(INCOMING_COLOR), "B", INCOMING_COLOR),
+                    Origin::Side(Side::Current) => (Some(current_color()), "A", current_color()),
+                    Origin::Side(Side::Incoming) => (Some(incoming_color()), "B", incoming_color()),
                     Origin::Manual => (None, "✎", Color32::GRAY),
                     _ => (None, "", Color32::GRAY),
                 };
@@ -1399,13 +1401,13 @@ fn render_output_editor(
                     egui::pos2(gutter.left(), top - 1.0),
                     egui::pos2(full_right, top + 1.0),
                 );
-                shapes.push(egui::Shape::rect_filled(marker, CornerRadius::same(0), UNRESOLVED_COLOR));
+                shapes.push(egui::Shape::rect_filled(marker, CornerRadius::same(0), unresolved_color()));
                 let badge = ui.painter().text(
                     egui::pos2(gutter.left() + 2.0, top + 1.0),
                     egui::Align2::LEFT_TOP,
                     "!",
                     FontId::monospace(12.0),
-                    UNRESOLVED_COLOR,
+                    unresolved_color(),
                 );
                 let hint = egui::Rect::from_min_size(badge.min, vec2(gutter_width, monospace_row_height(ui)));
                 ui.interact(hint, ui.scope_id().with(("unresolved", conflict)), egui::Sense::hover())

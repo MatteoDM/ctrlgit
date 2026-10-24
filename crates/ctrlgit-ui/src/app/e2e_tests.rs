@@ -1385,6 +1385,47 @@ fn e2e_settings_can_disable_a_confirmation_and_the_action_runs_directly() {
 }
 
 #[test]
+fn e2e_settings_pick_a_theme_and_customize_its_colors() {
+    run_isolated("e2e_settings_pick_a_theme_and_customize_its_colors", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let dracula = crate::theme::preset("dracula").expect("preset").colors;
+
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.click_label("Appearance");
+        d.click_label("Dracula");
+        d.settle();
+        assert_eq!(d.app.config.ui_theme, "dracula");
+        assert_eq!(crate::theme::bg_primary(), dracula.bg_primary);
+        assert_eq!(d.ctx.global_style().visuals.panel_fill, dracula.bg_primary);
+        assert_eq!(ctrlgit_core::config::load_config().ui_theme, "dracula", "saved");
+
+        d.click_label("Customize Dracula");
+        assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_ID);
+        assert_eq!(
+            crate::theme::resolve_theme("custom", &d.app.config.custom_theme_colors),
+            dracula,
+            "the custom theme starts from the preset"
+        );
+
+        d.click_label("Accent hex");
+        d.key(Key::A, Modifiers::COMMAND);
+        d.type_text("#ff8800");
+        assert_eq!(d.app.config.custom_theme_colors["accent"], "#ff8800");
+        assert_eq!(crate::theme::accent(), egui::Color32::from_rgb(0xff, 0x88, 0x00));
+        assert_eq!(crate::theme::bg_primary(), dracula.bg_primary, "other colors kept");
+
+        d.click_label("Dark+");
+        d.settle();
+        assert_eq!(crate::theme::accent(), crate::theme::DARK_PLUS.accent);
+        assert_eq!(
+            d.app.config.custom_theme_colors["accent"], "#ff8800",
+            "the custom colors are kept for later"
+        );
+    });
+}
+
+#[test]
 fn e2e_settings_turn_off_the_built_in_reader() {
     run_isolated("e2e_settings_turn_off_the_built_in_reader", |area| {
         let repo = fixture_repo(area);

@@ -9,8 +9,6 @@ use crate::theme::*;
 use ctrlgit_core::types::{FileChange, RepoState};
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 
-const CONFLICT_COLOR: Color32 = Color32::from_rgb(100, 230, 222);
-
 /// Title, subtitle and the label of the finishing button for `kind`.
 pub fn operation_texts(repo: &RepoState, kind: &str) -> (String, String, String) {
     let detail = repo.operation_detail.as_ref();
@@ -46,7 +44,7 @@ fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, color: Color32, selecte
     if selected {
         paint_azzurrino_selection(ui.painter(), row);
     } else if response.hovered() {
-        ui.painter().rect_filled(row, CornerRadius::same(2), COLOR_BG_HOVER);
+        ui.painter().rect_filled(row, CornerRadius::same(2), bg_hover());
     }
     let badge_rect = Rect::from_min_size(pos2(row.left() + 3.0, row.center().y - 8.0), vec2(18.0, 16.0));
     ui.painter().rect_filled(badge_rect, CornerRadius::same(3), color.linear_multiply(0.18));
@@ -63,7 +61,7 @@ fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, color: Color32, selecte
         pos2(row.left() + 26.0, row.center().y),
         &file.path,
         font_small(),
-        if selected { Color32::WHITE } else { COLOR_TEXT_PRIMARY },
+        if selected { text_bright() } else { text_primary() },
     );
     accessible(response, egui::Role::Button, Some(selected), &format!("{badge} {}", file.path))
         .on_hover_text(&file.path)
@@ -99,11 +97,11 @@ pub fn render_operation_panel(
     // Header: warning, title, what is being merged.
     ui.horizontal(|ui| {
         let (icon, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-        paint_codicon(ui.painter(), icon, Codicon::Warning, COLOR_WARNING);
+        paint_codicon(ui.painter(), icon, Codicon::Warning, warning());
         ui.vertical(|ui| {
             ui.label(egui::RichText::new(&title).font(font_heading()).strong());
             ui.add(
-                egui::Label::new(egui::RichText::new(&subtitle).font(font_small()).color(COLOR_TEXT_DIM))
+                egui::Label::new(egui::RichText::new(&subtitle).font(font_small()).color(text_dim()))
                     .truncate(),
             )
             .on_hover_text(&subtitle);
@@ -125,7 +123,7 @@ pub fn render_operation_panel(
                 ("merge", _) | (_, None) => "Commit Message".to_string(),
                 (_, Some(commit)) => format!("Message of commit {commit}"),
             };
-            ui.label(egui::RichText::new(heading).font(font_body()).strong().color(COLOR_TEXT_PRIMARY))
+            ui.label(egui::RichText::new(heading).font(font_body()).strong().color(text_primary()))
                 .on_hover_text(if kind == "merge" {
                     "Message of the merge commit"
                 } else {
@@ -175,8 +173,8 @@ pub fn render_operation_panel(
                 .id_salt("operation_panel_files")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    section_header(ui, "Conflicted Files", conflicts.len(), CONFLICT_COLOR, |ui| {
-                        let mark_all = section_button(ui, "Mark all resolved", COLOR_WARNING, !conflicts.is_empty())
+                    section_header(ui, "Conflicted Files", conflicts.len(), conflict(), |ui| {
+                        let mark_all = section_button(ui, "Mark all resolved", warning(), !conflicts.is_empty())
                             .on_hover_text("Stage every conflicted file as it is now on disk (after resolving it in another tool)");
                         if mark_all.clicked() {
                             action = Some(InspectorAction::MarkResolved(
@@ -188,12 +186,12 @@ pub fn render_operation_panel(
                         ui.label(
                             egui::RichText::new(format!("✓ All conflicts resolved. {finish_label} to finish."))
                                 .font(font_small())
-                                .color(COLOR_SUCCESS),
+                                .color(success()),
                         );
                     }
                     for file in conflicts {
                         let selected = selected_path.as_deref() == Some(file.path.as_str());
-                        let response = file_row(ui, file, "C", CONFLICT_COLOR, selected);
+                        let response = file_row(ui, file, "C", conflict(), selected);
                         if response.clicked() {
                             action = Some(InspectorAction::SelectConflictFile(file.clone()));
                         }
@@ -214,13 +212,13 @@ pub fn render_operation_panel(
                     }
 
                     ui.add_space(8.0);
-                    section_header(ui, "Resolved Files", repo.working.staged.len(), COLOR_SUCCESS, |_| {});
+                    section_header(ui, "Resolved Files", repo.working.staged.len(), success(), |_| {});
                     if repo.working.staged.is_empty() {
-                        ui.label(egui::RichText::new("(none yet)").font(font_small()).color(COLOR_TEXT_DIM));
+                        ui.label(egui::RichText::new("(none yet)").font(font_small()).color(text_dim()));
                     }
                     for file in &repo.working.staged {
                         let selected = selected_path.as_deref() == Some(file.path.as_str()) && state.is_staged;
-                        if file_row(ui, file, &file.status, COLOR_SUCCESS, selected).clicked() {
+                        if file_row(ui, file, &file.status, success(), selected).clicked() {
                             action = Some(InspectorAction::SelectWorkingFile {
                                 file: file.clone(),
                                 is_staged: true,
@@ -230,8 +228,8 @@ pub fn render_operation_panel(
 
                     if !repo.working.unstaged.is_empty() {
                         ui.add_space(8.0);
-                        section_header(ui, "Unstaged Files", repo.working.unstaged.len(), COLOR_WARNING, |ui| {
-                            if section_button(ui, "Stage all", COLOR_SUCCESS, true)
+                        section_header(ui, "Unstaged Files", repo.working.unstaged.len(), warning(), |ui| {
+                            if section_button(ui, "Stage all", success(), true)
                                 .on_hover_text("Stage these changes so they are part of the result")
                                 .clicked()
                             {
@@ -242,7 +240,7 @@ pub fn render_operation_panel(
                         });
                         for file in &repo.working.unstaged {
                             let selected = selected_path.as_deref() == Some(file.path.as_str()) && !state.is_staged;
-                            if file_row(ui, file, &file.status, COLOR_WARNING, selected).clicked() {
+                            if file_row(ui, file, &file.status, warning(), selected).clicked() {
                                 action = Some(InspectorAction::SelectWorkingFile {
                                     file: file.clone(),
                                     is_staged: false,

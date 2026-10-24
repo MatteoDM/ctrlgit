@@ -655,10 +655,10 @@ pub fn codicon_button(ui: &mut Ui, icon: Codicon, label: &str) -> Response {
             )
         };
 
-        ui.painter().rect_filled(rect, CornerRadius::same(3), bg);
+        ui.painter().rect_filled(rect, CornerRadius::same(crate::theme::RADIUS), bg);
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(3),
+            CornerRadius::same(crate::theme::RADIUS),
             Stroke::new(1.0, ui.visuals().widgets.inactive.bg_stroke.color),
             egui::epaint::StrokeKind::Inside,
         );
@@ -698,7 +698,7 @@ pub fn toolbar_button(ui: &mut Ui, icon: Codicon, label: &str, enabled: bool, co
         let fg = if !enabled {
             ui.visuals().widgets.noninteractive.fg_stroke.color.linear_multiply(0.45)
         } else if resp.hovered() {
-            ui.painter().rect_filled(rect, CornerRadius::same(4), ui.visuals().widgets.hovered.bg_fill);
+            ui.painter().rect_filled(rect, CornerRadius::same(crate::theme::RADIUS), ui.visuals().widgets.hovered.bg_fill);
             ui.visuals().widgets.hovered.fg_stroke.color
         } else {
             ui.visuals().widgets.inactive.fg_stroke.color
@@ -740,7 +740,7 @@ pub fn codicon_icon_button(ui: &mut Ui, icon: Codicon, size: f32, tooltip: &str)
         } else if resp.hovered() {
             ui.painter().rect_filled(
                 rect,
-                CornerRadius::same(3),
+                CornerRadius::same(crate::theme::RADIUS),
                 ui.visuals().widgets.hovered.bg_fill,
             );
             ui.visuals().widgets.hovered.fg_stroke.color
@@ -770,10 +770,7 @@ pub fn codicon_icon_toggle_button(
     let (rect, resp) = ui.allocate_exact_size(vec2(size + 6.0, size + 6.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let (bg, fg) = if active {
-            (
-                Some(Color32::from_rgb(4, 57, 94)),
-                Color32::from_rgb(88, 166, 255),
-            )
+            (Some(crate::theme::bg_selected()), crate::theme::info())
         } else if resp.is_pointer_button_down_on() {
             (
                 Some(ui.visuals().widgets.active.bg_fill),
@@ -790,12 +787,12 @@ pub fn codicon_icon_toggle_button(
 
         if let Some(bg_color) = bg {
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(3), bg_color);
+                .rect_filled(rect, CornerRadius::same(crate::theme::RADIUS), bg_color);
             if active {
                 ui.painter().rect_stroke(
                     rect,
-                    CornerRadius::same(3),
-                    Stroke::new(1.0, Color32::from_rgb(0, 122, 204)),
+                    CornerRadius::same(crate::theme::RADIUS),
+                    Stroke::new(1.0, crate::theme::accent()),
                     egui::epaint::StrokeKind::Inside,
                 );
             }

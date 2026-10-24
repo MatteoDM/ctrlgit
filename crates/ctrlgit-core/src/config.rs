@@ -236,6 +236,16 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.ui.zoomFactor", default = "default_ui_zoom_factor")]
     pub ui_zoom_factor: f32,
 
+    /// Color theme: a preset id (`dark-plus`, `one-dark`, ...) or `custom` for
+    /// `custom_theme_colors`. Unknown ids fall back to the default.
+    #[serde(rename = "ctrlgit.ui.theme", default = "default_ui_theme")]
+    pub ui_theme: String,
+
+    /// The custom theme's colors as `#rrggbb` by color key (`background`, `accent`, ...).
+    /// Missing keys keep the default theme's color.
+    #[serde(rename = "ctrlgit.ui.customTheme", default)]
+    pub custom_theme_colors: std::collections::BTreeMap<String, String>,
+
     #[serde(rename = "ctrlgit.showSidebar", default = "default_true")]
     pub show_sidebar: bool,
 
@@ -411,6 +421,9 @@ fn default_sidebar_width() -> f32 {
 fn default_ui_zoom_factor() -> f32 {
     1.2
 }
+fn default_ui_theme() -> String {
+    "dark-plus".to_string()
+}
 fn default_inspector_width() -> f32 {
     340.0
 }
@@ -528,6 +541,8 @@ impl Default for AppConfig {
             repository_refresh_interval_seconds: default_repository_refresh_interval_seconds(),
             sidebar_width: default_sidebar_width(),
             ui_zoom_factor: default_ui_zoom_factor(),
+            ui_theme: default_ui_theme(),
+            custom_theme_colors: Default::default(),
             show_sidebar: default_true(),
             sidebar_open_sections: std::collections::BTreeMap::new(),
             inspector_width: default_inspector_width(),
@@ -651,6 +666,8 @@ mod tests {
         assert_eq!(config.editor_tab_size, 4);
         assert_eq!(config.editor_line_ending, "auto");
         assert!(config.git_in_process_reads);
+        assert_eq!(config.ui_theme, "dark-plus");
+        assert!(config.custom_theme_colors.is_empty());
     }
 
     #[test]

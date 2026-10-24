@@ -61,7 +61,7 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                 pos2(top_handle_rect.left(), top_handle_rect.center().y),
                 pos2(top_handle_rect.right(), top_handle_rect.center().y),
             ],
-            Stroke::new(2.5, COLOR_ACCENT),
+            Stroke::new(2.5, accent()),
         );
     } else {
         ui.painter().line_segment(
@@ -69,7 +69,7 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                 pos2(top_handle_rect.left(), top_handle_rect.center().y),
                 pos2(top_handle_rect.right(), top_handle_rect.center().y),
             ],
-            Stroke::new(1.0, COLOR_BORDER),
+            Stroke::new(1.0, border()),
         );
     }
     if handle_resp.dragged() {
@@ -86,13 +86,13 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
         // Toolbar
         ui.horizontal(|ui| {
             let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-            paint_codicon(ui.painter(), icon_rect, Codicon::Terminal, COLOR_ACCENT);
+            paint_codicon(ui.painter(), icon_rect, Codicon::Terminal, accent());
 
             ui.label(
                 egui::RichText::new("Git Console & Diagnostics")
                     .font(font_body())
                     .strong()
-                    .color(COLOR_TEXT_BRIGHT),
+                    .color(text_bright()),
             );
 
             ui.add_space(10.0);
@@ -105,16 +105,16 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                     egui::RichText::new(all_label)
                         .font(font_small())
                         .color(if is_all {
-                            COLOR_TEXT_BRIGHT
+                            text_bright()
                         } else {
-                            COLOR_TEXT_MUTED
+                            text_muted()
                         })
                         .strong(),
                 )
                 .fill(if is_all {
-                    COLOR_BG_SELECTED
+                    bg_selected()
                 } else {
-                    COLOR_BG_TERTIARY
+                    bg_tertiary()
                 })
                 .corner_radius(CornerRadius::same(3)),
             );
@@ -126,22 +126,22 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
             let err_label = format!("Errors & Warnings ({})", error_count);
             let is_err = state.active_tab == ConsoleTab::Errors;
             let err_color = if error_count > 0 {
-                COLOR_DANGER
+                danger()
             } else if is_err {
-                COLOR_TEXT_BRIGHT
+                text_bright()
             } else {
-                COLOR_TEXT_MUTED
+                text_muted()
             };
             let err_fill = if is_err {
                 if error_count > 0 {
-                    Color32::from_rgb(60, 20, 24)
+                    mix(bg_primary(), danger(), 0.2)
                 } else {
-                    COLOR_BG_SELECTED
+                    bg_selected()
                 }
             } else if error_count > 0 {
-                Color32::from_rgb(45, 18, 22)
+                mix(bg_primary(), danger(), 0.12)
             } else {
-                COLOR_BG_TERTIARY
+                bg_tertiary()
             };
             let err_btn = ui.add(
                 egui::Button::new(
@@ -178,7 +178,7 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                     egui::Button::new(
                         egui::RichText::new("✕")
                             .font(font_small())
-                            .color(COLOR_TEXT_MUTED),
+                            .color(text_muted()),
                     )
                     .fill(Color32::TRANSPARENT),
                 );
@@ -251,7 +251,7 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                         "No git commands executed yet or none match filter."
                     })
                     .font(font_body())
-                    .color(COLOR_TEXT_MUTED),
+                    .color(text_muted()),
                 );
             });
             return;
@@ -281,7 +281,7 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                         left_ui.allocate_exact_size(vec2(left_w, header_h), Sense::hover());
                     left_ui
                         .painter()
-                        .rect_filled(h_rect, CornerRadius::same(2), COLOR_BG_TERTIARY);
+                        .rect_filled(h_rect, CornerRadius::same(2), bg_tertiary());
 
                     // Column definitions
                     let col_status_w = 26.0;
@@ -294,14 +294,14 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                         Align2::LEFT_CENTER,
                         "Stat",
                         font_small(),
-                        COLOR_TEXT_MUTED,
+                        text_muted(),
                     );
                     left_ui.painter().text(
                         pos2(h_rect.left() + col_status_w + 4.0, h_rect.center().y),
                         Align2::LEFT_CENTER,
                         "Time",
                         font_small(),
-                        COLOR_TEXT_MUTED,
+                        text_muted(),
                     );
                     left_ui.painter().text(
                         pos2(
@@ -311,21 +311,21 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                         Align2::LEFT_CENTER,
                         "Duration",
                         font_small(),
-                        COLOR_TEXT_MUTED,
+                        text_muted(),
                     );
                     left_ui.painter().text(
                         pos2(col_cmd_x, h_rect.center().y),
                         Align2::LEFT_CENTER,
                         "Command",
                         font_small(),
-                        COLOR_TEXT_MUTED,
+                        text_muted(),
                     );
                     left_ui.painter().line_segment(
                         [
                             pos2(h_rect.left(), h_rect.bottom()),
                             pos2(h_rect.right(), h_rect.bottom()),
                         ],
-                        Stroke::new(1.0, COLOR_BORDER),
+                        Stroke::new(1.0, border()),
                     );
 
                     let row_height = 22.0;
@@ -345,11 +345,11 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                 );
 
                                 let bg_color = if is_selected {
-                                    COLOR_BG_SELECTED
+                                    bg_selected()
                                 } else if resp.hovered() {
-                                    COLOR_BG_HOVER
+                                    bg_hover()
                                 } else if !entry.success {
-                                    Color32::from_rgba_unmultiplied(248, 81, 73, 24)
+                                    danger().gamma_multiply(0.1)
                                 } else {
                                     Color32::TRANSPARENT
                                 };
@@ -372,14 +372,14 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                         ui.painter(),
                                         icon_r,
                                         Codicon::Check,
-                                        COLOR_SUCCESS,
+                                        success(),
                                     );
                                 } else {
                                     paint_codicon(
                                         ui.painter(),
                                         icon_r,
                                         Codicon::Error,
-                                        COLOR_DANGER,
+                                        danger(),
                                     );
                                 }
 
@@ -389,15 +389,15 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                     Align2::LEFT_CENTER,
                                     &entry.timestamp_str,
                                     font_small(),
-                                    COLOR_TEXT_MUTED,
+                                    text_muted(),
                                 );
 
                                 // Column 3: Duration badge
                                 let dur_str = format!("{}ms", entry.duration_ms);
                                 let dur_color = if entry.duration_ms > 1000 {
-                                    COLOR_WARNING
+                                    warning()
                                 } else {
-                                    COLOR_TEXT_DIM
+                                    text_dim()
                                 };
                                 ui.painter().text(
                                     pos2(
@@ -422,11 +422,11 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                     &entry.command,
                                     font_code(),
                                     if is_selected {
-                                        COLOR_TEXT_BRIGHT
+                                        text_bright()
                                     } else if !entry.success {
-                                        COLOR_DANGER
+                                        danger()
                                     } else {
-                                        COLOR_TEXT_PRIMARY
+                                        text_primary()
                                     },
                                 );
 
@@ -448,7 +448,7 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                         pos2(sep_rect.center().x, sep_rect.top()),
                         pos2(sep_rect.center().x, sep_rect.bottom()),
                     ],
-                    Stroke::new(2.5, COLOR_ACCENT),
+                    Stroke::new(2.5, accent()),
                 );
             } else {
                 ui.painter().line_segment(
@@ -456,7 +456,7 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                         pos2(sep_rect.center().x, sep_rect.top()),
                         pos2(sep_rect.center().x, sep_rect.bottom()),
                     ],
-                    Stroke::new(1.0, COLOR_BORDER),
+                    Stroke::new(1.0, border()),
                 );
             }
             if sep_resp.dragged() {
@@ -480,8 +480,8 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                             ui.horizontal(|ui| {
                                 let (status_bg, status_fg, status_text) = if entry.success {
                                     (
-                                        Color32::from_rgb(26, 46, 35),
-                                        COLOR_SUCCESS,
+                                        diff_add_code_bg(),
+                                        success(),
                                         format!(
                                             "✔ Success (exit {})",
                                             entry.exit_code.unwrap_or(0)
@@ -489,8 +489,8 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                     )
                                 } else {
                                     (
-                                        Color32::from_rgb(52, 28, 33),
-                                        COLOR_DANGER,
+                                        diff_del_code_bg(),
+                                        danger(),
                                         format!(
                                             "✘ Failed (exit {})",
                                             entry.exit_code.unwrap_or(-1)
@@ -523,12 +523,12 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                 ui.label(
                                     egui::RichText::new(format!("• {}ms", entry.duration_ms))
                                         .font(font_small())
-                                        .color(COLOR_TEXT_MUTED),
+                                        .color(text_muted()),
                                 );
                                 ui.label(
                                     egui::RichText::new(format!("• {}", entry.timestamp_str))
                                         .font(font_small())
-                                        .color(COLOR_TEXT_MUTED),
+                                        .color(text_muted()),
                                 );
 
                                 ui.with_layout(
@@ -556,12 +556,12 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                         egui::RichText::new("Cwd:")
                                             .font(font_small())
                                             .strong()
-                                            .color(COLOR_TEXT_MUTED),
+                                            .color(text_muted()),
                                     );
                                     ui.label(
                                         egui::RichText::new(&entry.repo_path)
                                             .font(font_small())
-                                            .color(COLOR_TEXT_PRIMARY),
+                                            .color(text_primary()),
                                     );
                                 });
                                 ui.horizontal(|ui| {
@@ -569,13 +569,13 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                         egui::RichText::new("Cmd:")
                                             .font(font_small())
                                             .strong()
-                                            .color(COLOR_TEXT_MUTED),
+                                            .color(text_muted()),
                                     );
                                     ui.label(
                                         egui::RichText::new(&entry.command)
                                             .font(font_code())
                                             .strong()
-                                            .color(COLOR_ACCENT_CYAN),
+                                            .color(info()),
                                     );
                                 });
                             });
@@ -594,7 +594,7 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                                     "STDERR (Errors & Diagnostics):",
                                                 )
                                                 .font(font_small())
-                                                .color(COLOR_DANGER)
+                                                .color(danger())
                                                 .strong(),
                                             );
                                             ui.with_layout(
@@ -614,8 +614,8 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                         });
                                         ui.add_space(2.0);
                                         egui::Frame::new()
-                                            .fill(Color32::from_rgb(26, 18, 20))
-                                            .stroke(Stroke::new(1.0, Color32::from_rgb(70, 30, 36)))
+                                            .fill(mix(diff_code_bg(), danger(), 0.05))
+                                            .stroke(Stroke::new(1.0, mix(diff_code_bg(), danger(), 0.3)))
                                             .corner_radius(CornerRadius::same(3))
                                             .inner_margin(egui::Margin::same(6))
                                             .show(ui, |ui| {
@@ -625,7 +625,7 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                                     )
                                                     .id_salt("console_stderr_text")
                                                     .font(font_code())
-                                                    .text_color(COLOR_DANGER)
+                                                    .text_color(danger())
                                                     .desired_width(ui.available_width()),
                                                 );
                                             });
@@ -637,7 +637,7 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                             ui.label(
                                                 egui::RichText::new("STDOUT (Standard Output):")
                                                     .font(font_small())
-                                                    .color(COLOR_TEXT_MUTED)
+                                                    .color(text_muted())
                                                     .strong(),
                                             );
                                             ui.with_layout(
@@ -657,8 +657,8 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                         });
                                         ui.add_space(2.0);
                                         egui::Frame::new()
-                                            .fill(Color32::from_rgb(18, 20, 24))
-                                            .stroke(Stroke::new(1.0, Color32::from_rgb(45, 50, 60)))
+                                            .fill(diff_code_bg())
+                                            .stroke(Stroke::new(1.0, diff_gutter_sep()))
                                             .corner_radius(CornerRadius::same(3))
                                             .inner_margin(egui::Margin::same(6))
                                             .show(ui, |ui| {
@@ -668,7 +668,7 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                                     )
                                                     .id_salt("console_stdout_text")
                                                     .font(font_code())
-                                                    .text_color(COLOR_TEXT_PRIMARY)
+                                                    .text_color(text_primary())
                                                     .desired_width(ui.available_width()),
                                                 );
                                             });
@@ -680,7 +680,7 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                                     "(Command completed with no text output)",
                                                 )
                                                 .font(font_small())
-                                                .color(COLOR_TEXT_DIM),
+                                                .color(text_dim()),
                                             );
                                         });
                                     }

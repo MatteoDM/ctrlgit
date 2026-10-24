@@ -38,6 +38,7 @@ use crate::rebase_editor::{
 };
 use crate::settings::{SettingsState, render_settings_content, render_settings_sidebar};
 use crate::sidebar::{SidebarAction, SidebarState, render_sidebar};
+use crate::buttons::*;
 use crate::theme::*;
 use egui::{Align2, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
 use ctrlgit_core::types::FileBlameResult;
@@ -490,6 +491,8 @@ pub struct CtrlGitApp {
     pub git_action_running: bool,
     /// Set after an Undo; Redo restores it until another Git action runs.
     pub redo_available: bool,
+    /// The theme colors last applied, so a theme picked in Settings repaints on the next frame.
+    applied_theme: Option<crate::theme::ThemeColors>,
     pub status_after_refresh: Option<String>,
 
     pub folder_pick_tx: crossbeam_channel::Sender<PathBuf>,
@@ -697,6 +700,7 @@ impl CtrlGitApp {
             git_action_rx,
             git_action_running: false,
             redo_available: false,
+            applied_theme: None,
             status_after_refresh: None,
 
             folder_pick_tx,
@@ -887,8 +891,8 @@ impl CtrlGitApp {
             .map(|(repo, kind)| crate::inspector::operation_panel::operation_texts(repo, kind).1);
 
         egui::Frame::new()
-            .fill(COLOR_BG_SECONDARY)
-            .stroke(Stroke::new(1.0, COLOR_BORDER_SUBTLE))
+            .fill(bg_secondary())
+            .stroke(Stroke::new(1.0, border_subtle()))
             .corner_radius(CornerRadius::same(5))
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
@@ -897,18 +901,18 @@ impl CtrlGitApp {
                     ui.spacing_mut().item_spacing.x = 4.0;
 
                     let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                    paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, COLOR_ACCENT_CYAN);
+                    paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, info());
                     if !compact {
                         ui.label(
                             egui::RichText::new("GIT")
                                 .font(font_small())
                                 .strong()
-                                .color(COLOR_TEXT_MUTED),
+                                .color(text_muted()),
                         );
                         // During a merge or rebase the badge says so: HEAD alone means little.
                         let (badge_text, badge_color) = match operation.as_deref() {
-                            Some(kind) => (operation_badge(kind).to_string(), COLOR_WARNING),
-                            None => (branch_name.clone(), COLOR_SUCCESS),
+                            Some(kind) => (operation_badge(kind).to_string(), warning()),
+                            None => (branch_name.clone(), success()),
                         };
                         let branch_badge = egui::Frame::new()
                             .fill(badge_color.linear_multiply(0.12))
@@ -937,7 +941,7 @@ impl CtrlGitApp {
                         let response = if compact {
                             codicon_icon_button(ui, Codicon::Warning, 14.0, &label)
                         } else {
-                            ui.button(egui::RichText::new(label).strong().color(COLOR_WARNING))
+                            ui.button(egui::RichText::new(label).strong().color(warning()))
                         }
                         .on_hover_text("Show the conflicts panel and open the next conflicted file");
                         if response.clicked() {
@@ -978,7 +982,7 @@ impl CtrlGitApp {
                         ui.painter(),
                         Rect::from_center_size(arrow_rect.center(), vec2(10.0, 10.0)),
                         Codicon::ChevronDown,
-                        COLOR_TEXT_MUTED,
+                        text_muted(),
                     );
                     let arrow = accessible(arrow, egui::Role::Button, None, "Fetch options")
                         .on_hover_text("Choose what the Fetch button does");
@@ -986,7 +990,7 @@ impl CtrlGitApp {
                         ui.set_min_width(300.0);
                         ui.label(
                             egui::RichText::new("Select a default pull/fetch operation to execute when clicking this button")
-                                .color(COLOR_TEXT_DIM),
+                                .color(text_dim()),
                         );
                         ui.separator();
                         for option in ToolbarFetchMode::ALL {
@@ -1117,7 +1121,7 @@ impl CtrlGitApp {
                             ui.label(
                                 egui::RichText::new("Pop specific stash:")
                                     .font(font_small())
-                                    .color(COLOR_TEXT_DIM),
+                                    .color(text_dim()),
                             );
                             for (stash_ref, message) in &stashes {
                                 if ui.button(format!("🍿 Pop '{}' ({})", stash_ref, message)).clicked() {
@@ -1476,14 +1480,14 @@ impl CtrlGitApp {
     /// The commit search field, shown in the action bar while searching (Ctrl+F).
     fn render_graph_search(&mut self, ui: &mut egui::Ui) {
         let search_frame = egui::Frame::new()
-            .fill(COLOR_BG_PRIMARY)
-            .stroke(Stroke::new(1.0, COLOR_ACCENT))
+            .fill(bg_primary())
+            .stroke(Stroke::new(1.0, accent()))
             .corner_radius(CornerRadius::same(4))
             .inner_margin(egui::Margin::symmetric(6, 3));
         search_frame.show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (ic_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                paint_codicon(ui.painter(), ic_rect, Codicon::Search, COLOR_ACCENT);
+                paint_codicon(ui.painter(), ic_rect, Codicon::Search, accent());
 
                 let text_edit = egui::TextEdit::singleline(&mut self.search_query)
                     .hint_text("Search commits...")
@@ -1501,7 +1505,7 @@ impl CtrlGitApp {
                     let count = self.repo_state.as_ref().map(|r| r.rows.len()).unwrap_or(0);
                     let more = self.repo_state.as_ref().map(|r| r.has_more).unwrap_or(false);
                     let badge_txt = if more { format!("{}+", count) } else { format!("{}", count) };
-                    ui.label(egui::RichText::new(badge_txt).font(font_small()).color(COLOR_TEXT_DIM));
+                    ui.label(egui::RichText::new(badge_txt).font(font_small()).color(text_dim()));
                 }
 
                 if codicon_icon_button(ui, Codicon::Close, 11.0, "Close search (Esc)").clicked() {
@@ -2628,6 +2632,11 @@ impl eframe::App for CtrlGitApp {
         self.apply_blame_settings();
         self.apply_diff_context_setting();
         crate::theme::set_editor_settings(self.config.editor_font_size, self.config.editor_tab_size);
+        let theme = resolve_theme(&self.config.ui_theme, &self.config.custom_theme_colors);
+        if self.applied_theme != Some(theme) {
+            apply_theme(ctx, &theme);
+            self.applied_theme = Some(theme);
+        }
         let refresh_interval_seconds = self.config.repository_refresh_interval_seconds.clamp(1, 60);
         if refresh_interval_seconds != self.last_refresh_interval_seconds {
             self.last_refresh_interval_seconds = refresh_interval_seconds;
@@ -3225,16 +3234,10 @@ impl eframe::App for CtrlGitApp {
                         {
                             let parent_root = parent.root.clone();
                             let parent_btn = ui.add(
-                                egui::Button::new(
-                                    egui::RichText::new(format!("↖ {}", parent.name))
-                                        .font(font_small())
-                                        .color(COLOR_WARNING)
-                                        .strong(),
-                                )
-                                .fill(COLOR_WARNING.linear_multiply(0.15))
+                                tinted_button(format!("↖ {}", parent.name), warning())
                                 .stroke(egui::Stroke::new(
                                     1.0,
-                                    COLOR_WARNING.linear_multiply(0.4),
+                                    warning().linear_multiply(0.4),
                                 )),
                             );
                             if parent_btn
@@ -3249,19 +3252,19 @@ impl eframe::App for CtrlGitApp {
                             ui.label(
                                 egui::RichText::new("›")
                                     .font(font_small())
-                                    .color(COLOR_TEXT_MUTED),
+                                    .color(text_muted()),
                             );
                         }
 
                         if left_w >= 260.0 {
                             let (r_ic, _) =
                                 ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                            paint_codicon(ui.painter(), r_ic, Codicon::Folder, COLOR_ACCENT_CYAN);
+                            paint_codicon(ui.painter(), r_ic, Codicon::Folder, info());
                             if left_w >= 390.0 {
                                 ui.label(
                                     egui::RichText::new("repository:")
                                         .font(font_small())
-                                        .color(COLOR_TEXT_DIM),
+                                        .color(text_dim()),
                                 );
                             }
                             let repo_btn = ui.add(
@@ -3269,7 +3272,7 @@ impl eframe::App for CtrlGitApp {
                                     egui::RichText::new(repo_name)
                                         .font(font_small())
                                         .strong()
-                                        .color(COLOR_TEXT_BRIGHT),
+                                        .color(text_bright()),
                                 )
                                 .sense(Sense::click()),
                             );
@@ -3285,7 +3288,7 @@ impl eframe::App for CtrlGitApp {
                                 ui.label(
                                     egui::RichText::new("›")
                                         .font(font_small())
-                                        .color(COLOR_TEXT_MUTED),
+                                        .color(text_muted()),
                                 );
                                 let (b_ic, _) =
                                     ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
@@ -3293,20 +3296,20 @@ impl eframe::App for CtrlGitApp {
                                     ui.painter(),
                                     b_ic,
                                     Codicon::Check,
-                                    COLOR_ACCENT_GREEN,
+                                    success(),
                                 );
                                 if left_w >= 440.0 {
                                     ui.label(
                                         egui::RichText::new("branch:")
                                             .font(font_small())
-                                            .color(COLOR_TEXT_DIM),
+                                            .color(text_dim()),
                                     );
                                 }
                                 ui.label(
                                     egui::RichText::new(current_branch)
                                         .font(font_small())
                                         .strong()
-                                        .color(COLOR_ACCENT_GREEN),
+                                        .color(success()),
                                 );
                             }
 
@@ -3352,8 +3355,8 @@ impl eframe::App for CtrlGitApp {
                 egui::Panel::top("solo_banner")
                     .frame(
                         egui::Frame::new()
-                            .fill(COLOR_ACCENT_CYAN.linear_multiply(0.14))
-                            .stroke(Stroke::new(1.0, COLOR_ACCENT_CYAN.linear_multiply(0.6)))
+                            .fill(info().linear_multiply(0.14))
+                            .stroke(Stroke::new(1.0, info().linear_multiply(0.6)))
                             .inner_margin(egui::Margin::symmetric(10, 6)),
                     )
                     .show(ui, |ui| {
@@ -3361,25 +3364,19 @@ impl eframe::App for CtrlGitApp {
                             ui.label(
                                 egui::RichText::new("🎯 Solo Mode")
                                     .strong()
-                                    .color(COLOR_ACCENT_CYAN),
+                                    .color(info()),
                             );
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(format!("Showing only the history of '{}'", solo_name))
-                                        .color(COLOR_TEXT_PRIMARY),
+                                        .color(text_primary()),
                                 )
                                 .truncate(),
                             );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let exit = ui
                                     .add(
-                                        egui::Button::new(
-                                            egui::RichText::new("✕ Show All Branches")
-                                                .strong()
-                                                .color(egui::Color32::BLACK),
-                                        )
-                                        .fill(COLOR_ACCENT_CYAN)
-                                        .corner_radius(CornerRadius::same(4))
+                                        solid_button("✕ Show All Branches", Tone::Accent)
                                         .min_size(vec2(0.0, 24.0)),
                                     )
                                     .on_hover_text("Exit solo mode and show every branch in the graph");
@@ -3409,7 +3406,7 @@ impl eframe::App for CtrlGitApp {
                             ui.label(
                                 egui::RichText::new("🔀 Git Bisect Active")
                                     .strong()
-                                    .color(COLOR_WARNING),
+                                    .color(warning()),
                             );
                             if let Some(ref bad) = bisect.bad {
                                 ui.label(
@@ -3418,7 +3415,7 @@ impl eframe::App for CtrlGitApp {
                                         &bad[..7.min(bad.len())]
                                     ))
                                     .font(font_small())
-                                    .color(COLOR_DANGER),
+                                    .color(danger()),
                                 );
                             }
                             if !bisect.good.is_empty() {
@@ -3431,14 +3428,14 @@ impl eframe::App for CtrlGitApp {
                                 ui.label(
                                     egui::RichText::new(format!("Good: {}", good_str))
                                         .font(font_small())
-                                        .color(COLOR_SUCCESS),
+                                        .color(success()),
                                 );
                             }
                             if let Some(steps) = bisect.suspects {
                                 ui.label(
                                     egui::RichText::new(format!("(~{} steps left)", steps))
                                         .font(font_small())
-                                        .color(COLOR_TEXT_MUTED),
+                                        .color(text_muted()),
                                 );
                             }
                             ui.with_layout(
@@ -3553,7 +3550,7 @@ impl eframe::App for CtrlGitApp {
                         vec2((left_w - branch_room).max(10.0), 20.0),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            ui.add(egui::Label::new(egui::RichText::new(&self.repo_root).font(font_small()).color(COLOR_TEXT_DIM)).truncate());
+                            ui.add(egui::Label::new(egui::RichText::new(&self.repo_root).font(font_small()).color(text_dim())).truncate());
                         },
                     );
 
@@ -3562,19 +3559,19 @@ impl eframe::App for CtrlGitApp {
                             if let Some(ref branch) = state.branch {
                                 ui.separator();
                                 let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                                paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, COLOR_SUCCESS);
-                                ui.add(egui::Label::new(egui::RichText::new(branch).font(font_small()).color(COLOR_SUCCESS).strong()).truncate());
+                                paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, success());
+                                ui.add(egui::Label::new(egui::RichText::new(branch).font(font_small()).color(success()).strong()).truncate());
                             }
                             if left_w >= 280.0 {
                                 if let Some(ref parent) = state.parent_repo {
                                     ui.separator();
                                     let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                                    paint_codicon(ui.painter(), icon_rect, Codicon::Folder, COLOR_WARNING);
+                                    paint_codicon(ui.painter(), icon_rect, Codicon::Folder, warning());
                                     let parent_lbl = ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(format!("↖ Submodule of {}", parent.name))
                                                 .font(font_small())
-                                                .color(COLOR_WARNING)
+                                                .color(warning())
                                                 .strong(),
                                         )
                                         .sense(Sense::click()),
@@ -3594,19 +3591,19 @@ impl eframe::App for CtrlGitApp {
                         ui.allocate_ui_with_layout(vec2(badge_w, 20.0), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
                             ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                             egui::Frame::new()
-                                .fill(egui::Color32::from_rgb(26, 35, 48))
-                                .stroke(Stroke::new(1.0, COLOR_ACCENT.linear_multiply(0.4)))
+                                .fill(mix(bg_primary(), accent(), 0.12))
+                                .stroke(Stroke::new(1.0, accent().linear_multiply(0.4)))
                                 .corner_radius(CornerRadius::same(3))
                                 .inner_margin(egui::Margin::symmetric(6, 2))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
                                         let (ic_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                                        paint_codicon(ui.painter(), ic_rect, Codicon::Info, COLOR_INFO);
+                                        paint_codicon(ui.painter(), ic_rect, Codicon::Info, info());
                                         ui.add(egui::Label::new(
                                             egui::RichText::new(msg)
                                                 .font(font_small())
-                                                .color(COLOR_INFO)
+                                                .color(info())
                                                 .strong(),
                                         ).truncate());
                                     });
@@ -3625,17 +3622,17 @@ impl eframe::App for CtrlGitApp {
                         egui::Button::new(
                             egui::RichText::new(&console_label)
                                 .font(font_small())
-                                .color(if err_count > 0 { COLOR_DANGER } else if is_open { COLOR_TEXT_BRIGHT } else { COLOR_TEXT_MUTED })
+                                .color(if err_count > 0 { danger() } else if is_open { text_bright() } else { text_muted() })
                                 .strong(),
                         )
-                        .fill(if is_open { COLOR_BG_SELECTED } else { egui::Color32::TRANSPARENT }),
+                        .fill(if is_open { bg_selected() } else { egui::Color32::TRANSPARENT }),
                     );
                     if console_btn.on_hover_text("Toggle Git Console & Diagnostics (Ctrl+` or Ctrl+J)").clicked() {
                         self.console_state.is_open = !self.console_state.is_open;
                     }
 
                     let (icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                    paint_codicon(ui.painter(), icon_rect, Codicon::Terminal, if is_open { COLOR_ACCENT } else { COLOR_TEXT_MUTED });
+                    paint_codicon(ui.painter(), icon_rect, Codicon::Terminal, if is_open { accent() } else { text_muted() });
 
                     ui.separator();
 
@@ -3647,13 +3644,13 @@ impl eframe::App for CtrlGitApp {
                             egui::Button::new(
                                 egui::RichText::new("Terminal")
                                     .font(font_small())
-                                    .color(COLOR_TEXT_MUTED)
+                                    .color(text_muted())
                                     .strong(),
                             )
                             .fill(egui::Color32::TRANSPARENT),
                         );
                         let (t_icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                        paint_codicon(ui.painter(), t_icon_rect, Codicon::Terminal, COLOR_TEXT_MUTED);
+                        paint_codicon(ui.painter(), t_icon_rect, Codicon::Terminal, text_muted());
                         btn
                     };
                     if term_btn.on_hover_text("Open System Terminal at repository root").clicked() {
@@ -3671,13 +3668,13 @@ impl eframe::App for CtrlGitApp {
                                 egui::Button::new(
                                     egui::RichText::new(&editor_name)
                                         .font(font_small())
-                                        .color(COLOR_TEXT_MUTED)
+                                        .color(text_muted())
                                         .strong(),
                                 )
                                 .fill(egui::Color32::TRANSPARENT),
                             );
                             let (ed_icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                            paint_codicon(ui.painter(), ed_icon_rect, Codicon::Code, COLOR_TEXT_MUTED);
+                            paint_codicon(ui.painter(), ed_icon_rect, Codicon::Code, text_muted());
                             btn
                         };
                         if ed_btn.on_hover_text(format!("Open in {}", editor_name)).clicked() {
@@ -3927,12 +3924,12 @@ impl eframe::App for CtrlGitApp {
                         ui.add_space(30.0);
                         ui.spinner();
                         ui.add_space(8.0);
-                        ui.label(egui::RichText::new("Loading repository...").color(COLOR_TEXT_DIM));
+                        ui.label(egui::RichText::new("Loading repository...").color(text_dim()));
                     });
                 } else {
                     ui.vertical_centered(|ui| {
                         ui.add_space(30.0);
-                        ui.label(egui::RichText::new("No repository opened").color(COLOR_TEXT_DIM));
+                        ui.label(egui::RichText::new("No repository opened").color(text_dim()));
                         ui.horizontal(|ui| {
                             if ui.button("Open Folder...").clicked() {
                                 self.open_repo_modal.open(Some(PathBuf::from(&self.repo_root)));
@@ -3965,7 +3962,7 @@ impl eframe::App for CtrlGitApp {
                         pos2(sb_rect.right(), sb_rect.top()),
                         pos2(sb_rect.right(), sb_rect.bottom()),
                     ],
-                    Stroke::new(2.0, COLOR_ACCENT),
+                    Stroke::new(2.0, accent()),
                 );
             }
             if sb_sep_resp.dragged() {
@@ -4157,7 +4154,7 @@ impl eframe::App for CtrlGitApp {
                                 pos2(insp_rect.left(), insp_rect.top()),
                                 pos2(insp_rect.left(), insp_rect.bottom()),
                             ],
-                            Stroke::new(2.0, COLOR_ACCENT),
+                            Stroke::new(2.0, accent()),
                         );
                     }
                     if insp_sep_resp.dragged() {
@@ -4321,12 +4318,12 @@ impl eframe::App for CtrlGitApp {
                                     }
 
                                     let status_color = match file.status.as_str() {
-                                        "C" => egui::Color32::from_rgb(100, 230, 222),
-                                        "A" => COLOR_SUCCESS,
-                                        "D" => COLOR_DANGER,
-                                        "M" => COLOR_WARNING,
-                                        "R" => COLOR_ACCENT_PURPLE,
-                                        _ => COLOR_TEXT_MUTED,
+                                        "C" => conflict(),
+                                        "A" => success(),
+                                        "D" => danger(),
+                                        "M" => warning(),
+                                        "R" => purple(),
+                                        _ => text_muted(),
                                     };
                                     let (b_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                                     ui.painter().rect_filled(b_rect, CornerRadius::same(3), status_color.linear_multiply(0.2));
@@ -4360,43 +4357,31 @@ impl eframe::App for CtrlGitApp {
                                             }
                                         }
                                     }
-                                    ui.label(egui::RichText::new(if self.diff_blame_active { "Blame" } else { "Diff:" }).font(font_small()).color(if self.diff_blame_active { COLOR_ACCENT_CYAN } else { COLOR_TEXT_DIM }));
+                                    ui.label(egui::RichText::new(if self.diff_blame_active { "Blame" } else { "Diff:" }).font(font_small()).color(if self.diff_blame_active { info() } else { text_dim() }));
 
                                     if has_selection {
                                         ui.separator();
                                         let clear_btn = egui::Button::new(
                                             egui::RichText::new("Clear (Esc)")
                                                 .font(font_small())
-                                                .color(COLOR_TEXT_SECONDARY),
+                                                .color(text_secondary()),
                                         ).corner_radius(CornerRadius::same(3));
                                         if ui.add(clear_btn).clicked() {
                                             diff_action = Some(DiffAction::ClearSelection);
                                         }
 
                                         if is_staged {
-                                            let unstage_btn = egui::Button::new(
-                                                egui::RichText::new(format!("Unstage Selected ({})", sel_count))
-                                                    .font(font_small())
-                                                    .color(egui::Color32::WHITE),
-                                            ).fill(egui::Color32::from_rgb(180, 110, 20)).corner_radius(CornerRadius::same(3));
+                                            let unstage_btn = tinted_button(format!("Unstage Selected ({})", sel_count), warning());
                                             if ui.add(unstage_btn).clicked() {
                                                 diff_action = Some(DiffAction::UnstageSelectedLines);
                                             }
                                         } else {
-                                            let discard_btn = egui::Button::new(
-                                                egui::RichText::new(format!("Discard Selected ({})", sel_count))
-                                                    .font(font_small())
-                                                    .color(egui::Color32::WHITE),
-                                            ).fill(egui::Color32::from_rgb(180, 40, 40)).corner_radius(CornerRadius::same(3));
+                                            let discard_btn = tinted_button(format!("Discard Selected ({})", sel_count), danger());
                                             if ui.add(discard_btn).clicked() {
                                                 diff_action = Some(DiffAction::DiscardSelectedLines);
                                             }
 
-                                            let stage_btn = egui::Button::new(
-                                                egui::RichText::new(format!("Stage Selected ({})", sel_count))
-                                                    .font(font_small())
-                                                    .color(egui::Color32::WHITE),
-                                            ).fill(egui::Color32::from_rgb(34, 134, 58)).corner_radius(CornerRadius::same(3));
+                                            let stage_btn = tinted_button(format!("Stage Selected ({})", sel_count), success());
                                             if ui.add(stage_btn).clicked() {
                                                 diff_action = Some(DiffAction::StageSelectedLines);
                                             }
@@ -4866,12 +4851,12 @@ impl eframe::App for CtrlGitApp {
                                     .file_name()
                                     .and_then(|n| n.to_str())
                                     .unwrap_or("repository");
-                                ui.label(egui::RichText::new(format!("Loading {}...", repo_name)).font(font_heading()).color(COLOR_TEXT_DIM));
+                                ui.label(egui::RichText::new(format!("Loading {}...", repo_name)).font(font_heading()).color(text_dim()));
                             });
                         });
                     } else {
                         ui.centered_and_justified(|ui| {
-                            ui.label(egui::RichText::new("Open a Git repository to start").font(font_heading()).color(COLOR_TEXT_DIM));
+                            ui.label(egui::RichText::new("Open a Git repository to start").font(font_heading()).color(text_dim()));
                         });
                     }
                 });
@@ -4917,7 +4902,7 @@ impl eframe::App for CtrlGitApp {
                                     ui.label(
                                         egui::RichText::new("From:")
                                             .font(font_small())
-                                            .color(COLOR_TEXT_MUTED)
+                                            .color(text_muted())
                                             .strong(),
                                     );
                                     if render_ref_picker(
@@ -4934,10 +4919,10 @@ impl eframe::App for CtrlGitApp {
                                         egui::Button::new(
                                             egui::RichText::new("⇄ Swap")
                                                 .strong()
-                                                .color(COLOR_TEXT_BRIGHT),
+                                                .color(text_bright()),
                                         )
-                                        .fill(COLOR_BG_TERTIARY)
-                                        .stroke(Stroke::new(1.0, COLOR_BORDER))
+                                        .fill(bg_tertiary())
+                                        .stroke(Stroke::new(1.0, border()))
                                         .corner_radius(CornerRadius::same(3)),
                                     );
                                     if swap_btn.on_hover_text("Swap From and To").clicked() {
@@ -4951,7 +4936,7 @@ impl eframe::App for CtrlGitApp {
                                     ui.label(
                                         egui::RichText::new("To:")
                                             .font(font_small())
-                                            .color(COLOR_TEXT_MUTED)
+                                            .color(text_muted())
                                             .strong(),
                                     );
                                     if render_ref_picker(
@@ -4965,13 +4950,7 @@ impl eframe::App for CtrlGitApp {
                                     }
 
                                     let cmp_btn = ui.add(
-                                        egui::Button::new(
-                                            egui::RichText::new("🔍 Compare")
-                                                .strong()
-                                                .color(egui::Color32::WHITE),
-                                        )
-                                        .fill(COLOR_BUTTON_VIOLET)
-                                        .corner_radius(CornerRadius::same(3)),
+                                        solid_button("🔍 Compare", Tone::Purple),
                                     );
                                     if cmp_btn.clicked() {
                                         run_compare = true;
@@ -5001,7 +4980,7 @@ impl eframe::App for CtrlGitApp {
                                         ui.painter(),
                                         icon_rect,
                                         Codicon::Check,
-                                        COLOR_SUCCESS,
+                                        success(),
                                     );
                                     ui.add_space(8.0);
                                     ui.label(
@@ -5010,14 +4989,14 @@ impl eframe::App for CtrlGitApp {
                                             self.compare_base, self.compare_target
                                         ))
                                         .font(font_heading())
-                                        .color(egui::Color32::WHITE),
+                                        .color(text_bright()),
                                     );
                                     ui.label(
                                         egui::RichText::new(
                                             "Both revisions are identical or have no file changes.",
                                         )
                                         .font(font_body())
-                                        .color(COLOR_TEXT_MUTED),
+                                        .color(text_muted()),
                                     );
                                     ui.add_space(12.0);
                                     if codicon_button(ui, Codicon::GitCompare, "Run Comparison")
@@ -5129,7 +5108,7 @@ impl eframe::App for CtrlGitApp {
                                                     egui::Label::new(
                                                         egui::RichText::new(&showing)
                                                             .font(font_body())
-                                                            .color(COLOR_TEXT_DIM),
+                                                            .color(text_dim()),
                                                     )
                                                     .truncate(),
                                                 );
@@ -5157,11 +5136,11 @@ impl eframe::App for CtrlGitApp {
                                                             .map(|f| f.status.as_str())
                                                             .unwrap_or("M");
                                                         let status_color = match status_str {
-                                                            "A" => COLOR_SUCCESS,
-                                                            "D" => COLOR_DANGER,
-                                                            "M" => COLOR_WARNING,
-                                                            "R" => COLOR_ACCENT_CYAN,
-                                                            _ => COLOR_TEXT_MUTED,
+                                                            "A" => success(),
+                                                            "D" => danger(),
+                                                            "M" => warning(),
+                                                            "R" => info(),
+                                                            _ => text_muted(),
                                                         };
 
                                                         let header_h = 28.0;
@@ -5185,9 +5164,9 @@ impl eframe::App for CtrlGitApp {
 
                                                         let is_hov = h_resp.hovered();
                                                         let bg_color = if is_hov {
-                                                            COLOR_BG_HOVER
+                                                            bg_hover()
                                                         } else {
-                                                            COLOR_BG_TERTIARY
+                                                            bg_tertiary()
                                                         };
 
                                                         ui.painter().rect_filled(
@@ -5198,7 +5177,7 @@ impl eframe::App for CtrlGitApp {
                                                         ui.painter().rect_stroke(
                                                             h_rect,
                                                             CornerRadius::same(3),
-                                                            Stroke::new(1.0, COLOR_BORDER),
+                                                            Stroke::new(1.0, border()),
                                                             egui::epaint::StrokeKind::Inside,
                                                         );
 
@@ -5218,7 +5197,7 @@ impl eframe::App for CtrlGitApp {
                                                             } else {
                                                                 Codicon::ChevronDown
                                                             },
-                                                            COLOR_TEXT_MUTED,
+                                                            text_muted(),
                                                         );
 
                                                         // Status badge
@@ -5258,7 +5237,7 @@ impl eframe::App for CtrlGitApp {
                                                             egui::Align::Min,
                                                             file_path,
                                                             font_body(),
-                                                            COLOR_TEXT_BRIGHT,
+                                                            text_bright(),
                                                             h_rect.right().min(ui.clip_rect().right())
                                                                 - 8.0
                                                                 - (h_rect.left() + 48.0),
@@ -5312,7 +5291,7 @@ impl eframe::App for CtrlGitApp {
                                                                 remaining
                                                             ))
                                                             .font(font_body())
-                                                            .color(COLOR_TEXT_MUTED),
+                                                            .color(text_muted()),
                                                         );
                                                         ui.add_space(6.0);
                                                         ui.horizontal(|ui| {
@@ -5374,7 +5353,7 @@ impl eframe::App for CtrlGitApp {
                                             pos2(sep_rect.center().x, sep_rect.top()),
                                             pos2(sep_rect.center().x, sep_rect.bottom()),
                                         ],
-                                        Stroke::new(2.0, COLOR_ACCENT),
+                                        Stroke::new(2.0, accent()),
                                     );
                                 } else {
                                     ui.painter().line_segment(
@@ -5382,7 +5361,7 @@ impl eframe::App for CtrlGitApp {
                                             pos2(sep_rect.center().x, sep_rect.top()),
                                             pos2(sep_rect.center().x, sep_rect.bottom()),
                                         ],
-                                        Stroke::new(1.0, COLOR_BORDER),
+                                        Stroke::new(1.0, border()),
                                     );
                                 }
                                 if sep_resp.dragged() {
@@ -5431,7 +5410,7 @@ impl eframe::App for CtrlGitApp {
                                                         filtered_indices.len()
                                                     ))
                                                     .font(font_small())
-                                                    .color(COLOR_TEXT_MUTED),
+                                                    .color(text_muted()),
                                                 );
                                             }
                                             ui.with_layout(
@@ -5541,13 +5520,13 @@ impl eframe::App for CtrlGitApp {
                                                                 ui.painter().rect_filled(
                                                                     row_rect,
                                                                     CornerRadius::same(2),
-                                                                    COLOR_BG_SELECTED,
+                                                                    bg_selected(),
                                                                 );
                                                             } else if resp.hovered() {
                                                                 ui.painter().rect_filled(
                                                                     row_rect,
                                                                     CornerRadius::same(2),
-                                                                    COLOR_BG_HOVER,
+                                                                    bg_hover(),
                                                                 );
                                                                 ui.ctx().set_cursor_icon(
                                                                     egui::CursorIcon::PointingHand,
@@ -5556,11 +5535,11 @@ impl eframe::App for CtrlGitApp {
 
                                                             let status_color =
                                                                 match f.status.as_str() {
-                                                                    "A" => COLOR_SUCCESS,
-                                                                    "D" => COLOR_DANGER,
-                                                                    "M" => COLOR_WARNING,
-                                                                    "R" => COLOR_ACCENT_CYAN,
-                                                                    _ => COLOR_TEXT_MUTED,
+                                                                    "A" => success(),
+                                                                    "D" => danger(),
+                                                                    "M" => warning(),
+                                                                    "R" => info(),
+                                                                    _ => text_muted(),
                                                                 };
                                                             let b_rect = Rect::from_min_size(
                                                                 pos2(
@@ -5607,9 +5586,9 @@ impl eframe::App for CtrlGitApp {
                                                                 &f.path,
                                                                 font_small(),
                                                                 if is_selected {
-                                                                    egui::Color32::WHITE
+                                                                    text_bright()
                                                                 } else {
-                                                                    COLOR_TEXT_PRIMARY
+                                                                    text_primary()
                                                                 },
                                                             );
 
@@ -5990,7 +5969,7 @@ fn render_prompt_modal(
                 match m {
                     PromptModal::DestructiveConfirm { action } => {
                         let (question, confirm_label) = destructive_question(action);
-                        ui.label(egui::RichText::new(question).color(COLOR_TEXT_DIM));
+                        ui.label(egui::RichText::new(question).color(text_dim()));
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             if ui.button("Cancel").clicked() {
@@ -6000,13 +5979,7 @@ fn render_prompt_modal(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let confirm = ui.add(
-                                        egui::Button::new(
-                                            egui::RichText::new(confirm_label)
-                                                .strong()
-                                                .color(egui::Color32::WHITE),
-                                        )
-                                        .fill(COLOR_DANGER.linear_multiply(0.85))
-                                        .corner_radius(CornerRadius::same(4)),
+                                        solid_button(confirm_label, Tone::Danger),
                                     );
                                     if confirm.clicked() {
                                         // The app queues it behind any running staging.
@@ -6023,7 +5996,7 @@ fn render_prompt_modal(
                             egui::RichText::new(format!(
                                 "Abort the in-progress {operation}? This will discard its conflict-resolution progress."
                             ))
-                            .color(COLOR_TEXT_DIM),
+                            .color(text_dim()),
                         );
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
@@ -6034,13 +6007,7 @@ fn render_prompt_modal(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let abort = ui.add(
-                                        egui::Button::new(
-                                            egui::RichText::new(format!("Abort {operation}"))
-                                                .strong()
-                                                .color(egui::Color32::WHITE),
-                                        )
-                                        .fill(COLOR_DANGER.linear_multiply(0.85))
-                                        .corner_radius(CornerRadius::same(4)),
+                                        solid_button(format!("Abort {operation}"), Tone::Danger),
                                     );
                                     if abort.clicked() {
                                         let operation = operation.clone();
@@ -6057,7 +6024,7 @@ fn render_prompt_modal(
                     }
                     PromptModal::CreateBranch { at, name } => {
                         let short_at = at.char_indices().nth(7).map(|(i, _)| &at[..i]).unwrap_or(at);
-                        ui.label(egui::RichText::new(format!("Create new branch starting at {}", short_at)).color(COLOR_TEXT_DIM));
+                        ui.label(egui::RichText::new(format!("Create new branch starting at {}", short_at)).color(text_dim()));
                         ui.add_space(6.0);
                         ui.label("Branch name:");
                         let text_resp = ui.text_edit_singleline(name);
@@ -6084,7 +6051,7 @@ fn render_prompt_modal(
                     }
                     PromptModal::CreateTag { at, name } => {
                         let short_at = at.char_indices().nth(7).map(|(i, _)| &at[..i]).unwrap_or(at);
-                        ui.label(egui::RichText::new(format!("Create tag at {}", short_at)).color(COLOR_TEXT_DIM));
+                        ui.label(egui::RichText::new(format!("Create tag at {}", short_at)).color(text_dim()));
                         ui.add_space(6.0);
                         ui.label("Tag name:");
                         let text_resp = ui.text_edit_singleline(name);
@@ -6120,7 +6087,7 @@ fn render_prompt_modal(
                         });
                     }
                     PromptModal::RenameBranch { old, new } => {
-                        ui.label(egui::RichText::new(format!("Rename branch '{}'", old)).color(COLOR_TEXT_DIM));
+                        ui.label(egui::RichText::new(format!("Rename branch '{}'", old)).color(text_dim()));
                         ui.add_space(6.0);
                         ui.label("New name:");
                         let text_resp = ui.text_edit_singleline(new);
@@ -6161,7 +6128,7 @@ fn render_prompt_modal(
                             None => format!("Edit the message of the last commit ({short_hash})"),
                             Some(_) => format!("Edit the message of commit {short_hash}"),
                         };
-                        ui.label(egui::RichText::new(heading).color(COLOR_TEXT_DIM));
+                        ui.label(egui::RichText::new(heading).color(text_dim()));
                         if let Some(impact) = impact {
                             ui.add_space(4.0);
                             ui.label(
@@ -6171,13 +6138,13 @@ fn render_prompt_modal(
                                     if impact.commits_after == 1 { "" } else { "s" }
                                 ))
                                 .font(font_small())
-                                .color(COLOR_WARNING),
+                                .color(warning()),
                             );
                             if impact.published {
                                 ui.label(
                                     egui::RichText::new("⚠ Already pushed: the branch will need a force push afterwards.")
                                         .font(font_small())
-                                        .color(COLOR_DANGER),
+                                        .color(danger()),
                                 );
                             }
                         }
@@ -6220,7 +6187,7 @@ fn render_prompt_modal(
                         });
                     }
                     PromptModal::AddWorktree { path, branch, create_branch } => {
-                        ui.label(egui::RichText::new("Add a new linked worktree").color(COLOR_TEXT_DIM));
+                        ui.label(egui::RichText::new("Add a new linked worktree").color(text_dim()));
                         ui.add_space(6.0);
                         ui.label("Worktree Directory Path:");
                         ui.text_edit_singleline(path);
@@ -6250,7 +6217,7 @@ fn render_prompt_modal(
                         });
                     }
                     PromptModal::LockWorktree { path, reason } => {
-                        ui.label(egui::RichText::new(format!("Lock worktree '{}'", path)).color(COLOR_TEXT_DIM));
+                        ui.label(egui::RichText::new(format!("Lock worktree '{}'", path)).color(text_dim()));
                         ui.add_space(6.0);
                         ui.label("Reason (optional):");
                         let text_resp = ui.text_edit_singleline(reason);
@@ -6283,19 +6250,19 @@ fn render_prompt_modal(
                         }
                         ui.horizontal(|ui| {
                             let (icon_rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                            paint_codicon(ui.painter(), icon_rect, Codicon::Error, COLOR_WARNING);
+                            paint_codicon(ui.painter(), icon_rect, Codicon::Error, warning());
                             ui.vertical(|ui| {
                                 ui.label(
                                     egui::RichText::new("Force Push Confirmation Required")
                                         .font(font_heading())
                                         .strong()
-                                        .color(COLOR_WARNING),
+                                        .color(warning()),
                                 );
                                 ui.label(
                                     egui::RichText::new(format!("Branch: '{}'", branch))
                                         .font(font_body())
                                         .strong()
-                                        .color(egui::Color32::WHITE),
+                                        .color(text_bright()),
                                 );
                             });
                         });
@@ -6306,13 +6273,13 @@ fn render_prompt_modal(
                         ui.label(
                             egui::RichText::new(reason.as_str())
                                 .font(font_body())
-                                .color(COLOR_TEXT_PRIMARY),
+                                .color(text_primary()),
                         );
                         ui.add_space(6.0);
                         ui.label(
                             egui::RichText::new("⚠️ Warning: Force pushing will overwrite commits on the remote repository. Remote commits that do not exist locally will be permanently lost for all collaborators.")
                                 .font(font_small())
-                                .color(COLOR_TEXT_MUTED),
+                                .color(text_muted()),
                         );
 
                         ui.add_space(14.0);
@@ -6321,14 +6288,7 @@ fn render_prompt_modal(
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn_safe = egui::Button::new(
-                                    egui::RichText::new("Force with Lease (Safe)")
-                                        .font(font_body())
-                                        .strong()
-                                        .color(egui::Color32::WHITE),
-                                )
-                                .fill(COLOR_WARNING.linear_multiply(0.85))
-                                .corner_radius(CornerRadius::same(4));
+                                let btn_safe = solid_button("Force with Lease (Safe)", Tone::Warning);
 
                                 if ui.add(btn_safe).on_hover_text("Safely force push only if remote ref has not been updated by someone else (--force-with-lease)").clicked() {
                                     let branch = branch.clone();
@@ -6345,7 +6305,7 @@ fn render_prompt_modal(
                                 let btn_force = egui::Button::new(
                                     egui::RichText::new("Force (--force)")
                                         .font(font_small())
-                                        .color(COLOR_DANGER),
+                                        .color(danger()),
                                 )
                                 .fill(egui::Color32::TRANSPARENT);
 
@@ -6362,7 +6322,7 @@ fn render_prompt_modal(
                         });
                     }
                     PromptModal::StashSave { message, staged_only, include_untracked } => {
-                        ui.label(egui::RichText::new("Save working directory changes into Git stash").color(COLOR_TEXT_DIM));
+                        ui.label(egui::RichText::new("Save working directory changes into Git stash").color(text_dim()));
                         ui.add_space(6.0);
                         ui.label("Stash Message (optional):");
                         let text_resp = ui.text_edit_singleline(message);
@@ -6400,7 +6360,7 @@ fn render_prompt_modal(
                         });
                     }
                     PromptModal::BranchFromStash { stash_ref, branch_name } => {
-                        ui.label(egui::RichText::new(format!("Create and checkout a new branch starting from {}", stash_ref)).color(COLOR_TEXT_DIM));
+                        ui.label(egui::RichText::new(format!("Create and checkout a new branch starting from {}", stash_ref)).color(text_dim()));
                         ui.add_space(6.0);
                         ui.label("New Branch Name:");
                         let text_resp = ui.text_edit_singleline(branch_name);
@@ -6439,13 +6399,13 @@ fn render_prompt_modal(
                         if *unmerged {
                             ui.horizontal(|ui| {
                                 let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                paint_codicon(ui.painter(), ic_rect, Codicon::Warning, COLOR_WARNING);
+                                paint_codicon(ui.painter(), ic_rect, Codicon::Warning, warning());
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(format!("Branch '{}' is not fully merged", name))
                                             .font(font_body())
                                             .strong()
-                                            .color(COLOR_WARNING),
+                                            .color(warning()),
                                     )
                                     .wrap(),
                                 );
@@ -6460,13 +6420,13 @@ fn render_prompt_modal(
                                     name
                                 ))
                                 .font(font_body())
-                                .color(COLOR_TEXT_PRIMARY),
+                                .color(text_primary()),
                             );
                             ui.add_space(6.0);
                             ui.label(
                                 egui::RichText::new("⚠️ Warning: Force deleting (-D) this branch will permanently discard those unmerged commits.")
                                     .font(font_small())
-                                    .color(COLOR_TEXT_MUTED),
+                                    .color(text_muted()),
                             );
 
                             ui.add_space(14.0);
@@ -6475,14 +6435,7 @@ fn render_prompt_modal(
                                     close = true;
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let btn_force = egui::Button::new(
-                                        egui::RichText::new("Force Delete (-D)")
-                                            .font(font_body())
-                                            .strong()
-                                            .color(egui::Color32::WHITE),
-                                    )
-                                    .fill(COLOR_DANGER.linear_multiply(0.85))
-                                    .corner_radius(CornerRadius::same(4));
+                                    let btn_force = solid_button("Force Delete (-D)", Tone::Danger);
 
                                     if ui.add(btn_force).on_hover_text("Unconditionally delete branch and unmerged commits (git branch -D)").clicked() {
                                         let name = name.clone();
@@ -6499,7 +6452,7 @@ fn render_prompt_modal(
                             ui.label(
                                 egui::RichText::new(format!("Are you sure you want to delete branch '{}'?", name))
                                     .font(font_body())
-                                    .color(COLOR_TEXT_PRIMARY),
+                                    .color(text_primary()),
                             );
                             ui.add_space(14.0);
                             ui.horizontal(|ui| {
@@ -6507,14 +6460,7 @@ fn render_prompt_modal(
                                     close = true;
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let btn_delete = egui::Button::new(
-                                        egui::RichText::new("Delete Branch")
-                                            .font(font_body())
-                                            .strong()
-                                            .color(egui::Color32::WHITE),
-                                    )
-                                    .fill(COLOR_DANGER.linear_multiply(0.85))
-                                    .corner_radius(CornerRadius::same(4));
+                                    let btn_delete = solid_button("Delete Branch", Tone::Danger);
 
                                     if ui.add(btn_delete).clicked() {
                                         *run = DialogRun::job(delete_branch_job(name));
@@ -6527,12 +6473,12 @@ fn render_prompt_modal(
                     PromptModal::DeleteRemoteBranchConfirm { name } => {
                         ui.horizontal(|ui| {
                             let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                            paint_codicon(ui.painter(), ic_rect, Codicon::Warning, COLOR_WARNING);
+                            paint_codicon(ui.painter(), ic_rect, Codicon::Warning, warning());
                             ui.label(
                                 egui::RichText::new(format!("Delete Remote Branch '{}'?", name))
                                     .font(font_heading())
                                     .strong()
-                                    .color(COLOR_WARNING),
+                                    .color(warning()),
                             );
                         });
                         ui.add_space(8.0);
@@ -6545,13 +6491,13 @@ fn render_prompt_modal(
                                 name
                             ))
                             .font(font_body())
-                            .color(COLOR_TEXT_PRIMARY),
+                            .color(text_primary()),
                         );
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new("⚠️ Warning: This will delete the branch from the remote repository (git push --delete) for all collaborators.")
                                 .font(font_small())
-                                .color(COLOR_TEXT_MUTED),
+                                .color(text_muted()),
                         );
 
                         ui.add_space(14.0);
@@ -6560,14 +6506,7 @@ fn render_prompt_modal(
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn_delete = egui::Button::new(
-                                    egui::RichText::new("Delete from Remote")
-                                        .font(font_body())
-                                        .strong()
-                                        .color(egui::Color32::WHITE),
-                                )
-                                .fill(COLOR_DANGER.linear_multiply(0.85))
-                                .corner_radius(CornerRadius::same(4));
+                                let btn_delete = solid_button("Delete from Remote", Tone::Danger);
 
                                 if ui.add(btn_delete).clicked() {
                                     let name = name.clone();
@@ -6584,12 +6523,12 @@ fn render_prompt_modal(
                     PromptModal::DeleteRemoteTagConfirm { tag } => {
                         ui.horizontal(|ui| {
                             let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                            paint_codicon(ui.painter(), ic_rect, Codicon::Warning, COLOR_WARNING);
+                            paint_codicon(ui.painter(), ic_rect, Codicon::Warning, warning());
                             ui.label(
                                 egui::RichText::new(format!("Delete Remote Tag '{}'?", tag))
                                     .font(font_heading())
                                     .strong()
-                                    .color(COLOR_WARNING),
+                                    .color(warning()),
                             );
                         });
                         ui.add_space(8.0);
@@ -6602,13 +6541,13 @@ fn render_prompt_modal(
                                 tag
                             ))
                             .font(font_body())
-                            .color(COLOR_TEXT_PRIMARY),
+                            .color(text_primary()),
                         );
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new("⚠️ Warning: This will delete the tag from the remote repository (git push origin --delete).")
                                 .font(font_small())
-                                .color(COLOR_TEXT_MUTED),
+                                .color(text_muted()),
                         );
 
                         ui.add_space(14.0);
@@ -6617,14 +6556,7 @@ fn render_prompt_modal(
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn_delete = egui::Button::new(
-                                    egui::RichText::new("Delete Tag from Remote")
-                                        .font(font_body())
-                                        .strong()
-                                        .color(egui::Color32::WHITE),
-                                )
-                                .fill(COLOR_DANGER.linear_multiply(0.85))
-                                .corner_radius(CornerRadius::same(4));
+                                let btn_delete = solid_button("Delete Tag from Remote", Tone::Danger);
 
                                 if ui.add(btn_delete).clicked() {
                                     let tag = tag.clone();
@@ -6653,7 +6585,7 @@ fn render_prompt_modal(
                                 ui.label(
                                     egui::RichText::new(format!("Unresolved files ({})", paths.len()))
                                         .strong()
-                                        .color(COLOR_WARNING),
+                                        .color(warning()),
                                 );
                                 ui.separator();
                                 egui::ScrollArea::vertical()
@@ -6693,7 +6625,7 @@ fn render_prompt_modal(
                                         egui::RichText::new(path)
                                             .font(font_code())
                                             .strong()
-                                            .color(COLOR_ACCENT_CYAN),
+                                            .color(info()),
                                     );
                                     ui.add_space(4.0);
                                     ui.horizontal(|ui| {
@@ -6725,12 +6657,12 @@ fn render_prompt_modal(
                                         columns[0].label(
                                             egui::RichText::new("CURRENT (ours)")
                                                 .strong()
-                                                .color(COLOR_ACCENT_GREEN),
+                                                .color(success()),
                                         );
                                         columns[1].label(
                                             egui::RichText::new("INCOMING (theirs)")
                                                 .strong()
-                                                .color(COLOR_ACCENT_CYAN),
+                                                .color(info()),
                                         );
                                         let mut current_text = file_versions
                                             .current
@@ -6773,13 +6705,13 @@ fn render_prompt_modal(
                                             );
                                         });
                                     if let Some(message) = file_versions.working_error.as_deref() {
-                                        ui.colored_label(COLOR_WARNING, message);
+                                        ui.colored_label(warning(), message);
                                     }
                                     ui.add_space(6.0);
                                     ui.label(
                                         egui::RichText::new("Resolution")
                                             .strong()
-                                            .color(COLOR_TEXT_PRIMARY),
+                                            .color(text_primary()),
                                     );
                                     ui.add(
                                         egui::TextEdit::multiline(draft)
@@ -6791,7 +6723,7 @@ fn render_prompt_modal(
                                     ui.label(
                                         egui::RichText::new("All conflicts are resolved.")
                                             .strong()
-                                            .color(COLOR_SUCCESS),
+                                            .color(success()),
                                     );
                                 }
                             });
@@ -6823,7 +6755,7 @@ fn render_prompt_modal(
                         }
 
                         if let Some(message) = error.as_deref() {
-                            ui.colored_label(COLOR_DANGER, message);
+                            ui.colored_label(danger(), message);
                         }
                         ui.add_space(8.0);
                         ui.separator();
@@ -6909,12 +6841,12 @@ fn render_prompt_modal(
                         let short_h = commit_hash.char_indices().nth(7).map(|(i, _)| &commit_hash[..i]).unwrap_or(commit_hash);
                         ui.horizontal(|ui| {
                             let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                            paint_codicon(ui.painter(), ic_rect, Codicon::Warning, COLOR_WARNING);
+                            paint_codicon(ui.painter(), ic_rect, Codicon::Warning, warning());
                             ui.label(
                                 egui::RichText::new(format!("Delete {} Local Branches on {}", branches.len(), short_h))
                                     .font(font_heading())
                                     .strong()
-                                    .color(COLOR_WARNING),
+                                    .color(warning()),
                             );
                         });
                         ui.add_space(8.0);
@@ -6925,7 +6857,7 @@ fn render_prompt_modal(
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
                             for b in branches.iter() {
-                                ui.label(egui::RichText::new(format!("• {}", b)).font(font_code()).color(COLOR_ACCENT));
+                                ui.label(egui::RichText::new(format!("• {}", b)).font(font_code()).color(accent()));
                             }
                         });
                         ui.add_space(6.0);
@@ -6937,14 +6869,7 @@ fn render_prompt_modal(
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn_delete = egui::Button::new(
-                                    egui::RichText::new(format!("Delete All ({} branches)", branches.len()))
-                                        .font(font_body())
-                                        .strong()
-                                        .color(egui::Color32::WHITE),
-                                )
-                                .fill(COLOR_DANGER.linear_multiply(0.85))
-                                .corner_radius(CornerRadius::same(4));
+                                let btn_delete = solid_button(format!("Delete All ({} branches)", branches.len()), Tone::Danger);
 
                                 if ui.add(btn_delete).clicked() {
                                     let (branches, force) = (branches.clone(), *force);
@@ -6972,12 +6897,12 @@ fn render_prompt_modal(
                         let short_h = commit_hash.char_indices().nth(7).map(|(i, _)| &commit_hash[..i]).unwrap_or(commit_hash);
                         ui.horizontal(|ui| {
                             let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                            paint_codicon(ui.painter(), ic_rect, Codicon::Tag, COLOR_WARNING);
+                            paint_codicon(ui.painter(), ic_rect, Codicon::Tag, warning());
                             ui.label(
                                 egui::RichText::new(format!("Delete {} Tags on {}", tags.len(), short_h))
                                     .font(font_heading())
                                     .strong()
-                                    .color(COLOR_WARNING),
+                                    .color(warning()),
                             );
                         });
                         ui.add_space(8.0);
@@ -6988,7 +6913,7 @@ fn render_prompt_modal(
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
                             for t in tags.iter() {
-                                ui.label(egui::RichText::new(format!("🏷 {}", t)).font(font_code()).color(COLOR_WARNING));
+                                ui.label(egui::RichText::new(format!("🏷 {}", t)).font(font_code()).color(warning()));
                             }
                         });
 
@@ -6998,14 +6923,7 @@ fn render_prompt_modal(
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn_delete = egui::Button::new(
-                                    egui::RichText::new(format!("Delete All ({} tags)", tags.len()))
-                                        .font(font_body())
-                                        .strong()
-                                        .color(egui::Color32::WHITE),
-                                )
-                                .fill(COLOR_DANGER.linear_multiply(0.85))
-                                .corner_radius(CornerRadius::same(4));
+                                let btn_delete = solid_button(format!("Delete All ({} tags)", tags.len()), Tone::Danger);
 
                                 if ui.add(btn_delete).clicked() {
                                     let tags = tags.clone();
@@ -7085,8 +7003,8 @@ fn render_compare_tab(ui: &mut egui::Ui, active: bool) -> bool {
         Codicon::GitCompare,
         "Compare",
         None,
-        COLOR_ACCENT_PURPLE,
-        COLOR_BG_VIOLET_SELECTED,
+        purple(),
+        purple_bg(),
     )
 }
 
@@ -7128,8 +7046,8 @@ pub(crate) fn render_tab_item(
         icon,
         label,
         badge,
-        COLOR_ACCENT,
-        COLOR_BG_SELECTED,
+        accent(),
+        bg_selected(),
     )
 }
 
@@ -7139,7 +7057,7 @@ pub(crate) fn render_tab_item_styled(
     icon: Codicon,
     label: &str,
     badge: Option<usize>,
-    accent: egui::Color32,
+    tint: egui::Color32,
     active_bg: egui::Color32,
 ) -> bool {
     let padding = vec2(8.0, 4.0);
@@ -7152,11 +7070,11 @@ pub(crate) fn render_tab_item_styled(
     let (rect, resp) = ui.allocate_exact_size(vec2(total_w, total_h), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let (bg, fg) = if active {
-            (active_bg, COLOR_TEXT_BRIGHT)
+            (active_bg, text_bright())
         } else if resp.hovered() {
-            (COLOR_BG_HOVER, COLOR_TEXT_PRIMARY)
+            (bg_hover(), text_primary())
         } else {
-            (egui::Color32::TRANSPARENT, COLOR_TEXT_MUTED)
+            (egui::Color32::TRANSPARENT, text_muted())
         };
 
         if active || resp.hovered() {
@@ -7171,7 +7089,7 @@ pub(crate) fn render_tab_item_styled(
             ui.painter(),
             icon_rect,
             icon,
-            if active { accent } else { fg },
+            if active { tint } else { fg },
         );
 
         let text_pos = pos2(icon_rect.right() + 6.0, rect.center().y);
@@ -7186,13 +7104,13 @@ pub(crate) fn render_tab_item_styled(
                     vec2(20.0, 16.0),
                 );
                 ui.painter()
-                    .rect_filled(b_rect, CornerRadius::same(8), COLOR_ACCENT);
+                    .rect_filled(b_rect, CornerRadius::same(8), accent());
                 ui.painter().text(
                     b_rect.center(),
                     Align2::CENTER_CENTER,
                     &count_str,
                     font_small(),
-                    egui::Color32::WHITE,
+                    on_accent(),
                 );
             }
         }
@@ -7266,7 +7184,7 @@ fn render_ref_picker(
 
     ui.horizontal(|ui| {
         let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-        paint_codicon(ui.painter(), icon_rect, current_icon, COLOR_ACCENT);
+        paint_codicon(ui.painter(), icon_rect, current_icon, accent());
 
         let text_resp = ui.add(
             egui::TextEdit::singleline(selected)
@@ -7292,7 +7210,7 @@ fn render_ref_picker(
         let (toggle_rect, toggle_resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
         if toggle_resp.hovered() {
             ui.painter()
-                .rect_filled(toggle_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                .rect_filled(toggle_rect, CornerRadius::same(2), bg_hover());
         }
         paint_codicon(
             ui.painter(),
@@ -7302,7 +7220,7 @@ fn render_ref_picker(
             } else {
                 Codicon::ChevronDown
             },
-            COLOR_TEXT_MUTED,
+            text_muted(),
         );
         if toggle_resp.clicked() {
             *is_open = !*is_open;
@@ -7321,8 +7239,8 @@ fn render_ref_picker(
             .fixed_pos(popup_pos)
             .show(ui.ctx(), |ui| {
                 egui::Frame::menu(ui.style())
-                    .fill(COLOR_BG_SECONDARY)
-                    .stroke(Stroke::new(1.0, COLOR_BORDER))
+                    .fill(bg_secondary())
+                    .stroke(Stroke::new(1.0, border()))
                     .corner_radius(CornerRadius::same(4))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 4],
@@ -7350,7 +7268,7 @@ fn render_ref_picker(
                                         ui.painter().rect_filled(
                                             row_r,
                                             CornerRadius::same(2),
-                                            COLOR_BG_HOVER,
+                                            bg_hover(),
                                         );
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                     }
@@ -7362,14 +7280,14 @@ fn render_ref_picker(
                                         ui.painter(),
                                         ic_r,
                                         Codicon::Check,
-                                        COLOR_SUCCESS,
+                                        success(),
                                     );
                                     ui.painter().text(
                                         pos2(ic_r.right() + 6.0, row_r.center().y),
                                         Align2::LEFT_CENTER,
                                         format!("Use: \"{}\"", selected.trim()),
                                         font_body(),
-                                        COLOR_ACCENT,
+                                        accent(),
                                     );
                                     if resp.clicked() {
                                         *is_open = false;
@@ -7402,7 +7320,7 @@ fn render_ref_picker(
                                                 matching_tags.len()
                                             ))
                                             .font(font_small())
-                                            .color(COLOR_TEXT_DIM)
+                                            .color(text_dim())
                                             .strong(),
                                         );
                                         for (t, _) in matching_tags {
@@ -7416,13 +7334,13 @@ fn render_ref_picker(
                                                 ui.painter().rect_filled(
                                                     row_r,
                                                     CornerRadius::same(2),
-                                                    COLOR_BG_SELECTED,
+                                                    bg_selected(),
                                                 );
                                             } else if resp.hovered() {
                                                 ui.painter().rect_filled(
                                                     row_r,
                                                     CornerRadius::same(2),
-                                                    COLOR_BG_HOVER,
+                                                    bg_hover(),
                                                 );
                                                 ui.ctx().set_cursor_icon(
                                                     egui::CursorIcon::PointingHand,
@@ -7436,7 +7354,7 @@ fn render_ref_picker(
                                                 ui.painter(),
                                                 ic_r,
                                                 Codicon::Tag,
-                                                COLOR_WARNING,
+                                                warning(),
                                             );
                                             let text_clip =
                                                 ui.painter().with_clip_rect(Rect::from_min_max(
@@ -7449,9 +7367,9 @@ fn render_ref_picker(
                                                 &t.name,
                                                 font_body(),
                                                 if is_curr {
-                                                    COLOR_TEXT_BRIGHT
+                                                    text_bright()
                                                 } else {
-                                                    COLOR_TEXT_PRIMARY
+                                                    text_primary()
                                                 },
                                             );
                                             if resp.clicked() {
@@ -7485,7 +7403,7 @@ fn render_ref_picker(
                                                 matching_local.len()
                                             ))
                                             .font(font_small())
-                                            .color(COLOR_TEXT_DIM)
+                                            .color(text_dim())
                                             .strong(),
                                         );
                                         for (b, _) in matching_local {
@@ -7499,13 +7417,13 @@ fn render_ref_picker(
                                                 ui.painter().rect_filled(
                                                     row_r,
                                                     CornerRadius::same(2),
-                                                    COLOR_BG_SELECTED,
+                                                    bg_selected(),
                                                 );
                                             } else if resp.hovered() {
                                                 ui.painter().rect_filled(
                                                     row_r,
                                                     CornerRadius::same(2),
-                                                    COLOR_BG_HOVER,
+                                                    bg_hover(),
                                                 );
                                                 ui.ctx().set_cursor_icon(
                                                     egui::CursorIcon::PointingHand,
@@ -7519,7 +7437,7 @@ fn render_ref_picker(
                                                 ui.painter(),
                                                 ic_r,
                                                 Codicon::GitBranch,
-                                                COLOR_ACCENT,
+                                                accent(),
                                             );
                                             let text_clip =
                                                 ui.painter().with_clip_rect(Rect::from_min_max(
@@ -7532,9 +7450,9 @@ fn render_ref_picker(
                                                 &b.name,
                                                 font_body(),
                                                 if is_curr {
-                                                    COLOR_TEXT_BRIGHT
+                                                    text_bright()
                                                 } else {
-                                                    COLOR_TEXT_PRIMARY
+                                                    text_primary()
                                                 },
                                             );
                                             if resp.clicked() {
@@ -7568,7 +7486,7 @@ fn render_ref_picker(
                                                 matching_remote.len()
                                             ))
                                             .font(font_small())
-                                            .color(COLOR_TEXT_DIM)
+                                            .color(text_dim())
                                             .strong(),
                                         );
                                         for (b, _) in matching_remote {
@@ -7582,13 +7500,13 @@ fn render_ref_picker(
                                                 ui.painter().rect_filled(
                                                     row_r,
                                                     CornerRadius::same(2),
-                                                    COLOR_BG_SELECTED,
+                                                    bg_selected(),
                                                 );
                                             } else if resp.hovered() {
                                                 ui.painter().rect_filled(
                                                     row_r,
                                                     CornerRadius::same(2),
-                                                    COLOR_BG_HOVER,
+                                                    bg_hover(),
                                                 );
                                                 ui.ctx().set_cursor_icon(
                                                     egui::CursorIcon::PointingHand,
@@ -7602,7 +7520,7 @@ fn render_ref_picker(
                                                 ui.painter(),
                                                 ic_r,
                                                 Codicon::Cloud,
-                                                COLOR_ACCENT_CYAN,
+                                                info(),
                                             );
                                             let text_clip =
                                                 ui.painter().with_clip_rect(Rect::from_min_max(
@@ -7615,9 +7533,9 @@ fn render_ref_picker(
                                                 &b.name,
                                                 font_body(),
                                                 if is_curr {
-                                                    COLOR_TEXT_BRIGHT
+                                                    text_bright()
                                                 } else {
-                                                    COLOR_TEXT_PRIMARY
+                                                    text_primary()
                                                 },
                                             );
                                             if resp.clicked() {
@@ -7655,7 +7573,7 @@ fn render_ref_picker(
                                                 matching_commits.len()
                                             ))
                                             .font(font_small())
-                                            .color(COLOR_TEXT_DIM)
+                                            .color(text_dim())
                                             .strong(),
                                         );
                                         for (c, _) in matching_commits {
@@ -7671,13 +7589,13 @@ fn render_ref_picker(
                                                 ui.painter().rect_filled(
                                                     row_r,
                                                     CornerRadius::same(2),
-                                                    COLOR_BG_SELECTED,
+                                                    bg_selected(),
                                                 );
                                             } else if resp.hovered() {
                                                 ui.painter().rect_filled(
                                                     row_r,
                                                     CornerRadius::same(2),
-                                                    COLOR_BG_HOVER,
+                                                    bg_hover(),
                                                 );
                                                 ui.ctx().set_cursor_icon(
                                                     egui::CursorIcon::PointingHand,
@@ -7691,7 +7609,7 @@ fn render_ref_picker(
                                                 ui.painter(),
                                                 ic_r,
                                                 Codicon::GitCommit,
-                                                COLOR_TEXT_MUTED,
+                                                text_muted(),
                                             );
                                             let label_text = format!("{} {}", short_sha, c.subject);
                                             let clip_text =
@@ -7705,9 +7623,9 @@ fn render_ref_picker(
                                                 label_text,
                                                 font_small(),
                                                 if is_curr {
-                                                    COLOR_TEXT_BRIGHT
+                                                    text_bright()
                                                 } else {
-                                                    COLOR_TEXT_PRIMARY
+                                                    text_primary()
                                                 },
                                             );
                                             if resp.clicked() {
@@ -7723,7 +7641,7 @@ fn render_ref_picker(
                                     ui.label(
                                         egui::RichText::new("No matching references")
                                             .font(font_small())
-                                            .color(COLOR_TEXT_MUTED),
+                                            .color(text_muted()),
                                     );
                                 }
                             });
@@ -7765,15 +7683,15 @@ mod tests {
             let mut graph_search_focus = true;
 
             let search_frame = egui::Frame::new()
-                .fill(COLOR_BG_PRIMARY)
-                .stroke(Stroke::new(1.0, COLOR_ACCENT))
+                .fill(bg_primary())
+                .stroke(Stroke::new(1.0, accent()))
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(egui::Margin::symmetric(6, 3));
 
             search_frame.show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (ic_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                    paint_codicon(ui.painter(), ic_rect, Codicon::Search, COLOR_ACCENT);
+                    paint_codicon(ui.painter(), ic_rect, Codicon::Search, accent());
 
                     let text_edit = egui::TextEdit::singleline(&mut search_query)
                         .hint_text("Search message, author, branch, SHA...")
@@ -7790,7 +7708,7 @@ mod tests {
                         ui.label(
                             egui::RichText::new(badge_txt)
                                 .font(font_small())
-                                .color(COLOR_TEXT_DIM),
+                                .color(text_dim()),
                         );
                     }
 

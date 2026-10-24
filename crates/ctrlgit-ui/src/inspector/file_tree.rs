@@ -124,7 +124,7 @@ pub fn render_repo_tree_node(
 
             if resp.hovered() {
                 ui.painter()
-                    .rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                    .rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
@@ -170,9 +170,9 @@ pub fn render_repo_tree_node(
                     Codicon::ChevronRight
                 },
                 if resp.hovered() {
-                    COLOR_TEXT_PRIMARY
+                    text_primary()
                 } else {
-                    COLOR_TEXT_MUTED
+                    text_muted()
                 },
             );
 
@@ -186,9 +186,9 @@ pub fn render_repo_tree_node(
             // Folder name
             let name_left = row_rect.left() + indent + 36.0;
             let text_color = if resp.hovered() {
-                COLOR_TEXT_BRIGHT
+                text_bright()
             } else {
-                COLOR_TEXT_PRIMARY
+                text_primary()
             };
             crate::fit::paint_name_and_suffix(
                 ui.painter(),
@@ -200,7 +200,7 @@ pub fn render_repo_tree_node(
                 text_color,
                 &format!("({})", file_count),
                 font_small(),
-                COLOR_TEXT_MUTED,
+                text_muted(),
             );
 
             // Render children if folder is open
@@ -232,7 +232,7 @@ pub fn render_repo_tree_node(
                 paint_azzurrino_selection(ui.painter(), row_rect);
             } else if resp.hovered() {
                 ui.painter()
-                    .rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                    .rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
@@ -245,9 +245,9 @@ pub fn render_repo_tree_node(
 
             // File name
             let text_color = if is_selected {
-                COLOR_TEXT_BRIGHT
+                text_bright()
             } else {
-                COLOR_TEXT_PRIMARY
+                text_primary()
             };
             let text_left = row_rect.left() + indent + 36.0;
             let text_clip =
@@ -287,7 +287,7 @@ pub fn render_repo_tree_node(
 }
 
 fn paint_folder_icon(painter: &egui::Painter, rect: egui::Rect, is_open: bool) {
-    let folder_color = Color32::from_rgb(220, 180, 100);
+    let folder_color = adapt(Color32::from_rgb(220, 180, 100));
     paint_codicon(
         painter,
         rect,
@@ -300,9 +300,9 @@ fn paint_folder_icon(painter: &egui::Painter, rect: egui::Rect, is_open: bool) {
     );
 }
 
-fn paint_file_icon(painter: &egui::Painter, rect: egui::Rect, filename: &str) {
+pub(crate) fn paint_file_icon(painter: &egui::Painter, rect: egui::Rect, filename: &str) {
     let ext = filename.rsplit('.').next().unwrap_or("");
-    let icon_color = match ext {
+    let icon_color = adapt(match ext {
         "rs" => Color32::from_rgb(222, 106, 54),
         "toml" | "yaml" | "yml" | "json" => Color32::from_rgb(203, 166, 247),
         "md" | "txt" => Color32::from_rgb(137, 180, 250),
@@ -310,7 +310,7 @@ fn paint_file_icon(painter: &egui::Painter, rect: egui::Rect, filename: &str) {
         "sh" | "bash" => Color32::from_rgb(166, 227, 161),
         "c" | "cpp" | "h" | "hpp" => Color32::from_rgb(116, 199, 236),
         _ => Color32::from_rgb(160, 165, 180),
-    };
+    });
 
     paint_codicon(painter, rect, Codicon::File, icon_color);
 }
@@ -346,7 +346,7 @@ pub fn render_tree_node(
                     );
                     if resp.hovered() {
                         ui.painter()
-                            .rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                            .rect_filled(row_rect, CornerRadius::same(2), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     let icon_rect = Rect::from_min_size(
@@ -361,10 +361,10 @@ pub fn render_tree_node(
                         row_rect.right().min(ui.clip_rect().right()) - 6.0,
                         name,
                         font_body(),
-                        COLOR_TEXT_PRIMARY,
+                        text_primary(),
                         &format!("({})", file_count),
                         font_small(),
-                        COLOR_TEXT_MUTED,
+                        text_muted(),
                     );
                     if resp.clicked() {
                         clicked = true;
@@ -397,17 +397,17 @@ pub fn render_tree_node(
                 paint_azzurrino_selection(ui.painter(), row_rect);
             } else if resp.hovered() {
                 ui.painter()
-                    .rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                    .rect_filled(row_rect, CornerRadius::same(2), bg_hover());
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
             let status_color = match file.status.as_str() {
-                "C" => Color32::from_rgb(100, 230, 222),
-                "A" => COLOR_SUCCESS,
-                "D" => COLOR_DANGER,
-                "M" => COLOR_WARNING,
-                "R" => COLOR_ACCENT_PURPLE,
-                _ => COLOR_TEXT_MUTED,
+                "C" => conflict(),
+                "A" => success(),
+                "D" => danger(),
+                "M" => warning(),
+                "R" => purple(),
+                _ => text_muted(),
             };
 
             // Status badge
@@ -443,9 +443,9 @@ pub fn render_tree_node(
 
             // File name text
             let text_color = if is_selected {
-                COLOR_TEXT_BRIGHT
+                text_bright()
             } else {
-                COLOR_TEXT_PRIMARY
+                text_primary()
             };
             let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
                 pos2(row_rect.left() + 42.0, row_rect.top()),
@@ -510,7 +510,7 @@ pub fn render_working_tree_node(
                     );
                     if resp.hovered() {
                         ui.painter()
-                            .rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                            .rect_filled(row_rect, CornerRadius::same(2), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     let icon_rect = Rect::from_min_size(
@@ -525,10 +525,10 @@ pub fn render_working_tree_node(
                         row_rect.right().min(ui.clip_rect().right()) - 6.0,
                         name,
                         font_body(),
-                        COLOR_TEXT_PRIMARY,
+                        text_primary(),
                         &format!("({})", file_count),
                         font_small(),
-                        COLOR_TEXT_MUTED,
+                        text_muted(),
                     );
                     if resp.clicked() {
                         clicked = true;
@@ -573,7 +573,7 @@ pub fn render_working_tree_node(
                 paint_azzurrino_selection(ui.painter(), row_rect);
             } else if resp.hovered() {
                 ui.painter()
-                    .rect_filled(row_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                    .rect_filled(row_rect, CornerRadius::same(2), bg_hover());
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
@@ -692,12 +692,12 @@ pub fn render_working_tree_node(
 
             // Status badge
             let status_color = match file.status.as_str() {
-                "C" => Color32::from_rgb(100, 230, 222),
-                "A" => COLOR_SUCCESS,
-                "D" => COLOR_DANGER,
-                "M" => COLOR_WARNING,
-                "R" => COLOR_ACCENT_PURPLE,
-                _ => COLOR_TEXT_MUTED,
+                "C" => conflict(),
+                "A" => success(),
+                "D" => danger(),
+                "M" => warning(),
+                "R" => purple(),
+                _ => text_muted(),
             };
             let s_rect = Rect::from_min_size(
                 pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0),
@@ -741,9 +741,9 @@ pub fn render_working_tree_node(
                 name,
                 font_small(),
                 if is_selected {
-                    COLOR_TEXT_BRIGHT
+                    text_bright()
                 } else {
-                    COLOR_TEXT_PRIMARY
+                    text_primary()
                 },
             );
 
@@ -756,10 +756,10 @@ pub fn render_working_tree_node(
                 let btn_resp = ui.allocate_rect(btn_rect, Sense::click());
                 if btn_resp.hovered() {
                     ui.painter()
-                        .rect_filled(btn_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
+                        .rect_filled(btn_rect, CornerRadius::same(2), bg_active());
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                paint_codicon(ui.painter(), btn_rect, Codicon::Minus, COLOR_TEXT_MUTED);
+                paint_codicon(ui.painter(), btn_rect, Codicon::Minus, text_muted());
                 if btn_resp.clicked() {
                     action = Some(InspectorAction::UnstageFiles(vec![file.path.clone()]));
                 }
@@ -771,10 +771,10 @@ pub fn render_working_tree_node(
                 let disc_resp = ui.allocate_rect(disc_rect, Sense::click());
                 if disc_resp.hovered() {
                     ui.painter()
-                        .rect_filled(disc_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
+                        .rect_filled(disc_rect, CornerRadius::same(2), bg_active());
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                paint_codicon(ui.painter(), disc_rect, Codicon::Discard, COLOR_DANGER);
+                paint_codicon(ui.painter(), disc_rect, Codicon::Discard, danger());
                 if disc_resp.clicked() {
                     action = Some(InspectorAction::DiscardFiles(vec![file.path.clone()]));
                 }
@@ -786,10 +786,10 @@ pub fn render_working_tree_node(
                 let plus_resp = ui.allocate_rect(plus_rect, Sense::click());
                 if plus_resp.hovered() {
                     ui.painter()
-                        .rect_filled(plus_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
+                        .rect_filled(plus_rect, CornerRadius::same(2), bg_active());
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                paint_codicon(ui.painter(), plus_rect, Codicon::Plus, COLOR_SUCCESS);
+                paint_codicon(ui.painter(), plus_rect, Codicon::Plus, success());
                 if plus_resp.clicked() {
                     action = Some(InspectorAction::StageFiles(vec![file.path.clone()]));
                 }

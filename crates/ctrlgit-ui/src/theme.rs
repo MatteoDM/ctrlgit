@@ -1,72 +1,481 @@
-use egui::{Color32, FontId, Stroke, Visuals};
+use egui::{Color32, CornerRadius, FontId, Stroke, Theme, ThemePreference, Visuals};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-// VS Code Dark+ style dark theme palette
-pub const COLOR_BG_PRIMARY: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x1e); // #1e1e1e
-pub const COLOR_BG_SECONDARY: Color32 = Color32::from_rgb(0x25, 0x25, 0x26); // #252526
-pub const COLOR_BG_TERTIARY: Color32 = Color32::from_rgb(0x2d, 0x2d, 0x2d); // #2d2d2d
-pub const COLOR_BG_HOVER: Color32 = Color32::from_rgb(0x37, 0x37, 0x3d); // #37373d
-pub const COLOR_BG_ACTIVE: Color32 = Color32::from_rgb(0x32, 0x38, 0x42); // #323842
-pub const COLOR_BG_SELECTED: Color32 = Color32::from_rgb(0x04, 0x39, 0x5e); // #04395e
-pub const COLOR_BG_SELECTED_INACTIVE: Color32 = Color32::from_rgb(0x37, 0x37, 0x3d);
+// A theme picks a handful of colors (`ThemeColors`); every color the app paints is derived from
+// them (`Palette`) and read through the functions below (`text_muted()`, `diff_add_code_bg()`, ...),
+// so switching theme repaints everything without restarting.
+//
+// egui keeps one style for the light and one for the dark OS theme and follows the OS by
+// default. CtrlGit installs the same visuals for both and pins the preference, so an OS switch
+// between light and dark mode changes nothing (it used to mix egui's light widgets with our
+// dark panels).
 
-// Azzurrino / Light Azure Selection (modern IDE multi-selection style)
-pub const COLOR_SELECTION_AZZURRINO_BG: Color32 = Color32::from_rgb(18, 64, 105); // #124069
-pub const COLOR_SELECTION_AZZURRINO_BORDER: Color32 = Color32::from_rgb(56, 160, 248); // #38a0f8
-pub const COLOR_SELECTION_AZZURRINO_STRIPE: Color32 = Color32::from_rgb(64, 180, 255); // #40b4ff
+macro_rules! theme_colors {
+    ($( $field:ident: $key:literal, $group:literal, $label:literal; )*) => {
+        /// The colors a theme chooses.
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        pub struct ThemeColors {
+            $( pub $field: Color32, )*
+        }
 
-pub fn paint_azzurrino_selection(painter: &egui::Painter, rect: egui::Rect) {
-    painter.rect_filled(
-        rect,
-        egui::CornerRadius::same(2),
-        COLOR_SELECTION_AZZURRINO_BG,
-    );
-    painter.rect_stroke(
-        rect,
-        egui::CornerRadius::same(2),
-        Stroke::new(1.0, COLOR_SELECTION_AZZURRINO_BORDER),
-        egui::epaint::StrokeKind::Inside,
-    );
-    let stripe_rect =
-        egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 3.0, rect.bottom()));
-    painter.rect_filled(
-        stripe_rect,
-        egui::CornerRadius::same(1),
-        COLOR_SELECTION_AZZURRINO_STRIPE,
-    );
+        impl ThemeColors {
+            /// `(config key, group, label)` of each color, in the order the custom theme editor
+            /// shows them.
+            pub const FIELDS: &[(&str, &str, &str)] = &[ $( ($key, $group, $label), )* ];
+
+            pub fn get(&self, key: &str) -> Option<Color32> {
+                match key {
+                    $( $key => Some(self.$field), )*
+                    _ => None,
+                }
+            }
+
+            pub fn get_mut(&mut self, key: &str) -> Option<&mut Color32> {
+                match key {
+                    $( $key => Some(&mut self.$field), )*
+                    _ => None,
+                }
+            }
+        }
+    };
 }
 
-pub const COLOR_TEXT_PRIMARY: Color32 = Color32::from_rgb(0xcc, 0xcc, 0xcc); // #cccccc
-pub const COLOR_TEXT_SECONDARY: Color32 = Color32::from_rgb(0xaa, 0xaa, 0xaa); // #aaaaaa
-pub const COLOR_TEXT_MUTED: Color32 = Color32::from_rgb(0x85, 0x85, 0x85); // #858585
-pub const COLOR_TEXT_BRIGHT: Color32 = Color32::from_rgb(0xff, 0xff, 0xff); // #ffffff
-pub const COLOR_TEXT_DIM: Color32 = Color32::from_rgb(0x70, 0x70, 0x70);
+theme_colors! {
+    bg_primary: "background", "Surfaces", "Window background";
+    bg_secondary: "panel", "Surfaces", "Panels and inputs";
+    bg_tertiary: "raised", "Surfaces", "Headers and buttons";
+    bg_hover: "hover", "Surfaces", "Hovered row";
+    bg_selected: "selection", "Surfaces", "Selected row";
+    border: "border", "Surfaces", "Borders";
+    code_bg: "codeBackground", "Surfaces", "Diff and code background";
+    text_primary: "text", "Text", "Text";
+    text_muted: "mutedText", "Text", "Secondary text";
+    text_bright: "brightText", "Text", "Headings and emphasis";
+    accent: "accent", "Accents", "Accent";
+    info: "info", "Accents", "Links and info";
+    success: "success", "Accents", "Success";
+    warning: "warning", "Accents", "Warning";
+    danger: "danger", "Accents", "Danger";
+    purple: "highlight", "Accents", "Tags and stashes";
+    conflict: "conflict", "Accents", "Conflicts";
+    diff_add: "added", "Accents", "Added lines";
+    diff_del: "removed", "Accents", "Removed lines";
+}
 
-pub const COLOR_ACCENT: Color32 = Color32::from_rgb(0x00, 0x7a, 0xcc); // #007acc
-pub const COLOR_ACCENT_HOVER: Color32 = Color32::from_rgb(0x00, 0x98, 0xff); // #0098ff
-pub const COLOR_FOCUS_BORDER: Color32 = Color32::from_rgb(0x00, 0x7f, 0xd4);
+const fn hex(rgb: u32) -> Color32 {
+    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
 
-pub const COLOR_BORDER: Color32 = Color32::from_rgb(0x3c, 0x3c, 0x3c); // #3c3c3c
-pub const COLOR_BORDER_SUBTLE: Color32 = Color32::from_rgb(0x2b, 0x2b, 0x2b); // #2b2b2b
+/// `#rrggbb` of an opaque color.
+pub fn color_to_hex(color: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
+}
 
-pub const COLOR_DANGER: Color32 = Color32::from_rgb(0xf1, 0x4c, 0x4c); // #f14c4c
-pub const COLOR_WARNING: Color32 = Color32::from_rgb(0xcc, 0xa7, 0x00); // #cca700
-pub const COLOR_SUCCESS: Color32 = Color32::from_rgb(0x89, 0xd1, 0x85); // #89d185
-pub const COLOR_INFO: Color32 = Color32::from_rgb(0x37, 0x94, 0xff); // #3794ff
+/// Parses `#rrggbb` (the `#` is optional).
+pub fn color_from_hex(text: &str) -> Option<Color32> {
+    let digits = text.trim().trim_start_matches('#');
+    if digits.len() != 6 || !digits.is_ascii() {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok().map(hex)
+}
 
-// Backward-compatibility aliases
-pub const COLOR_BG_DARK: Color32 = COLOR_BG_PRIMARY;
-pub const COLOR_BG_PANEL: Color32 = COLOR_BG_SECONDARY;
-pub const COLOR_BG_PANEL_HEADER: Color32 = COLOR_BG_TERTIARY;
-pub const COLOR_ACCENT_BLUE: Color32 = COLOR_ACCENT;
-pub const COLOR_ACCENT_GREEN: Color32 = COLOR_SUCCESS;
-pub const COLOR_ACCENT_YELLOW: Color32 = COLOR_WARNING;
-pub const COLOR_ACCENT_RED: Color32 = COLOR_DANGER;
-pub const COLOR_ACCENT_CYAN: Color32 = COLOR_INFO;
-pub const COLOR_ACCENT_PURPLE: Color32 = Color32::from_rgb(0xb5, 0x7e, 0xdc);
-pub const COLOR_BG_VIOLET_SELECTED: Color32 = Color32::from_rgb(0x3b, 0x2a, 0x52); // #3b2a52
-pub const COLOR_BUTTON_VIOLET: Color32 = Color32::from_rgb(0x6b, 0x4f, 0xa0); // #6b4fa0
-pub const COLOR_ACCENT_ORANGE: Color32 = Color32::from_rgb(0xe5, 0xa1, 0x3a);
+pub struct ThemePreset {
+    /// Saved in `ctrlgit.ui.theme`.
+    pub id: &'static str,
+    pub name: &'static str,
+    pub colors: ThemeColors,
+}
+
+/// The theme id that selects the colors in `ctrlgit.ui.customTheme`.
+pub const CUSTOM_THEME_ID: &str = "custom";
+pub const DEFAULT_THEME_ID: &str = "dark-plus";
+
+pub const DARK_PLUS: ThemeColors = ThemeColors {
+    bg_primary: hex(0x1e1e1e),
+    bg_secondary: hex(0x252526),
+    bg_tertiary: hex(0x2d2d2d),
+    bg_hover: hex(0x37373d),
+    bg_selected: hex(0x04395e),
+    border: hex(0x3c3c3c),
+    code_bg: hex(0x16181d),
+    text_primary: hex(0xcccccc),
+    text_muted: hex(0x858585),
+    text_bright: hex(0xffffff),
+    accent: hex(0x007acc),
+    info: hex(0x3794ff),
+    success: hex(0x89d185),
+    warning: hex(0xcca700),
+    danger: hex(0xf14c4c),
+    purple: hex(0xb57edc),
+    conflict: hex(0x64e6de),
+    diff_add: hex(0x3fb950),
+    diff_del: hex(0xf85149),
+};
+
+pub const PRESETS: &[ThemePreset] = &[
+    ThemePreset { id: DEFAULT_THEME_ID, name: "Dark+", colors: DARK_PLUS },
+    ThemePreset {
+        id: "github-dark",
+        name: "GitHub Dark",
+        colors: ThemeColors {
+            bg_primary: hex(0x0d1117),
+            bg_secondary: hex(0x010409),
+            bg_tertiary: hex(0x161b22),
+            bg_hover: hex(0x21262d),
+            bg_selected: hex(0x1c3456),
+            border: hex(0x30363d),
+            code_bg: hex(0x10151c),
+            text_primary: hex(0xc9d1d9),
+            text_muted: hex(0x8b949e),
+            text_bright: hex(0xf0f6fc),
+            accent: hex(0x1f6feb),
+            info: hex(0x58a6ff),
+            success: hex(0x3fb950),
+            warning: hex(0xd29922),
+            danger: hex(0xf85149),
+            purple: hex(0xa371f7),
+            conflict: hex(0x39c5cf),
+            diff_add: hex(0x2ea043),
+            diff_del: hex(0xf85149),
+        },
+    },
+    ThemePreset {
+        id: "one-dark",
+        name: "One Dark",
+        colors: ThemeColors {
+            bg_primary: hex(0x282c34),
+            bg_secondary: hex(0x21252b),
+            bg_tertiary: hex(0x2c313a),
+            bg_hover: hex(0x323842),
+            bg_selected: hex(0x3e4451),
+            border: hex(0x3b4048),
+            code_bg: hex(0x21252b),
+            text_primary: hex(0xabb2bf),
+            text_muted: hex(0x7f848e),
+            text_bright: hex(0xe6e9ef),
+            accent: hex(0x4d78cc),
+            info: hex(0x61afef),
+            success: hex(0x98c379),
+            warning: hex(0xe5c07b),
+            danger: hex(0xe06c75),
+            purple: hex(0xc678dd),
+            conflict: hex(0x56b6c2),
+            diff_add: hex(0x98c379),
+            diff_del: hex(0xe06c75),
+        },
+    },
+    ThemePreset {
+        id: "dracula",
+        name: "Dracula",
+        colors: ThemeColors {
+            bg_primary: hex(0x282a36),
+            bg_secondary: hex(0x21222c),
+            bg_tertiary: hex(0x343746),
+            bg_hover: hex(0x3a3c4e),
+            bg_selected: hex(0x4d5066),
+            border: hex(0x44475a),
+            code_bg: hex(0x21222c),
+            text_primary: hex(0xf8f8f2),
+            text_muted: hex(0x7d8bba),
+            text_bright: hex(0xffffff),
+            accent: hex(0x9b6ef3),
+            info: hex(0x8be9fd),
+            success: hex(0x50fa7b),
+            warning: hex(0xf1fa8c),
+            danger: hex(0xff5555),
+            purple: hex(0xff79c6),
+            conflict: hex(0x8be9fd),
+            diff_add: hex(0x50fa7b),
+            diff_del: hex(0xff5555),
+        },
+    },
+    ThemePreset {
+        id: "monokai",
+        name: "Monokai",
+        colors: ThemeColors {
+            bg_primary: hex(0x272822),
+            bg_secondary: hex(0x1e1f1c),
+            bg_tertiary: hex(0x34352f),
+            bg_hover: hex(0x3e3d32),
+            bg_selected: hex(0x49483e),
+            border: hex(0x464741),
+            code_bg: hex(0x1e1f1c),
+            text_primary: hex(0xf8f8f2),
+            text_muted: hex(0x90908a),
+            text_bright: hex(0xffffff),
+            accent: hex(0xd0731b),
+            info: hex(0x66d9ef),
+            success: hex(0xa6e22e),
+            warning: hex(0xe6db74),
+            danger: hex(0xf92672),
+            purple: hex(0xae81ff),
+            conflict: hex(0xa1efe4),
+            diff_add: hex(0xa6e22e),
+            diff_del: hex(0xf92672),
+        },
+    },
+    ThemePreset {
+        id: "nord",
+        name: "Nord",
+        colors: ThemeColors {
+            bg_primary: hex(0x2e3440),
+            bg_secondary: hex(0x292e39),
+            bg_tertiary: hex(0x3b4252),
+            bg_hover: hex(0x434c5e),
+            bg_selected: hex(0x4c566a),
+            border: hex(0x4c566a),
+            code_bg: hex(0x272c36),
+            text_primary: hex(0xd8dee9),
+            text_muted: hex(0x8a94a8),
+            text_bright: hex(0xeceff4),
+            accent: hex(0x5e81ac),
+            info: hex(0x88c0d0),
+            success: hex(0xa3be8c),
+            warning: hex(0xebcb8b),
+            danger: hex(0xbf616a),
+            purple: hex(0xb48ead),
+            conflict: hex(0x8fbcbb),
+            diff_add: hex(0xa3be8c),
+            diff_del: hex(0xbf616a),
+        },
+    },
+    ThemePreset {
+        id: "gruvbox-dark",
+        name: "Gruvbox Dark",
+        colors: ThemeColors {
+            bg_primary: hex(0x282828),
+            bg_secondary: hex(0x1d2021),
+            bg_tertiary: hex(0x32302f),
+            bg_hover: hex(0x3c3836),
+            bg_selected: hex(0x504945),
+            border: hex(0x504945),
+            code_bg: hex(0x1d2021),
+            text_primary: hex(0xebdbb2),
+            text_muted: hex(0xa89984),
+            text_bright: hex(0xfbf1c7),
+            accent: hex(0x458588),
+            info: hex(0x83a598),
+            success: hex(0xb8bb26),
+            warning: hex(0xfabd2f),
+            danger: hex(0xfb4934),
+            purple: hex(0xd3869b),
+            conflict: hex(0x8ec07c),
+            diff_add: hex(0xb8bb26),
+            diff_del: hex(0xfb4934),
+        },
+    },
+    ThemePreset {
+        id: "catppuccin-mocha",
+        name: "Catppuccin Mocha",
+        colors: ThemeColors {
+            bg_primary: hex(0x1e1e2e),
+            bg_secondary: hex(0x181825),
+            bg_tertiary: hex(0x313244),
+            bg_hover: hex(0x2b2c3f),
+            bg_selected: hex(0x3c4062),
+            border: hex(0x45475a),
+            code_bg: hex(0x181825),
+            text_primary: hex(0xcdd6f4),
+            text_muted: hex(0x8c90aa),
+            text_bright: hex(0xf2f4ff),
+            accent: hex(0x5a7fd6),
+            info: hex(0x89b4fa),
+            success: hex(0xa6e3a1),
+            warning: hex(0xf9e2af),
+            danger: hex(0xf38ba8),
+            purple: hex(0xcba6f7),
+            conflict: hex(0x94e2d5),
+            diff_add: hex(0xa6e3a1),
+            diff_del: hex(0xf38ba8),
+        },
+    },
+    ThemePreset {
+        id: "tokyo-night",
+        name: "Tokyo Night",
+        colors: ThemeColors {
+            bg_primary: hex(0x1a1b26),
+            bg_secondary: hex(0x16161e),
+            bg_tertiary: hex(0x24283b),
+            bg_hover: hex(0x292e42),
+            bg_selected: hex(0x33467c),
+            border: hex(0x3b4261),
+            code_bg: hex(0x16161e),
+            text_primary: hex(0xc0caf5),
+            text_muted: hex(0x737aa2),
+            text_bright: hex(0xe0e6ff),
+            accent: hex(0x3d59a1),
+            info: hex(0x7aa2f7),
+            success: hex(0x9ece6a),
+            warning: hex(0xe0af68),
+            danger: hex(0xf7768e),
+            purple: hex(0xbb9af7),
+            conflict: hex(0x73daca),
+            diff_add: hex(0x9ece6a),
+            diff_del: hex(0xf7768e),
+        },
+    },
+    ThemePreset {
+        id: "solarized-dark",
+        name: "Solarized Dark",
+        colors: ThemeColors {
+            bg_primary: hex(0x002b36),
+            bg_secondary: hex(0x00252f),
+            bg_tertiary: hex(0x073642),
+            bg_hover: hex(0x0a4351),
+            bg_selected: hex(0x114e5e),
+            border: hex(0x1c4f5c),
+            code_bg: hex(0x00212b),
+            text_primary: hex(0x93a1a1),
+            text_muted: hex(0x657b83),
+            text_bright: hex(0xeee8d5),
+            accent: hex(0x268bd2),
+            info: hex(0x268bd2),
+            success: hex(0x859900),
+            warning: hex(0xb58900),
+            danger: hex(0xdc322f),
+            purple: hex(0x6c71c4),
+            conflict: hex(0x2aa198),
+            diff_add: hex(0x859900),
+            diff_del: hex(0xdc322f),
+        },
+    },
+    ThemePreset {
+        id: "github-light",
+        name: "GitHub Light",
+        colors: ThemeColors {
+            bg_primary: hex(0xffffff),
+            bg_secondary: hex(0xf6f8fa),
+            bg_tertiary: hex(0xeaeef2),
+            bg_hover: hex(0xe4e9ee),
+            bg_selected: hex(0xd3e7fb),
+            border: hex(0xd0d7de),
+            code_bg: hex(0xfcfdfe),
+            text_primary: hex(0x1f2328),
+            text_muted: hex(0x656d76),
+            text_bright: hex(0x05070a),
+            accent: hex(0x0969da),
+            info: hex(0x0969da),
+            success: hex(0x1a7f37),
+            warning: hex(0x9a6700),
+            danger: hex(0xcf222e),
+            purple: hex(0x8250df),
+            conflict: hex(0x1b7c83),
+            diff_add: hex(0x1a7f37),
+            diff_del: hex(0xcf222e),
+        },
+    },
+];
+
+pub fn preset(id: &str) -> Option<&'static ThemePreset> {
+    PRESETS.iter().find(|preset| preset.id == id)
+}
+
+/// The colors of the theme saved as `theme_id`: a preset, or the custom colors (a custom color
+/// missing or unreadable in the config keeps Dark+'s). An unknown id falls back to Dark+.
+pub fn resolve_theme(theme_id: &str, custom: &BTreeMap<String, String>) -> ThemeColors {
+    if theme_id == CUSTOM_THEME_ID {
+        let mut colors = DARK_PLUS;
+        for (key, value) in custom {
+            if let (Some(slot), Some(color)) = (colors.get_mut(key), color_from_hex(value)) {
+                *slot = color;
+            }
+        }
+        return colors;
+    }
+    preset(theme_id).map_or(DARK_PLUS, |preset| preset.colors)
+}
+
+/// `colors` as saved in `ctrlgit.ui.customTheme`.
+pub fn custom_theme_map(colors: &ThemeColors) -> BTreeMap<String, String> {
+    ThemeColors::FIELDS
+        .iter()
+        .filter_map(|(key, _, _)| Some((key.to_string(), color_to_hex(colors.get(key)?))))
+        .collect()
+}
+
+pub const fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    const fn channel(x: u8, y: u8, t: f32) -> u8 {
+        (x as f32 + (y as f32 - x as f32) * t + 0.5) as u8
+    }
+    Color32::from_rgb(channel(a.r(), b.r(), t), channel(a.g(), b.g(), t), channel(a.b(), b.b(), t))
+}
+
+/// Approximate relative luminance, 0 (black) to 1 (white).
+const fn luminance(c: Color32) -> f32 {
+    let (r, g, b) = (c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0);
+    0.2126 * r * r + 0.7152 * g * g + 0.0722 * b * b
+}
+
+/// White or near-black, whichever reads better on `fill`.
+pub const fn text_on(fill: Color32) -> Color32 {
+    if luminance(fill) > 0.3 { hex(0x111317) } else { Color32::WHITE }
+}
+
+macro_rules! palette {
+    ($( $name:ident ),* $(,)?) => {
+        /// Every color the app paints, derived from a theme's `ThemeColors`.
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        pub struct Palette {
+            $( pub $name: Color32, )*
+            pub lanes: [Color32; 16],
+        }
+
+        #[allow(non_camel_case_types)]
+        #[derive(Clone, Copy)]
+        enum Slot { $( $name, )* }
+
+        const SLOT_COUNT: usize = [$( Slot::$name ),*].len();
+
+        static SLOTS: [AtomicU32; SLOT_COUNT] = [$( AtomicU32::new(pack(DEFAULT_PALETTE.$name)), )*];
+
+        fn store_slots(palette: &Palette) {
+            $( SLOTS[Slot::$name as usize].store(pack(palette.$name), Ordering::Relaxed); )*
+        }
+
+        $(
+            #[inline]
+            pub fn $name() -> Color32 {
+                unpack(SLOTS[Slot::$name as usize].load(Ordering::Relaxed))
+            }
+        )*
+    };
+}
+
+palette! {
+    bg_primary, bg_secondary, bg_tertiary, bg_hover, bg_active, bg_selected, bg_selected_inactive,
+    selection_bg, selection_border, selection_stripe,
+    text_primary, text_secondary, text_muted, text_bright, text_dim,
+    accent, accent_hover, focus_border, on_accent,
+    border, border_subtle,
+    danger, warning, success, info, link_hover, purple, purple_bg, purple_fill, conflict,
+    diff_code_bg, diff_gutter_bg, diff_gutter_sep, diff_empty_bg, diff_linenum,
+    diff_add, diff_add_code_bg, diff_add_gutter_bg, diff_add_text,
+    diff_del, diff_del_code_bg, diff_del_gutter_bg, diff_del_text,
+    hunk_bg, hunk_border, hunk_text,
+}
+
+const fn pack(color: Color32) -> u32 {
+    u32::from_le_bytes(color.to_array())
+}
+
+const fn unpack(bits: u32) -> Color32 {
+    let [r, g, b, a] = bits.to_le_bytes();
+    Color32::from_rgba_premultiplied(r, g, b, a)
+}
+
+const DEFAULT_PALETTE: Palette = Palette::derive(&DARK_PLUS);
+
+static LANES: [AtomicU32; 16] = {
+    let mut lanes = [const { AtomicU32::new(0) }; 16];
+    let mut i = 0;
+    while i < 16 {
+        lanes[i] = AtomicU32::new(pack(DEFAULT_PALETTE.lanes[i]));
+        i += 1;
+    }
+    lanes
+};
 
 // 16 Signature Graph Lane Colors (from Git Graph / VS Code)
 pub const GRAPH_PALETTE: [Color32; 16] = [
@@ -88,41 +497,196 @@ pub const GRAPH_PALETTE: [Color32; 16] = [
     Color32::from_rgb(0xff, 0x53, 0x70), // 15: #ff5370
 ];
 
+impl Palette {
+    pub const fn derive(c: &ThemeColors) -> Palette {
+        let light = is_light(c.bg_primary);
+        // Tints that read on a dark background are too loud on a light one.
+        let strength = if light { 0.5 } else { 1.0 };
+        let black = Color32::BLACK;
+        let diff_gutter_bg = mix(c.code_bg, black, if light { 0.035 } else { 0.22 });
+        let mut lanes = GRAPH_PALETTE;
+        let mut i = 0;
+        while i < 16 {
+            lanes[i] = adapt_to(GRAPH_PALETTE[i], light);
+            i += 1;
+        }
+        Palette {
+            bg_primary: c.bg_primary,
+            bg_secondary: c.bg_secondary,
+            bg_tertiary: c.bg_tertiary,
+            bg_hover: c.bg_hover,
+            bg_active: mix(c.bg_tertiary, c.accent, 0.1 * strength),
+            bg_selected: c.bg_selected,
+            bg_selected_inactive: c.bg_hover,
+            selection_bg: mix(c.bg_primary, c.accent, 0.4 * strength),
+            selection_border: c.info,
+            selection_stripe: mix(c.info, c.text_bright, 0.15),
+            text_primary: c.text_primary,
+            text_secondary: mix(c.text_primary, c.text_muted, 0.48),
+            text_muted: c.text_muted,
+            text_bright: c.text_bright,
+            text_dim: mix(c.text_muted, c.bg_primary, 0.2),
+            accent: c.accent,
+            accent_hover: mix(c.accent, c.text_bright, 0.2),
+            focus_border: c.accent,
+            on_accent: text_on(c.accent),
+            border: c.border,
+            border_subtle: mix(c.border, c.bg_primary, 0.55),
+            danger: c.danger,
+            warning: c.warning,
+            success: c.success,
+            info: c.info,
+            link_hover: mix(c.info, c.text_bright, 0.25),
+            purple: c.purple,
+            purple_bg: mix(c.bg_primary, c.purple, 0.22 * strength),
+            purple_fill: mix(c.bg_primary, c.purple, 0.55 + 0.25 * (1.0 - strength)),
+            conflict: c.conflict,
+            diff_code_bg: c.code_bg,
+            diff_gutter_bg,
+            diff_gutter_sep: mix(c.code_bg, c.text_muted, 0.2),
+            diff_empty_bg: mix(c.code_bg, black, if light { 0.05 } else { 0.27 }),
+            diff_linenum: c.text_muted,
+            diff_add: c.diff_add,
+            diff_add_code_bg: mix(c.code_bg, c.diff_add, 0.13),
+            diff_add_gutter_bg: mix(diff_gutter_bg, c.diff_add, 0.09),
+            diff_add_text: mix(c.text_bright, c.diff_add, 0.1),
+            diff_del: c.diff_del,
+            diff_del_code_bg: mix(c.code_bg, c.diff_del, 0.13),
+            diff_del_gutter_bg: mix(diff_gutter_bg, c.diff_del, 0.09),
+            diff_del_text: mix(c.text_bright, c.diff_del, 0.1),
+            hunk_bg: mix(c.code_bg, c.info, 0.1),
+            hunk_border: mix(c.code_bg, c.info, 0.25),
+            hunk_text: c.info,
+            lanes,
+        }
+    }
+
+    /// egui's widget colors for this palette.
+    pub fn visuals(&self) -> Visuals {
+        let light = is_light(self.bg_primary);
+        let mut visuals = if light { Visuals::light() } else { Visuals::dark() };
+        visuals.panel_fill = self.bg_primary;
+        visuals.window_fill = self.bg_primary;
+        visuals.extreme_bg_color = self.bg_secondary;
+        visuals.faint_bg_color = self.bg_secondary;
+        visuals.code_bg_color = self.diff_code_bg;
+        visuals.override_text_color = Some(self.text_primary);
+        visuals.weak_text_color = Some(self.text_muted);
+        visuals.hyperlink_color = self.info;
+        visuals.warn_fg_color = self.warning;
+        visuals.error_fg_color = self.danger;
+        visuals.window_stroke = Stroke::new(1.0, self.border);
+        visuals.window_corner_radius = CornerRadius::same(WINDOW_RADIUS);
+        visuals.menu_corner_radius = CornerRadius::same(WINDOW_RADIUS);
+        visuals.text_cursor.stroke = Stroke::new(2.0, self.accent);
+
+        let widgets = &mut visuals.widgets;
+        widgets.noninteractive.bg_fill = self.bg_primary;
+        widgets.noninteractive.weak_bg_fill = self.bg_primary;
+        widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.border_subtle);
+        widgets.noninteractive.fg_stroke = Stroke::new(1.0, self.text_muted);
+
+        // `weak_bg_fill` is what buttons are filled with, `bg_fill` checkboxes and slider rails.
+        widgets.inactive.bg_fill = self.bg_tertiary;
+        widgets.inactive.weak_bg_fill = self.bg_tertiary;
+        widgets.inactive.bg_stroke = Stroke::new(1.0, self.border);
+        widgets.inactive.fg_stroke = Stroke::new(1.0, self.text_primary);
+
+        widgets.hovered.bg_fill = self.bg_hover;
+        widgets.hovered.weak_bg_fill = self.bg_hover;
+        widgets.hovered.bg_stroke = Stroke::new(1.0, mix(self.border, self.accent, 0.6));
+        widgets.hovered.fg_stroke = Stroke::new(1.0, self.text_bright);
+
+        widgets.active.bg_fill = self.bg_selected;
+        widgets.active.weak_bg_fill = self.bg_active;
+        widgets.active.bg_stroke = Stroke::new(1.0, self.focus_border);
+        widgets.active.fg_stroke = Stroke::new(1.0, self.text_bright);
+
+        widgets.open.bg_fill = self.bg_hover;
+        widgets.open.weak_bg_fill = self.bg_hover;
+        widgets.open.bg_stroke = Stroke::new(1.0, self.border);
+        widgets.open.fg_stroke = Stroke::new(1.0, self.text_primary);
+
+        for state in [
+            &mut widgets.noninteractive,
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+            &mut widgets.open,
+        ] {
+            state.corner_radius = CornerRadius::same(RADIUS);
+            state.expansion = 0.0;
+        }
+
+        visuals.selection.bg_fill = self.bg_selected;
+        visuals.selection.stroke = Stroke::new(1.0, self.focus_border);
+        visuals
+    }
+}
+
+const fn is_light(background: Color32) -> bool {
+    luminance(background) > 0.4
+}
+
+/// `color` darkened enough to read on a light theme; unchanged on a dark one. For the fixed
+/// colors that do not come from the theme (graph lanes, file-type icons).
+const fn adapt_to(color: Color32, light: bool) -> Color32 {
+    if light { mix(color, Color32::BLACK, 0.3) } else { color }
+}
+
+/// A fixed color (file-type icons, avatars text) adapted to the current theme's background.
+pub fn adapt(color: Color32) -> Color32 {
+    adapt_to(color, is_light(bg_primary()))
+}
+
+/// The theme's brightest text color at `alpha`: a faint highlight over any background (it
+/// darkens a light theme instead of disappearing).
+pub fn overlay(alpha: u8) -> Color32 {
+    let c = text_bright();
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+}
+
+/// Corner radius of buttons, inputs and other widgets.
+pub const RADIUS: u8 = 4;
+/// Corner radius of windows, menus and popups.
+pub const WINDOW_RADIUS: u8 = 6;
+
+pub fn paint_azzurrino_selection(painter: &egui::Painter, rect: egui::Rect) {
+    painter.rect_filled(rect, egui::CornerRadius::same(2), selection_bg());
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(2),
+        Stroke::new(1.0, selection_border()),
+        egui::epaint::StrokeKind::Inside,
+    );
+    let stripe_rect =
+        egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 3.0, rect.bottom()));
+    painter.rect_filled(stripe_rect, egui::CornerRadius::same(1), selection_stripe());
+}
+
 pub fn lane_color(col: usize) -> Color32 {
-    GRAPH_PALETTE[col % GRAPH_PALETTE.len()]
+    unpack(LANES[col % LANES.len()].load(Ordering::Relaxed))
+}
+
+/// Switches every color to `colors`, egui's widgets included.
+pub fn apply_theme(ctx: &egui::Context, colors: &ThemeColors) {
+    let palette = Palette::derive(colors);
+    store_slots(&palette);
+    for (slot, lane) in LANES.iter().zip(palette.lanes) {
+        slot.store(pack(lane), Ordering::Relaxed);
+    }
+    let visuals = palette.visuals();
+    ctx.set_visuals_of(Theme::Dark, visuals.clone());
+    ctx.set_visuals_of(Theme::Light, visuals);
+    ctx.set_theme(ThemePreference::Dark);
 }
 
 pub fn configure_theme(ctx: &egui::Context) {
-    let mut visuals = Visuals::dark();
-    visuals.panel_fill = COLOR_BG_PRIMARY;
-    visuals.window_fill = COLOR_BG_PRIMARY;
-    visuals.extreme_bg_color = COLOR_BG_SECONDARY;
-    visuals.override_text_color = Some(COLOR_TEXT_PRIMARY);
-
-    visuals.widgets.noninteractive.bg_fill = COLOR_BG_PRIMARY;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, COLOR_BORDER_SUBTLE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, COLOR_TEXT_MUTED);
-
-    visuals.widgets.inactive.bg_fill = COLOR_BG_SECONDARY;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, COLOR_BORDER);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, COLOR_TEXT_PRIMARY);
-
-    visuals.widgets.hovered.bg_fill = COLOR_BG_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, COLOR_ACCENT_HOVER);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, COLOR_TEXT_BRIGHT);
-
-    visuals.widgets.active.bg_fill = COLOR_BG_SELECTED;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, COLOR_FOCUS_BORDER);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, COLOR_TEXT_BRIGHT);
-
-    visuals.widgets.open.bg_fill = COLOR_BG_HOVER;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, COLOR_BORDER);
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0, COLOR_TEXT_PRIMARY);
-
-    visuals.selection.bg_fill = COLOR_BG_SELECTED;
-    visuals.selection.stroke = Stroke::new(1.0, COLOR_FOCUS_BORDER);
-
-    ctx.set_visuals(visuals);
+    apply_theme(ctx, &DARK_PLUS);
+    ctx.all_styles_mut(|style| {
+        style.spacing.button_padding = egui::vec2(8.0, 3.0);
+        style.spacing.menu_margin = egui::Margin::same(6);
+    });
     // One mouse-wheel notch moves 100 points, like Chromium (and so GitKraken or VS Code):
     // egui's 40 is little more than one graph row. Trackpads report points and are unaffected.
     ctx.options_mut(|options| options.input_options.line_scroll_speed = WHEEL_NOTCH_POINTS);
@@ -207,6 +771,109 @@ mod tests {
         let ctx = egui::Context::default();
         configure_theme(&ctx);
         assert_eq!(ctx.options(|o| o.input_options.line_scroll_speed), WHEEL_NOTCH_POINTS);
+    }
+
+    /// WCAG contrast ratio, 1 (none) to 21 (black on white).
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let lum = |c: Color32| {
+            let lin = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        };
+        let (hi, lo) = if lum(a) > lum(b) { (lum(a), lum(b)) } else { (lum(b), lum(a)) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn an_os_switch_between_light_and_dark_mode_keeps_the_theme() {
+        let ctx = egui::Context::default();
+        configure_theme(&ctx);
+        assert_eq!(ctx.options(|o| o.theme_preference), ThemePreference::Dark);
+        assert_eq!(ctx.style_of(Theme::Light).visuals, ctx.style_of(Theme::Dark).visuals);
+        assert_eq!(ctx.style_of(Theme::Light).visuals.panel_fill, DARK_PLUS.bg_primary);
+        assert_eq!(
+            ctx.style_of(Theme::Light).spacing.button_padding,
+            ctx.style_of(Theme::Dark).spacing.button_padding
+        );
+    }
+
+    #[test]
+    fn the_startup_palette_is_dark_plus() {
+        assert_eq!(DEFAULT_PALETTE, Palette::derive(&DARK_PLUS));
+        assert_eq!(Palette::derive(&DARK_PLUS).bg_primary, hex(0x1e1e1e));
+    }
+
+    #[test]
+    fn presets_have_unique_ids_and_readable_text() {
+        let mut ids: Vec<&str> = PRESETS.iter().map(|p| p.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), PRESETS.len());
+        assert!(preset(DEFAULT_THEME_ID).is_some());
+        assert!(preset(CUSTOM_THEME_ID).is_none());
+
+        for preset in PRESETS {
+            let c = &preset.colors;
+            let name = preset.name;
+            assert!(contrast(c.text_primary, c.bg_primary) >= 4.5, "{name}: text");
+            assert!(contrast(c.text_primary, c.bg_secondary) >= 4.5, "{name}: text on panels");
+            assert!(contrast(c.text_primary, c.bg_selected) >= 3.0, "{name}: selected row");
+            assert!(contrast(c.text_muted, c.bg_primary) >= 3.0, "{name}: muted text");
+            assert!(contrast(c.text_primary, c.code_bg) >= 4.5, "{name}: code");
+            let on_accent = text_on(c.accent);
+            assert!(contrast(on_accent, c.accent) >= 3.0, "{name}: label on accent");
+            for tone in [c.success, c.warning, c.danger, c.purple] {
+                let fill = mix(c.bg_primary, tone, 0.78);
+                assert!(contrast(text_on(fill), fill) >= 3.0, "{name}: label on {tone:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_light_theme_derives_light_tints_and_darker_lanes() {
+        let light = preset("github-light").expect("light preset").colors;
+        let palette = Palette::derive(&light);
+        assert!(luminance(palette.diff_add_code_bg) > 0.6, "pale green, not a dark band");
+        assert!(luminance(palette.diff_gutter_bg) > 0.6);
+        assert!(luminance(palette.selection_bg) > 0.3);
+        assert!(luminance(palette.lanes[11]) < luminance(GRAPH_PALETTE[11]));
+        assert_eq!(Palette::derive(&DARK_PLUS).lanes, GRAPH_PALETTE);
+    }
+
+    #[test]
+    fn custom_colors_round_trip_through_the_config() {
+        let mut colors = DARK_PLUS;
+        colors.accent = hex(0xc2185b);
+        colors.bg_primary = hex(0x101010);
+        let saved = custom_theme_map(&colors);
+        assert_eq!(saved.len(), ThemeColors::FIELDS.len());
+        assert_eq!(saved["accent"], "#c2185b");
+        assert_eq!(resolve_theme(CUSTOM_THEME_ID, &saved), colors);
+
+        // A hand-edited file: unknown keys and unreadable values keep the default color.
+        let edited = BTreeMap::from([
+            ("accent".to_string(), "#00ff00".to_string()),
+            ("background".to_string(), "not a color".to_string()),
+            ("nonsense".to_string(), "#123456".to_string()),
+        ]);
+        let resolved = resolve_theme(CUSTOM_THEME_ID, &edited);
+        assert_eq!(resolved.accent, hex(0x00ff00));
+        assert_eq!(resolved.bg_primary, DARK_PLUS.bg_primary);
+
+        assert_eq!(resolve_theme("no-such-theme", &edited), DARK_PLUS);
+        assert_eq!(resolve_theme("nord", &edited), preset("nord").unwrap().colors);
+    }
+
+    #[test]
+    fn hex_colors_parse_and_print() {
+        assert_eq!(color_from_hex("#1e1e1e"), Some(hex(0x1e1e1e)));
+        assert_eq!(color_from_hex(" 007ACC "), Some(hex(0x007acc)));
+        assert_eq!(color_from_hex("#12345"), None);
+        assert_eq!(color_from_hex("#12345g"), None);
+        assert_eq!(color_from_hex("#ééé"), None);
+        assert_eq!(color_to_hex(hex(0x0a0b0c)), "#0a0b0c");
     }
 
     #[test]

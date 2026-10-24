@@ -1,3 +1,4 @@
+use crate::buttons::*;
 use crate::icons::*;
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -146,12 +147,12 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
         ui.horizontal(|ui| {
             ui.add_space(6.0);
             let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-            paint_codicon(ui.painter(), icon_rect, Codicon::Settings, COLOR_ACCENT);
+            paint_codicon(ui.painter(), icon_rect, Codicon::Settings, accent());
             ui.label(
                 egui::RichText::new("Settings")
                     .font(font_heading())
                     .strong()
-                    .color(COLOR_TEXT_BRIGHT),
+                    .color(text_bright()),
             );
         });
         ui.horizontal(|ui| {
@@ -159,7 +160,7 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
             ui.label(
                 egui::RichText::new("Preferences & Options")
                     .font(font_small())
-                    .color(COLOR_TEXT_MUTED),
+                    .color(text_muted()),
             );
         });
         ui.add_space(8.0);
@@ -197,9 +198,9 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
 
                     if ui.is_rect_visible(rect) {
                         let bg = if is_selected {
-                            COLOR_BG_SELECTED
+                            bg_selected()
                         } else if hovered {
-                            COLOR_BG_HOVER
+                            bg_hover()
                         } else {
                             Color32::TRANSPARENT
                         };
@@ -215,16 +216,16 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
                                 pos2(rect.left() + 3.0, rect.bottom() - 4.0),
                             );
                             ui.painter()
-                                .rect_filled(bar_rect, CornerRadius::same(1), COLOR_ACCENT);
+                                .rect_filled(bar_rect, CornerRadius::same(1), accent());
                         }
 
                         // Icon
                         let icon_color = if is_selected {
-                            COLOR_ACCENT_CYAN
+                            info()
                         } else if hovered {
-                            COLOR_TEXT_BRIGHT
+                            text_bright()
                         } else {
-                            COLOR_TEXT_PRIMARY
+                            text_primary()
                         };
                         let icon_rect = Rect::from_min_size(
                             pos2(rect.left() + 10.0, rect.center().y - 7.0),
@@ -234,11 +235,11 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
 
                         // Title
                         let text_color = if is_selected {
-                            COLOR_TEXT_BRIGHT
+                            text_bright()
                         } else if hovered {
-                            COLOR_TEXT_BRIGHT
+                            text_bright()
                         } else {
-                            COLOR_TEXT_PRIMARY
+                            text_primary()
                         };
                         let text_pos = pos2(icon_rect.right() + 8.0, rect.center().y);
                         ui.painter().text(
@@ -265,7 +266,7 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
                     ui.label(
                         egui::RichText::new(concat!("CtrlGit v", env!("CARGO_PKG_VERSION")))
                             .font(font_small())
-                            .color(COLOR_TEXT_MUTED),
+                            .color(text_muted()),
                     );
                 });
                 ui.add_space(4.0);
@@ -340,7 +341,7 @@ pub fn render_settings_content(
                 ui.painter(),
                 icon_rect,
                 state.active_category.icon(),
-                COLOR_ACCENT,
+                accent(),
             );
 
             ui.vertical(|ui| {
@@ -348,19 +349,19 @@ pub fn render_settings_content(
                     ui.label(
                         egui::RichText::new("Settings › ")
                             .font(font_body())
-                            .color(COLOR_TEXT_MUTED),
+                            .color(text_muted()),
                     );
                     ui.label(
                         egui::RichText::new(state.active_category.title())
                             .font(font_heading())
                             .strong()
-                            .color(COLOR_TEXT_BRIGHT),
+                            .color(text_bright()),
                     );
                 });
                 ui.label(
                     egui::RichText::new(state.active_category.description())
                         .font(font_small())
-                        .color(COLOR_TEXT_MUTED),
+                        .color(text_muted()),
                 );
             });
 
@@ -368,14 +369,7 @@ pub fn render_settings_content(
                 ui.add_space(12.0);
 
                 // Prominent Exit Settings button in English
-                let exit_btn = egui::Button::new(
-                    egui::RichText::new("✕ Exit Settings (Esc)")
-                        .font(font_body())
-                        .strong()
-                        .color(Color32::WHITE),
-                )
-                .fill(COLOR_ACCENT)
-                .corner_radius(CornerRadius::same(4));
+                let exit_btn = solid_button("✕ Exit Settings (Esc)", Tone::Accent);
 
                 if ui
                     .add(exit_btn)
@@ -391,7 +385,7 @@ pub fn render_settings_content(
                         ui.label(
                             egui::RichText::new("✓ Saved")
                                 .font(font_small())
-                                .color(COLOR_SUCCESS)
+                                .color(success())
                                 .strong(),
                         );
                     }
@@ -403,7 +397,7 @@ pub fn render_settings_content(
                         ui.label(
                             egui::RichText::new(msg)
                                 .font(font_small())
-                                .color(COLOR_INFO),
+                                .color(info()),
                         );
                     }
                 }
@@ -431,7 +425,7 @@ pub fn render_settings_content(
                             state.search_query
                         ))
                         .font(font_body())
-                        .color(COLOR_ACCENT_CYAN),
+                        .color(info()),
                     );
                     ui.add_space(6.0);
 
@@ -508,8 +502,8 @@ fn card_frame<R>(
 ) -> R {
     ui.add_space(6.0);
     let frame = egui::Frame::new()
-        .fill(COLOR_BG_SECONDARY)
-        .stroke(Stroke::new(1.0, COLOR_BORDER))
+        .fill(bg_secondary())
+        .stroke(Stroke::new(1.0, border()))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::symmetric(16, 14));
 
@@ -520,14 +514,14 @@ fn card_frame<R>(
                     egui::RichText::new(title)
                         .font(font_heading())
                         .strong()
-                        .color(COLOR_TEXT_BRIGHT),
+                        .color(text_bright()),
                 );
             });
             if !subtitle.is_empty() {
                 ui.label(
                     egui::RichText::new(subtitle)
                         .font(font_small())
-                        .color(COLOR_TEXT_MUTED),
+                        .color(text_muted()),
                 );
             }
             ui.add_space(6.0);
@@ -553,13 +547,13 @@ fn setting_toggle_row(ui: &mut Ui, title: &str, desc: &str, value: &mut bool) ->
                         egui::RichText::new(title)
                             .font(font_body())
                             .strong()
-                            .color(COLOR_TEXT_PRIMARY),
+                            .color(text_primary()),
                     );
                     if !desc.is_empty() {
                         ui.label(
                             egui::RichText::new(desc)
                                 .font(font_small())
-                                .color(COLOR_TEXT_MUTED),
+                                .color(text_muted()),
                         );
                     }
                 });
@@ -599,13 +593,13 @@ fn setting_slider_row(
                         egui::RichText::new(title)
                             .font(font_body())
                             .strong()
-                            .color(COLOR_TEXT_PRIMARY),
+                            .color(text_primary()),
                     );
                     if !desc.is_empty() {
                         ui.label(
                             egui::RichText::new(desc)
                                 .font(font_small())
-                                .color(COLOR_TEXT_MUTED),
+                                .color(text_muted()),
                         );
                     }
                 });
@@ -644,13 +638,13 @@ fn setting_u32_slider_row(
                         egui::RichText::new(title)
                             .font(font_body())
                             .strong()
-                            .color(COLOR_TEXT_PRIMARY),
+                            .color(text_primary()),
                     );
                     if !desc.is_empty() {
                         ui.label(
                             egui::RichText::new(desc)
                                 .font(font_small())
-                                .color(COLOR_TEXT_MUTED),
+                                .color(text_muted()),
                         );
                     }
                 });
@@ -688,13 +682,13 @@ fn setting_text_row(
                         egui::RichText::new(title)
                             .font(font_body())
                             .strong()
-                            .color(COLOR_TEXT_PRIMARY),
+                            .color(text_primary()),
                     );
                     if !desc.is_empty() {
                         ui.label(
                             egui::RichText::new(desc)
                                 .font(font_small())
-                                .color(COLOR_TEXT_MUTED),
+                                .color(text_muted()),
                         );
                     }
                 });
@@ -930,7 +924,7 @@ fn render_general_section(
                     ui.label(
                         egui::RichText::new("Quick presets:")
                             .font(font_small())
-                            .color(COLOR_TEXT_MUTED),
+                            .color(text_muted()),
                     );
                     let presets = [
                         ("VS Code", "code"),
@@ -948,11 +942,11 @@ fn render_general_section(
                             name.to_string()
                         };
                         let text_color = if is_active {
-                            COLOR_ACCENT_CYAN
+                            info()
                         } else if is_avail {
-                            COLOR_TEXT_PRIMARY
+                            text_primary()
                         } else {
-                            COLOR_TEXT_MUTED
+                            text_muted()
                         };
                         let btn = egui::Button::new(
                             egui::RichText::new(label)
@@ -960,7 +954,7 @@ fn render_general_section(
                                 .color(text_color),
                         )
                         .fill(if is_active {
-                            COLOR_BG_SELECTED
+                            bg_selected()
                         } else {
                             Color32::TRANSPARENT
                         });
@@ -996,20 +990,20 @@ fn render_general_section(
                     if let Some(ref path) = detected {
                         let (icon_rect, _) =
                             ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                        paint_codicon(ui.painter(), icon_rect, Codicon::Check, COLOR_SUCCESS);
+                        paint_codicon(ui.painter(), icon_rect, Codicon::Check, success());
                         ui.label(
                             egui::RichText::new(format!("Detected on system: {}", path))
                                 .font(font_small())
-                                .color(COLOR_SUCCESS),
+                                .color(success()),
                         );
                     } else {
                         let (icon_rect, _) =
                             ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                        paint_codicon(ui.painter(), icon_rect, Codicon::Warning, COLOR_WARNING);
+                        paint_codicon(ui.painter(), icon_rect, Codicon::Warning, warning());
                         ui.label(
                             egui::RichText::new("Executable not detected in system PATH")
                                 .font(font_small())
-                                .color(COLOR_WARNING),
+                                .color(warning()),
                         );
                     }
                 });
@@ -1076,7 +1070,7 @@ fn render_general_section(
                     ui.label(
                         egui::RichText::new("No recent repositories recorded.")
                             .font(font_small())
-                            .color(COLOR_TEXT_MUTED),
+                            .color(text_muted()),
                     );
                 } else {
                     let mut remove_repo = None;
@@ -1088,12 +1082,12 @@ fn render_general_section(
                                 ui.painter(),
                                 icon_rect,
                                 Codicon::Folder,
-                                COLOR_TEXT_MUTED,
+                                text_muted(),
                             );
                             ui.label(
                                 egui::RichText::new(repo_path)
                                     .font(font_small())
-                                    .color(COLOR_TEXT_PRIMARY),
+                                    .color(text_primary()),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -1140,20 +1134,20 @@ fn render_merge_tool_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut S
         "External 3-way merge tool used by \"Open in merge tool\" in the conflict editor",
         |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("Presets:").font(font_small()).color(COLOR_TEXT_MUTED));
+                ui.label(egui::RichText::new("Presets:").font(font_small()).color(text_muted()));
                 for (index, preset) in MERGE_TOOL_PRESETS.iter().enumerate() {
                     let installed = state.merge_tools_installed.get(index).copied().unwrap_or(false);
                     let active = state.merge_tool_input.trim() == preset.command;
                     let label = if installed { format!("{} ✓", preset.name) } else { preset.name.to_string() };
                     let color = if active {
-                        COLOR_ACCENT_CYAN
+                        info()
                     } else if installed {
-                        COLOR_TEXT_PRIMARY
+                        text_primary()
                     } else {
-                        COLOR_TEXT_MUTED
+                        text_muted()
                     };
                     let button = egui::Button::new(egui::RichText::new(label).font(font_small()).color(color))
-                        .fill(if active { COLOR_BG_SELECTED } else { Color32::TRANSPARENT });
+                        .fill(if active { bg_selected() } else { Color32::TRANSPARENT });
                     let hover = if installed {
                         format!("Use {} (installed)\n{}", preset.name, preset.command)
                     } else {
@@ -1194,12 +1188,12 @@ fn render_merge_tool_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut S
                 let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                 match &resolved {
                     Some(resolved) => {
-                        paint_codicon(ui.painter(), icon_rect, Codicon::Check, COLOR_SUCCESS);
+                        paint_codicon(ui.painter(), icon_rect, Codicon::Check, success());
                         let prefix = if input.is_empty() { "Using the first installed preset: " } else { "Will run " };
-                        ui.label(egui::RichText::new(format!("{prefix}{resolved}")).font(font_small()).color(COLOR_SUCCESS));
+                        ui.label(egui::RichText::new(format!("{prefix}{resolved}")).font(font_small()).color(success()));
                     }
                     None => {
-                        paint_codicon(ui.painter(), icon_rect, Codicon::Warning, COLOR_WARNING);
+                        paint_codicon(ui.painter(), icon_rect, Codicon::Warning, warning());
                         ui.label(
                             egui::RichText::new(if input.is_empty() {
                                 "No preset is installed: pick one above or type a command"
@@ -1207,7 +1201,7 @@ fn render_merge_tool_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut S
                                 "This program was not found in PATH"
                             })
                             .font(font_small())
-                            .color(COLOR_WARNING),
+                            .color(warning()),
                         );
                     }
                 }
@@ -1216,7 +1210,7 @@ fn render_merge_tool_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut S
                 ui.label(
                     egui::RichText::new("The command has no $MERGED: the tool will not know which file to write.")
                         .font(font_small())
-                        .color(COLOR_WARNING),
+                        .color(warning()),
                 );
             }
         },
@@ -1230,6 +1224,32 @@ fn render_appearance_section(
     filter: Option<&str>,
 ) -> bool {
     let mut changed = false;
+
+    if matches_filter(
+        filter,
+        &["theme", "dark", "light", "palette", "colors", "custom", "preset", "lane"],
+    ) {
+        card_frame(
+            ui,
+            "Theme",
+            "Pick a color theme, or make your own: CtrlGit keeps it whatever the system's light or dark mode",
+            |ui| {
+                changed |= crate::theme_picker::render_theme_picker(ui, config);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Graph lanes")
+                            .font(font_small())
+                            .color(text_muted()),
+                    );
+                    for i in 0..16 {
+                        let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        ui.painter().rect_filled(rect, CornerRadius::same(3), lane_color(i));
+                    }
+                });
+            },
+        );
+    }
 
     if matches_filter(
         filter,
@@ -1260,14 +1280,14 @@ fn render_appearance_section(
                                     egui::RichText::new("Interface Zoom")
                                         .font(font_body())
                                         .strong()
-                                        .color(COLOR_TEXT_PRIMARY),
+                                        .color(text_primary()),
                                 );
                                 ui.label(
                                     egui::RichText::new(
                                         "Default scale at startup; 1.2x matches two Ctrl+ presses",
                                     )
                                     .font(font_small())
-                                    .color(COLOR_TEXT_MUTED),
+                                    .color(text_muted()),
                                 );
                             });
                         },
@@ -1335,37 +1355,6 @@ fn render_appearance_section(
         );
     }
 
-    if matches_filter(filter, &["theme", "dark", "palette", "colors", "vscode"]) {
-        card_frame(
-            ui,
-            "Visual Theme & Palette",
-            "Current visual styling and color scheme",
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Theme:").strong());
-                    ui.label(
-                        egui::RichText::new("VS Code Dark+ Precision Palette")
-                            .color(COLOR_ACCENT_CYAN),
-                    );
-                });
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new("16-lane graph color palette preview:")
-                        .font(font_small())
-                        .color(COLOR_TEXT_MUTED),
-                );
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    for i in 0..16 {
-                        let col = lane_color(i);
-                        let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                        ui.painter().rect_filled(rect, CornerRadius::same(3), col);
-                    }
-                });
-            },
-        );
-    }
-
     changed
 }
 
@@ -1398,7 +1387,7 @@ fn render_git_identity_section(
                     ui.label(
                         egui::RichText::new("Author Name:")
                             .strong()
-                            .color(COLOR_TEXT_PRIMARY),
+                            .color(text_primary()),
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut state.git_name_input).desired_width(260.0),
@@ -1409,7 +1398,7 @@ fn render_git_identity_section(
                     ui.label(
                         egui::RichText::new("Author Email:")
                             .strong()
-                            .color(COLOR_TEXT_PRIMARY),
+                            .color(text_primary()),
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut state.git_email_input).desired_width(260.0),
@@ -1557,7 +1546,7 @@ fn render_editor_section(
                          false: no conversion.",
                     )
                     .font(font_small())
-                    .color(COLOR_TEXT_MUTED),
+                    .color(text_muted()),
                 );
                 ui.add_space(6.0);
                 let mut apply = |ui: &mut Ui, global_scope: bool, current: &Option<String>| {
@@ -1570,7 +1559,7 @@ fn render_editor_section(
                                 "This repository:"
                             })
                             .strong()
-                            .color(COLOR_TEXT_PRIMARY),
+                            .color(text_primary()),
                         );
                         for (value, label) in [(None, "Not set"), (Some("true"), "true"), (Some("input"), "input"), (Some("false"), "false")] {
                             ui.radio_value(&mut selected, value.map(str::to_string), label);
@@ -1600,7 +1589,7 @@ fn render_editor_section(
                          and committed from now on; files already in your folder are not rewritten.",
                     )
                     .font(font_small())
-                    .color(COLOR_TEXT_MUTED),
+                    .color(text_muted()),
                 );
             },
         );
@@ -1816,7 +1805,7 @@ fn render_diff_blame_section(
                     ui.label(
                         egui::RichText::new("Default Diff Presentation:")
                             .strong()
-                            .color(COLOR_TEXT_PRIMARY),
+                            .color(text_primary()),
                     );
                     if ui
                         .radio_value(&mut config.diff_style, "unified".to_string(), "Unified")
@@ -2019,19 +2008,19 @@ fn render_shortcuts_section(ui: &mut Ui, filter: Option<&str>) {
                         egui::RichText::new("SHORTCUT KEY")
                             .font(font_small())
                             .strong()
-                            .color(COLOR_TEXT_MUTED),
+                            .color(text_muted()),
                     );
                     ui.label(
                         egui::RichText::new("SCOPE")
                             .font(font_small())
                             .strong()
-                            .color(COLOR_TEXT_MUTED),
+                            .color(text_muted()),
                     );
                     ui.label(
                         egui::RichText::new("ACTION & DESCRIPTION")
                             .font(font_small())
                             .strong()
-                            .color(COLOR_TEXT_MUTED),
+                            .color(text_muted()),
                     );
                     ui.end_row();
 
@@ -2056,12 +2045,12 @@ fn render_shortcuts_section(ui: &mut Ui, filter: Option<&str>) {
                                 egui::RichText::new(sc.action)
                                     .font(font_body())
                                     .strong()
-                                    .color(COLOR_TEXT_PRIMARY),
+                                    .color(text_primary()),
                             );
                             ui.label(
                                 egui::RichText::new(format!("— {}", sc.description))
                                     .font(font_small())
-                                    .color(COLOR_TEXT_MUTED),
+                                    .color(text_muted()),
                             );
                         });
                         ui.end_row();
@@ -2075,17 +2064,17 @@ fn render_scope_badge(ui: &mut Ui, context: &str) {
     let font = font_small();
     let text_w = ui
         .painter()
-        .layout_no_wrap(context.to_string(), font.clone(), COLOR_ACCENT_CYAN)
+        .layout_no_wrap(context.to_string(), font.clone(), info())
         .size()
         .x;
     let badge_w = (text_w + 14.0).max(56.0);
     let (badge_rect, _) = ui.allocate_exact_size(vec2(badge_w, 18.0), Sense::hover());
     ui.painter()
-        .rect_filled(badge_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+        .rect_filled(badge_rect, CornerRadius::same(3), bg_hover());
     ui.painter().rect_stroke(
         badge_rect,
         CornerRadius::same(3),
-        Stroke::new(1.0, COLOR_BORDER),
+        Stroke::new(1.0, border()),
         egui::epaint::StrokeKind::Inside,
     );
     ui.painter().text(
@@ -2093,7 +2082,7 @@ fn render_scope_badge(ui: &mut Ui, context: &str) {
         Align2::CENTER_CENTER,
         context,
         font,
-        COLOR_ACCENT_CYAN,
+        info(),
     );
 }
 
@@ -2106,7 +2095,7 @@ fn render_key_chips(ui: &mut Ui, keys_str: &str) {
                 ui.label(
                     egui::RichText::new(tok)
                         .font(font_small())
-                        .color(COLOR_TEXT_MUTED),
+                        .color(text_muted()),
                 );
             } else {
                 let text_w = ui
@@ -2118,12 +2107,12 @@ fn render_key_chips(ui: &mut Ui, keys_str: &str) {
                 ui.painter().rect_filled(
                     rect,
                     CornerRadius::same(3),
-                    Color32::from_rgb(45, 45, 48),
+                    bg_tertiary(),
                 );
                 ui.painter().rect_stroke(
                     rect,
                     CornerRadius::same(3),
-                    Stroke::new(1.0, Color32::from_rgb(70, 70, 73)),
+                    Stroke::new(1.0, border()),
                     egui::epaint::StrokeKind::Inside,
                 );
                 ui.painter().text(
@@ -2131,7 +2120,7 @@ fn render_key_chips(ui: &mut Ui, keys_str: &str) {
                     Align2::CENTER_CENTER,
                     tok,
                     font_small(),
-                    COLOR_TEXT_BRIGHT,
+                    text_bright(),
                 );
             }
         }

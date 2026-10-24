@@ -1,6 +1,7 @@
 use crate::branch_menu::{BranchAction, branch_drag_and_drop, local_branch_menu};
 use crate::icons::*;
 use crate::inspector::file_tree::{TreeNode, render_repo_tree_node};
+use crate::buttons::*;
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use ctrlgit_core::config::CtrlGitConfig;
@@ -220,12 +221,12 @@ fn render_collapsing_section_header(
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-            paint_codicon(ui.painter(), icon_rect, icon, COLOR_TEXT_MUTED);
+            paint_codicon(ui.painter(), icon_rect, icon, text_muted());
             if compact {
                 ui.label(
                     egui::RichText::new(count_text.clone())
                         .font(font_small())
-                        .color(COLOR_TEXT_MUTED),
+                        .color(text_muted()),
                 )
                 .on_hover_text(title);
             } else {
@@ -233,7 +234,7 @@ fn render_collapsing_section_header(
                     egui::RichText::new(title)
                         .font(font_small())
                         .strong()
-                        .color(COLOR_TEXT_SECONDARY),
+                        .color(text_secondary()),
                 );
             }
         },
@@ -267,7 +268,7 @@ fn render_collapsing_section_header(
                 ui.label(
                     egui::RichText::new(count_text)
                         .font(font_small())
-                        .color(COLOR_TEXT_MUTED),
+                        .color(text_muted()),
                 );
             }
         },
@@ -311,7 +312,7 @@ pub fn render_sidebar(
                     egui::RichText::new(if compact { "Repos" } else { "Repositories" })
                         .font(font_heading())
                         .strong()
-                        .color(COLOR_ACCENT)
+                        .color(accent())
                 } else {
                     egui::RichText::new(&repo.name)
                         .font(font_heading())
@@ -361,14 +362,8 @@ pub fn render_sidebar(
                                 .clicked()
                         } else {
                             ui.add(
-                                egui::Button::new(
-                                    egui::RichText::new("↖ Main")
-                                        .font(font_small())
-                                        .color(COLOR_WARNING)
-                                        .strong(),
-                                )
-                                .fill(COLOR_WARNING.linear_multiply(0.15))
-                                .stroke(egui::Stroke::new(1.0, COLOR_WARNING.linear_multiply(0.4))),
+                                tinted_button("↖ Main", warning())
+                                .stroke(egui::Stroke::new(1.0, warning().linear_multiply(0.4))),
                             )
                             .on_hover_text(parent_tooltip)
                             .clicked()
@@ -430,7 +425,7 @@ pub fn render_sidebar(
                 ui.label(
                     egui::RichText::new("New Category Name:")
                         .font(font_small())
-                        .color(COLOR_TEXT_DIM),
+                        .color(text_dim()),
                 );
                 ui.horizontal(|ui| {
                     let action_width = 44.0;
@@ -464,7 +459,7 @@ pub fn render_sidebar(
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-            paint_codicon(ui.painter(), icon_rect, Codicon::Search, COLOR_TEXT_MUTED);
+            paint_codicon(ui.painter(), icon_rect, Codicon::Search, text_muted());
             let clear_w = if state.filter.is_empty() { 0.0 } else { 22.0 };
             let input_w = (ui.available_width() - 26.0 - clear_w).max(40.0);
             ui.add(
@@ -549,7 +544,7 @@ pub fn render_sidebar(
                                     ui.painter().rect_filled(
                                         ui.max_rect(),
                                         CornerRadius::same(3),
-                                        COLOR_ACCENT.linear_multiply(0.18),
+                                        accent().linear_multiply(0.18),
                                     );
                                 }
                                 if let Some(payload) =
@@ -572,7 +567,7 @@ pub fn render_sidebar(
                                     } else {
                                         Codicon::ChevronDown
                                     },
-                                    COLOR_TEXT_MUTED,
+                                    text_muted(),
                                 );
                                 let (icon_rect, _) =
                                     ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
@@ -580,21 +575,21 @@ pub fn render_sidebar(
                                     ui.painter(),
                                     icon_rect,
                                     Codicon::Folder,
-                                    COLOR_ACCENT_CYAN,
+                                    info(),
                                 );
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(&group.name)
                                             .font(font_body())
                                             .strong()
-                                            .color(Color32::WHITE),
+                                            .color(text_bright()),
                                     )
                                     .truncate(),
                                 );
                                 ui.label(
                                     egui::RichText::new(format!("({})", group.repos.len()))
                                         .font(font_small())
-                                        .color(COLOR_TEXT_MUTED),
+                                        .color(text_muted()),
                                 );
                             },
                         );
@@ -617,7 +612,7 @@ pub fn render_sidebar(
                                     ui.painter(),
                                     opt_rect,
                                     Codicon::Ellipsis,
-                                    COLOR_TEXT_MUTED,
+                                    text_muted(),
                                 );
                                 opt_resp.context_menu(|ui| {
                                     if ui.button("✏ Rename Category").clicked() {
@@ -666,11 +661,11 @@ pub fn render_sidebar(
                         ui.painter().rect_filled(
                             row_rect,
                             CornerRadius::same(3),
-                            COLOR_BG_SELECTED,
+                            bg_selected(),
                         );
                     } else if resp.hovered() {
                         ui.painter()
-                            .rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                            .rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
@@ -699,14 +694,14 @@ pub fn render_sidebar(
                         icon_rect,
                         Codicon::Repo,
                         if is_current {
-                            COLOR_ACCENT_CYAN
+                            info()
                         } else {
-                            COLOR_TEXT_MUTED
+                            text_muted()
                         },
                     );
 
                     if del_resp.hovered() {
-                        painter.rect_filled(del_btn_rect, CornerRadius::same(2), COLOR_BG_ACTIVE);
+                        painter.rect_filled(del_btn_rect, CornerRadius::same(2), bg_active());
                     }
                     painter.text(
                         del_btn_rect.center(),
@@ -714,14 +709,14 @@ pub fn render_sidebar(
                         "✕",
                         font_small(),
                         if del_resp.hovered() {
-                            COLOR_DANGER
+                            danger()
                         } else {
-                            COLOR_TEXT_MUTED
+                            text_muted()
                         },
                     );
 
                     let badges = if is_current {
-                        vec![RowBadge::new("Active", "●", COLOR_SUCCESS)]
+                        vec![RowBadge::new("Active", "●", success())]
                     } else {
                         Vec::new()
                     };
@@ -731,7 +726,7 @@ pub fn render_sidebar(
                         20.0,
                         base_name,
                         font_body(),
-                        if is_current { Color32::WHITE } else { COLOR_TEXT_PRIMARY },
+                        if is_current { text_bright() } else { text_primary() },
                         &badges,
                     );
 
@@ -815,14 +810,8 @@ pub fn render_sidebar(
     if let Some(ref parent) = repo.parent_repo {
         ui.add_space(2.0);
         let return_btn = ui.add(
-            egui::Button::new(
-                egui::RichText::new(format!("↖ Return to {}", parent.name))
-                    .font(font_small())
-                    .color(COLOR_WARNING)
-                    .strong(),
-            )
-            .fill(COLOR_WARNING.linear_multiply(0.12))
-            .stroke(egui::Stroke::new(1.0, COLOR_WARNING.linear_multiply(0.35)))
+            tinted_button(format!("↖ Return to {}", parent.name), warning())
+            .stroke(egui::Stroke::new(1.0, warning().linear_multiply(0.35)))
             .min_size(vec2(ui.available_width(), 26.0)),
         );
         if return_btn
@@ -873,9 +862,9 @@ pub fn render_sidebar(
         };
         let (refs_rect, refs_resp) = ui.allocate_exact_size(vec2(btn_w, 22.0), Sense::click());
         let refs_bg = if is_refs {
-            COLOR_BG_SELECTED
+            bg_selected()
         } else if refs_resp.hovered() {
-            COLOR_BG_HOVER
+            bg_hover()
         } else {
             Color32::TRANSPARENT
         };
@@ -890,9 +879,9 @@ pub fn render_sidebar(
             icon_rect,
             Codicon::GitBranch,
             if is_refs {
-                COLOR_ACCENT
+                accent()
             } else {
-                COLOR_TEXT_MUTED
+                text_muted()
             },
         );
         if compact_tabs {
@@ -902,9 +891,9 @@ pub fn render_sidebar(
                 &refs_label,
                 font_small(),
                 if is_refs {
-                    COLOR_TEXT_BRIGHT
+                    text_bright()
                 } else {
-                    COLOR_TEXT_MUTED
+                    text_muted()
                 },
             );
         } else if btn_w >= 45.0 {
@@ -914,9 +903,9 @@ pub fn render_sidebar(
                 &refs_label,
                 font_small(),
                 if is_refs {
-                    COLOR_TEXT_BRIGHT
+                    text_bright()
                 } else {
-                    COLOR_TEXT_MUTED
+                    text_muted()
                 },
             );
         }
@@ -926,9 +915,9 @@ pub fn render_sidebar(
 
         let (exp_rect, exp_resp) = ui.allocate_exact_size(vec2(btn_w, 22.0), Sense::click());
         let exp_bg = if is_explorer {
-            COLOR_BG_SELECTED
+            bg_selected()
         } else if exp_resp.hovered() {
-            COLOR_BG_HOVER
+            bg_hover()
         } else {
             Color32::TRANSPARENT
         };
@@ -943,9 +932,9 @@ pub fn render_sidebar(
             icon_rect,
             Codicon::Folder,
             if is_explorer {
-                COLOR_ACCENT
+                accent()
             } else {
-                COLOR_TEXT_MUTED
+                text_muted()
             },
         );
         if compact_tabs {
@@ -955,9 +944,9 @@ pub fn render_sidebar(
                 format!("({files_count})"),
                 font_small(),
                 if is_explorer {
-                    COLOR_TEXT_BRIGHT
+                    text_bright()
                 } else {
-                    COLOR_TEXT_MUTED
+                    text_muted()
                 },
             );
         } else if btn_w >= 45.0 {
@@ -967,9 +956,9 @@ pub fn render_sidebar(
                 "Files",
                 font_small(),
                 if is_explorer {
-                    COLOR_TEXT_BRIGHT
+                    text_bright()
                 } else {
-                    COLOR_TEXT_MUTED
+                    text_muted()
                 },
             );
         }
@@ -1038,7 +1027,7 @@ pub fn render_sidebar(
 
         ui.horizontal(|ui| {
             let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-            paint_codicon(ui.painter(), icon_rect, Codicon::Search, COLOR_TEXT_MUTED);
+            paint_codicon(ui.painter(), icon_rect, Codicon::Search, text_muted());
 
             let clear_w = if state.filter.is_empty() { 0.0 } else { 20.0 };
             let buttons_w = 66.0;
@@ -1089,7 +1078,7 @@ pub fn render_sidebar(
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
                 ui.spinner();
-                ui.label(egui::RichText::new("Loading files…").font(font_small()).color(COLOR_TEXT_DIM));
+                ui.label(egui::RichText::new("Loading files…").font(font_small()).color(text_dim()));
             });
         }
 
@@ -1114,7 +1103,7 @@ pub fn render_sidebar(
                         ui.vertical_centered(|ui| {
                             ui.label(
                                 egui::RichText::new("No files found")
-                                    .color(COLOR_TEXT_DIM)
+                                    .color(text_dim())
                                     .font(font_small()),
                             );
                         });
@@ -1145,7 +1134,7 @@ pub fn render_sidebar(
 
     ui.horizontal(|ui| {
         let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-        paint_codicon(ui.painter(), icon_rect, Codicon::Search, COLOR_TEXT_MUTED);
+        paint_codicon(ui.painter(), icon_rect, Codicon::Search, text_muted());
 
         let clear_w = if state.filter.is_empty() { 0.0 } else { 22.0 };
         let input_w = (ui.available_width() - 26.0 - clear_w).max(40.0);
@@ -1196,11 +1185,11 @@ pub fn render_sidebar(
             ui.group(|ui| {
                 ui.horizontal(|ui| {
                     let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                    paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, COLOR_ACCENT_GREEN);
-                    ui.label(egui::RichText::new("Active:").font(font_small()).color(COLOR_TEXT_DIM));
+                    paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, success());
+                    ui.label(egui::RichText::new("Active:").font(font_small()).color(text_dim()));
                     // Truncated: a long name would widen the scroll content and push every row's
                     // badges past the sidebar's right edge.
-                    ui.add(egui::Label::new(egui::RichText::new(active).font(font_body()).color(COLOR_ACCENT_GREEN).strong()).truncate())
+                    ui.add(egui::Label::new(egui::RichText::new(active).font(font_body()).color(success()).strong()).truncate())
                         .on_hover_text(active);
                 });
             });
@@ -1230,7 +1219,7 @@ pub fn render_sidebar(
                 }
 
                 let is_current = b.current;
-                let text_color = if is_current { COLOR_ACCENT_GREEN } else { COLOR_TEXT_PRIMARY };
+                let text_color = if is_current { success() } else { text_primary() };
                 let branch_name = b.name.clone();
 
                 let (row_rect, resp) =
@@ -1243,10 +1232,10 @@ pub fn render_sidebar(
                     }));
                 }
                 if is_current {
-                    ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_ACCENT_GREEN.linear_multiply(0.12));
+                    ui.painter().rect_filled(row_rect, CornerRadius::same(3), success().linear_multiply(0.12));
                 }
                 if resp.hovered() {
-                    ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                    ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
 
@@ -1265,16 +1254,16 @@ pub fn render_sidebar(
                     vec2(14.0, 14.0),
                 );
                 if is_current {
-                    paint_codicon(painter, icon_rect, Codicon::Check, COLOR_ACCENT_GREEN);
+                    paint_codicon(painter, icon_rect, Codicon::Check, success());
                 } else {
-                    paint_codicon(painter, icon_rect, Codicon::GitBranch, COLOR_TEXT_MUTED);
+                    paint_codicon(painter, icon_rect, Codicon::GitBranch, text_muted());
                 }
 
                 let (tracking_label, tracking_compact, tracking_color, tracking_tooltip) = match &b.upstream {
                     Some(up) if up.gone => (
                         "GONE".to_string(),
                         "!".to_string(),
-                        COLOR_WARNING,
+                        warning(),
                         format!("Upstream {} no longer exists. Push to recreate it.", up.name),
                     ),
                     Some(up) => {
@@ -1294,18 +1283,18 @@ pub fn render_sidebar(
                             b.name, up.name, up.ahead, up.behind
                         );
                         let color = if up.ahead > 0 {
-                            COLOR_ACCENT_GREEN
+                            success()
                         } else if up.behind > 0 {
-                            COLOR_ACCENT_CYAN
+                            info()
                         } else {
-                            COLOR_TEXT_MUTED
+                            text_muted()
                         };
                         (label, compact, color, tooltip)
                     }
                     None => (
                         "LOCAL".to_string(),
                         "L".to_string(),
-                        COLOR_TEXT_MUTED,
+                        text_muted(),
                         format!(
                             "Local branch: {}\nNo upstream is configured. Push will set one using the default remote.",
                             b.name
@@ -1369,7 +1358,7 @@ pub fn render_sidebar(
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click_and_drag());
                     let _ = branch_drag_and_drop(ui, &resp, row_rect, &rb_name, true);
                     if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
@@ -1386,7 +1375,7 @@ pub fn render_sidebar(
                         pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
                         vec2(14.0, 14.0),
                     );
-                    paint_codicon(painter, icon_rect, Codicon::Cloud, COLOR_TEXT_MUTED);
+                    paint_codicon(painter, icon_rect, Codicon::Cloud, text_muted());
 
                     let text_clip = painter.with_clip_rect(Rect::from_min_max(
                         pos2(row_rect.left() + 24.0, row_rect.top()),
@@ -1398,7 +1387,7 @@ pub fn render_sidebar(
                         egui::Align::Min,
                         &rb_name,
                         font_small(),
-                        COLOR_TEXT_MUTED,
+                        text_muted(),
                         row_rect.right() - 8.0 - (row_rect.left() + 24.0),
                     );
 
@@ -1473,13 +1462,13 @@ pub fn render_sidebar(
                     let is_uninitialized = sub.head.is_none();
                     let is_diverged = sub.ahead.unwrap_or(0) != 0 || sub.behind.unwrap_or(0) != 0 || sub.changes.unwrap_or(0) > 0;
                     let badge_color = if sub.conflicted {
-                        COLOR_WARNING
+                        warning()
                     } else if is_uninitialized {
-                        COLOR_TEXT_MUTED
+                        text_muted()
                     } else if is_diverged {
-                        COLOR_ACCENT_YELLOW
+                        warning()
                     } else {
-                        COLOR_ACCENT_GREEN
+                        success()
                     };
                     let badge_text = if sub.conflicted {
                         "⚠ conflict".to_string()
@@ -1525,7 +1514,7 @@ pub fn render_sidebar(
                     };
                     let resp = resp.on_hover_text(tooltip);
                     if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
@@ -1539,7 +1528,7 @@ pub fn render_sidebar(
                         pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
                         vec2(14.0, 14.0),
                     );
-                    paint_codicon(painter, icon_rect, Codicon::Folder, COLOR_ACCENT);
+                    paint_codicon(painter, icon_rect, Codicon::Folder, accent());
 
                     paint_row_label_and_badges(
                         painter,
@@ -1547,7 +1536,7 @@ pub fn render_sidebar(
                         0.0,
                         &sub.name,
                         font_body(),
-                        COLOR_TEXT_PRIMARY,
+                        text_primary(),
                         if config.submodules_show_status_badges {
                             std::slice::from_ref(&badge)
                         } else {
@@ -1619,7 +1608,7 @@ pub fn render_sidebar(
 
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
                     if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
@@ -1636,7 +1625,7 @@ pub fn render_sidebar(
                         pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
                         vec2(14.0, 14.0),
                     );
-                    paint_codicon(painter, icon_rect, Codicon::Tag, COLOR_WARNING);
+                    paint_codicon(painter, icon_rect, Codicon::Tag, warning());
 
                     let text_clip = painter.with_clip_rect(Rect::from_min_max(
                         pos2(row_rect.left() + 24.0, row_rect.top()),
@@ -1648,7 +1637,7 @@ pub fn render_sidebar(
                         egui::Align::Min,
                         &t.name,
                         font_small(),
-                        COLOR_WARNING,
+                        warning(),
                         row_rect.right() - 8.0 - (row_rect.left() + 24.0),
                     );
 
@@ -1694,7 +1683,7 @@ pub fn render_sidebar(
                     ));
                     let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Remote tag {}", t.name));
                     if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     if resp.clicked() {
@@ -1709,7 +1698,7 @@ pub fn render_sidebar(
                         });
                     }
 
-                    let dim = COLOR_WARNING.linear_multiply(0.6);
+                    let dim = warning().linear_multiply(0.6);
                     let painter = ui.painter();
                     let icon_rect = Rect::from_min_size(
                         pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
@@ -1723,7 +1712,7 @@ pub fn render_sidebar(
                         &t.name,
                         font_small(),
                         dim,
-                        &[RowBadge::new(remotes.clone(), "☁", COLOR_TEXT_DIM).fill(Color32::TRANSPARENT)],
+                        &[RowBadge::new(remotes.clone(), "☁", text_dim()).fill(Color32::TRANSPARENT)],
                     );
 
                     let tag_name = t.name.clone();
@@ -1743,7 +1732,7 @@ pub fn render_sidebar(
                         }
                         if on_origin {
                             ui.separator();
-                            if ui.button(egui::RichText::new("🗑 Delete Tag from origin...").color(COLOR_DANGER)).clicked() {
+                            if ui.button(egui::RichText::new("🗑 Delete Tag from origin...").color(danger())).clicked() {
                                 requested_action = Some(SidebarAction::DeleteRemoteTagPrompt(tag_name.clone()));
                                 ui.close();
                             }
@@ -1777,7 +1766,7 @@ pub fn render_sidebar(
             }
             let (_, _, body_opt) = worktrees_header.body(|ui| {
                 if repo.worktrees.is_empty() {
-                    ui.label(egui::RichText::new("  (No worktrees)").font(font_small()).color(COLOR_TEXT_DIM));
+                    ui.label(egui::RichText::new("  (No worktrees)").font(font_small()).color(text_dim()));
                 }
                 for wt in &repo.worktrees {
                     let display_name = wt.branch.clone().unwrap_or_else(|| {
@@ -1797,7 +1786,7 @@ pub fn render_sidebar(
 
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
                     if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
@@ -1816,17 +1805,17 @@ pub fn render_sidebar(
                         pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
                         vec2(14.0, 14.0),
                     );
-                    paint_codicon(painter, icon_rect, Codicon::GitFork, COLOR_ACCENT_CYAN);
+                    paint_codicon(painter, icon_rect, Codicon::GitFork, info());
 
                     let mut badges = Vec::new();
                     if wt.locked.is_some() {
-                        badges.push(RowBadge::new("locked", "🔒", COLOR_WARNING));
+                        badges.push(RowBadge::new("locked", "🔒", warning()));
                     }
                     if wt.current {
-                        badges.push(RowBadge::new("current", "●", COLOR_SUCCESS));
+                        badges.push(RowBadge::new("current", "●", success()));
                     } else if wt.main {
                         badges.push(
-                            RowBadge::new("main", "M", COLOR_TEXT_MUTED).fill(COLOR_BG_TERTIARY),
+                            RowBadge::new("main", "M", text_muted()).fill(bg_tertiary()),
                         );
                     }
                     paint_row_label_and_badges(
@@ -1835,7 +1824,7 @@ pub fn render_sidebar(
                         0.0,
                         &display_name,
                         font_small(),
-                        if wt.current { COLOR_ACCENT_GREEN } else { COLOR_TEXT_PRIMARY },
+                        if wt.current { success() } else { text_primary() },
                         &badges,
                     );
 
@@ -1925,13 +1914,13 @@ pub fn render_sidebar(
         }
         let (_, _, body_opt) = stashes_header.body(|ui| {
             if repo.stashes.is_empty() {
-                ui.label(egui::RichText::new("No stashes").font(font_small()).color(COLOR_TEXT_MUTED));
+                ui.label(egui::RichText::new("No stashes").font(font_small()).color(text_muted()));
             } else {
                 for s in &repo.stashes {
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
                     let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Stash {}", s.r#ref));
                     if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
@@ -1944,7 +1933,7 @@ pub fn render_sidebar(
                         pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
                         vec2(14.0, 14.0),
                     );
-                    paint_codicon(painter, icon_rect, Codicon::Stash, COLOR_ACCENT_PURPLE);
+                    paint_codicon(painter, icon_rect, Codicon::Stash, purple());
 
                     let text_clip = painter.with_clip_rect(Rect::from_min_max(
                         pos2(row_rect.left() + 24.0, row_rect.top()),
@@ -1956,13 +1945,13 @@ pub fn render_sidebar(
                         egui::Align::Min,
                         &format!("{} - {}", s.r#ref, s.message),
                         font_small(),
-                        COLOR_TEXT_PRIMARY,
+                        text_primary(),
                         row_rect.right() - 8.0 - (row_rect.left() + 24.0),
                     );
 
                     resp.context_menu(|ui| {
-                        ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(COLOR_ACCENT_PURPLE));
-                        ui.label(egui::RichText::new(&s.message).font(font_small()).color(COLOR_TEXT_DIM));
+                        ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(purple()));
+                        ui.label(egui::RichText::new(&s.message).font(font_small()).color(text_dim()));
                         ui.separator();
                         if ui.button("📥 Apply Stash (keep in list)").clicked() {
                             requested_action = Some(SidebarAction::ApplyStash(s.r#ref.clone()));
@@ -1977,7 +1966,7 @@ pub fn render_sidebar(
                             ui.close();
                         }
                         ui.separator();
-                        if ui.button(egui::RichText::new("🗑 Drop Stash").color(COLOR_DANGER)).clicked() {
+                        if ui.button(egui::RichText::new("🗑 Drop Stash").color(danger())).clicked() {
                             requested_action = Some(SidebarAction::DropStash(s.r#ref.clone()));
                             ui.close();
                         }
@@ -2163,7 +2152,7 @@ mod tests {
                 0.0,
                 label,
                 font_body(),
-                COLOR_TEXT_PRIMARY,
+                text_primary(),
                 badges,
             );
         });
@@ -2189,7 +2178,7 @@ mod tests {
             let texts = paint_row(
                 width,
                 long_name,
-                &[RowBadge::new("SYNC", "✓", COLOR_TEXT_MUTED)],
+                &[RowBadge::new("SYNC", "✓", text_muted())],
             );
             let badge = texts
                 .iter()
@@ -2202,9 +2191,9 @@ mod tests {
                 assert!(label.1.right() <= badge.1.left(), "label overlaps the badge at {width}");
             }
         }
-        let wide = paint_row(260.0, long_name, &[RowBadge::new("SYNC", "✓", COLOR_TEXT_MUTED)]);
+        let wide = paint_row(260.0, long_name, &[RowBadge::new("SYNC", "✓", text_muted())]);
         assert!(wide.iter().any(|(text, _, _)| text == "SYNC"), "full badge on a wide row");
-        let narrow = paint_row(60.0, long_name, &[RowBadge::new("SYNC", "✓", COLOR_TEXT_MUTED)]);
+        let narrow = paint_row(60.0, long_name, &[RowBadge::new("SYNC", "✓", text_muted())]);
         assert!(narrow.iter().any(|(text, _, _)| text == "✓"), "compact badge on a narrow row");
     }
 

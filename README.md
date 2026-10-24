@@ -306,6 +306,8 @@ The file is written by the Settings view (and saved again on exit); every key is
 ```json
 {
   "ctrlgit.ui.zoomFactor": 1.2,
+  "ctrlgit.ui.theme": "dark-plus",
+  "ctrlgit.ui.customTheme": { "background": "#1e1e1e", "accent": "#007acc" },
   "ctrlgit.repository.refreshIntervalSeconds": 5,
   "ctrlgit.fetch.autoIntervalMinutes": 5,
   "ctrlgit.toolbar.fetchAction": "fetchAll",
@@ -336,6 +338,8 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.confirm.discardAll": true
 }
 ```
+`ctrlgit.ui.theme` is one of `dark-plus` (default), `github-dark`, `one-dark`, `dracula`, `monokai`, `nord`, `gruvbox-dark`, `catppuccin-mocha`, `tokyo-night`, `solarized-dark`, `github-light`, or `custom` for the colors in `ctrlgit.ui.customTheme` (`#rrggbb` by key: `background`, `panel`, `raised`, `hover`, `selection`, `border`, `codeBackground`, `text`, `mutedText`, `brightText`, `accent`, `info`, `success`, `warning`, `danger`, `highlight`, `conflict`, `added`, `removed`; a missing key keeps the Dark+ color). The theme does not follow the operating system's light or dark mode.
+
 The external terminal is detected automatically (on Linux `xdg-terminal-exec`, then common emulators such as `kitty`, `alacritty`, `wezterm`, `foot`, `ptyxis`, `gnome-terminal`, `konsole` and `xterm`; Windows Terminal or `cmd.exe` on Windows, Terminal.app on macOS).
 
 A panic writes its message and backtrace to stderr and to `ctrlgit_crash.log` in the system temp directory (`/tmp` on Linux, `%TEMP%` on Windows).

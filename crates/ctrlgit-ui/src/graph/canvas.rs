@@ -32,9 +32,9 @@ fn local_branch_chip_colors(
     };
     let stroke = Stroke::new(if is_current || hovered { 1.5 } else { 1.0 }, color);
     let text = if is_current {
-        COLOR_BG_PRIMARY
+        bg_primary()
     } else if hovered {
-        Color32::WHITE
+        text_bright()
     } else {
         color.linear_multiply(1.35)
     };
@@ -565,14 +565,14 @@ pub fn render_graph_canvas(
             Align2::RIGHT_CENTER,
             "COMMIT",
             font_small(),
-            COLOR_TEXT_MUTED,
+            text_muted(),
         );
         h_painter.line_segment(
             [
                 pos2(left_x, h_rect.top() + 3.0),
                 pos2(left_x, h_rect.bottom() - 3.0),
             ],
-            Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+            Stroke::new(1.0, border_subtle()),
         );
         right_cursor = left_x;
         Some(left_x)
@@ -593,14 +593,14 @@ pub fn render_graph_canvas(
             Align2::RIGHT_CENTER,
             "DATE",
             font_small(),
-            COLOR_TEXT_MUTED,
+            text_muted(),
         );
         h_painter.line_segment(
             [
                 pos2(left_x, h_rect.top() + 3.0),
                 pos2(left_x, h_rect.bottom() - 3.0),
             ],
-            Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+            Stroke::new(1.0, border_subtle()),
         );
         right_cursor = left_x;
         Some(left_x)
@@ -621,14 +621,14 @@ pub fn render_graph_canvas(
             Align2::RIGHT_CENTER,
             "AUTHOR",
             font_small(),
-            COLOR_TEXT_MUTED,
+            text_muted(),
         );
         h_painter.line_segment(
             [
                 pos2(left_x, h_rect.top() + 3.0),
                 pos2(left_x, h_rect.bottom() - 3.0),
             ],
-            Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+            Stroke::new(1.0, border_subtle()),
         );
         right_cursor = left_x;
         Some(left_x)
@@ -648,14 +648,14 @@ pub fn render_graph_canvas(
             Align2::LEFT_CENTER,
             "GRAPH",
             font_small(),
-            COLOR_TEXT_MUTED,
+            text_muted(),
         );
         h_painter.line_segment(
             [
                 pos2(graph_sep_x, h_rect.top() + 3.0),
                 pos2(graph_sep_x, h_rect.bottom() - 3.0),
             ],
-            Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+            Stroke::new(1.0, border_subtle()),
         );
     }
 
@@ -673,7 +673,7 @@ pub fn render_graph_canvas(
             egui::Align::Min,
             "COMMIT MESSAGE",
             font_small(),
-            COLOR_TEXT_MUTED,
+            text_muted(),
             desc_right - desc_left,
         );
     }
@@ -831,9 +831,9 @@ pub fn render_graph_canvas(
                     );
 
                     let bg_color = if is_wip_selected {
-                        COLOR_BG_SELECTED
+                        bg_selected()
                     } else if resp.hovered() {
-                        COLOR_BG_HOVER
+                        bg_hover()
                     } else {
                         Color32::TRANSPARENT
                     };
@@ -891,7 +891,7 @@ pub fn render_graph_canvas(
                                             requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
                                             ui.close();
                                         }
-                                        if ui.button(egui::RichText::new("🗑 Drop").color(COLOR_DANGER)).on_hover_text("Delete this stash").clicked() {
+                                        if ui.button(egui::RichText::new("🗑 Drop").color(danger())).on_hover_text("Delete this stash").clicked() {
                                             requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
                                             ui.close();
                                         }
@@ -920,7 +920,7 @@ pub fn render_graph_canvas(
                         }
                         if repo.changes > 0 {
                             ui.separator();
-                            if ui.button(egui::RichText::new("🗑 Discard all changes...").color(COLOR_DANGER)).clicked() {
+                            if ui.button(egui::RichText::new("🗑 Discard all changes...").color(danger())).clicked() {
                                 requested_action = Some(GraphAction::DiscardAll);
                                 ui.close();
                             }
@@ -967,7 +967,7 @@ pub fn render_graph_canvas(
                         for line in &layout.bottom {
                             let from_x = lane_x(line.from);
                             let to_x = lane_x(line.to);
-                            let stroke = Stroke::new(2.0, COLOR_SUCCESS);
+                            let stroke = Stroke::new(2.0, success());
 
                             if line.from == line.to {
                                 graph_painter.line_segment([pos2(from_x, y_mid - 0.5), pos2(to_x, y_bottom + 0.5)], stroke);
@@ -988,8 +988,8 @@ pub fn render_graph_canvas(
                         // WIP hollow circle
                         let dot_x = lane_x(layout.col);
                         let dot_center = pos2(dot_x, y_mid);
-                        graph_painter.circle_filled(dot_center, DOT_RADIUS + 1.0, COLOR_BG_PRIMARY);
-                        graph_painter.circle_stroke(dot_center, DOT_RADIUS + 1.0, Stroke::new(2.0, COLOR_SUCCESS));
+                        graph_painter.circle_filled(dot_center, DOT_RADIUS + 1.0, bg_primary());
+                        graph_painter.circle_stroke(dot_center, DOT_RADIUS + 1.0, Stroke::new(2.0, success()));
                     }
 
                     // WIP badge & label
@@ -999,9 +999,9 @@ pub fn render_graph_canvas(
                     let stat_rect = Rect::from_min_size(pos2(badge_x, y_mid - 9.0), vec2(stat_w, 18.0));
 
                     let wip_painter = painter.with_clip_rect(rect);
-                    wip_painter.rect_filled(stat_rect, CornerRadius::same(3), COLOR_SUCCESS.linear_multiply(0.2));
-                    wip_painter.rect_stroke(stat_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_SUCCESS), egui::epaint::StrokeKind::Inside);
-                    wip_painter.text(stat_rect.center(), Align2::CENTER_CENTER, &stat_text, font_small(), COLOR_SUCCESS);
+                    wip_painter.rect_filled(stat_rect, CornerRadius::same(3), success().linear_multiply(0.2));
+                    wip_painter.rect_stroke(stat_rect, CornerRadius::same(3), Stroke::new(1.0, success()), egui::epaint::StrokeKind::Inside);
+                    wip_painter.text(stat_rect.center(), Align2::CENTER_CENTER, &stat_text, font_small(), success());
 
                     let wip_text_x = badge_x + stat_w + 8.0;
                     let max_wip_x = rect.right() - 10.0;
@@ -1010,7 +1010,7 @@ pub fn render_graph_canvas(
                             pos2(wip_text_x, rect.top()),
                             pos2(max_wip_x, rect.bottom()),
                         ));
-                        text_painter.text(pos2(wip_text_x, y_mid), Align2::LEFT_CENTER, "// WIP", font_body(), COLOR_ACCENT_PURPLE);
+                        text_painter.text(pos2(wip_text_x, y_mid), Align2::LEFT_CENTER, "// WIP", font_body(), purple());
                         let sub_text = format!(": Uncommitted changes ({} file{} modified)", repo.changes, if repo.changes == 1 { "" } else { "s" });
                         crate::fit::paint_elided(
                             &text_painter,
@@ -1018,7 +1018,7 @@ pub fn render_graph_canvas(
                             egui::Align::Min,
                             &sub_text,
                             font_body(),
-                            COLOR_TEXT_DIM,
+                            text_dim(),
                             max_wip_x - (wip_text_x + 46.0),
                         );
                     }
@@ -1030,13 +1030,13 @@ pub fn render_graph_canvas(
                 if row_idx >= repo.rows.len() {
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
                     if resp.hovered() {
-                        ui.painter().rect_filled(rect, CornerRadius::same(3), COLOR_BG_HOVER);
+                        ui.painter().rect_filled(rect, CornerRadius::same(3), bg_hover());
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     let p = ui.painter().with_clip_rect(rect);
                     let ic_r = Rect::from_min_size(pos2(rect.center().x - 75.0, rect.center().y - 7.0), vec2(14.0, 14.0));
-                    paint_codicon(&p, ic_r, Codicon::ArrowDown, COLOR_ACCENT);
-                    p.text(pos2(rect.center().x - 55.0, rect.center().y), Align2::LEFT_CENTER, "Load more commits...", font_body(), COLOR_ACCENT);
+                    paint_codicon(&p, ic_r, Codicon::ArrowDown, accent());
+                    p.text(pos2(rect.center().x - 55.0, rect.center().y), Align2::LEFT_CENTER, "Load more commits...", font_body(), accent());
                     if resp.clicked() {
                         requested_action = Some(GraphAction::LoadMore);
                     }
@@ -1057,9 +1057,9 @@ pub fn render_graph_canvas(
 
                 // Row background highlight
                 let bg_color = if is_selected {
-                    COLOR_BG_SELECTED
+                    bg_selected()
                 } else if resp.hovered() {
-                    COLOR_BG_HOVER
+                    bg_hover()
                 } else {
                     Color32::TRANSPARENT
                 };
@@ -1097,10 +1097,10 @@ pub fn render_graph_canvas(
                         for s in stashes {
                             ui.horizontal(|ui| {
                                 let (ic_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                                paint_codicon(ui.painter(), ic_rect, Codicon::Stash, COLOR_ACCENT_PURPLE);
-                                ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(COLOR_ACCENT_PURPLE));
+                                paint_codicon(ui.painter(), ic_rect, Codicon::Stash, purple());
+                                ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(purple()));
                             });
-                            ui.label(egui::RichText::new(&s.message).font(font_small()).color(COLOR_TEXT_DIM));
+                            ui.label(egui::RichText::new(&s.message).font(font_small()).color(text_dim()));
                             ui.add_space(4.0);
 
                             if ui.button(format!("📥 Apply '{}' (keep stash)", s.r#ref)).on_hover_text("Apply changes to working tree and keep stash in stash list").clicked() {
@@ -1115,7 +1115,7 @@ pub fn render_graph_canvas(
                                 requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
                                 ui.close();
                             }
-                            if ui.button(egui::RichText::new(format!("🗑 Drop '{}' (delete stash)", s.r#ref)).color(COLOR_DANGER)).on_hover_text("Permanently discard this stash").clicked() {
+                            if ui.button(egui::RichText::new(format!("🗑 Drop '{}' (delete stash)", s.r#ref)).color(danger())).on_hover_text("Permanently discard this stash").clicked() {
                                 requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
                                 ui.close();
                             }
@@ -1139,13 +1139,13 @@ pub fn render_graph_canvas(
 
                             for b in branches {
                                 if b.current {
-                                    ui.label(egui::RichText::new(format!("✓ Current branch: {}", b.name)).font(font_body()).color(COLOR_SUCCESS));
+                                    ui.label(egui::RichText::new(format!("✓ Current branch: {}", b.name)).font(font_body()).color(success()));
                                 } else {
                                     if ui.button(format!("Checkout branch '{}'", b.name)).clicked() {
                                         requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
                                         ui.close();
                                     }
-                                    if ui.button(egui::RichText::new(format!("🗑 Delete branch '{}'", b.name)).color(COLOR_DANGER)).clicked() {
+                                    if ui.button(egui::RichText::new(format!("🗑 Delete branch '{}'", b.name)).color(danger())).clicked() {
                                         requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
                                         ui.close();
                                     }
@@ -1158,7 +1158,7 @@ pub fn render_graph_canvas(
 
                             if deletable_branches.len() > 1 {
                                 ui.add_space(2.0);
-                                if ui.button(egui::RichText::new(format!("🗑 Delete all local branches on this commit ({} branches)...", deletable_branches.len())).color(COLOR_DANGER).strong())
+                                if ui.button(egui::RichText::new(format!("🗑 Delete all local branches on this commit ({} branches)...", deletable_branches.len())).color(danger()).strong())
                                     .on_hover_text("Delete all non-checked-out local branches pointing to this commit")
                                     .clicked()
                                 {
@@ -1199,7 +1199,7 @@ pub fn render_graph_canvas(
                                     }
                                 }
 
-                                if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from origin...", rb.name)).color(COLOR_DANGER))
+                                if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from origin...", rb.name)).color(danger()))
                                     .on_hover_text(format!("Delete remote branch '{}' on remote server (git push --delete)", rb.name))
                                     .clicked()
                                 {
@@ -1219,14 +1219,14 @@ pub fn render_graph_canvas(
                                     requested_action = Some(GraphAction::CheckoutTag(t.name.clone()));
                                     ui.close();
                                 }
-                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}'", t.name)).color(COLOR_DANGER))
+                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}'", t.name)).color(danger()))
                                     .on_hover_text(format!("Delete local tag '{}'", t.name))
                                     .clicked()
                                 {
                                     requested_action = Some(GraphAction::DeleteTag(t.name.clone()));
                                     ui.close();
                                 }
-                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote origin...", t.name)).color(COLOR_DANGER))
+                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote origin...", t.name)).color(danger()))
                                     .on_hover_text(format!("Delete tag '{}' on remote origin (git push origin --delete)", t.name))
                                     .clicked()
                                 {
@@ -1238,7 +1238,7 @@ pub fn render_graph_canvas(
                             if tags.len() > 1 {
                                 let tag_names: Vec<String> = tags.iter().map(|t| t.name.clone()).collect();
                                 ui.add_space(2.0);
-                                if ui.button(egui::RichText::new(format!("🗑 Delete all tags on this commit ({} tags)...", tags.len())).color(COLOR_DANGER).strong())
+                                if ui.button(egui::RichText::new(format!("🗑 Delete all tags on this commit ({} tags)...", tags.len())).color(danger()).strong())
                                     .on_hover_text("Delete all tags pointing to this commit")
                                     .clicked()
                                 {
@@ -1450,7 +1450,7 @@ pub fn render_graph_canvas(
                                             requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
                                             ui.close();
                                         }
-                                        if ui.button(egui::RichText::new("🗑 Drop").color(COLOR_DANGER)).clicked() {
+                                        if ui.button(egui::RichText::new("🗑 Drop").color(danger())).clicked() {
                                             requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
                                             ui.close();
                                         }
@@ -1493,7 +1493,7 @@ pub fn render_graph_canvas(
                     let from_x = lane_x(line.from);
                     let to_x = lane_x(line.to);
                     let stroke = if line.is_dashed {
-                        Stroke::new(2.0, COLOR_ACCENT_PURPLE)
+                        Stroke::new(2.0, purple())
                     } else {
                         Stroke::new(2.0, lane_color(line.color))
                     };
@@ -1530,7 +1530,7 @@ pub fn render_graph_canvas(
                     let from_x = lane_x(line.from);
                     let to_x = lane_x(line.to);
                     let stroke = if line.is_dashed {
-                        Stroke::new(2.0, COLOR_ACCENT_PURPLE)
+                        Stroke::new(2.0, purple())
                     } else {
                         Stroke::new(2.0, lane_color(line.color))
                     };
@@ -1563,21 +1563,21 @@ pub fn render_graph_canvas(
                 // 3. Commit Dot
                 let dot_x = lane_x(layout.col);
                 let dot_center = pos2(dot_x, y_mid);
-                let dot_color = if is_stash { COLOR_ACCENT_PURPLE } else { lane_color(layout.color) };
+                let dot_color = if is_stash { purple() } else { lane_color(layout.color) };
 
                 if is_selected {
                     // Halo on selected node
-                    graph_painter.circle_filled(dot_center, DOT_RADIUS + 3.5, COLOR_ACCENT.linear_multiply(0.45));
+                    graph_painter.circle_filled(dot_center, DOT_RADIUS + 3.5, accent().linear_multiply(0.45));
                 }
 
                 if is_stash {
                     // Stash commit dot: hollow node with purple outline and purple center dot
-                    graph_painter.circle_filled(dot_center, DOT_RADIUS + 0.5, COLOR_BG_PRIMARY);
-                    graph_painter.circle_stroke(dot_center, DOT_RADIUS + 0.5, Stroke::new(2.0, COLOR_ACCENT_PURPLE));
-                    graph_painter.circle_filled(dot_center, DOT_RADIUS - 1.5, COLOR_ACCENT_PURPLE);
+                    graph_painter.circle_filled(dot_center, DOT_RADIUS + 0.5, bg_primary());
+                    graph_painter.circle_stroke(dot_center, DOT_RADIUS + 0.5, Stroke::new(2.0, purple()));
+                    graph_painter.circle_filled(dot_center, DOT_RADIUS - 1.5, purple());
                 } else if layout.is_merge {
                     // Distinct hollow node for merge commits
-                    graph_painter.circle_filled(dot_center, DOT_RADIUS + 0.5, COLOR_BG_PRIMARY);
+                    graph_painter.circle_filled(dot_center, DOT_RADIUS + 0.5, bg_primary());
                     graph_painter.circle_stroke(dot_center, DOT_RADIUS + 0.5, Stroke::new(2.5, dot_color));
                 } else {
                     graph_painter.circle_filled(dot_center, DOT_RADIUS, dot_color);
@@ -1599,7 +1599,7 @@ pub fn render_graph_canvas(
                         egui::Align::Max,
                         short_sha,
                         font_code(),
-                        COLOR_TEXT_DIM,
+                        text_dim(),
                         right_cursor - 8.0 - (left_x + 4.0),
                     );
                     right_cursor = left_x;
@@ -1613,7 +1613,7 @@ pub fn render_graph_canvas(
                         .map(|dt| dt.format("%Y-%m-%d").to_string())
                         .unwrap_or_default();
                     let clip = Rect::from_min_max(pos2(left_x, rect.top()), pos2(right_cursor, rect.bottom()));
-                    row_painter.with_clip_rect(clip).text(pos2(right_cursor - 8.0, y_mid), Align2::RIGHT_CENTER, &date_str, font_small(), COLOR_TEXT_MUTED);
+                    row_painter.with_clip_rect(clip).text(pos2(right_cursor - 8.0, y_mid), Align2::RIGHT_CENTER, &date_str, font_small(), text_muted());
                     right_cursor = left_x;
                 }
 
@@ -1628,7 +1628,7 @@ pub fn render_graph_canvas(
                         egui::Align::Max,
                         &row.author,
                         font_small(),
-                        COLOR_TEXT_MUTED,
+                        text_muted(),
                         right_cursor - 8.0 - (left_x + 4.0),
                     );
                     right_cursor = left_x;
@@ -1719,14 +1719,14 @@ pub fn render_graph_canvas(
                                 let deletable: Vec<String> = branches.iter().filter(|b| !b.current).map(|b| b.name.clone()).collect();
                                 for b in branches {
                                     if b.current {
-                                        ui.label(egui::RichText::new(format!("✓ {}", b.name)).color(COLOR_SUCCESS));
+                                        ui.label(egui::RichText::new(format!("✓ {}", b.name)).color(success()));
                                     } else {
                                         ui.horizontal(|ui| {
                                             if ui.button(format!("Checkout '{}'", b.name)).clicked() {
                                                 requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
                                                 ui.close();
                                             }
-                                            if ui.button(egui::RichText::new("🗑").color(COLOR_DANGER)).on_hover_text(format!("Delete branch '{}'", b.name)).clicked() {
+                                            if ui.button(egui::RichText::new("🗑").color(danger())).on_hover_text(format!("Delete branch '{}'", b.name)).clicked() {
                                                 requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
                                                 ui.close();
                                             }
@@ -1735,7 +1735,7 @@ pub fn render_graph_canvas(
                                 }
                                 if deletable.len() > 1 {
                                     ui.separator();
-                                    if ui.button(egui::RichText::new(format!("🗑 Delete all local branches ({})...", deletable.len())).color(COLOR_DANGER).strong()).clicked() {
+                                    if ui.button(egui::RichText::new(format!("🗑 Delete all local branches ({})...", deletable.len())).color(danger()).strong()).clicked() {
                                         requested_action = Some(GraphAction::DeleteAllBranchesPrompt {
                                             commit_hash: row.hash.clone(),
                                             branches: deletable,
@@ -1765,14 +1765,14 @@ pub fn render_graph_canvas(
                             }
 
                             let bg_fill = if is_chip_hovered {
-                                COLOR_TEXT_MUTED.linear_multiply(0.4)
+                                text_muted().linear_multiply(0.4)
                             } else {
-                                COLOR_TEXT_MUTED.linear_multiply(0.18)
+                                text_muted().linear_multiply(0.18)
                             };
                             let border_stroke = if is_chip_hovered {
-                                Stroke::new(1.5, Color32::WHITE)
+                                Stroke::new(1.5, text_bright())
                             } else {
-                                Stroke::new(1.0, COLOR_TEXT_MUTED)
+                                Stroke::new(1.0, text_muted())
                             };
 
                             row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
@@ -1781,18 +1781,18 @@ pub fn render_graph_canvas(
                                 pos2(c_rect.left() + 4.0, c_rect.center().y - 6.0),
                                 vec2(12.0, 12.0),
                             );
-                            paint_codicon(&row_painter, icon_rect, Codicon::Cloud, COLOR_TEXT_MUTED);
+                            paint_codicon(&row_painter, icon_rect, Codicon::Cloud, text_muted());
                             row_painter.text(
                                 pos2(icon_rect.right() + 3.0, c_rect.center().y),
                                 Align2::LEFT_CENTER,
                                 &rb.name,
                                 font_small(),
-                                if is_chip_hovered { Color32::WHITE } else { COLOR_TEXT_PRIMARY },
+                                if is_chip_hovered { text_bright() } else { text_primary() },
                             );
 
                             chip_resp.context_menu(|ui| {
                                 ui.set_min_width(240.0);
-                                ui.label(egui::RichText::new(format!("Remote: {}", rb.name)).font(font_heading()).color(COLOR_ACCENT_CYAN));
+                                ui.label(egui::RichText::new(format!("Remote: {}", rb.name)).font(font_heading()).color(info()));
                                 ui.separator();
                                 if ui.button(format!("Checkout '{}' (create tracking)", rb.name)).clicked() {
                                     requested_action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
@@ -1803,7 +1803,7 @@ pub fn render_graph_canvas(
                                     ui.close();
                                 }
                                 ui.separator();
-                                if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from origin...", rb.name)).color(COLOR_DANGER))
+                                if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from origin...", rb.name)).color(danger()))
                                     .on_hover_text(format!("Permanently delete branch '{}' on remote server (git push --delete)", rb.name))
                                     .clicked()
                                 {
@@ -1815,17 +1815,17 @@ pub fn render_graph_canvas(
                                     let deletable: Vec<String> = branches.iter().filter(|b| !b.current).map(|b| b.name.clone()).collect();
                                     if !deletable.is_empty() {
                                         ui.separator();
-                                        ui.label(egui::RichText::new("Local branches on this commit:").font(font_small()).color(COLOR_TEXT_DIM));
+                                        ui.label(egui::RichText::new("Local branches on this commit:").font(font_small()).color(text_dim()));
                                         for b in branches {
                                             if !b.current {
-                                                if ui.button(egui::RichText::new(format!("🗑 Delete local branch '{}'", b.name)).color(COLOR_DANGER)).clicked() {
+                                                if ui.button(egui::RichText::new(format!("🗑 Delete local branch '{}'", b.name)).color(danger())).clicked() {
                                                     requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
                                                     ui.close();
                                                 }
                                             }
                                         }
                                         if deletable.len() > 1 {
-                                            if ui.button(egui::RichText::new(format!("🗑 Delete all local branches ({})...", deletable.len())).color(COLOR_DANGER).strong()).clicked() {
+                                            if ui.button(egui::RichText::new(format!("🗑 Delete all local branches ({})...", deletable.len())).color(danger()).strong()).clicked() {
                                                 requested_action = Some(GraphAction::DeleteAllBranchesPrompt {
                                                     commit_hash: row.hash.clone(),
                                                     branches: deletable,
@@ -1839,16 +1839,16 @@ pub fn render_graph_canvas(
                                 if let Some(tags) = state.tags_by_hash.get(row.hash.as_str()) {
                                     if !tags.is_empty() {
                                         ui.separator();
-                                        ui.label(egui::RichText::new("Tags on this commit:").font(font_small()).color(COLOR_TEXT_DIM));
+                                        ui.label(egui::RichText::new("Tags on this commit:").font(font_small()).color(text_dim()));
                                         for t in tags {
-                                            if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}'", t.name)).color(COLOR_DANGER)).clicked() {
+                                            if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}'", t.name)).color(danger())).clicked() {
                                                 requested_action = Some(GraphAction::DeleteTag(t.name.clone()));
                                                 ui.close();
                                             }
                                         }
                                         if tags.len() > 1 {
                                             let tag_names: Vec<String> = tags.iter().map(|t| t.name.clone()).collect();
-                                            if ui.button(egui::RichText::new(format!("🗑 Delete all tags ({})...", tags.len())).color(COLOR_DANGER).strong()).clicked() {
+                                            if ui.button(egui::RichText::new(format!("🗑 Delete all tags ({})...", tags.len())).color(danger()).strong()).clicked() {
                                                 requested_action = Some(GraphAction::DeleteAllTagsPrompt {
                                                     commit_hash: row.hash.clone(),
                                                     tags: tag_names,
@@ -1886,23 +1886,23 @@ pub fn render_graph_canvas(
                             }
 
                             let bg_fill = if is_chip_hovered {
-                                COLOR_WARNING.linear_multiply(0.35)
+                                warning().linear_multiply(0.35)
                             } else {
-                                COLOR_WARNING.linear_multiply(0.2)
+                                warning().linear_multiply(0.2)
                             };
                             let border_stroke = if is_chip_hovered {
-                                Stroke::new(1.5, COLOR_WARNING)
+                                Stroke::new(1.5, warning())
                             } else {
-                                Stroke::new(1.0, COLOR_WARNING)
+                                Stroke::new(1.0, warning())
                             };
 
                             row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
                             row_painter.rect_stroke(c_rect, CornerRadius::same(3), border_stroke, egui::epaint::StrokeKind::Inside);
-                            row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &t.name, font_small(), COLOR_WARNING);
+                            row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &t.name, font_small(), warning());
 
                             chip_resp.context_menu(|ui| {
                                 ui.set_min_width(240.0);
-                                ui.label(egui::RichText::new(format!("Tag: {}", t.name)).font(font_heading()).color(COLOR_WARNING));
+                                ui.label(egui::RichText::new(format!("Tag: {}", t.name)).font(font_heading()).color(warning()));
                                 ui.separator();
                                 if ui.button(format!("Checkout tag '{}' (detached HEAD)", t.name)).clicked() {
                                     requested_action = Some(GraphAction::CheckoutTag(t.name.clone()));
@@ -1921,11 +1921,11 @@ pub fn render_graph_canvas(
                                     ui.close();
                                 }
                                 ui.separator();
-                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' (local)", t.name)).color(COLOR_DANGER)).clicked() {
+                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' (local)", t.name)).color(danger())).clicked() {
                                     requested_action = Some(GraphAction::DeleteTag(t.name.clone()));
                                     ui.close();
                                 }
-                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote origin...", t.name)).color(COLOR_DANGER)).clicked() {
+                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote origin...", t.name)).color(danger())).clicked() {
                                     requested_action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
                                     ui.close();
                                 }
@@ -1933,7 +1933,7 @@ pub fn render_graph_canvas(
                                 if tags.len() > 1 {
                                     let tag_names: Vec<String> = tags.iter().map(|tag| tag.name.clone()).collect();
                                     ui.separator();
-                                    if ui.button(egui::RichText::new(format!("🗑 Delete all tags on this commit ({} tags)...", tags.len())).color(COLOR_DANGER).strong()).clicked() {
+                                    if ui.button(egui::RichText::new(format!("🗑 Delete all tags on this commit ({} tags)...", tags.len())).color(danger()).strong()).clicked() {
                                         requested_action = Some(GraphAction::DeleteAllTagsPrompt {
                                             commit_hash: row.hash.clone(),
                                             tags: tag_names,
@@ -1946,17 +1946,17 @@ pub fn render_graph_canvas(
                                     let deletable: Vec<String> = branches.iter().filter(|b| !b.current).map(|b| b.name.clone()).collect();
                                     if !deletable.is_empty() {
                                         ui.separator();
-                                        ui.label(egui::RichText::new("Local branches on this commit:").font(font_small()).color(COLOR_TEXT_DIM));
+                                        ui.label(egui::RichText::new("Local branches on this commit:").font(font_small()).color(text_dim()));
                                         for b in branches {
                                             if !b.current {
-                                                if ui.button(egui::RichText::new(format!("🗑 Delete local branch '{}'", b.name)).color(COLOR_DANGER)).clicked() {
+                                                if ui.button(egui::RichText::new(format!("🗑 Delete local branch '{}'", b.name)).color(danger())).clicked() {
                                                     requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
                                                     ui.close();
                                                 }
                                             }
                                         }
                                         if deletable.len() > 1 {
-                                            if ui.button(egui::RichText::new(format!("🗑 Delete all local branches ({})...", deletable.len())).color(COLOR_DANGER).strong()).clicked() {
+                                            if ui.button(egui::RichText::new(format!("🗑 Delete all local branches ({})...", deletable.len())).color(danger()).strong()).clicked() {
                                                 requested_action = Some(GraphAction::DeleteAllBranchesPrompt {
                                                     commit_hash: row.hash.clone(),
                                                     branches: deletable,
@@ -1995,12 +1995,12 @@ pub fn render_graph_canvas(
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
                             let color = if hovered {
-                                COLOR_WARNING.linear_multiply(0.85)
+                                warning().linear_multiply(0.85)
                             } else {
-                                COLOR_WARNING.linear_multiply(0.6)
+                                warning().linear_multiply(0.6)
                             };
                             if hovered {
-                                row_painter.rect_filled(c_rect, CornerRadius::same(3), COLOR_WARNING.linear_multiply(0.12));
+                                row_painter.rect_filled(c_rect, CornerRadius::same(3), warning().linear_multiply(0.12));
                             }
                             paint_dashed_rect(&row_painter, c_rect, color);
                             let icon_rect = Rect::from_min_size(pos2(c_rect.left() + 4.0, c_rect.center().y - 6.0), vec2(12.0, 12.0));
@@ -2010,8 +2010,8 @@ pub fn render_graph_canvas(
                             let first_remote = t.remotes.first().cloned().unwrap_or_else(|| "origin".to_string());
                             chip_resp.context_menu(|ui| {
                                 ui.set_min_width(240.0);
-                                ui.label(egui::RichText::new(format!("☁ Remote tag: {}", t.name)).font(font_heading()).color(COLOR_WARNING));
-                                ui.label(egui::RichText::new(format!("Only on {}", remotes)).font(font_small()).color(COLOR_TEXT_DIM));
+                                ui.label(egui::RichText::new(format!("☁ Remote tag: {}", t.name)).font(font_heading()).color(warning()));
+                                ui.label(egui::RichText::new(format!("Only on {}", remotes)).font(font_small()).color(text_dim()));
                                 ui.separator();
                                 if ui.button(format!("⬇ Restore tag '{}' from {}", t.name, first_remote)).clicked() {
                                     requested_action = Some(GraphAction::FetchRemoteTag { remote: first_remote.clone(), tag: t.name.clone() });
@@ -2023,7 +2023,7 @@ pub fn render_graph_canvas(
                                 }
                                 if t.remotes.iter().any(|remote| remote == "origin") {
                                     ui.separator();
-                                    if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote origin...", t.name)).color(COLOR_DANGER)).clicked() {
+                                    if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote origin...", t.name)).color(danger())).clicked() {
                                         requested_action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
                                         ui.close();
                                     }
@@ -2052,11 +2052,11 @@ pub fn render_graph_canvas(
                         let chip_width = label_text.len() as f32 * 6.8 + 24.0;
                         if content_x + chip_width + 30.0 < max_content_x {
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
-                            row_painter.rect_filled(c_rect, CornerRadius::same(3), COLOR_ACCENT_CYAN.linear_multiply(0.22));
-                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, COLOR_ACCENT_CYAN), egui::epaint::StrokeKind::Inside);
+                            row_painter.rect_filled(c_rect, CornerRadius::same(3), info().linear_multiply(0.22));
+                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, info()), egui::epaint::StrokeKind::Inside);
                             let ic_rect = Rect::from_min_size(pos2(c_rect.left() + 4.0, c_rect.center().y - 6.0), vec2(12.0, 12.0));
-                            paint_codicon(&row_painter, ic_rect, Codicon::GitFork, COLOR_ACCENT_CYAN);
-                            row_painter.text(pos2(c_rect.left() + 18.0, c_rect.center().y), Align2::LEFT_CENTER, &label_text, font_small(), Color32::from_rgb(0xa8, 0xee, 0xf0));
+                            paint_codicon(&row_painter, ic_rect, Codicon::GitFork, info());
+                            row_painter.text(pos2(c_rect.left() + 18.0, c_rect.center().y), Align2::LEFT_CENTER, &label_text, font_small(), mix(info(), text_bright(), 0.55));
                             content_x += chip_width + 5.0;
                         }
                     }
@@ -2081,14 +2081,14 @@ pub fn render_graph_canvas(
                             }
 
                             let bg_fill = if is_chip_hovered {
-                                COLOR_ACCENT_PURPLE.linear_multiply(0.42)
+                                purple().linear_multiply(0.42)
                             } else {
-                                COLOR_ACCENT_PURPLE.linear_multiply(0.22)
+                                purple().linear_multiply(0.22)
                             };
                             let border_color = if is_chip_hovered {
-                                Color32::WHITE
+                                text_bright()
                             } else {
-                                COLOR_ACCENT_PURPLE
+                                purple()
                             };
 
                             row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
@@ -2100,13 +2100,13 @@ pub fn render_graph_canvas(
                                 Align2::LEFT_CENTER,
                                 label_text,
                                 font_small(),
-                                if is_chip_hovered { Color32::WHITE } else { Color32::from_rgb(0xdf, 0xbf, 0xf0) },
+                                if is_chip_hovered { text_bright() } else { mix(purple(), text_bright(), 0.55) },
                             );
 
                             chip_resp.context_menu(|ui| {
                                 ui.set_min_width(220.0);
-                                ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(COLOR_ACCENT_PURPLE));
-                                ui.label(egui::RichText::new(&s.message).font(font_small()).color(COLOR_TEXT_DIM));
+                                ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(purple()));
+                                ui.label(egui::RichText::new(&s.message).font(font_small()).color(text_dim()));
                                 ui.separator();
                                 if ui.button(format!("📥 Apply '{}' (keep stash)", s.r#ref)).clicked() {
                                     requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
@@ -2120,7 +2120,7 @@ pub fn render_graph_canvas(
                                     requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
                                     ui.close();
                                 }
-                                if ui.button(egui::RichText::new(format!("🗑 Drop '{}'", s.r#ref)).color(COLOR_DANGER)).clicked() {
+                                if ui.button(egui::RichText::new(format!("🗑 Drop '{}'", s.r#ref)).color(danger())).clicked() {
                                     requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
                                     ui.close();
                                 }
@@ -2143,9 +2143,9 @@ pub fn render_graph_canvas(
                 // Subject Text (strictly clipped to available width without overlapping metadata)
                 if content_x < max_content_x {
                     let subject_color = if is_selected {
-                        COLOR_TEXT_BRIGHT
+                        text_bright()
                     } else {
-                        COLOR_TEXT_PRIMARY
+                        text_primary()
                     };
                     let subject_painter = row_painter.with_clip_rect(Rect::from_min_max(
                         pos2(content_x, rect.top()),
@@ -2184,12 +2184,12 @@ pub fn render_graph_canvas(
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
             ui.painter().line_segment(
                 [pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)],
-                Stroke::new(2.0, COLOR_ACCENT),
+                Stroke::new(2.0, accent()),
             );
         } else {
             ui.painter().line_segment(
                 [pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)],
-                Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+                Stroke::new(1.0, border_subtle()),
             );
         }
         if sep_resp.dragged() {
@@ -2224,12 +2224,12 @@ pub fn render_graph_canvas(
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
             ui.painter().line_segment(
                 [pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)],
-                Stroke::new(2.0, COLOR_ACCENT),
+                Stroke::new(2.0, accent()),
             );
         } else {
             ui.painter().line_segment(
                 [pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)],
-                Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+                Stroke::new(1.0, border_subtle()),
             );
         }
         if sep_resp.dragged() {
@@ -2264,12 +2264,12 @@ pub fn render_graph_canvas(
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
             ui.painter().line_segment(
                 [pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)],
-                Stroke::new(2.0, COLOR_ACCENT),
+                Stroke::new(2.0, accent()),
             );
         } else {
             ui.painter().line_segment(
                 [pos2(left_x, canvas_top), pos2(left_x, canvas_bottom)],
-                Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+                Stroke::new(1.0, border_subtle()),
             );
         }
         if sep_resp.dragged() {
@@ -2306,7 +2306,7 @@ pub fn render_graph_canvas(
                 pos2(graph_sep_x, canvas_top),
                 pos2(graph_sep_x, canvas_bottom),
             ],
-            Stroke::new(2.0, COLOR_ACCENT),
+            Stroke::new(2.0, accent()),
         );
     } else {
         ui.painter().line_segment(
@@ -2314,7 +2314,7 @@ pub fn render_graph_canvas(
                 pos2(graph_sep_x, canvas_top),
                 pos2(graph_sep_x, canvas_bottom),
             ],
-            Stroke::new(1.0, COLOR_BORDER_SUBTLE),
+            Stroke::new(1.0, border_subtle()),
         );
     }
     if sep_resp.dragged() {
@@ -2351,7 +2351,7 @@ mod tests {
             local_branch_chip_colors(color, true, false);
         assert_eq!(current_fill, color);
         assert_eq!(current_stroke.color, color);
-        assert_eq!(current_text, COLOR_BG_PRIMARY);
+        assert_eq!(current_text, bg_primary());
 
         let (other_fill, other_stroke, _) = local_branch_chip_colors(color, false, false);
         assert_eq!(other_fill, Color32::TRANSPARENT);

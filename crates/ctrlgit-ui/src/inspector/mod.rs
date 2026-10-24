@@ -10,8 +10,9 @@ use crate::icons::*;
 use crate::inspector::conflict_merge::ConflictEditorState;
 use crate::inspector::diff_view::{DiffMode, DiffSelectionState};
 use crate::inspector::file_tree::{TreeNode, render_tree_node, render_working_tree_node};
+use crate::buttons::*;
 use crate::theme::*;
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use ctrlgit_core::types::{CommitDetail, FileChange, RepoState};
 use std::collections::HashSet;
 
@@ -173,7 +174,7 @@ pub fn render_inspector(
                         &md.target[..7.min(md.target.len())]
                     ))
                     .font(font_small())
-                    .color(COLOR_TEXT_MUTED),
+                    .color(text_muted()),
                 )
                 .wrap(),
             );
@@ -300,12 +301,12 @@ pub fn render_inspector(
                         for file in &md.files {
                             let is_selected = selected_path == Some(&file.path);
                             let status_color = match file.status.as_str() {
-                                "C" => Color32::from_rgb(100, 230, 222),
-                                "A" => COLOR_SUCCESS,
-                                "D" => COLOR_DANGER,
-                                "M" => COLOR_WARNING,
-                                "R" => COLOR_ACCENT_PURPLE,
-                                _ => COLOR_TEXT_MUTED,
+                                "C" => conflict(),
+                                "A" => success(),
+                                "D" => danger(),
+                                "M" => warning(),
+                                "R" => purple(),
+                                _ => text_muted(),
                             };
 
                             if panel_kit::skip_offscreen_row(ui, 20.0) {
@@ -321,7 +322,7 @@ pub fn render_inspector(
                                 ui.painter().rect_filled(
                                     row_rect,
                                     CornerRadius::same(2),
-                                    COLOR_BG_HOVER,
+                                    bg_hover(),
                                 );
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
@@ -358,9 +359,9 @@ pub fn render_inspector(
                                 row_rect.max,
                             ));
                             let text_color = if is_selected {
-                                Color32::WHITE
+                                text_bright()
                             } else {
-                                COLOR_TEXT_PRIMARY
+                                text_primary()
                             };
                             text_clip.text(
                                 egui::pos2(row_rect.left() + 24.0, row_rect.center().y),
@@ -560,12 +561,12 @@ pub fn render_inspector(
                         for file in &d.files {
                             let is_selected = selected_path == Some(&file.path);
                             let status_color = match file.status.as_str() {
-                                "C" => Color32::from_rgb(100, 230, 222),
-                                "A" => COLOR_SUCCESS,
-                                "D" => COLOR_DANGER,
-                                "M" => COLOR_WARNING,
-                                "R" => COLOR_ACCENT_PURPLE,
-                                _ => COLOR_TEXT_MUTED,
+                                "C" => conflict(),
+                                "A" => success(),
+                                "D" => danger(),
+                                "M" => warning(),
+                                "R" => purple(),
+                                _ => text_muted(),
                             };
 
                             if panel_kit::skip_offscreen_row(ui, 20.0) {
@@ -581,7 +582,7 @@ pub fn render_inspector(
                                 ui.painter().rect_filled(
                                     row_rect,
                                     CornerRadius::same(2),
-                                    COLOR_BG_HOVER,
+                                    bg_hover(),
                                 );
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
@@ -618,9 +619,9 @@ pub fn render_inspector(
                                 row_rect.max,
                             ));
                             let text_color = if is_selected {
-                                Color32::WHITE
+                                text_bright()
                             } else {
-                                COLOR_TEXT_PRIMARY
+                                text_primary()
                             };
                             text_clip.text(
                                 egui::pos2(row_rect.left() + 24.0, row_rect.center().y),
@@ -659,19 +660,19 @@ pub fn render_inspector(
                         ui.painter().rect_filled(
                             badge_rect,
                             CornerRadius::same(3),
-                            COLOR_ACCENT_PURPLE.linear_multiply(0.25),
+                            purple().linear_multiply(0.25),
                         );
                         ui.painter().rect_stroke(
                             badge_rect,
                             CornerRadius::same(3),
-                            Stroke::new(1.0, COLOR_ACCENT_PURPLE),
+                            Stroke::new(1.0, purple()),
                             egui::epaint::StrokeKind::Inside,
                         );
                         paint_codicon(
                             ui.painter(),
                             badge_rect,
                             Codicon::DiffUnified,
-                            COLOR_ACCENT_PURPLE,
+                            purple(),
                         );
 
                         let title_text = if left_w < 110.0 {
@@ -689,7 +690,7 @@ pub fn render_inspector(
                                 egui::RichText::new(title_text)
                                     .font(font_body())
                                     .strong()
-                                    .color(Color32::WHITE),
+                                    .color(text_bright()),
                             )
                             .truncate(),
                         );
@@ -726,42 +727,14 @@ pub fn render_inspector(
                             }
                         } else {
                             let tree_btn = ui.add(
-                                egui::Button::new(
-                                    egui::RichText::new("🌴 Tree").font(font_small()).color(
-                                        if is_tree {
-                                            COLOR_TEXT_BRIGHT
-                                        } else {
-                                            COLOR_TEXT_MUTED
-                                        },
-                                    ),
-                                )
-                                .fill(if is_tree {
-                                    COLOR_BG_SELECTED
-                                } else {
-                                    Color32::TRANSPARENT
-                                })
-                                .corner_radius(CornerRadius::same(3)),
+                                segment_button("🌴 Tree", is_tree),
                             );
                             if tree_btn.clicked() {
                                 state.tree_mode = true;
                             }
 
                             let list_btn = ui.add(
-                                egui::Button::new(
-                                    egui::RichText::new("≡ Path").font(font_small()).color(
-                                        if !is_tree {
-                                            COLOR_TEXT_BRIGHT
-                                        } else {
-                                            COLOR_TEXT_MUTED
-                                        },
-                                    ),
-                                )
-                                .fill(if !is_tree {
-                                    COLOR_BG_SELECTED
-                                } else {
-                                    Color32::TRANSPARENT
-                                })
-                                .corner_radius(CornerRadius::same(3)),
+                                segment_button("≡ Path", !is_tree),
                             );
                             if list_btn.clicked() {
                                 state.tree_mode = false;
@@ -795,7 +768,7 @@ pub fn render_inspector(
                                 ))
                                 .font(font_body())
                                 .strong()
-                                .color(Color32::from_rgb(100, 230, 222)),
+                                .color(conflict()),
                             );
                         });
                         for file in &repo.working.conflicts {
@@ -813,7 +786,7 @@ pub fn render_inspector(
                                 ui.painter().rect_filled(
                                     row_rect,
                                     CornerRadius::same(2),
-                                    COLOR_BG_HOVER,
+                                    bg_hover(),
                                 );
                             }
                             if response.clicked() || response.secondary_clicked() {
@@ -825,7 +798,7 @@ pub fn render_inspector(
                                 pos2(row_rect.left() + 3.0, row_rect.center().y - 8.0),
                                 vec2(18.0, 16.0),
                             );
-                            let conflict_color = Color32::from_rgb(100, 230, 222);
+                            let conflict_color = conflict();
                             ui.painter().rect_filled(
                                 badge_rect,
                                 CornerRadius::same(3),
@@ -854,9 +827,9 @@ pub fn render_inspector(
                                 &file.path,
                                 font_small(),
                                 if is_selected {
-                                    Color32::WHITE
+                                    text_bright()
                                 } else {
-                                    COLOR_TEXT_PRIMARY
+                                    text_primary()
                                 },
                             );
                         }
@@ -930,7 +903,7 @@ pub fn render_inspector(
                                     egui::Label::new(
                                         egui::RichText::new(title)
                                             .font(font_body())
-                                            .color(COLOR_WARNING)
+                                            .color(warning())
                                             .strong(),
                                     )
                                     .truncate(),
@@ -950,7 +923,7 @@ pub fn render_inspector(
                                         .map(|f| f.path.clone())
                                         .collect();
 
-                                    if panel_kit::section_button(ui, stage_all_label, COLOR_SUCCESS, true)
+                                    if panel_kit::section_button(ui, stage_all_label, success(), true)
                                         .on_hover_text("Stage all unstaged files into index")
                                         .clicked()
                                     {
@@ -1008,7 +981,7 @@ pub fn render_inspector(
                         ui.label(
                             egui::RichText::new("  (No unstaged changes)")
                                 .font(font_small())
-                                .color(COLOR_TEXT_DIM),
+                                .color(text_dim()),
                         );
                     } else if state.tree_mode {
                         if state.cached_unstaged_len != repo.working.unstaged.len()
@@ -1056,7 +1029,7 @@ pub fn render_inspector(
                                 ui.painter().rect_filled(
                                     row_rect,
                                     CornerRadius::same(2),
-                                    COLOR_BG_HOVER,
+                                    bg_hover(),
                                 );
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
@@ -1176,12 +1149,12 @@ pub fn render_inspector(
 
                             // Clean status indicator
                             let (status_symbol, status_color) = match file.status.as_str() {
-                                "C" => ("C", Color32::from_rgb(100, 230, 222)),
-                                "A" => ("+", COLOR_SUCCESS),
-                                "D" => ("-", COLOR_DANGER),
-                                "M" => ("●", COLOR_WARNING),
-                                "R" => ("→", COLOR_ACCENT_PURPLE),
-                                _ => ("•", COLOR_TEXT_MUTED),
+                                "C" => ("C", conflict()),
+                                "A" => ("+", success()),
+                                "D" => ("-", danger()),
+                                "M" => ("●", warning()),
+                                "R" => ("→", purple()),
+                                _ => ("•", text_muted()),
                             };
 
                             let s_rect = Rect::from_min_size(
@@ -1207,9 +1180,9 @@ pub fn render_inspector(
                                 &file.path,
                                 font_small(),
                                 if is_selected {
-                                    Color32::WHITE
+                                    text_bright()
                                 } else {
-                                    COLOR_TEXT_PRIMARY
+                                    text_primary()
                                 },
                             );
 
@@ -1223,11 +1196,11 @@ pub fn render_inspector(
                                 ui.painter().rect_filled(
                                     disc_rect,
                                     CornerRadius::same(2),
-                                    COLOR_BG_ACTIVE,
+                                    bg_active(),
                                 );
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
-                            paint_codicon(ui.painter(), disc_rect, Codicon::Discard, COLOR_DANGER);
+                            paint_codicon(ui.painter(), disc_rect, Codicon::Discard, danger());
                             if disc_resp.clicked() {
                                 requested_action =
                                     Some(InspectorAction::DiscardFiles(vec![file.path.clone()]));
@@ -1242,11 +1215,11 @@ pub fn render_inspector(
                                 ui.painter().rect_filled(
                                     plus_rect,
                                     CornerRadius::same(2),
-                                    COLOR_BG_ACTIVE,
+                                    bg_active(),
                                 );
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
-                            paint_codicon(ui.painter(), plus_rect, Codicon::Plus, COLOR_SUCCESS);
+                            paint_codicon(ui.painter(), plus_rect, Codicon::Plus, success());
                             if plus_resp.clicked() {
                                 requested_action =
                                     Some(InspectorAction::StageFiles(vec![file.path.clone()]));
@@ -1311,7 +1284,7 @@ pub fn render_inspector(
                                     egui::Label::new(
                                         egui::RichText::new(title)
                                             .font(font_body())
-                                            .color(COLOR_SUCCESS)
+                                            .color(success())
                                             .strong(),
                                     )
                                     .truncate(),
@@ -1331,14 +1304,8 @@ pub fn render_inspector(
                                         .map(|f| f.path.clone())
                                         .collect();
 
-                                    let unstage_all_btn = egui::Button::new(
-                                        egui::RichText::new(unstage_all_label)
-                                            .font(font_small())
-                                            .color(COLOR_DANGER)
-                                            .strong(),
-                                    )
-                                    .fill(COLOR_DANGER.linear_multiply(0.12))
-                                    .stroke(Stroke::new(1.0, COLOR_DANGER))
+                                    let unstage_all_btn = tinted_button(unstage_all_label, danger())
+                                    .stroke(Stroke::new(1.0, danger()))
                                     .corner_radius(CornerRadius::same(3));
 
                                     if ui
@@ -1377,7 +1344,7 @@ pub fn render_inspector(
                         ui.label(
                             egui::RichText::new("  (No staged changes)")
                                 .font(font_small())
-                                .color(COLOR_TEXT_DIM),
+                                .color(text_dim()),
                         );
                     } else if state.tree_mode {
                         if state.cached_staged_len != repo.working.staged.len()
@@ -1425,7 +1392,7 @@ pub fn render_inspector(
                                 ui.painter().rect_filled(
                                     row_rect,
                                     CornerRadius::same(2),
-                                    COLOR_BG_HOVER,
+                                    bg_hover(),
                                 );
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
@@ -1525,12 +1492,12 @@ pub fn render_inspector(
 
                             // Clean status indicator
                             let (status_symbol, status_color) = match file.status.as_str() {
-                                "C" => ("C", Color32::from_rgb(100, 230, 222)),
-                                "A" => ("+", COLOR_SUCCESS),
-                                "D" => ("-", COLOR_DANGER),
-                                "M" => ("●", COLOR_WARNING),
-                                "R" => ("→", COLOR_ACCENT_PURPLE),
-                                _ => ("•", COLOR_TEXT_MUTED),
+                                "C" => ("C", conflict()),
+                                "A" => ("+", success()),
+                                "D" => ("-", danger()),
+                                "M" => ("●", warning()),
+                                "R" => ("→", purple()),
+                                _ => ("•", text_muted()),
                             };
 
                             let s_rect = Rect::from_min_size(
@@ -1556,9 +1523,9 @@ pub fn render_inspector(
                                 &file.path,
                                 font_small(),
                                 if is_selected {
-                                    Color32::WHITE
+                                    text_bright()
                                 } else {
-                                    COLOR_TEXT_PRIMARY
+                                    text_primary()
                                 },
                             );
 
@@ -1572,11 +1539,11 @@ pub fn render_inspector(
                                 ui.painter().rect_filled(
                                     btn_rect,
                                     CornerRadius::same(2),
-                                    COLOR_BG_ACTIVE,
+                                    bg_active(),
                                 );
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
-                            paint_codicon(ui.painter(), btn_rect, Codicon::Minus, COLOR_TEXT_MUTED);
+                            paint_codicon(ui.painter(), btn_rect, Codicon::Minus, text_muted());
                             if btn_resp.clicked() {
                                 requested_action =
                                     Some(InspectorAction::UnstageFiles(vec![file.path.clone()]));
@@ -1617,7 +1584,7 @@ pub fn render_inspector(
                         egui::RichText::new("Commit Message")
                             .font(font_body())
                             .strong()
-                            .color(COLOR_TEXT_PRIMARY),
+                            .color(text_primary()),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.checkbox(&mut state.amend, "Amend");

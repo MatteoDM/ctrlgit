@@ -13,10 +13,18 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- Color themes: Settings > Appearance shows a preview of each preset (Dark+, GitHub Dark,
+  One Dark, Dracula, Monokai, Nord, Gruvbox Dark, Catppuccin Mocha, Tokyo Night, Solarized Dark,
+  GitHub Light) with its colors, and a *Custom* theme whose every color can be picked with a
+  color picker or typed as `#rrggbb`. The theme applies at once and is saved as
+  `ctrlgit.ui.theme` / `ctrlgit.ui.customTheme`.
 - In the graph, `↑` / `↓` select the previous or next commit, `Page Up` / `Page Down` move a
   page and `Home` / `End` go to the first or last row; the view scrolls only as far as needed.
 
 ### Changed
+- Buttons look the same everywhere: one corner radius and padding, and the same filled style for
+  a dialog's or panel's main action (commit, delete, force push, compare, clone) and the same
+  outlined style for actions on a list (stage all, discard selected lines).
 - The periodic refresh, the refresh after every operation (deleting a branch, creating a tag,
   merging, ...) and the diff of a file in *Changes* no longer start `git` processes: the status,
   history, branches with their ahead/behind counts, stashes and remotes are read inside CtrlGit,
@@ -53,6 +61,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   one graph row.
 
 ### Fixed
+- Switching the operating system between light and dark mode (Windows in particular) no longer
+  turns buttons, inputs and menus light while the panels stay dark: CtrlGit keeps its theme.
 - The conflict editor no longer crashes when the side picked has no lines — a file deleted on
   one side and edited on the other, where taking the deleted side (or adding its
   *(no lines on this side)* row after removing the other side's lines) left an empty output.

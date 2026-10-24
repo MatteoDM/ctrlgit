@@ -1,5 +1,6 @@
 pub mod app;
 pub mod branch_menu;
+pub mod buttons;
 pub mod console;
 pub mod dialog;
 pub mod fit;
@@ -11,6 +12,7 @@ pub mod rebase_editor;
 pub mod settings;
 pub mod sidebar;
 pub mod theme;
+pub mod theme_picker;
 
 pub use app::CtrlGitApp;
 pub use console::*;

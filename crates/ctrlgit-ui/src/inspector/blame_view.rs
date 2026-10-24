@@ -5,16 +5,6 @@ use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, p
 use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::types::{BlameLine, FileBlameResult};
 
-const COLOR_BLAME_BG_GUTTER: Color32 = Color32::from_rgb(17, 19, 23);
-const COLOR_BLAME_GUTTER_SEP: Color32 = Color32::from_rgb(44, 49, 58);
-const COLOR_BLAME_CODE_BG: Color32 = Color32::from_rgb(22, 24, 29);
-const COLOR_BLAME_TEXT: Color32 = Color32::from_rgb(205, 217, 229);
-const COLOR_BLAME_LINENUM: Color32 = Color32::from_rgb(115, 125, 140);
-const COLOR_BLAME_HASH: Color32 = Color32::from_rgb(88, 166, 255);
-const COLOR_BLAME_HASH_HOVER: Color32 = Color32::from_rgb(120, 190, 255);
-const COLOR_BLAME_AUTHOR: Color32 = Color32::from_rgb(160, 170, 185);
-const COLOR_BLAME_DATE: Color32 = Color32::from_rgb(100, 110, 125);
-
 /// Central File Editor / Viewer supporting full code inspection and interactive Git Blame toggle
 pub fn render_file_editor_view(
     ui: &mut Ui,
@@ -51,26 +41,18 @@ pub fn render_file_editor_view(
 
                     ui.add_space(6.0);
                     let (f_icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                    let ext = file_path.rsplit('.').next().unwrap_or("");
-                    let icon_color = match ext {
-                        "rs" => Color32::from_rgb(222, 106, 54),
-                        "toml" | "yaml" | "yml" | "json" => Color32::from_rgb(203, 166, 247),
-                        "md" | "txt" => Color32::from_rgb(137, 180, 250),
-                        "ts" | "tsx" | "js" | "jsx" => Color32::from_rgb(249, 226, 175),
-                        _ => Color32::from_rgb(160, 165, 180),
-                    };
-                    paint_codicon(ui.painter(), f_icon_rect, Codicon::File, icon_color);
+                    crate::inspector::file_tree::paint_file_icon(ui.painter(), f_icon_rect, file_path);
 
                     ui.label(
                         egui::RichText::new(file_path)
                             .font(font_heading())
                             .strong()
-                            .color(Color32::WHITE),
+                            .color(text_bright()),
                     );
                     ui.label(
                         egui::RichText::new(format!("({} lines)", total_lines))
                             .font(font_small())
-                            .color(COLOR_TEXT_DIM),
+                            .color(text_dim()),
                     );
                 },
             );
@@ -126,14 +108,14 @@ pub fn render_file_editor_view(
                                 })
                                 .font(font_small())
                                 .color(if is_blame_active {
-                                    COLOR_ACCENT_CYAN
+                                    info()
                                 } else {
-                                    COLOR_TEXT_MUTED
+                                    text_muted()
                                 })
                                 .strong(),
                             )
                             .fill(if is_blame_active {
-                                COLOR_BG_SELECTED
+                                bg_selected()
                             } else {
                                 Color32::TRANSPARENT
                             }),
@@ -157,7 +139,7 @@ pub fn render_file_editor_view(
                     ui.label(
                         egui::RichText::new("Loading Git Blame annotations...")
                             .font(font_body())
-                            .color(COLOR_TEXT_DIM),
+                            .color(text_dim()),
                     );
                 });
             }
@@ -201,7 +183,7 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str) {
                 let full_row =
                     Rect::from_min_max(row_rect.min, pos2(row_rect.right(), draw_bottom));
                 ui.painter()
-                    .rect_filled(full_row, CornerRadius::ZERO, COLOR_BLAME_CODE_BG);
+                    .rect_filled(full_row, CornerRadius::ZERO, diff_code_bg());
 
                 // 2. Code text (scrolled)
                 let code_start_x = row_rect.left() + gutter_w + 14.0;
@@ -216,7 +198,7 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str) {
                     Align2::LEFT_CENTER,
                     clean_text,
                     font_editor(),
-                    COLOR_BLAME_TEXT,
+                    text_primary(),
                 );
 
                 // 3. Sticky line number gutter
@@ -225,14 +207,14 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str) {
                     pos2(view_left + gutter_w, draw_bottom),
                 );
                 ui.painter()
-                    .rect_filled(gutter_rect, CornerRadius::ZERO, COLOR_BLAME_BG_GUTTER);
+                    .rect_filled(gutter_rect, CornerRadius::ZERO, diff_gutter_bg());
 
                 ui.painter().text(
                     pos2(view_left + 42.0, row_rect.center().y),
                     Align2::RIGHT_CENTER,
                     line_num.to_string(),
                     font_editor(),
-                    COLOR_BLAME_LINENUM,
+                    diff_linenum(),
                 );
 
                 ui.painter().line_segment(
@@ -240,7 +222,7 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str) {
                         pos2(view_left + gutter_w, row_rect.top()),
                         pos2(view_left + gutter_w, draw_bottom),
                     ],
-                    Stroke::new(1.0, COLOR_BLAME_GUTTER_SEP),
+                    Stroke::new(1.0, diff_gutter_sep()),
                 );
             }
         });
@@ -349,7 +331,7 @@ pub fn render_interactive_blame(
 
                 // 1. Row background
                 let full_row = Rect::from_min_max(row_rect.min, pos2(row_rect.right(), draw_bottom));
-                ui.painter().rect_filled(full_row, CornerRadius::ZERO, COLOR_BLAME_CODE_BG);
+                ui.painter().rect_filled(full_row, CornerRadius::ZERO, diff_code_bg());
 
                 // 2. Code text (scrolled)
                 let code_start_x = row_rect.left() + blame_gutter_w + 14.0;
@@ -361,12 +343,12 @@ pub fn render_interactive_blame(
                     Align2::LEFT_CENTER,
                     clean_text,
                     font_editor(),
-                    COLOR_BLAME_TEXT,
+                    text_primary(),
                 );
 
                 // 3. Sticky Blame Gutter
                 let gutter_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + blame_gutter_w, draw_bottom));
-                ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, COLOR_BLAME_BG_GUTTER);
+                ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, diff_gutter_bg());
                 if let (Some(heat), Some(line)) = (heat, blame_line) {
                     let stripe = Rect::from_min_max(
                         pos2(view_left, row_rect.top()),
@@ -381,13 +363,13 @@ pub fn render_interactive_blame(
                     Align2::RIGHT_CENTER,
                     line_num.to_string(),
                     font_editor(),
-                    COLOR_BLAME_LINENUM,
+                    diff_linenum(),
                 );
 
                 // Subtle separator between line number and blame annotations
                 ui.painter().line_segment(
                     [pos2(view_left + line_num_w, row_rect.top()), pos2(view_left + line_num_w, draw_bottom)],
-                    Stroke::new(1.0, COLOR_BLAME_GUTTER_SEP.linear_multiply(0.6)),
+                    Stroke::new(1.0, diff_gutter_sep().linear_multiply(0.6)),
                 );
 
                 // Blame Annotation Fields
@@ -400,7 +382,7 @@ pub fn render_interactive_blame(
                     let hash_resp = ui.interact(hash_rect, ui.scope_id().with(("blame_hash", idx)), Sense::click());
 
                     if hash_resp.hovered() {
-                        ui.painter().rect_filled(hash_rect, CornerRadius::same(2), COLOR_BG_HOVER);
+                        ui.painter().rect_filled(hash_rect, CornerRadius::same(2), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
@@ -409,11 +391,11 @@ pub fn render_interactive_blame(
                     }
 
                     let hash_color = if hash_resp.hovered() {
-                        COLOR_BLAME_HASH_HOVER
+                        link_hover()
                     } else if is_same_commit {
-                        COLOR_BLAME_HASH.linear_multiply(0.35)
+                        info().linear_multiply(0.35)
                     } else {
-                        COLOR_BLAME_HASH
+                        info()
                     };
 
                     ui.painter().text(
@@ -432,7 +414,7 @@ pub fn render_interactive_blame(
                         Align2::LEFT_CENTER,
                         date_str,
                         font_small(),
-                        if is_same_commit { COLOR_BLAME_DATE.linear_multiply(0.4) } else { COLOR_BLAME_DATE },
+                        if is_same_commit { text_dim().linear_multiply(0.4) } else { text_dim() },
                     );
 
                     // Author name (clipped)
@@ -444,7 +426,7 @@ pub fn render_interactive_blame(
                         Align2::LEFT_CENTER,
                         &b.author,
                         font_small(),
-                        if is_same_commit { COLOR_BLAME_AUTHOR.linear_multiply(0.4) } else { COLOR_BLAME_AUTHOR },
+                        if is_same_commit { text_secondary().linear_multiply(0.4) } else { text_secondary() },
                     );
 
                     // Hover tooltip on the whole blame cell
@@ -465,7 +447,7 @@ pub fn render_interactive_blame(
                 // Gutter divider separating blame from code
                 ui.painter().line_segment(
                     [pos2(view_left + blame_gutter_w, row_rect.top()), pos2(view_left + blame_gutter_w, draw_bottom)],
-                    Stroke::new(1.0, COLOR_BLAME_GUTTER_SEP),
+                    Stroke::new(1.0, diff_gutter_sep()),
                 );
             }
         });

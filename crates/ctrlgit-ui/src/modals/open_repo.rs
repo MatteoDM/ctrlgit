@@ -314,7 +314,7 @@ impl OpenRepoModal {
                     ui.label(
                         egui::RichText::new("Recent:")
                             .font(font_small())
-                            .color(COLOR_TEXT_DIM),
+                            .color(text_dim()),
                     );
                     egui::ScrollArea::horizontal().show(ui, |ui| {
                         for repo_path in recent_repos.iter().take(6) {
@@ -374,9 +374,9 @@ impl OpenRepoModal {
                         let target_path = accum.clone();
                         let is_last = target_path == self.current_dir;
                         let text_color = if is_last {
-                            COLOR_TEXT_BRIGHT
+                            text_bright()
                         } else {
-                            COLOR_TEXT_SECONDARY
+                            text_secondary()
                         };
 
                         let resp = ui.link(
@@ -389,7 +389,7 @@ impl OpenRepoModal {
                         }
 
                         if !is_last && i > 0 {
-                            ui.label(egui::RichText::new("/").color(COLOR_TEXT_MUTED));
+                            ui.label(egui::RichText::new("/").color(text_muted()));
                         }
                     }
                 });
@@ -400,7 +400,7 @@ impl OpenRepoModal {
             // 3. Search / Filter Input
             ui.horizontal(|ui| {
                 let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                paint_codicon(ui.painter(), icon_rect, Codicon::Search, COLOR_TEXT_MUTED);
+                paint_codicon(ui.painter(), icon_rect, Codicon::Search, text_muted());
 
                 let filter_w = (ui.available_width() - 28.0).max(100.0);
                 ui.add(
@@ -422,7 +422,7 @@ impl OpenRepoModal {
             if let Some(ref err) = self.error_msg {
                 ui.label(
                     egui::RichText::new(err)
-                        .color(COLOR_DANGER)
+                        .color(danger())
                         .font(font_small()),
                 );
                 ui.add_space(4.0);
@@ -450,7 +450,7 @@ impl OpenRepoModal {
                             ui.add_space(24.0);
                             ui.label(
                                 egui::RichText::new("No matching folders found")
-                                    .color(COLOR_TEXT_MUTED),
+                                    .color(text_muted()),
                             );
                         });
                     } else {
@@ -465,7 +465,7 @@ impl OpenRepoModal {
                                 ui.painter().rect_filled(
                                     row_rect,
                                     CornerRadius::same(3),
-                                    COLOR_BG_HOVER,
+                                    bg_hover(),
                                 );
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
@@ -473,7 +473,7 @@ impl OpenRepoModal {
                                 ui.painter().rect_filled(
                                     row_rect,
                                     CornerRadius::same(3),
-                                    COLOR_BG_SELECTED,
+                                    bg_selected(),
                                 );
                             }
 
@@ -496,10 +496,10 @@ impl OpenRepoModal {
                                     painter,
                                     icon_rect,
                                     Codicon::GitBranch,
-                                    COLOR_SUCCESS,
+                                    success(),
                                 );
                             } else {
-                                paint_codicon(painter, icon_rect, Codicon::Folder, COLOR_WARNING);
+                                paint_codicon(painter, icon_rect, Codicon::Folder, warning());
                             }
 
                             // Text Label
@@ -519,12 +519,12 @@ impl OpenRepoModal {
                                 painter.rect_filled(
                                     b_rect,
                                     CornerRadius::same(3),
-                                    COLOR_SUCCESS.linear_multiply(0.2),
+                                    success().linear_multiply(0.2),
                                 );
                                 painter.rect_stroke(
                                     b_rect,
                                     CornerRadius::same(3),
-                                    Stroke::new(1.0, COLOR_SUCCESS),
+                                    Stroke::new(1.0, success()),
                                     egui::epaint::StrokeKind::Inside,
                                 );
                                 painter.text(
@@ -532,7 +532,7 @@ impl OpenRepoModal {
                                     Align2::CENTER_CENTER,
                                     badge_text,
                                     font_small(),
-                                    COLOR_SUCCESS,
+                                    success(),
                                 );
                                 text_right = b_rect.left() - 6.0;
                             }
@@ -542,9 +542,9 @@ impl OpenRepoModal {
                                 pos2(text_right, row_rect.bottom()),
                             ));
                             let text_color = if item.is_git_repo {
-                                COLOR_TEXT_BRIGHT
+                                text_bright()
                             } else {
-                                COLOR_TEXT_PRIMARY
+                                text_primary()
                             };
                             text_clip.text(
                                 pos2(row_rect.left() + 26.0, row_rect.center().y),
@@ -599,7 +599,7 @@ impl OpenRepoModal {
                 ui.label(
                     egui::RichText::new(sel_label)
                         .font(font_small())
-                        .color(COLOR_TEXT_DIM)
+                        .color(text_dim())
                         .italics(),
                 );
 
