@@ -2340,6 +2340,48 @@ fn e2e_rebase_stop_lets_the_replayed_commit_message_be_edited() {
     });
 }
 
+/// Inside a submodule, the top bar's first crumb is the one visible way back to the main
+/// repository, at every window size (on a narrow one it is "↖" alone).
+#[test]
+fn e2e_a_submodule_returns_to_its_main_repository_from_the_top_bar() {
+    run_isolated("e2e_a_submodule_returns_to_its_main_repository_from_the_top_bar", |area| {
+        let source = area.join("library");
+        fs::create_dir_all(&source).expect("create submodule source");
+        git(&source, &["init", "-q", "-b", "main"]);
+        git(&source, &["-c", "user.name=E2E", "-c", "user.email=e2e@example.invalid", "commit", "-q", "--allow-empty", "-m", "library"]);
+        let main = area.join("superproject");
+        fs::create_dir_all(&main).expect("create main repository");
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&main, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&main, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", source.to_str().unwrap(), LONG_RELEASE]);
+        git(&main, &["commit", "-qm", "add the submodule"]);
+        let sub = canonical_path(&main.join(LONG_RELEASE)).expect("canonicalize submodule");
+        fs::write(sub.join("new.txt"), "a change\n").expect("write a change");
+        let main = canonical_path(&main).expect("canonicalize main repository");
+
+        for size in [vec2(1440.0, 900.0), vec2(1100.0, 760.0), vec2(860.0, 600.0)] {
+            let mut d = Driver::open(&sub);
+            d.viewport = size;
+            d.settle();
+            assert!(d.app.repo_state.as_ref().is_some_and(|r| r.parent_repo.is_some()));
+            assert_eq!(
+                d.widget_matches("Return to the main repository").len(),
+                1,
+                "[{}x{}] one way back, in the top bar",
+                size.x,
+                size.y
+            );
+            d.click_label("Return to the main repository");
+            d.run_until("the main repository to open", |app| {
+                app.repo_state.as_ref().is_some_and(|r| canonical_path(Path::new(&r.root)).ok() == Some(main.clone()))
+            });
+            d.settle();
+            assert!(!d.has("Return to the main repository"), "no way back from the main repository");
+        }
+    });
+}
+
 #[test]
 fn e2e_rebase_in_progress_shows_a_bar_to_resolve_or_abort_it() {
     run_isolated("e2e_rebase_in_progress_shows_a_bar_to_resolve_or_abort_it", |area| {

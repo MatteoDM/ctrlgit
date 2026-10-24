@@ -1,7 +1,6 @@
 use crate::branch_menu::{BranchAction, branch_drag_and_drop, local_branch_menu};
 use crate::icons::*;
 use crate::inspector::file_tree::{TreeNode, render_repo_tree_node};
-use crate::buttons::*;
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use ctrlgit_core::config::CtrlGitConfig;
@@ -30,7 +29,6 @@ pub enum SidebarAction {
     CopyTagName(String),
     UpdateSubmodule { path: String, recursive: bool },
     OpenSubmodule(String),
-    OpenParentRepo(String),
     RevealPath(String),
     TerminalPath(String),
     EditorPath(String),
@@ -292,14 +290,7 @@ pub fn render_sidebar(
     ui.horizontal(|ui| {
         let avail_w = ui.available_width();
         let compact = avail_w < 220.0;
-        let show_parent = !state.show_repo_manager && repo.parent_repo.is_some();
-        let right_w = if state.show_repo_manager {
-            26.0
-        } else if show_parent {
-            if compact { 30.0 } else { 70.0 }
-        } else {
-            0.0
-        };
+        let right_w = if state.show_repo_manager { 26.0 } else { 0.0 };
         let add_btn_w = 24.0;
         let title_w = (avail_w - right_w - add_btn_w - 8.0).max(10.0);
 
@@ -351,26 +342,6 @@ pub fn render_sidebar(
                             .clicked()
                         {
                             state.show_repo_manager = false;
-                        }
-                    } else if let Some(ref parent) = repo.parent_repo {
-                        let parent_tooltip = format!(
-                            "Return to main repository: {} (Alt+Up or Alt+Left)",
-                            parent.name
-                        );
-                        let clicked = if compact {
-                            codicon_icon_button(ui, Codicon::ArrowLeft, 14.0, &parent_tooltip)
-                                .clicked()
-                        } else {
-                            ui.add(
-                                tinted_button("↖ Main", warning())
-                                .stroke(egui::Stroke::new(1.0, warning().linear_multiply(0.4))),
-                            )
-                            .on_hover_text(parent_tooltip)
-                            .clicked()
-                        };
-                        if clicked {
-                            requested_action =
-                                Some(SidebarAction::OpenParentRepo(parent.root.clone()));
                         }
                     }
                 },
@@ -804,26 +775,6 @@ pub fn render_sidebar(
         });
 
         return requested_action;
-    }
-
-    // Prominent quick button to return to main repo if inside a submodule
-    if let Some(ref parent) = repo.parent_repo {
-        ui.add_space(2.0);
-        let return_btn = ui.add(
-            tinted_button(format!("↖ Return to {}", parent.name), warning())
-            .stroke(egui::Stroke::new(1.0, warning().linear_multiply(0.35)))
-            .min_size(vec2(ui.available_width(), 26.0)),
-        );
-        if return_btn
-            .on_hover_text(format!(
-                "Return to main repository: {}\nPath: {} (Alt+Up or Alt+Left)",
-                parent.name, parent.root
-            ))
-            .clicked()
-        {
-            requested_action = Some(SidebarAction::OpenParentRepo(parent.root.clone()));
-        }
-        ui.add_space(4.0);
     }
 
     // Mode switcher: Git Refs vs Files (VS Code style)

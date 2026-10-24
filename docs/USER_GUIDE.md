@@ -227,6 +227,7 @@ CtrlGit provides first-class support for Git linked worktrees:
   - **Green**: Submodule is synchronized and clean.
   - **Yellow**: Submodule has uncommitted changes or has diverged from parent pointer.
 - **Recursive Updates**: Right-click any submodule to update recursively (`git submodule update --init --recursive`).
+- **Back to the Main Repository**: Inside a submodule, the top bar starts with the main repository, `↖ main-repo › submodule › branch`; click it (or press `Alt + Up` / `Alt + Left`, the mouse's back button, or *Repository → Return to Main Repo*) to go back. On a narrow window it shrinks to `↖`, but it is always there. A submodule's detached HEAD shows as its commit, *1a2b3c4 (detached)*.
 - **Open Submodule**: Opens the submodule directory directly in a new CtrlGit window.
 
 - **Reopening at startup**: started without a path (`ctrlgit /path/to/repo`), CtrlGit opens the repository that was open last, if it still exists; otherwise it opens the current directory.

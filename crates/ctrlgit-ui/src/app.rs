@@ -3247,40 +3247,51 @@ impl eframe::App for CtrlGitApp {
                             .as_ref()
                             .map(|r| r.name.clone())
                             .unwrap_or_else(|| "CtrlGit".to_string());
-                        // A rebase leaves HEAD detached: name the branch being rebased.
+                        // A rebase leaves HEAD detached: name the branch being rebased. Otherwise a
+                        // detached HEAD (as submodules usually are) shows its commit.
                         let current_branch = self
                             .repo_state
                             .as_ref()
                             .and_then(|r| {
                                 r.branch.clone().or_else(|| {
-                                    (r.operation.as_deref() == Some("rebase"))
-                                        .then(|| r.operation_detail.as_ref().map(|d| d.source.clone()))
-                                        .flatten()
+                                    if r.operation.as_deref() == Some("rebase") {
+                                        r.operation_detail.as_ref().map(|d| d.source.clone())
+                                    } else {
+                                        r.head.as_ref().map(|h| format!("{} (detached)", h.chars().take(7).collect::<String>()))
+                                    }
                                 })
                             })
                             .unwrap_or_else(|| "HEAD".to_string());
                         let in_operation = self.repo_state.as_ref().is_some_and(|r| r.operation.is_some());
 
-                        if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref())
-                            && ui.available_width() >= 260.0
-                        {
-                            let parent_root = parent.root.clone();
-                            let parent_btn = ui.add(tinted_button(format!("↖ {}", parent.name), warning()));
+                        // In a submodule the first crumb leads back to the main repository. It is
+                        // the one visible way back (with Repository > Return, Alt+Up and the
+                        // mouse's back button), so it never hides: on a narrow bar it is "↖" alone.
+                        if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref()) {
+                            let room = ui.available_width();
+                            let label = if room >= 240.0 {
+                                crate::fit::elided(ui, &format!("↖ {}", parent.name), font_small(), warning(), (room * 0.3).min(180.0))
+                            } else {
+                                crate::fit::elided(ui, "↖", font_small(), warning(), 40.0)
+                            };
+                            let parent_btn = ui.add(tinted_galley_button(label, warning()));
+                            let parent_btn = accessible(parent_btn, egui::Role::Button, None, "Return to the main repository");
                             if parent_btn
                                 .on_hover_text(format!(
-                                    "Return to main repository: {}\nPath: {} (Alt+Up or Alt+Left)",
+                                    "Return to the main repository {}\n{} (Alt+Up)",
                                     parent.name, parent.root
                                 ))
                                 .clicked()
                             {
-                                next_open_repo = Some(parent_root);
+                                next_open_repo = Some(parent.root.clone());
                             }
+                            ui.label(egui::RichText::new("›").font(font_small()).color(text_dim()));
                         }
 
                         let room = ui.available_width() - 8.0;
                         if room >= 180.0 {
                             let (r_ic, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                            paint_codicon(ui.painter(), r_ic, Codicon::Repo, text_muted());
+                            paint_codicon(ui.painter(), r_ic, Codicon::Folder, info());
                             let repo_room = (room * 0.4).min(220.0);
                             let galley = crate::fit::elided(ui, &repo_name, font_small(), text_bright(), repo_room);
                             let repo_btn = ui.add(egui::Label::new(galley).sense(Sense::click()));
@@ -3545,34 +3556,13 @@ impl eframe::App for CtrlGitApp {
                         },
                     );
 
-                    if left_w >= 160.0 {
-                        if let Some(ref state) = self.repo_state {
-                            if let Some(ref branch) = state.branch {
-                                ui.separator();
-                                let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                                paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, success());
-                                ui.add(egui::Label::new(egui::RichText::new(branch).font(font_small()).color(success()).strong()).truncate());
-                            }
-                            if left_w >= 280.0 {
-                                if let Some(ref parent) = state.parent_repo {
-                                    ui.separator();
-                                    let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                                    paint_codicon(ui.painter(), icon_rect, Codicon::Folder, warning());
-                                    let parent_lbl = ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(format!("↖ Submodule of {}", parent.name))
-                                                .font(font_small())
-                                                .color(warning())
-                                                .strong(),
-                                        )
-                                        .sense(Sense::click()),
-                                    );
-                                    if parent_lbl.on_hover_text(format!("Click to return to main repository: {} (Alt+Up or Alt+Left)", parent.name)).clicked() {
-                                        next_open_repo = Some(parent.root.clone());
-                                    }
-                                }
-                            }
-                        }
+                    if left_w >= 160.0
+                        && let Some(branch) = self.repo_state.as_ref().and_then(|r| r.branch.as_ref())
+                    {
+                        ui.separator();
+                        let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                        paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, success());
+                        ui.add(egui::Label::new(egui::RichText::new(branch).font(font_small()).color(success()).strong()).truncate());
                     }
                 });
 
@@ -3781,9 +3771,6 @@ impl eframe::App for CtrlGitApp {
                                 } else {
                                     self.set_status(format!("Submodule is not initialized or failed to clone: {}", full_path));
                                 }
-                            }
-                            SidebarAction::OpenParentRepo(parent_root) => {
-                                next_open_repo = Some(parent_root);
                             }
                             SidebarAction::RevealPath(path) => {
                                 match open::that_detached(&path) {

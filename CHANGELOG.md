@@ -29,6 +29,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - The current branch is in the top bar next to the menus, shortened with "…" when long instead
   of disappearing (it never showed when the window was not very wide); during a rebase it names
   the branch being rebased.
+- Inside a submodule there is one visible way back to the main repository instead of four: the
+  first crumb of the top bar, `↖ main-repo › submodule › branch`, which shrinks to `↖` on a narrow
+  window instead of disappearing (with *Repository → Return to Main Repo*, `Alt + Up` and the
+  mouse's back button). A detached HEAD shows its commit instead of `HEAD`.
 - Buttons look the same everywhere: one corner radius and padding, and the same filled style for
   a dialog's or panel's main action (commit, delete, force push, compare, clone) and the same
   outlined style for actions on a list (stage all, discard selected lines).

@@ -69,6 +69,14 @@ pub fn tinted_button(label: impl Into<String>, color: Color32) -> egui::Button<'
     .corner_radius(CornerRadius::same(RADIUS))
 }
 
+/// [`tinted_button`] around text already laid out, such as a name shortened to fit.
+pub fn tinted_galley_button(galley: std::sync::Arc<egui::Galley>, color: Color32) -> egui::Button<'static> {
+    egui::Button::new(galley)
+        .fill(color.gamma_multiply(0.14))
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.8)))
+        .corner_radius(CornerRadius::same(RADIUS))
+}
+
 /// One segment of a small switch ("Tree" / "Path"): highlighted while selected.
 pub fn segment_button(label: impl Into<String>, selected: bool) -> egui::Button<'static> {
     let text = egui::RichText::new(label).font(font_small());
