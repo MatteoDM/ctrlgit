@@ -1,6 +1,7 @@
 //! The theme card of Settings > Appearance: a preview of every preset, and an editor for the
 //! colors of the custom theme.
 
+use crate::buttons::segment_button;
 use crate::icons::accessible;
 use crate::theme::*;
 use ctrlgit_core::config::CtrlGitConfig;
@@ -82,6 +83,18 @@ fn theme_card(ui: &mut Ui, name: &str, colors: &ThemeColors, selected: bool) -> 
                 colors.text_muted
             };
             bar(p, pos2(sidebar.left() + 8.0, y), width, color);
+        }
+        // The first graph lanes, as short vertical strokes under the sidebar's rows.
+        let lanes = Palette::derive(colors).lanes;
+        for (i, lane) in lanes.iter().take(5).enumerate() {
+            let x = sidebar.left() + 9.0 + i as f32 * 7.0;
+            p.line_segment(
+                [
+                    pos2(x, sidebar.bottom() - 22.0),
+                    pos2(x, sidebar.bottom() - 8.0),
+                ],
+                Stroke::new(2.0, *lane),
+            );
         }
 
         let main_left = sidebar.right() + 8.0;
@@ -258,6 +271,22 @@ fn custom_theme_editor(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
                 if let Some(color) = colors.get_mut(key) {
                     changed |= color_row(ui, key, label, color);
                 }
+            }
+        }
+    });
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("Graph lanes")
+                .font(font_small())
+                .color(text_primary()),
+        );
+        for set in LaneSet::ALL {
+            let selected = colors.lanes == set;
+            if ui.add(segment_button(set.name(), selected)).clicked() && !selected {
+                colors.lanes = set;
+                changed = true;
             }
         }
     });

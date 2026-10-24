@@ -17,6 +17,8 @@ macro_rules! theme_colors {
         #[derive(Debug, Clone, Copy, PartialEq)]
         pub struct ThemeColors {
             $( pub $field: Color32, )*
+            /// The colors of the graph's lanes.
+            pub lanes: LaneSet,
         }
 
         impl ThemeColors {
@@ -62,6 +64,88 @@ theme_colors! {
     diff_add: "added", "Accents", "Added lines";
     diff_del: "removed", "Accents", "Removed lines";
 }
+
+/// The 16 colors the graph's lanes cycle through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaneSet {
+    Classic,
+    Rainbow,
+    Green,
+}
+
+impl LaneSet {
+    pub const ALL: [LaneSet; 3] = [LaneSet::Classic, LaneSet::Rainbow, LaneSet::Green];
+    /// The value saved under the `lanes` key of `ctrlgit.ui.customTheme`.
+    pub const KEY: &str = "lanes";
+
+    pub fn id(self) -> &'static str {
+        match self {
+            LaneSet::Classic => "classic",
+            LaneSet::Rainbow => "rainbow",
+            LaneSet::Green => "green",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LaneSet::Classic => "Classic",
+            LaneSet::Rainbow => "Rainbow",
+            LaneSet::Green => "Green",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<LaneSet> {
+        LaneSet::ALL.into_iter().find(|set| set.id() == id)
+    }
+
+    pub const fn colors(self) -> [Color32; 16] {
+        match self {
+            LaneSet::Classic => GRAPH_PALETTE,
+            LaneSet::Rainbow => RAINBOW_LANES,
+            LaneSet::Green => GREEN_LANES,
+        }
+    }
+}
+
+/// Red to violet, then the softer tints between them.
+const RAINBOW_LANES: [Color32; 16] = [
+    hex(0xff5d5d),
+    hex(0xff9f43),
+    hex(0xffd93d),
+    hex(0x5fd068),
+    hex(0x5aa9ff),
+    hex(0xb07cff),
+    hex(0xff8fd6),
+    hex(0x6fd3ff),
+    hex(0xf5a9b8),
+    hex(0xc9f06b),
+    hex(0xffb86b),
+    hex(0x7ce0c3),
+    hex(0x8f9bff),
+    hex(0xe07cff),
+    hex(0xffe08a),
+    hex(0x58e0a0),
+];
+
+/// Greens, mints and limes, alternating light and deep so neighbouring lanes stay apart.
+const GREEN_LANES: [Color32; 16] = [
+    hex(0x3fd17a),
+    hex(0xa3e635),
+    hex(0x2dd4bf),
+    hex(0x86efac),
+    hex(0x16a34a),
+    hex(0xd9f99d),
+    hex(0x14b8a6),
+    hex(0x6ee7b7),
+    hex(0x65c23a),
+    hex(0x99f6e4),
+    hex(0x22c55e),
+    hex(0xbef264),
+    hex(0x0ea47a),
+    hex(0x4ade80),
+    hex(0x84cc16),
+    hex(0x5eead4),
+];
 
 const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
@@ -112,6 +196,7 @@ pub const DARK_PLUS: ThemeColors = ThemeColors {
     conflict: hex(0x64e6de),
     diff_add: hex(0x3fb950),
     diff_del: hex(0xf85149),
+    lanes: LaneSet::Classic,
 };
 
 pub const PRESETS: &[ThemePreset] = &[
@@ -139,6 +224,7 @@ pub const PRESETS: &[ThemePreset] = &[
             conflict: hex(0x39c5cf),
             diff_add: hex(0x2ea043),
             diff_del: hex(0xf85149),
+            lanes: LaneSet::Classic,
         },
     },
     ThemePreset {
@@ -164,6 +250,7 @@ pub const PRESETS: &[ThemePreset] = &[
             conflict: hex(0x56b6c2),
             diff_add: hex(0x98c379),
             diff_del: hex(0xe06c75),
+            lanes: LaneSet::Classic,
         },
     },
     ThemePreset {
@@ -189,6 +276,7 @@ pub const PRESETS: &[ThemePreset] = &[
             conflict: hex(0x8be9fd),
             diff_add: hex(0x50fa7b),
             diff_del: hex(0xff5555),
+            lanes: LaneSet::Classic,
         },
     },
     ThemePreset {
@@ -214,6 +302,7 @@ pub const PRESETS: &[ThemePreset] = &[
             conflict: hex(0xa1efe4),
             diff_add: hex(0xa6e22e),
             diff_del: hex(0xf92672),
+            lanes: LaneSet::Classic,
         },
     },
     ThemePreset {
@@ -239,6 +328,7 @@ pub const PRESETS: &[ThemePreset] = &[
             conflict: hex(0x8fbcbb),
             diff_add: hex(0xa3be8c),
             diff_del: hex(0xbf616a),
+            lanes: LaneSet::Classic,
         },
     },
     ThemePreset {
@@ -264,6 +354,7 @@ pub const PRESETS: &[ThemePreset] = &[
             conflict: hex(0x8ec07c),
             diff_add: hex(0xb8bb26),
             diff_del: hex(0xfb4934),
+            lanes: LaneSet::Classic,
         },
     },
     ThemePreset {
@@ -289,6 +380,7 @@ pub const PRESETS: &[ThemePreset] = &[
             conflict: hex(0x94e2d5),
             diff_add: hex(0xa6e3a1),
             diff_del: hex(0xf38ba8),
+            lanes: LaneSet::Classic,
         },
     },
     ThemePreset {
@@ -314,6 +406,7 @@ pub const PRESETS: &[ThemePreset] = &[
             conflict: hex(0x73daca),
             diff_add: hex(0x9ece6a),
             diff_del: hex(0xf7768e),
+            lanes: LaneSet::Classic,
         },
     },
     ThemePreset {
@@ -339,6 +432,59 @@ pub const PRESETS: &[ThemePreset] = &[
             conflict: hex(0x2aa198),
             diff_add: hex(0x859900),
             diff_del: hex(0xdc322f),
+            lanes: LaneSet::Classic,
+        },
+    },
+    ThemePreset {
+        id: "matrix",
+        name: "Matrix",
+        colors: ThemeColors {
+            bg_primary: hex(0x0c110e),
+            bg_secondary: hex(0x070b09),
+            bg_tertiary: hex(0x121a15),
+            bg_hover: hex(0x17231c),
+            bg_selected: hex(0x123d27),
+            border: hex(0x22332a),
+            code_bg: hex(0x0a0f0c),
+            text_primary: hex(0xbfd9c7),
+            text_muted: hex(0x7b9784),
+            text_bright: hex(0xe4fbe9),
+            accent: hex(0x1d8f50),
+            info: hex(0x4bea8b),
+            success: hex(0x6fdc8c),
+            warning: hex(0xd4cf6a),
+            danger: hex(0xf2706a),
+            purple: hex(0x5fd8c9),
+            conflict: hex(0xb4e65c),
+            diff_add: hex(0x3fd17a),
+            diff_del: hex(0xe5594f),
+            lanes: LaneSet::Green,
+        },
+    },
+    ThemePreset {
+        id: "minghie",
+        name: "Minghie",
+        colors: ThemeColors {
+            bg_primary: hex(0x1b1626),
+            bg_secondary: hex(0x15111e),
+            bg_tertiary: hex(0x241d33),
+            bg_hover: hex(0x2c2440),
+            bg_selected: hex(0x3d2f5c),
+            border: hex(0x3a3050),
+            code_bg: hex(0x161220),
+            text_primary: hex(0xe8e2f2),
+            text_muted: hex(0x9a90ad),
+            text_bright: hex(0xffffff),
+            accent: hex(0x8a4fd8),
+            info: hex(0x5aa9ff),
+            success: hex(0x5fd068),
+            warning: hex(0xffd93d),
+            danger: hex(0xff5d5d),
+            purple: hex(0xff8fd6),
+            conflict: hex(0xff9f43),
+            diff_add: hex(0x5fd068),
+            diff_del: hex(0xff5d5d),
+            lanes: LaneSet::Rainbow,
         },
     },
     ThemePreset {
@@ -364,6 +510,7 @@ pub const PRESETS: &[ThemePreset] = &[
             conflict: hex(0x1b7c83),
             diff_add: hex(0x1a7f37),
             diff_del: hex(0xcf222e),
+            lanes: LaneSet::Classic,
         },
     },
 ];
@@ -382,6 +529,9 @@ pub fn resolve_theme(theme_id: &str, custom: &BTreeMap<String, String>) -> Theme
                 *slot = color;
             }
         }
+        if let Some(lanes) = custom.get(LaneSet::KEY).and_then(|id| LaneSet::from_id(id)) {
+            colors.lanes = lanes;
+        }
         return colors;
     }
     preset(theme_id).map_or(DARK_PLUS, |preset| preset.colors)
@@ -389,10 +539,12 @@ pub fn resolve_theme(theme_id: &str, custom: &BTreeMap<String, String>) -> Theme
 
 /// `colors` as saved in `ctrlgit.ui.customTheme`.
 pub fn custom_theme_map(colors: &ThemeColors) -> BTreeMap<String, String> {
-    ThemeColors::FIELDS
+    let mut map: BTreeMap<String, String> = ThemeColors::FIELDS
         .iter()
         .filter_map(|(key, _, _)| Some((key.to_string(), color_to_hex(colors.get(key)?))))
-        .collect()
+        .collect();
+    map.insert(LaneSet::KEY.to_string(), colors.lanes.id().to_string());
+    map
 }
 
 pub const fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -504,10 +656,10 @@ impl Palette {
         let strength = if light { 0.5 } else { 1.0 };
         let black = Color32::BLACK;
         let diff_gutter_bg = mix(c.code_bg, black, if light { 0.035 } else { 0.22 });
-        let mut lanes = GRAPH_PALETTE;
+        let mut lanes = c.lanes.colors();
         let mut i = 0;
         while i < 16 {
-            lanes[i] = adapt_to(GRAPH_PALETTE[i], light);
+            lanes[i] = adapt_to(lanes[i], light);
             i += 1;
         }
         Palette {
@@ -840,6 +992,10 @@ mod tests {
         assert!(luminance(palette.selection_bg) > 0.3);
         assert!(luminance(palette.lanes[11]) < luminance(GRAPH_PALETTE[11]));
         assert_eq!(Palette::derive(&DARK_PLUS).lanes, GRAPH_PALETTE);
+        let matrix = preset("matrix").expect("matrix preset").colors;
+        assert_eq!(Palette::derive(&matrix).lanes, GREEN_LANES);
+        let minghie = preset("minghie").expect("minghie preset").colors;
+        assert_eq!(Palette::derive(&minghie).lanes, RAINBOW_LANES);
     }
 
     #[test]
@@ -847,9 +1003,11 @@ mod tests {
         let mut colors = DARK_PLUS;
         colors.accent = hex(0xc2185b);
         colors.bg_primary = hex(0x101010);
+        colors.lanes = LaneSet::Rainbow;
         let saved = custom_theme_map(&colors);
-        assert_eq!(saved.len(), ThemeColors::FIELDS.len());
+        assert_eq!(saved.len(), ThemeColors::FIELDS.len() + 1, "every color and the lanes");
         assert_eq!(saved["accent"], "#c2185b");
+        assert_eq!(saved["lanes"], "rainbow");
         assert_eq!(resolve_theme(CUSTOM_THEME_ID, &saved), colors);
 
         // A hand-edited file: unknown keys and unreadable values keep the default color.
@@ -857,10 +1015,12 @@ mod tests {
             ("accent".to_string(), "#00ff00".to_string()),
             ("background".to_string(), "not a color".to_string()),
             ("nonsense".to_string(), "#123456".to_string()),
+            ("lanes".to_string(), "plaid".to_string()),
         ]);
         let resolved = resolve_theme(CUSTOM_THEME_ID, &edited);
         assert_eq!(resolved.accent, hex(0x00ff00));
         assert_eq!(resolved.bg_primary, DARK_PLUS.bg_primary);
+        assert_eq!(resolved.lanes, LaneSet::Classic);
 
         assert_eq!(resolve_theme("no-such-theme", &edited), DARK_PLUS);
         assert_eq!(resolve_theme("nord", &edited), preset("nord").unwrap().colors);

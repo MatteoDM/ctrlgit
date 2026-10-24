@@ -15,9 +15,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ### Added
 - Color themes: Settings > Appearance shows a preview of each preset (Dark+, GitHub Dark,
   One Dark, Dracula, Monokai, Nord, Gruvbox Dark, Catppuccin Mocha, Tokyo Night, Solarized Dark,
-  GitHub Light) with its colors, and a *Custom* theme whose every color can be picked with a
-  color picker or typed as `#rrggbb`. The theme applies at once and is saved as
-  `ctrlgit.ui.theme` / `ctrlgit.ui.customTheme`.
+  Matrix, Minghie, GitHub Light) with its colors and graph lanes, and a *Custom* theme whose
+  every color can be picked with a color picker or typed as `#rrggbb`, with *Classic*, *Rainbow*
+  or *Green* graph lanes. *Matrix* is a dark theme with soft green accents and green lanes;
+  *Minghie* a dark violet one with rainbow accents and lanes. The theme applies at once and is
+  saved as `ctrlgit.ui.theme` / `ctrlgit.ui.customTheme`.
 - In the graph, `↑` / `↓` select the previous or next commit, `Page Up` / `Page Down` move a
   page and `Home` / `End` go to the first or last row; the view scrolls only as far as needed.
 
