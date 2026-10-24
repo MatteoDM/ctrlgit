@@ -457,3 +457,72 @@ pub fn remote_url(root: &str, name: &str) -> InprocResult<String> {
         .to_bstring();
     Ok(format!("{url}\n"))
 }
+
+/// `git config --file .gitmodules --get-regexp ^submodule\.`: every `submodule.*` entry of the
+/// working tree's `.gitmodules`, in file order, section and key names in lower case.
+/// Entries without a value are left out; [`crate::git::parse`] ignores them anyway.
+pub fn gitmodules_output(root: &str) -> InprocResult<String> {
+    let path = std::path::Path::new(root).join(".gitmodules");
+    let file =
+        gix::config::File::from_path_no_includes(path, gix::config::Source::Local).map_err(err)?;
+    let mut out = String::new();
+    for section in file.sections() {
+        let header = section.header();
+        if !header.name().eq_ignore_ascii_case(b"submodule") {
+            continue;
+        }
+        let prefix = match header.subsection_name() {
+            Some(name) => {
+                let name = name.to_str().map_err(|_| "submodule name is not UTF-8")?;
+                if name.contains(char::is_whitespace) {
+                    // git prints the name before the first space of a line: leave it to git.
+                    return Err("submodule name with whitespace".into());
+                }
+                format!("submodule.{name}.")
+            }
+            None => "submodule.".to_string(),
+        };
+        let body = section.body();
+        for (key, value) in body {
+            if value.is_empty() {
+                // The iterator gives `key` (no value, which git prints alone and the parser
+                // skips) and `key =` (an empty value) alike; tell them apart when it can.
+                if body.values(&key).len() > 1 {
+                    return Err("repeated key with an empty value".into());
+                }
+                if body.value_implicit(&key) == Some(None) {
+                    continue;
+                }
+            }
+            let value = value.to_str().map_err(|_| "value is not UTF-8")?;
+            if value.contains('\n') {
+                return Err("multi-line value".into());
+            }
+            out.push_str(&format!("{prefix}{} {value}\n", key.to_ascii_lowercase()));
+        }
+    }
+    Ok(out)
+}
+
+/// The commits recorded for `paths` in `HEAD` where they are gitlinks (submodules), as
+/// `git ls-tree -z HEAD -- <paths>` lists them; empty on an unborn branch.
+pub fn gitlinks(
+    root: &str,
+    paths: &[&str],
+) -> InprocResult<std::collections::HashMap<String, String>> {
+    let repo = open(root)?;
+    let mut head = repo.head().map_err(err)?;
+    if head.is_unborn() {
+        return Ok(Default::default());
+    }
+    let tree = head.peel_to_commit().map_err(err)?.tree().map_err(err)?;
+    let mut out = std::collections::HashMap::new();
+    for &path in paths {
+        if let Some(entry) = tree.lookup_entry_by_path(path).map_err(err)?
+            && entry.mode().is_commit()
+        {
+            out.insert(path.to_string(), entry.object_id().to_string());
+        }
+    }
+    Ok(out)
+}

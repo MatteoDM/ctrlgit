@@ -525,6 +525,18 @@ impl Driver {
 fn open_compare(d: &mut Driver) {
     d.click_label("Compare");
     assert_eq!(d.app.active_tab, AppTab::Compare);
+    wait_for_compare(d);
+}
+
+/// The changed files and the diffs of a comparison are read in the background.
+fn wait_for_compare(d: &mut Driver) {
+    d.run_until("the comparison to load", |app| {
+        !app.compare_files_loading
+            && app
+                .compare_stream_files
+                .iter()
+                .all(|path| app.compare_diff_cache.contains_key(path))
+    });
     d.settle();
 }
 
@@ -597,6 +609,7 @@ fn e2e_compare_swap_selects_files_and_collapses_diffs() {
             open_compare(&mut d);
 
             d.click_label("⇄ Swap");
+            wait_for_compare(&mut d);
             assert_eq!(d.app.compare_base, "HEAD");
             assert_eq!(d.app.compare_target, "HEAD~1");
             let added_then_removed = d
@@ -650,6 +663,62 @@ fn e2e_compare_flat_rows_select_files() {
         d.click_label("Tree View");
         assert!(d.app.inspector_state.tree_mode);
     });
+}
+
+#[test]
+fn e2e_blame_loads_in_the_background() {
+    run_isolated("e2e_blame_loads_in_the_background", |area| {
+        let mut d = Driver::open(&fixture_repo(area));
+        d.app.editor_blame_active = true;
+        d.app.open_editor_file("a.txt".into());
+        assert!(
+            d.app.editor_blame_result.is_none(),
+            "git blame must not run on the UI thread"
+        );
+        d.run_until("the blame of a.txt", |app| app.editor_blame_result.is_some());
+        let blame = d.app.editor_blame_result.as_ref().expect("blame");
+        assert_eq!(blame.lines.len(), 2);
+        assert!(d.app.editor_blame_active);
+    });
+}
+
+#[test]
+fn e2e_multi_commit_selection_reads_files_in_the_background() {
+    run_isolated(
+        "e2e_multi_commit_selection_reads_files_in_the_background",
+        |area| {
+            let mut d = Driver::open(&fixture_repo(area));
+            d.run_until("the history", |app| {
+                app.repo_state.as_ref().is_some_and(|repo| {
+                    repo.rows.iter().filter(|row| row.hash != "WORKTREE").count() >= 2
+                })
+            });
+            let hashes: Vec<String> = d
+                .app
+                .repo_state
+                .as_ref()
+                .expect("repository state")
+                .rows
+                .iter()
+                .filter(|row| row.hash != "WORKTREE")
+                .map(|row| row.hash.clone())
+                .collect();
+            d.app.selected_hashes = hashes.iter().cloned().collect();
+            d.app.update_commit_selection_details();
+            assert!(
+                d.app.multi_commit_detail.as_ref().is_some_and(|md| md.loading),
+                "git diff must not run on the UI thread"
+            );
+            d.run_until("the files of the selection", |app| {
+                app.multi_commit_detail.as_ref().is_some_and(|md| !md.loading)
+            });
+            let md = d.app.multi_commit_detail.as_ref().expect("multi-commit detail");
+            assert_eq!(md.count, 2);
+            let mut paths: Vec<&str> = md.files.iter().map(|f| f.path.as_str()).collect();
+            paths.sort_unstable();
+            assert_eq!(paths, ["a.txt", "dir/c.txt"]);
+        },
+    );
 }
 
 fn git_stdout(dir: &Path, args: &[&str]) -> String {

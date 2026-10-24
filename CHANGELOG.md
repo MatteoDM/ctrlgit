@@ -29,8 +29,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Selecting a commit and opening its files' diffs is faster: once a commit is shown, the diffs of
   its files and the details of the commits next to it are read ahead in the background; commits
   and diffs seen before open instantly (up to 256 MB kept in memory, dropped when the git
-  configuration changes); reads reuse a cache of decompressed objects instead of starting cold
+  configuration changes, and never served from the built-in reader once it is turned off); reads reuse a cache of decompressed objects instead of starting cold
   every click; and results appear as soon as they are ready instead of up to 100 ms later.
+- Git blame (in the diff view and the file viewer), the file list of a multi-commit selection
+  and the Compare tab's file list and diffs load in the background with a spinner instead of
+  freezing the window while `git` runs; blames, file lists and diffs between fixed commits are
+  remembered, a blame until `HEAD` or the file changes. A blame that fails now turns blame off
+  and says why instead of spinning forever. Opening Compare from the graph no longer runs an
+  unused diff of the whole range.
+- Repositories with submodules no longer start two `git` processes (`.gitmodules` and the
+  recorded submodule commits) on every full refresh — opening a repository, after an operation
+  or a fetch: both are read inside CtrlGit, with the same result.
 - One mouse-wheel notch scrolls 100 points, like browsers, GitKraken or VS Code, instead of about
   one graph row.
 

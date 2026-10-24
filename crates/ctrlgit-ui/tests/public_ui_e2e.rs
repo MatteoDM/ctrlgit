@@ -250,6 +250,7 @@ fn app_panels_settings_and_modals_render_headlessly() {
         base: "abcdef123456".into(),
         target: "123456abcdef".into(),
         files: vec![],
+        loading: false,
     };
     let mut settings = SettingsState::default();
     let mut console = ConsoleDrawerState {

@@ -1143,12 +1143,13 @@ pub fn get_file_diff(
     {
         return Ok(diff);
     }
+    let mode = inproc_cache::read_mode();
     let diff = read_file_diff(root, source, file_path, status)?;
     // An empty result may be git failing to start; it is cheap to read again anyway.
     if let Some((from, to)) = fixed
         && !diff.is_empty()
     {
-        inproc_cache::put_file_diff(root, from, to, file_path, &diff);
+        inproc_cache::put_file_diff(root, mode, from, to, file_path, &diff);
     }
     Ok(diff)
 }
@@ -1166,13 +1167,14 @@ pub fn prefetch_file_diff(root: &str, source: &DiffSource, file_path: &str) {
     let Some((from, to)) = fixed_revisions(source) else {
         return;
     };
+    let mode = inproc_cache::read_mode();
     if !inproc::enabled() || inproc_cache::has_file_diff(root, from, to, file_path) {
         return;
     }
     if let Ok(diff) = inproc::tree_file_diff(root, from, to, file_path)
         && !diff.is_empty()
     {
-        inproc_cache::put_file_diff(root, from, to, file_path, &diff);
+        inproc_cache::put_file_diff(root, mode, from, to, file_path, &diff);
     }
 }
 
@@ -1580,12 +1582,40 @@ pub fn get_compare_diff(root: &str, base: &str, target: &str) -> AppResult<Strin
     Ok(output)
 }
 
+/// The files changed between `base` and `target`, with renames as `git diff` detects them;
+/// remembered when both are full commit ids.
 pub fn get_compare_files(root: &str, base: &str, target: &str) -> AppResult<Vec<FileChange>> {
+    use crate::git::inproc_cache;
+    if let Some(files) = inproc_cache::compare_files(root, base, target) {
+        return Ok(files);
+    }
+    let mode = inproc_cache::read_mode();
     let output = git_exec(root, &["diff", "--name-status", "-z", base, target])?;
-    Ok(parse_diff_stat(&output))
+    let files = parse_diff_stat(&output);
+    inproc_cache::put_compare_files(root, mode, base, target, &files);
+    Ok(files)
 }
 
+/// The diff of `path` between `base` and `target`; remembered when both are full commit ids.
 pub fn get_compare_file_diff(
+    root: &str,
+    base: &str,
+    target: &str,
+    path: &str,
+) -> AppResult<String> {
+    use crate::git::inproc_cache;
+    if let Some(diff) = inproc_cache::compare_file_diff(root, base, target, path) {
+        return Ok(diff);
+    }
+    let mode = inproc_cache::read_mode();
+    let diff = read_compare_file_diff(root, base, target, path)?;
+    if !diff.is_empty() {
+        inproc_cache::put_compare_file_diff(root, mode, base, target, path, &diff);
+    }
+    Ok(diff)
+}
+
+fn read_compare_file_diff(
     root: &str,
     base: &str,
     target: &str,
@@ -1917,7 +1947,22 @@ pub fn worktree_prune(root: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Blame of the working-tree file `file_path`, remembered until `HEAD` or the file changes.
 pub fn get_file_blame(root: &str, file_path: &str) -> AppResult<FileBlameResult> {
+    use crate::git::inproc_cache;
+    if let Some(blame) = inproc_cache::file_blame(root, file_path) {
+        return Ok(blame);
+    }
+    // Read the key first: a commit or an edit while git runs then misses the cache.
+    let key = inproc_cache::blame_cache_key(root, file_path);
+    let blame = read_file_blame(root, file_path)?;
+    if let Some(key) = key {
+        inproc_cache::put_file_blame(key, &blame);
+    }
+    Ok(blame)
+}
+
+fn read_file_blame(root: &str, file_path: &str) -> AppResult<FileBlameResult> {
     let raw = git_exec(root, &["blame", "--line-porcelain", "--", file_path])?;
     let lines = parse_blame(&raw);
     let full_path = std::path::Path::new(root).join(file_path);

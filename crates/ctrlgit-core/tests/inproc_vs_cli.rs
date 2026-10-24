@@ -1338,3 +1338,103 @@ fn prefetch_fills_the_cache_in_the_background() {
         Some(get_file_diff_cli(fx.root(), &source, "a.txt", "M").expect("git diff"))
     );
 }
+
+#[test]
+fn blame_is_cached_until_head_or_the_file_changes() {
+    use ctrlgit_core::ops::get_file_blame;
+    let fx = Fixture::new("blame_cache");
+    fx.write("a.txt", "one\n");
+    fx.commit("first");
+    let first = get_file_blame(fx.root(), "a.txt").expect("blame");
+    assert_eq!(first.lines.len(), 1);
+
+    // An edit in the working tree (another size) shows at once.
+    fx.write("a.txt", "one\ntwo\n");
+    let edited = get_file_blame(fx.root(), "a.txt").expect("blame after edit");
+    assert_eq!(edited.lines.len(), 2);
+    assert_eq!(edited.content, ["one", "two"]);
+
+    // Committing the same content moves HEAD: the new commit owns the second line.
+    let before = edited.lines[1].hash.clone();
+    fx.commit("second");
+    let committed = get_file_blame(fx.root(), "a.txt").expect("blame after commit");
+    let head = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    assert_ne!(committed.lines[1].hash, before);
+    assert_eq!(committed.lines[1].hash, head);
+}
+
+#[test]
+fn compare_files_and_diffs_between_fixed_commits_match_git() {
+    use ctrlgit_core::ops::{get_compare_file_diff, get_compare_files};
+    let fx = Fixture::new("compare_cache");
+    fx.write("a.txt", "one\n");
+    fx.commit("first");
+    fx.write("a.txt", "one\ntwo\n");
+    fx.write("b.txt", "bee\n");
+    fx.commit("second");
+    let from = fx.git(&["rev-parse", "HEAD~1"]).trim().to_string();
+    let to = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    for _ in 0..2 {
+        let files = get_compare_files(fx.root(), &from, &to).expect("files");
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["a.txt", "b.txt"]);
+        let diff = get_compare_file_diff(fx.root(), &from, &to, "a.txt").expect("diff");
+        assert!(diff.contains("+two"), "{diff}");
+    }
+}
+
+#[test]
+fn submodule_config_and_gitlinks_match_git() {
+    use ctrlgit_core::git::inproc_state::{gitlinks, gitmodules_output};
+    let fx = Fixture::new("submodules");
+    fx.write(
+        ".gitmodules",
+        concat!(
+            "# declared by hand\n",
+            "[submodule \"lib/core\"]\n",
+            "\tpath = lib/core\n",
+            "\tURL = https://example.invalid/core.git ; a comment\n",
+            "\tbranch = \"main\"\n",
+            "[Submodule \"tools.v2\"]\n",
+            "\tPath = tools\n",
+            "\turl = ../tools.git\n",
+            "\tshallow\n",
+            "\tupdate =\n",
+            "[core]\n",
+            "\tignorecase = true\n",
+            "[submodule \"lib/core\"]\n",
+            "\tbranch = next\n",
+        ),
+    );
+    fx.write("plain.txt", "not a submodule\n");
+    fx.commit("declare");
+    let blob = fx.git(&["rev-parse", "HEAD:plain.txt"]).trim().to_string();
+    let gitlink = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    fx.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{gitlink},lib/core"),
+    ]);
+    fx.git(&["commit", "-q", "-m", "record lib/core"]);
+
+    // Valueless keys (`shallow`) are left out: the parser drops lines without a value.
+    let git_config = fx.git(&[
+        "config",
+        "--file",
+        ".gitmodules",
+        "--get-regexp",
+        "^submodule\\.",
+    ]);
+    let with_values: String = git_config
+        .lines()
+        .filter(|line| line.contains(' '))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(gitmodules_output(fx.root()).expect("in-process .gitmodules"), with_values);
+
+    let links = gitlinks(fx.root(), &["lib/core", "tools", "plain.txt"]).expect("gitlinks");
+    assert_eq!(links.len(), 1, "{links:?}");
+    assert_eq!(links.get("lib/core"), Some(&gitlink));
+    assert_ne!(links.get("plain.txt"), Some(&blob));
+}

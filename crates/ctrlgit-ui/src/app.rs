@@ -227,6 +227,37 @@ type CommitDetailMessage = (u64, String, String, Result<Option<CommitDetail>, St
 /// (request id, repository root, file path, diff or error) from a background diff load.
 type DiffMessage = (u64, String, String, Result<String, String>);
 
+/// (request id, repository root, base, target, changed files or error) from a background read
+/// of a multi-commit selection.
+type MultiFilesMessage = (u64, String, String, String, Result<Vec<FileChange>, String>);
+
+/// A background read for the Compare tab, tagged with the comparison it belongs to.
+enum CompareMessage {
+    Files {
+        epoch: u64,
+        root: String,
+        result: Result<Vec<FileChange>, String>,
+    },
+    Diff {
+        epoch: u64,
+        root: String,
+        path: String,
+        diff: String,
+    },
+}
+
+/// Which view asked for a file's blame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlameTarget {
+    /// The file opened from the file browser.
+    Editor,
+    /// The file whose diff is open.
+    Diff,
+}
+
+/// (request id, repository root, file path, view, blame or error) from a background blame.
+type BlameMessage = (u64, String, String, BlameTarget, Result<FileBlameResult, String>);
+
 /// How many recently left repositories keep their last state for instant switching.
 const REPO_CACHE_SIZE: usize = 8;
 
@@ -332,6 +363,16 @@ pub struct CtrlGitApp {
     pub compare_last_key: Option<(String, String)>,
     pub compare_files_filter: String,
     pub compare_diff_cache: HashMap<String, String>,
+    compare_tx: crossbeam_channel::Sender<CompareMessage>,
+    compare_rx: crossbeam_channel::Receiver<CompareMessage>,
+    /// Bumped by every comparison run; answers for an older one are ignored.
+    compare_epoch: u64,
+    /// The changed files of the current comparison are being read.
+    pub compare_files_loading: bool,
+    /// Diffs being read for the current comparison.
+    compare_diff_pending: HashSet<String>,
+    /// Diffs the Compare view wanted while drawing this frame, read once it is drawn.
+    compare_diff_wanted: Vec<String>,
     pub compare_collapsed_files: HashSet<String>,
     pub compare_stream_files: Vec<String>,
     pub compare_scroll_to_file: Option<String>,
@@ -345,6 +386,14 @@ pub struct CtrlGitApp {
     pub editor_blame_active: bool,
     pub diff_blame_active: bool,
     pub diff_blame_result: Option<FileBlameResult>,
+    blame_tx: crossbeam_channel::Sender<BlameMessage>,
+    blame_rx: crossbeam_channel::Receiver<BlameMessage>,
+    /// The latest blame requested; older answers are ignored.
+    blame_request_id: u64,
+    multi_files_tx: crossbeam_channel::Sender<MultiFilesMessage>,
+    multi_files_rx: crossbeam_channel::Receiver<MultiFilesMessage>,
+    /// The latest multi-commit file list requested; older answers are ignored.
+    multi_files_request_id: u64,
     pub blame_jump_commit: Option<String>,
 
     // View states
@@ -471,6 +520,9 @@ impl CtrlGitApp {
         let (auto_fetch_tx, auto_fetch_rx) = unbounded();
         let (merge_tool_tx, merge_tool_rx) = unbounded();
         let (diff_tx, diff_rx) = unbounded();
+        let (blame_tx, blame_rx) = unbounded();
+        let (multi_files_tx, multi_files_rx) = unbounded();
+        let (compare_tx, compare_rx) = unbounded();
         let (commit_detail_tx, commit_detail_rx) = unbounded();
         let (local_job_tx, local_job_rx) =
             unbounded::<(String, LocalJob, Option<JobFollowUp>)>();
@@ -541,6 +593,12 @@ impl CtrlGitApp {
             compare_last_key: None,
             compare_files_filter: String::new(),
             compare_diff_cache: HashMap::new(),
+            compare_tx,
+            compare_rx,
+            compare_epoch: 0,
+            compare_files_loading: false,
+            compare_diff_pending: HashSet::new(),
+            compare_diff_wanted: Vec::new(),
             compare_collapsed_files: HashSet::new(),
             compare_stream_files: Vec::new(),
             compare_scroll_to_file: None,
@@ -552,6 +610,12 @@ impl CtrlGitApp {
             editor_blame_active: false,
             diff_blame_active: false,
             diff_blame_result: None,
+            blame_tx,
+            blame_rx,
+            blame_request_id: 0,
+            multi_files_tx,
+            multi_files_rx,
+            multi_files_request_id: 0,
             blame_jump_commit: None,
 
             graph_state,
@@ -1651,9 +1715,204 @@ impl CtrlGitApp {
         }
         self.editor_blame_result = None;
         if self.editor_blame_active {
-            match get_file_blame(&self.repo_root, &path) {
-                Ok(res) => self.editor_blame_result = Some(res),
-                Err(e) => self.set_status(format!("Blame failed: {}", e)),
+            self.request_blame(BlameTarget::Editor, path);
+        }
+    }
+
+    /// Runs `git blame` on a worker thread: on a long history it takes seconds, and the view
+    /// shows its loading state meanwhile instead of freezing the window.
+    fn request_blame(&mut self, target: BlameTarget, path: String) {
+        self.blame_request_id += 1;
+        let id = self.blame_request_id;
+        let tx = self.blame_tx.clone();
+        let repaint = self.repaint.clone();
+        let root = self.repo_root.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-blame".into())
+            .spawn(move || {
+                let result = get_file_blame(&root, &path).map_err(|e| e.to_string());
+                let _ = tx.send((id, root, path, target, result));
+                repaint.request_repaint();
+            });
+        if let Err(error) = spawned {
+            self.set_status(format!("Blame failed: {}", error));
+        }
+    }
+
+    /// Reads the files changed across a multi-commit selection on a worker thread: it runs
+    /// `git diff`, which costs a second per click where starting a process is slow. Falls back
+    /// to `oldest` as the base when `base` (the oldest commit's parent) can't be read.
+    fn request_multi_files(&mut self, base: String, oldest: String, target: String) {
+        self.multi_files_request_id += 1;
+        let id = self.multi_files_request_id;
+        let tx = self.multi_files_tx.clone();
+        let repaint = self.repaint.clone();
+        let root = self.repo_root.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-multi-files".into())
+            .spawn(move || {
+                let files = get_compare_files(&root, &base, &target)
+                    .or_else(|_| get_compare_files(&root, &oldest, &target))
+                    .map_err(|e| e.to_string());
+                let _ = tx.send((id, root, base, target, files));
+                repaint.request_repaint();
+            });
+        if spawned.is_err()
+            && let Some(detail) = self.multi_commit_detail.as_mut()
+        {
+            detail.loading = false;
+        }
+    }
+
+    /// Starts reading the files changed between the Compare tab's two revisions; their diffs
+    /// follow as the view asks for them.
+    fn start_compare(&mut self) {
+        self.compare_last_key = Some((self.compare_base.clone(), self.compare_target.clone()));
+        self.compare_epoch += 1;
+        self.compare_files_loading = true;
+        self.compare_diff_cache.clear();
+        self.compare_diff_pending.clear();
+        self.compare_diff_wanted.clear();
+        let epoch = self.compare_epoch;
+        let tx = self.compare_tx.clone();
+        let repaint = self.repaint.clone();
+        let root = self.repo_root.clone();
+        let (base, target) = (self.compare_base.clone(), self.compare_target.clone());
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-compare".into())
+            .spawn(move || {
+                let result = get_compare_files(&root, &base, &target).map_err(|e| e.to_string());
+                let _ = tx.send(CompareMessage::Files {
+                    epoch,
+                    root,
+                    result,
+                });
+                repaint.request_repaint();
+            });
+        if spawned.is_err() {
+            self.compare_files_loading = false;
+        }
+    }
+
+    /// Reads, on one worker thread and in order, the Compare diffs the view asked for that are
+    /// neither shown nor already being read.
+    fn request_compare_diffs(&mut self) {
+        let mut paths = std::mem::take(&mut self.compare_diff_wanted);
+        paths.retain(|path| {
+            !self.compare_diff_cache.contains_key(path) && self.compare_diff_pending.insert(path.clone())
+        });
+        if paths.is_empty() {
+            return;
+        }
+        let epoch = self.compare_epoch;
+        let tx = self.compare_tx.clone();
+        let repaint = self.repaint.clone();
+        let root = self.repo_root.clone();
+        let (base, target) = (self.compare_base.clone(), self.compare_target.clone());
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-compare-diff".into())
+            .spawn({
+                let paths = paths.clone();
+                move || {
+                    for path in paths {
+                        let diff = get_compare_file_diff(&root, &base, &target, &path)
+                            .unwrap_or_default();
+                        let message = CompareMessage::Diff {
+                            epoch,
+                            root: root.clone(),
+                            path,
+                            diff,
+                        };
+                        if tx.send(message).is_err() {
+                            break;
+                        }
+                        repaint.request_repaint();
+                    }
+                }
+            });
+        if spawned.is_err() {
+            for path in &paths {
+                self.compare_diff_pending.remove(path);
+            }
+        }
+    }
+
+    fn receive_compare(&mut self, message: CompareMessage) {
+        match message {
+            CompareMessage::Files {
+                epoch,
+                root,
+                result,
+            } => {
+                if epoch != self.compare_epoch || root != self.repo_root {
+                    return;
+                }
+                self.compare_files_loading = false;
+                self.compare_tree_cache = None;
+                self.compare_collapsed_files.clear();
+                self.compare_stream_files.clear();
+                match result {
+                    Ok(files) => {
+                        self.compare_files = files;
+                        self.compare_selected_file = self.compare_files.first().cloned();
+                        self.compare_stream_files
+                            .extend(self.compare_files.iter().take(15).map(|f| f.path.clone()));
+                        self.compare_diff_wanted.extend(self.compare_stream_files.iter().cloned());
+                    }
+                    Err(e) => {
+                        self.set_status(format!("Compare failed: {}", e));
+                        self.compare_files.clear();
+                        self.compare_selected_file = None;
+                        self.compare_diff = None;
+                    }
+                }
+            }
+            CompareMessage::Diff {
+                epoch,
+                root,
+                path,
+                diff,
+            } => {
+                if epoch != self.compare_epoch || root != self.repo_root {
+                    return;
+                }
+                self.compare_diff_pending.remove(&path);
+                self.compare_diff_cache.insert(path, diff);
+            }
+        }
+    }
+
+    /// Shows a finished blame if the view that asked for it still shows that file.
+    fn receive_blame(&mut self, message: BlameMessage) {
+        let (id, root, path, target, result) = message;
+        if id != self.blame_request_id || root != self.repo_root {
+            return;
+        }
+        let (active, wanted) = match target {
+            BlameTarget::Editor => (
+                self.editor_blame_active,
+                self.editor_file_path.as_deref() == Some(path.as_str()),
+            ),
+            BlameTarget::Diff => (
+                self.diff_blame_active,
+                self.inspector_state
+                    .selected_file
+                    .as_ref()
+                    .is_some_and(|file| file.path == path),
+            ),
+        };
+        if !active || !wanted {
+            return;
+        }
+        match (result, target) {
+            (Ok(blame), BlameTarget::Editor) => self.editor_blame_result = Some(blame),
+            (Ok(blame), BlameTarget::Diff) => self.diff_blame_result = Some(blame),
+            (Err(error), _) => {
+                match target {
+                    BlameTarget::Editor => self.editor_blame_active = false,
+                    BlameTarget::Diff => self.diff_blame_active = false,
+                }
+                self.set_status(format!("Blame failed: {}", error));
             }
         }
     }
@@ -1881,6 +2140,9 @@ impl CtrlGitApp {
         self.compare_diff_cache.clear();
         self.compare_files.clear();
         self.compare_diff = None;
+        self.compare_epoch += 1;
+        self.compare_files_loading = false;
+        self.compare_diff_pending.clear();
         self.editor_file_path = None;
         self.editor_file_content = None;
         self.editor_blame_result = None;
@@ -2224,18 +2486,15 @@ impl CtrlGitApp {
                         format!("{}^", oldest_row.hash)
                     };
 
-                    let files = match get_compare_files(&self.repo_root, &base, &target) {
-                        Ok(f) => f,
-                        Err(_) => get_compare_files(&self.repo_root, &oldest_row.hash, &target)
-                            .unwrap_or_default(),
-                    };
-
+                    let oldest = oldest_row.hash.clone();
                     self.multi_commit_detail = Some(MultiCommitDetail {
                         count: self.selected_hashes.len(),
-                        base,
-                        target,
-                        files,
+                        base: base.clone(),
+                        target: target.clone(),
+                        files: Vec::new(),
+                        loading: true,
                     });
+                    self.request_multi_files(base, oldest, target);
                 }
             }
         }
@@ -2356,6 +2615,31 @@ impl eframe::App for CtrlGitApp {
                     self.set_status(format!("Could not load commit {}: {}", &hash[..7.min(hash.len())], error));
                 }
             }
+            ctx.request_repaint();
+        }
+
+        while let Ok((id, root, base, target, files)) = self.multi_files_rx.try_recv() {
+            if id != self.multi_files_request_id || root != self.repo_root {
+                continue;
+            }
+            if let Some(detail) = self.multi_commit_detail.as_mut()
+                && detail.base == base
+                && detail.target == target
+            {
+                detail.loading = false;
+                detail.files = files.unwrap_or_default();
+            }
+            ctx.request_repaint();
+        }
+
+        while let Ok(message) = self.compare_rx.try_recv() {
+            self.receive_compare(message);
+            ctx.request_repaint();
+        }
+        self.request_compare_diffs();
+
+        while let Ok(message) = self.blame_rx.try_recv() {
+            self.receive_blame(message);
             ctx.request_repaint();
         }
 
@@ -3936,9 +4220,7 @@ impl eframe::App for CtrlGitApp {
                                     if codicon_icon_toggle_button(ui, Codicon::Search, 14.0, is_blame, "Toggle Git Blame").clicked() {
                                         self.diff_blame_active = !self.diff_blame_active;
                                         if self.diff_blame_active && self.diff_blame_result.is_none() {
-                                            if let Ok(res) = get_file_blame(&self.repo_root, &file.path) {
-                                                self.diff_blame_result = Some(res);
-                                            }
+                                            self.request_blame(BlameTarget::Diff, file.path.clone());
                                         }
                                     }
                                     ui.label(egui::RichText::new(if self.diff_blame_active { "Blame" } else { "Diff:" }).font(font_small()).color(if self.diff_blame_active { COLOR_ACCENT_CYAN } else { COLOR_TEXT_DIM }));
@@ -4158,9 +4440,7 @@ impl eframe::App for CtrlGitApp {
                         if toggle_blame {
                             self.editor_blame_active = !self.editor_blame_active;
                             if self.editor_blame_active && self.editor_blame_result.is_none() {
-                                if let Ok(res) = get_file_blame(&self.repo_root, file_path) {
-                                    self.editor_blame_result = Some(res);
-                                }
+                                self.request_blame(BlameTarget::Editor, file_path.clone());
                             }
                         }
 
@@ -4241,9 +4521,6 @@ impl eframe::App for CtrlGitApp {
                                     self.compare_base = from.clone();
                                     self.compare_target = to.clone();
                                     self.active_tab = AppTab::Compare;
-                                    if let Ok(diff) = get_compare_diff(&self.repo_root, &from, &to) {
-                                        self.compare_diff = Some(diff);
-                                    }
                                 }
                                 GraphAction::StashChanges => {
                                     self.run_git_action_async("Stash", |root| stash_push(&root, None, false, Some("CtrlGit quick stash")).map_err(|e| e.to_string()));
@@ -4567,51 +4844,15 @@ impl eframe::App for CtrlGitApp {
                         ui.separator();
 
                         if run_compare {
-                            self.compare_last_key =
-                                Some((self.compare_base.clone(), self.compare_target.clone()));
-                            match get_compare_files(
-                                &self.repo_root,
-                                &self.compare_base,
-                                &self.compare_target,
-                            ) {
-                                Ok(files) => {
-                                    self.compare_files = files;
-                                    self.compare_tree_cache = None;
-                                    self.compare_selected_file =
-                                        self.compare_files.first().cloned();
-                                    self.compare_diff_cache.clear();
-                                    self.compare_collapsed_files.clear();
-                                    self.compare_stream_files.clear();
-
-                                    for f in self.compare_files.iter().take(15) {
-                                        self.compare_stream_files.push(f.path.clone());
-                                    }
-
-                                    if let Some(ref sel) = self.compare_selected_file {
-                                        if let Ok(d) = get_compare_file_diff(
-                                            &self.repo_root,
-                                            &self.compare_base,
-                                            &self.compare_target,
-                                            &sel.path,
-                                        ) {
-                                            self.compare_diff_cache.insert(sel.path.clone(), d);
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    self.set_status(format!("Compare failed: {}", e));
-                                    self.compare_files.clear();
-                                    self.compare_selected_file = None;
-                                    self.compare_diff = None;
-                                    self.compare_diff_cache.clear();
-                                    self.compare_stream_files.clear();
-                                    self.compare_collapsed_files.clear();
-                                }
-                            }
+                            self.start_compare();
                         }
 
                         // Comparison Body
-                        if self.compare_files.is_empty() {
+                        if self.compare_files_loading {
+                            ui.centered_and_justified(|ui| {
+                                ui.spinner();
+                            });
+                        } else if self.compare_files.is_empty() {
                             ui.centered_and_justified(|ui| {
                                 ui.vertical_centered(|ui| {
                                     let (icon_rect, _) =
@@ -4896,24 +5137,6 @@ impl eframe::App for CtrlGitApp {
                                                         }
 
                                                         if !is_collapsed {
-                                                            if !self
-                                                                .compare_diff_cache
-                                                                .contains_key(file_path)
-                                                            {
-                                                                let diff_content =
-                                                                    get_compare_file_diff(
-                                                                        &self.repo_root,
-                                                                        &self.compare_base,
-                                                                        &self.compare_target,
-                                                                        file_path,
-                                                                    )
-                                                                    .unwrap_or_default();
-                                                                self.compare_diff_cache.insert(
-                                                                    file_path.clone(),
-                                                                    diff_content,
-                                                                );
-                                                            }
-
                                                             if let Some(diff) = self
                                                                 .compare_diff_cache
                                                                 .get(file_path)
@@ -4924,6 +5147,11 @@ impl eframe::App for CtrlGitApp {
                                                                     file_path,
                                                                     self.inspector_state.diff_mode,
                                                                 );
+                                                            } else {
+                                                                self.compare_diff_wanted
+                                                                    .push(file_path.clone());
+                                                                ui.add_space(6.0);
+                                                                ui.spinner();
                                                             }
                                                             ui.add_space(14.0);
                                                         } else {
@@ -5262,17 +5490,7 @@ impl eframe::App for CtrlGitApp {
                                             }
                                             self.compare_collapsed_files.remove(&file.path);
                                             self.compare_scroll_to_file = Some(file.path.clone());
-                                            if !self.compare_diff_cache.contains_key(&file.path) {
-                                                if let Ok(d) = get_compare_file_diff(
-                                                    &self.repo_root,
-                                                    &self.compare_base,
-                                                    &self.compare_target,
-                                                    &file.path,
-                                                ) {
-                                                    self.compare_diff_cache
-                                                        .insert(file.path.clone(), d);
-                                                }
-                                            }
+                                            self.compare_diff_wanted.push(file.path.clone());
                                             ui.ctx().request_repaint();
                                         }
                                     });

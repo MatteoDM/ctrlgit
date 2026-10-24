@@ -4,9 +4,11 @@
 //!
 //! Entries are kept per repository and dropped when its or the user's git configuration
 //! changes (a diff driver, `diff.algorithm`, ...), and the least recently used go first once
-//! the cache holds [`CAPACITY_BYTES`].
+//! the cache holds [`CAPACITY_BYTES`]. Each entry remembers whether it was read in process or
+//! with `git` and is only served in the same mode, so turning in-process reads off (the
+//! setting or `CTRLGIT_NO_INPROC`) never shows a result gitoxide produced.
 
-use crate::types::CommitDetail;
+use crate::types::{CommitDetail, FileBlameResult, FileChange};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -25,12 +27,33 @@ enum Key {
         to: String,
         path: String,
     },
+    /// The Compare tab's diff of `path`, which its `git` fallback prints slightly differently
+    /// from [`Key::Diff`]'s.
+    CompareDiff {
+        from: String,
+        to: String,
+        path: String,
+    },
+    /// `git diff --name-status <from> <to>`.
+    Files {
+        from: String,
+        to: String,
+    },
+    /// Blame of the working-tree file at `path` while `HEAD` is `head` and the file has this
+    /// size and modification time.
+    Blame {
+        path: String,
+        head: String,
+        file: Option<(u64, SystemTime)>,
+    },
 }
 
 #[derive(Clone)]
 enum Value {
     Detail(Box<CommitDetail>),
     Diff(String),
+    Blame(Box<FileBlameResult>),
+    Files(Vec<FileChange>),
 }
 
 struct Entry {
@@ -45,26 +68,45 @@ struct Repo {
     entries: HashMap<Key, Entry>,
 }
 
+/// A repository and whether its entries were read in process.
+type Shelf = (PathBuf, bool);
+
 #[derive(Default)]
 struct Cache {
-    repos: HashMap<PathBuf, Repo>,
-    /// Last use → (repository, key), oldest first.
-    by_use: BTreeMap<u64, (PathBuf, Key)>,
+    repos: HashMap<Shelf, Repo>,
+    /// Last use → (shelf, key), oldest first.
+    by_use: BTreeMap<u64, (Shelf, Key)>,
     clock: u64,
     bytes: usize,
 }
 
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 
+/// How a read about to start will run: in process or with `git`. Taken before the read, so a
+/// setting changed while it runs never files its result under the other mode.
+#[derive(Clone, Copy, Debug)]
+pub struct ReadMode(bool);
+
+/// The mode reads run in now.
+pub fn read_mode() -> ReadMode {
+    ReadMode(crate::git::inproc::enabled())
+}
+
 /// Whether `rev` is a full object id, so that what it names can never change.
 pub fn is_object_id(rev: &str) -> bool {
     matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn with_repo<T>(root: &str, f: impl FnOnce(&mut Cache, &Path) -> T) -> Option<T> {
+/// Runs `f` on the shelf of `root` for reads in `mode` (the current one when `None`).
+fn with_repo<T>(
+    root: &str,
+    mode: Option<ReadMode>,
+    f: impl FnOnce(&mut Cache, &Shelf) -> T,
+) -> Option<T> {
+    let ReadMode(in_process) = mode.unwrap_or_else(read_mode);
     let stamp = crate::git::inproc::config_stamp(Path::new(root));
     let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
-    let key = PathBuf::from(root);
+    let key = (PathBuf::from(root), in_process);
     let stale = cache
         .repos
         .get(&key)
@@ -77,7 +119,7 @@ fn with_repo<T>(root: &str, f: impl FnOnce(&mut Cache, &Path) -> T) -> Option<T>
 }
 
 impl Cache {
-    fn forget(&mut self, root: &Path) {
+    fn forget(&mut self, root: &Shelf) {
         if let Some(repo) = self.repos.remove(root) {
             for entry in repo.entries.values() {
                 self.by_use.remove(&entry.used);
@@ -86,7 +128,7 @@ impl Cache {
         }
     }
 
-    fn get(&mut self, root: &Path, key: &Key) -> Option<Value> {
+    fn get(&mut self, root: &Shelf, key: &Key) -> Option<Value> {
         self.clock += 1;
         let now = self.clock;
         let entry = self.repos.get_mut(root)?.entries.get_mut(key)?;
@@ -98,13 +140,13 @@ impl Cache {
         Some(value)
     }
 
-    fn put(&mut self, root: &Path, key: Key, value: Value, bytes: usize) {
+    fn put(&mut self, root: &Shelf, key: Key, value: Value, bytes: usize) {
         if bytes > CAPACITY_BYTES / 8 {
             return;
         }
         self.clock += 1;
         let now = self.clock;
-        let repo = self.repos.entry(root.to_path_buf()).or_default();
+        let repo = self.repos.entry(root.clone()).or_default();
         let old = repo.entries.insert(
             key.clone(),
             Entry {
@@ -117,7 +159,7 @@ impl Cache {
             self.by_use.remove(&old.used);
             self.bytes -= old.bytes;
         }
-        self.by_use.insert(now, (root.to_path_buf(), key));
+        self.by_use.insert(now, (root.clone(), key));
         self.bytes += bytes;
         while self.bytes > CAPACITY_BYTES {
             let Some((_, (root, key))) = self.by_use.pop_first() else {
@@ -152,14 +194,14 @@ pub fn commit_detail(root: &str, hash: &str) -> Option<CommitDetail> {
     let key = Key::Detail {
         hash: hash.to_ascii_lowercase(),
     };
-    match with_repo(root, |cache, root| cache.get(root, &key))?? {
+    match with_repo(root, None, |cache, root| cache.get(root, &key))?? {
         Value::Detail(detail) => Some(*detail),
-        Value::Diff(_) => None,
+        _ => None,
     }
 }
 
 /// Remembers the details of commit `hash`.
-pub fn put_commit_detail(root: &str, hash: &str, detail: &CommitDetail) {
+pub fn put_commit_detail(root: &str, mode: ReadMode, hash: &str, detail: &CommitDetail) {
     if !is_object_id(hash) {
         return;
     }
@@ -168,7 +210,9 @@ pub fn put_commit_detail(root: &str, hash: &str, detail: &CommitDetail) {
     };
     let bytes = detail_bytes(detail);
     let value = Value::Detail(Box::new(detail.clone()));
-    with_repo(root, |cache, root| cache.put(root, key, value, bytes));
+    with_repo(root, Some(mode), |cache, root| {
+        cache.put(root, key, value, bytes)
+    });
 }
 
 fn diff_key(from: Option<&str>, to: &str, path: &str) -> Option<Key> {
@@ -185,9 +229,9 @@ fn diff_key(from: Option<&str>, to: &str, path: &str) -> Option<Key> {
 /// The cached diff of `path` between commits `from` (`None` is the empty tree) and `to`.
 pub fn file_diff(root: &str, from: Option<&str>, to: &str, path: &str) -> Option<String> {
     let key = diff_key(from, to, path)?;
-    match with_repo(root, |cache, root| cache.get(root, &key))?? {
+    match with_repo(root, None, |cache, root| cache.get(root, &key))?? {
         Value::Diff(diff) => Some(diff),
-        Value::Detail(_) => None,
+        _ => None,
     }
 }
 
@@ -196,7 +240,7 @@ pub fn has_file_diff(root: &str, from: Option<&str>, to: &str, path: &str) -> bo
     let Some(key) = diff_key(from, to, path) else {
         return false;
     };
-    with_repo(root, |cache, root| {
+    with_repo(root, None, |cache, root| {
         cache
             .repos
             .get(root)
@@ -206,11 +250,145 @@ pub fn has_file_diff(root: &str, from: Option<&str>, to: &str, path: &str) -> bo
 }
 
 /// Remembers the diff of `path` between `from` and `to`.
-pub fn put_file_diff(root: &str, from: Option<&str>, to: &str, path: &str, diff: &str) {
+pub fn put_file_diff(
+    root: &str,
+    mode: ReadMode,
+    from: Option<&str>,
+    to: &str,
+    path: &str,
+    diff: &str,
+) {
     let Some(key) = diff_key(from, to, path) else {
         return;
     };
     let bytes = diff.len() + path.len() + 128;
     let value = Value::Diff(diff.to_string());
-    with_repo(root, |cache, root| cache.put(root, key, value, bytes));
+    with_repo(root, Some(mode), |cache, root| {
+        cache.put(root, key, value, bytes)
+    });
+}
+
+fn blame_key(root: &str, path: &str) -> Option<Key> {
+    let head = crate::git::inproc_state::head_commit(root).ok()??;
+    let file = std::fs::symlink_metadata(Path::new(root).join(path))
+        .and_then(|m| Ok((m.len(), m.modified()?)))
+        .ok();
+    Some(Key::Blame {
+        path: path.to_string(),
+        head,
+        file,
+    })
+}
+
+/// The cached blame of the working-tree file `path`, if neither `HEAD` nor the file changed
+/// since it was read.
+pub fn file_blame(root: &str, path: &str) -> Option<FileBlameResult> {
+    if !crate::git::inproc::enabled() {
+        return None;
+    }
+    let key = blame_key(root, path)?;
+    match with_repo(root, None, |cache, root| cache.get(root, &key))?? {
+        Value::Blame(blame) => Some(*blame),
+        _ => None,
+    }
+}
+
+/// Remembers the blame of the working-tree file `path`. Call it with the `HEAD` and file read
+/// before running the blame, so that a change made meanwhile is never hidden.
+pub fn put_file_blame(key: BlameKey, blame: &FileBlameResult) {
+    let BlameKey { root, mode, key } = key;
+    let bytes =
+        blame.content.iter().map(|l| l.len() + 24).sum::<usize>() + blame.lines.len() * 160 + 256;
+    let value = Value::Blame(Box::new(blame.clone()));
+    with_repo(&root, Some(mode), |cache, root| {
+        cache.put(root, key, value, bytes)
+    });
+}
+
+/// Where a blame about to be read will be cached; see [`put_file_blame`].
+pub struct BlameKey {
+    root: String,
+    mode: ReadMode,
+    key: Key,
+}
+
+/// The cache key of the blame of `path` as the repository is now; `None` when it can't be
+/// cached (in-process reads off, unborn `HEAD`).
+pub fn blame_cache_key(root: &str, path: &str) -> Option<BlameKey> {
+    if !crate::git::inproc::enabled() {
+        return None;
+    }
+    Some(BlameKey {
+        root: root.to_string(),
+        mode: ReadMode(true),
+        key: blame_key(root, path)?,
+    })
+}
+
+fn files_key(from: &str, to: &str) -> Option<Key> {
+    (is_object_id(from) && is_object_id(to)).then(|| Key::Files {
+        from: from.to_ascii_lowercase(),
+        to: to.to_ascii_lowercase(),
+    })
+}
+
+/// The cached files changed between commits `from` and `to`.
+pub fn compare_files(root: &str, from: &str, to: &str) -> Option<Vec<FileChange>> {
+    let key = files_key(from, to)?;
+    match with_repo(root, None, |cache, root| cache.get(root, &key))?? {
+        Value::Files(files) => Some(files),
+        _ => None,
+    }
+}
+
+/// Remembers the files changed between commits `from` and `to`.
+pub fn put_compare_files(root: &str, mode: ReadMode, from: &str, to: &str, files: &[FileChange]) {
+    let Some(key) = files_key(from, to) else {
+        return;
+    };
+    let bytes = 128
+        + files
+            .iter()
+            .map(|f| f.path.len() + f.old_path.as_ref().map_or(0, String::len) + 64)
+            .sum::<usize>();
+    let value = Value::Files(files.to_vec());
+    with_repo(root, Some(mode), |cache, root| {
+        cache.put(root, key, value, bytes)
+    });
+}
+
+fn compare_diff_key(from: &str, to: &str, path: &str) -> Option<Key> {
+    (is_object_id(from) && is_object_id(to)).then(|| Key::CompareDiff {
+        from: from.to_ascii_lowercase(),
+        to: to.to_ascii_lowercase(),
+        path: path.to_string(),
+    })
+}
+
+/// The cached Compare-tab diff of `path` between commits `from` and `to`.
+pub fn compare_file_diff(root: &str, from: &str, to: &str, path: &str) -> Option<String> {
+    let key = compare_diff_key(from, to, path)?;
+    match with_repo(root, None, |cache, root| cache.get(root, &key))?? {
+        Value::Diff(diff) => Some(diff),
+        _ => None,
+    }
+}
+
+/// Remembers the Compare-tab diff of `path` between commits `from` and `to`.
+pub fn put_compare_file_diff(
+    root: &str,
+    mode: ReadMode,
+    from: &str,
+    to: &str,
+    path: &str,
+    diff: &str,
+) {
+    let Some(key) = compare_diff_key(from, to, path) else {
+        return;
+    };
+    let bytes = diff.len() + path.len() + 128;
+    let value = Value::Diff(diff.to_string());
+    with_repo(root, Some(mode), |cache, root| {
+        cache.put(root, key, value, bytes)
+    });
 }

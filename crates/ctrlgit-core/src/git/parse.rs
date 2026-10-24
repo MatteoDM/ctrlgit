@@ -661,17 +661,29 @@ pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<
         return Vec::new();
     }
 
-    let config_out = crate::git::exec::git_exec(
-        root,
-        &[
-            "config",
-            "--file",
-            ".gitmodules",
-            "--get-regexp",
-            "^submodule\\.",
-        ],
-    )
-    .unwrap_or_default();
+    // Every full refresh reads these: in process when possible, a `git` process costs a
+    // second on some Windows machines.
+    let in_process = crate::git::inproc::enabled();
+    let config_out = in_process
+        .then(|| {
+            crate::git::inproc_state::gitmodules_output(root)
+                .inspect_err(|e| log::debug!("in-process .gitmodules read fell back to git: {e}"))
+                .ok()
+        })
+        .flatten()
+        .unwrap_or_else(|| {
+            crate::git::exec::git_exec(
+                root,
+                &[
+                    "config",
+                    "--file",
+                    ".gitmodules",
+                    "--get-regexp",
+                    "^submodule\\.",
+                ],
+            )
+            .unwrap_or_default()
+        });
 
     // Map: name -> (path, url, branch)
     let mut names_to_props: HashMap<String, (String, String, Option<String>)> = HashMap::new();
@@ -706,17 +718,28 @@ pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<
         return Vec::new();
     }
 
-    // One `ls-tree` for every gitlink recorded in the parent's HEAD.
-    let mut ls_tree_args = vec![
-        "ls-tree".to_string(),
-        "-z".to_string(),
-        "HEAD".to_string(),
-        "--".to_string(),
-    ];
-    ls_tree_args.extend(items.iter().map(|(_, path, _, _)| format!(":(literal){path}")));
-    let recorded_by_path = crate::git::exec::git_exec(root, &ls_tree_args)
-        .map(|output| parse_gitlink_hashes(&output))
-        .unwrap_or_default();
+    // Every gitlink recorded in the parent's HEAD, in one `ls-tree` when it can't be read in
+    // process.
+    let paths: Vec<&str> = items.iter().map(|(_, path, _, _)| path.as_str()).collect();
+    let recorded_by_path = in_process
+        .then(|| {
+            crate::git::inproc_state::gitlinks(root, &paths)
+                .inspect_err(|e| log::debug!("in-process gitlink read fell back to git: {e}"))
+                .ok()
+        })
+        .flatten()
+        .unwrap_or_else(|| {
+            let mut ls_tree_args = vec![
+                "ls-tree".to_string(),
+                "-z".to_string(),
+                "HEAD".to_string(),
+                "--".to_string(),
+            ];
+            ls_tree_args.extend(paths.iter().map(|path| format!(":(literal){path}")));
+            crate::git::exec::git_exec(root, &ls_tree_args)
+                .map(|output| parse_gitlink_hashes(&output))
+                .unwrap_or_default()
+        });
 
     let changed_paths: HashSet<&str> = working
         .staged

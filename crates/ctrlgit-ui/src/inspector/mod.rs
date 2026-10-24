@@ -107,6 +107,8 @@ pub struct MultiCommitDetail {
     pub base: String,
     pub target: String,
     pub files: Vec<FileChange>,
+    /// The file list is still being read; a spinner shows in its place.
+    pub loading: bool,
 }
 
 pub fn render_inspector(
@@ -276,7 +278,10 @@ pub fn render_inspector(
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    if state.tree_mode {
+                    if md.loading {
+                        ui.add_space(12.0);
+                        ui.vertical_centered(|ui| ui.spinner());
+                    } else if state.tree_mode {
                         let multi_key = (md.base.clone(), md.target.clone(), md.files.len());
                         if state.cached_multi_key.as_ref() != Some(&multi_key)
                             || state.cached_multi_tree.is_none()
@@ -1685,6 +1690,7 @@ mod tests {
                     old_path: None,
                 },
             ],
+            loading: false,
         };
 
         let mut output = ctx.run_ui(Default::default(), |ui| {

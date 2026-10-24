@@ -642,9 +642,10 @@ pub fn get_commit_detail(root: &str, hash: &str) -> AppResult<Option<CommitDetai
     if let Some(detail) = inproc_cache::commit_detail(root, hash) {
         return Ok(Some(detail));
     }
+    let mode = inproc_cache::read_mode();
     let detail = read_commit_detail(root, hash)?;
     if let Some(detail) = &detail {
-        inproc_cache::put_commit_detail(root, hash, detail);
+        inproc_cache::put_commit_detail(root, mode, hash, detail);
     }
     Ok(detail)
 }
@@ -658,11 +659,12 @@ pub fn cached_commit_detail(root: &str, hash: &str) -> Option<CommitDetail> {
 /// when that would take a `git` process.
 pub fn prefetch_commit_detail(root: &str, hash: &str) {
     use crate::git::{inproc, inproc_cache};
+    let mode = inproc_cache::read_mode();
     if !inproc::enabled() || inproc_cache::commit_detail(root, hash).is_some() {
         return;
     }
     if let Ok(Some(detail)) = inproc::commit_detail(root, hash) {
-        inproc_cache::put_commit_detail(root, hash, &detail);
+        inproc_cache::put_commit_detail(root, mode, hash, &detail);
     }
 }
 
