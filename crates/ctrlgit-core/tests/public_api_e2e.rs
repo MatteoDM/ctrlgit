@@ -403,16 +403,13 @@ fn repository_groups_keep_recent_and_group_membership_consistent() {
     );
 }
 
-// Only Linux honors XDG_CONFIG_HOME, so the isolated child process can't be
-// confined to a temp dir elsewhere without writing the developer's real config.
-#[cfg(target_os = "linux")]
 #[test]
 fn config_load_save_round_trips_in_an_isolated_process() {
-    use ctrlgit_core::config::{get_config_path, load_config, save_config};
+    use ctrlgit_core::config::{CONFIG_DIR_ENV, get_config_path, load_config, save_config};
 
     const CHILD_MARKER: &str = "CTRLGIT_CONFIG_API_E2E_CHILD";
     if std::env::var_os(CHILD_MARKER).is_some() {
-        let config_dir = std::env::var_os("XDG_CONFIG_HOME").expect("isolated XDG config dir");
+        let config_dir = std::env::var_os(CONFIG_DIR_ENV).expect("isolated config dir");
         assert!(get_config_path().starts_with(config_dir));
         let mut config = load_config();
         config.editor_command = "e2e-editor --reuse-window".into();
@@ -431,7 +428,7 @@ fn config_load_save_round_trips_in_an_isolated_process() {
             "config_load_save_round_trips_in_an_isolated_process",
             "--nocapture",
         ])
-        .env("XDG_CONFIG_HOME", area.0.as_os_str())
+        .env(CONFIG_DIR_ENV, area.0.as_os_str())
         .env(CHILD_MARKER, "1")
         .output()
         .expect("run isolated config test process");

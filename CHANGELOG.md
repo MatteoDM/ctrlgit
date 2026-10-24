@@ -117,6 +117,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   view are drawn.
 - With a long repository path, the status bar no longer drops the current branch (or shows only
   a cut-off "…"): the branch keeps its room and the path is shortened instead.
+- The status bar keeps its height when a notification such as "Repository refreshed" appears
+  and goes away, so the commit box and the panels above it no longer jump by a few pixels.
 
 ## [0.5.0] - 2026-10-23
 

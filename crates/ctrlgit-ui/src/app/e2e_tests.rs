@@ -31,12 +31,11 @@ fn run_isolated(test_name: &str, body: impl FnOnce(&Path)) {
         .duration_since(UNIX_EPOCH)
         .expect("system clock is after Unix epoch")
         .as_nanos();
-    let area = std::env::temp_dir().join(format!(
-        "ctrlgit_app_e2e_{}_{}_{}",
-        std::process::id(),
-        test_name,
-        nonce
-    ));
+    // Kept short: Windows paths stop at 260 characters, and some fixtures nest long names. The
+    // counter tells apart tests started in the same clock tick (100 ns on Windows).
+    static NEXT_AREA: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let seq = NEXT_AREA.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let area = std::env::temp_dir().join(format!("cg_e2e_{}_{seq}_{nonce}", std::process::id()));
     fs::create_dir_all(&area).expect("create isolated test area");
     let output = Command::new(std::env::current_exe().expect("test executable"))
         .args([
@@ -46,6 +45,7 @@ fn run_isolated(test_name: &str, body: impl FnOnce(&Path)) {
         ])
         .env("XDG_CONFIG_HOME", &area)
         .env("HOME", &area)
+        .env(ctrlgit_core::config::CONFIG_DIR_ENV, area.join("ctrlgit"))
         .env(CHILD_AREA_ENV, &area)
         .env(CHILD_TEST_ENV, test_name)
         .output()
@@ -1618,6 +1618,9 @@ fn e2e_tag_deleted_locally_is_listed_as_remote_tag_and_can_be_restored() {
             git(&area.to_path_buf(), &["init", "-q", "--bare", "-b", "main", "origin.git"]);
             let remote = area.join("origin.git");
             git(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+            // Otherwise the fetch the app runs on opening follows the tag back in, and whether
+            // the row is still remote-only when it is clicked depends on that fetch's timing.
+            git(&repo, &["config", "remote.origin.tagOpt", "--no-tags"]);
             git(&repo, &["tag", "release-1"]);
             git(&repo, &["push", "-q", "origin", "main", "--tags"]);
             ctrlgit_core::ops::fetch(&repo.to_string_lossy()).expect("fetch remote tag list");
@@ -3240,7 +3243,7 @@ fn e2e_menus_dialogs_and_settings_survive_very_long_names() {
                 d.settle_until_still();
                 let before = d.texts.clone();
                 open(d);
-                d.settle();
+                d.settle_until_still();
                 for problem in d.overlay_problems(&before) {
                     problems.push(format!("{} {problem}", tag(what)));
                 }

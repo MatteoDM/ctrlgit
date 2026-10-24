@@ -3641,6 +3641,9 @@ impl eframe::App for CtrlGitApp {
         // Bottom Status Bar (3 distinct non-overlapping zones: Left Repo info, Center Notification badge, Right Tools)
         egui::Panel::bottom("status_bar").show(ui, |ui| {
             ui.horizontal(|ui| {
+                // As tall as the notification badge, so the bar and the panels above it don't
+                // jump when a notification comes and goes.
+                ui.set_min_height(32.0);
                 let avail_w = ui.available_width();
                 let (logs_len, err_count) = ctrlgit_core::get_git_command_log_summary();
                 let is_open = self.console_state.is_open;
@@ -8058,6 +8061,7 @@ mod tests {
                 ])
                 .env("XDG_CONFIG_HOME", &area)
                 .env("HOME", &area)
+                .env(ctrlgit_core::config::CONFIG_DIR_ENV, area.join("ctrlgit"))
                 .env(TEST_ROOT, &area)
                 .env(CHILD_MARKER, "1")
                 .output()

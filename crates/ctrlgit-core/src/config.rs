@@ -568,8 +568,15 @@ fn plain_path(path: &str) -> String {
         .into_owned()
 }
 
+/// Environment variable naming the folder that holds `config.json`, in place of the platform's
+/// config directory. Tests set it: on Windows and macOS the platform folder comes from the OS,
+/// not from `HOME` or `XDG_CONFIG_HOME`, so those alone would let a test write the real config.
+pub const CONFIG_DIR_ENV: &str = "CTRLGIT_CONFIG_DIR";
+
 pub fn get_config_path() -> PathBuf {
-    if let Some(base_dirs) = BaseDirs::new() {
+    if let Some(dir) = std::env::var_os(CONFIG_DIR_ENV).filter(|dir| !dir.is_empty()) {
+        PathBuf::from(dir).join("config.json")
+    } else if let Some(base_dirs) = BaseDirs::new() {
         base_dirs.config_dir().join("ctrlgit").join("config.json")
     } else {
         PathBuf::from(".config/ctrlgit/config.json")
