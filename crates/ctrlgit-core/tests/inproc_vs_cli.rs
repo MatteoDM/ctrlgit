@@ -1454,3 +1454,125 @@ fn blame_can_ignore_whitespace_changes() {
     let ignoring = get_file_blame_with(fx.root(), "a.txt", true).expect("blame -w -M");
     assert_eq!(ignoring.lines[0].hash, first, "cached apart from the plain blame");
 }
+
+/// What the conflict editor reads for every conflicted file of `fx`: the stages, the three
+/// versions and the names of the two sides.
+fn conflict_reads_match_git(fx: &Fixture, what: &str) {
+    let root = fx.root();
+    let listed = fx.git(&["ls-files", "--unmerged", "-z"]);
+    let mut paths: Vec<&str> = listed
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\t').map(|(_, path)| path))
+        .collect();
+    paths.dedup();
+    assert!(!paths.is_empty(), "{what}: no conflicts");
+    for path in paths {
+        let expected: Vec<(u8, String, String)> = fx
+            .git(&["ls-files", "--unmerged", "-z", "--", &format!(":(literal){path}")])
+            .split('\0')
+            .filter_map(|entry| {
+                let (metadata, _) = entry.split_once('\t')?;
+                let mut fields = metadata.split_whitespace();
+                let (mode, id) = (fields.next()?.to_string(), fields.next()?.to_string());
+                Some((fields.next()?.parse().ok()?, mode, id))
+            })
+            .collect();
+        let entries = inproc::unmerged_entries(root, path).expect("in-process stages");
+        assert_eq!(entries, expected, "{what}: stages of {path}");
+        for (stage, mode, id) in &entries {
+            if mode == "160000" {
+                continue;
+            }
+            let shown = fx.git(&["show", &format!(":{stage}:{path}")]);
+            let text = inproc::blob_texts(root, &[id.as_str()]).expect("in-process blob");
+            assert_eq!(text, vec![shown], "{what}: stage {stage} of {path}");
+        }
+    }
+    assert!(inproc::unmerged_entries(root, "not-conflicted.txt").is_err(), "{what}: git answers");
+
+    for rev in ["HEAD", "MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "refs/heads/nope"] {
+        let expected = Command::new("git")
+            .args(["rev-parse", "--verify", "--quiet", "--short", rev])
+            .current_dir(fx.path())
+            .output()
+            .expect("run git rev-parse");
+        let expected = String::from_utf8_lossy(&expected.stdout).trim().to_string();
+        let short = inproc::short_id(root, rev).expect("in-process short id").unwrap_or_default();
+        assert_eq!(short, expected, "{what}: short id of {rev}");
+        let full = fx.git(&["rev-parse", "--verify", "--quiet", "HEAD"]);
+        if expected.is_empty() {
+            // git fails on a missing reference, which the caller reads as no branch.
+            assert_eq!(inproc::branches_at(root, rev).expect("in-process branches"), Vec::<String>::new());
+        } else {
+            let expected_branches = fx.git(&["for-each-ref", "--points-at", rev, "--format=%(refname)", "refs/heads", "refs/remotes"]);
+            let branches = inproc::branches_at(root, rev).expect("in-process branches");
+            assert_eq!(branches.join("\n"), expected_branches.trim(), "{what}: branches at {rev}");
+        }
+        let branches = inproc::branches_at(root, full.trim()).expect("in-process branches at an id");
+        let expected = fx.git(&["for-each-ref", "--points-at", full.trim(), "--format=%(refname)", "refs/heads", "refs/remotes"]);
+        assert_eq!(branches.join("\n"), expected.trim(), "{what}: branches at HEAD's id");
+    }
+    let expected = Command::new("git")
+        .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .current_dir(fx.path())
+        .output()
+        .expect("run git symbolic-ref");
+    let expected = String::from_utf8_lossy(&expected.stdout).trim().to_string();
+    match inproc::head_branch(root) {
+        Ok(branch) => assert_eq!(branch.unwrap_or_default(), expected, "{what}: HEAD's branch"),
+        Err(_) => assert!(expected.contains('/'), "{what}: only an ambiguous name is left to git: {expected}"),
+    }
+}
+
+#[test]
+fn conflict_reads_match_git_test() {
+    let fx = Fixture::new("conflict_reads");
+    fx.write("both.txt", "a\nbase\nb\n");
+    fx.write("deleted-by-them.txt", "base\n");
+    fx.write("dir/deep.txt", "base\n");
+    fx.write("crlf.txt", "one\r\nbase\r\n");
+    fx.commit("base");
+    fx.git(&["checkout", "-q", "-b", "theirs"]);
+    fx.write("both.txt", "a\ntheirs\nb\n");
+    fx.write("added.txt", "theirs\n");
+    fx.write("dir/deep.txt", "theirs\n");
+    fx.write("crlf.txt", "one\r\ntheirs\r\n");
+    fs::remove_file(fx.path().join("deleted-by-them.txt")).unwrap();
+    fx.commit("theirs");
+    fx.git(&["checkout", "-q", "main"]);
+    fx.write("both.txt", "a\nours\nb\n");
+    fx.write("added.txt", "ours\n");
+    fx.write("deleted-by-them.txt", "ours\n");
+    fx.write("dir/deep.txt", "ours\n");
+    fx.write("crlf.txt", "one\r\nours\r\n");
+    fx.commit("ours");
+    fx.git(&["branch", "also-ours"]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    fx.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+
+    let run = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(fx.path()).output().expect("run git");
+        assert!(!out.status.success(), "{args:?} stops at conflicts");
+    };
+    run(&["merge", "-q", "theirs"]);
+    conflict_reads_match_git(&fx, "a merge");
+    fx.git(&["merge", "--abort"]);
+
+    run(&["cherry-pick", "theirs"]);
+    conflict_reads_match_git(&fx, "a cherry-pick");
+    fx.git(&["cherry-pick", "--abort"]);
+
+    fx.git(&["checkout", "-q", "--detach", "main"]);
+    run(&["merge", "-q", "theirs"]);
+    conflict_reads_match_git(&fx, "a merge on a detached HEAD");
+    fx.git(&["merge", "--abort"]);
+
+    // A tag with the branch's name: git shortens HEAD's branch to `heads/main`.
+    fx.git(&["checkout", "-q", "main"]);
+    fx.git(&["tag", "main"]);
+    run(&["rebase", "theirs"]);
+    conflict_reads_match_git(&fx, "a rebase");
+    fx.git(&["rebase", "--abort"]);
+    run(&["merge", "-q", "theirs"]);
+    conflict_reads_match_git(&fx, "a merge with a tag named like the branch");
+}

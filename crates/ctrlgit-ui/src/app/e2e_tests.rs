@@ -2435,6 +2435,37 @@ fn e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel() {
 }
 
 #[test]
+fn e2e_opening_and_saving_a_conflict_runs_only_git_add() {
+    run_isolated("e2e_opening_and_saving_a_conflict_runs_only_git_add", |area| {
+        // On Windows a git process can cost a second: clicks on conflicts read in process.
+        let repo = merge_conflict_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+
+        let before = last_git_command_id();
+        d.click_label("C conflict.txt");
+        assert!(d.app.inspector_state.conflict_editor.is_some());
+        assert_eq!(d.widget_matches("Take all").len(), 2, "the editor shows both sides");
+        assert_eq!(git_commands_since(&repo, before), Vec::<String>::new(), "opening reads in process");
+
+        d.click_label("B only");
+        let before = last_git_command_id();
+        d.click_label("Save and mark resolved");
+        d.run_until("the refresh after saving", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.working.conflicts.is_empty()) && !app.is_refreshing
+        });
+        let commands = git_commands_since(&repo, before);
+        assert_eq!(commands.len(), 1, "only staging the file runs git: {commands:?}");
+        assert!(commands[0].starts_with("git add"), "{commands:?}");
+        assert_eq!(fs::read_to_string(repo.join("conflict.txt")).expect("read"), "before
+incoming
+after
+");
+    });
+}
+
+#[test]
 fn e2e_merge_can_be_aborted_from_the_conflicts_panel() {
     run_isolated("e2e_merge_can_be_aborted_from_the_conflicts_panel", |area| {
         let repo = merge_conflict_repo(area);
@@ -3880,4 +3911,152 @@ fn bench_workflows() {
         }
     }
     eprintln!("heap at the end: {:.1} MB", live_mb());
+}
+
+/// Clicks, frame times and git processes of the conflicts panel and the conflict editor, on a
+/// merge stopped at many conflicts (`scripts/bench_repos.py conflicts`):
+/// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --lib bench_conflicts -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_conflicts() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    let repo = canonical_path(&std::path::PathBuf::from(repo)).expect("canonicalize the repository");
+    // Saving resolves files: every run starts from the merge stopped at all of its conflicts.
+    git(&repo, &["reset", "-q", "--hard", "HEAD"]);
+    let merge = Command::new("git").args(["merge", "incoming"]).current_dir(&repo).output().expect("start the merge");
+    assert!(!merge.status.success(), "the merge stops at conflicts");
+    let ctx = egui::Context::default();
+    let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let mut d = Driver {
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        app,
+        widgets: Vec::new(),
+        texts: Vec::new(),
+        inputs: Vec::new(),
+        viewport: vec2(1600.0, 1000.0),
+        tessellate: true,
+    };
+    let started = std::time::Instant::now();
+    d.run_until("the conflicts", |app| {
+        app.repo_state.as_ref().is_some_and(|r| !r.working.conflicts.is_empty()) && !app.is_refreshing
+    });
+    eprintln!("open: {:.0?}, {} conflicted files", started.elapsed(), d.app.repo_state.as_ref().unwrap().working.conflicts.len());
+    open_working_changes(&mut d.app);
+    d.settle();
+
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let report = |what: &str, mut times: Vec<Duration>| {
+        times.sort();
+        eprintln!(
+            "{what}: median {:.2} ms, p90 {:.2} ms, max {:.2} ms over {}",
+            ms(times[times.len() / 2]),
+            ms(times[times.len() * 9 / 10]),
+            ms(*times.last().unwrap()),
+            times.len()
+        );
+    };
+    let time = |d: &mut Driver, events: Vec<Event>| {
+        let started = std::time::Instant::now();
+        d.step(events);
+        started.elapsed()
+    };
+    let wheel = |delta: f32| {
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, delta),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]
+    };
+    // Finds the widget on an untimed frame with AccessKit on (the window builds its tree only for
+    // a screen reader, and a long text costs a node per row), then times the click's frames.
+    let click = |d: &mut Driver, label: &str, rightmost: bool| -> Duration {
+        d.tessellate = false;
+        d.ctx.enable_accesskit();
+        d.step(Vec::new());
+        d.ctx.disable_accesskit();
+        d.tessellate = true;
+        let mut matches: Vec<Pos2> = d.widget_matches(label).iter().map(|w| w.center).collect();
+        matches.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let pos = if rightmost { matches.last().copied() } else { matches.first().copied() }
+            .unwrap_or_else(|| panic!("no `{label}`: {:?}", d.visible_labels()));
+        d.step(vec![Event::PointerMoved(pos)]);
+        let started = std::time::Instant::now();
+        for pressed in [true, false] {
+            d.step(vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        started.elapsed()
+    };
+    let conflict = |path: &str| FileChange { status: "C".into(), path: path.into(), old_path: None };
+
+    let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+    report("conflicts panel, idle", idle);
+
+    let paths: Vec<String> = d.app.repo_state.as_ref().unwrap().working.conflicts.iter().map(|f| f.path.clone()).collect();
+    let small: Vec<&String> = paths.iter().filter(|p| !p.starts_with("large/")).collect();
+    let mut opens = Vec::new();
+    let mut processes = 0;
+    for path in small.iter().take(10) {
+        let before = last_git_command_id();
+        let started = std::time::Instant::now();
+        d.app.open_conflict_file(conflict(path));
+        d.step(Vec::new());
+        opens.push(started.elapsed());
+        processes = git_commands_since(&repo, before).len();
+    }
+    report("open a 200-line conflict until drawn", opens);
+    eprintln!("git processes per open: {processes}");
+
+    let big = paths.iter().find(|p| p.starts_with("large/")).expect("the big conflicted file").clone();
+    let before = last_git_command_id();
+    let started = std::time::Instant::now();
+    d.app.open_conflict_file(conflict(&big));
+    d.step(Vec::new());
+    eprintln!("open the 20 000-line, 500-conflict file until drawn: {:.1} ms, {} git processes", ms(started.elapsed()), git_commands_since(&repo, before).len());
+    d.settle();
+    let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+    report("big conflict, idle", idle);
+    let hover: Vec<_> = (0..60).map(|i| time(&mut d, vec![Event::PointerMoved(pos2(300.0 + i as f32 * 5.0, 300.0))])).collect();
+    report("big conflict, pointer over the panes", hover);
+    let scroll: Vec<_> = (0..100).map(|i| time(&mut d, wheel(if i < 80 { -400.0 } else { 400.0 }))).collect();
+    report("big conflict, scrolling the panes", scroll);
+    d.step(vec![Event::PointerMoved(pos2(500.0, 800.0))]);
+    let scroll: Vec<_> = (0..100).map(|i| time(&mut d, wheel(if i < 80 { -400.0 } else { 400.0 }))).collect();
+    report("big conflict, scrolling the output", scroll);
+    let picks: Vec<_> = (0..10)
+        .map(|i| {
+            let pick = click(&mut d, if i % 2 == 0 { "B only" } else { "A only" }, false);
+            pick + click(&mut d, "▼", false)
+        })
+        .collect();
+    report("big conflict, pick a side and go to the next one (4 frames)", picks);
+    let take_all = click(&mut d, "Take all", true);
+    eprintln!("big conflict, take all of B: {:.1} ms", ms(take_all));
+    let idle: Vec<_> = (0..30).map(|_| time(&mut d, Vec::new())).collect();
+    report("big conflict, idle with every conflict resolved", idle);
+
+    // Resolve small files one after the other, as Save opens the next conflicted file.
+    d.app.open_conflict_file(conflict(small[0]));
+    d.settle();
+    let mut saves = Vec::new();
+    let mut processes = 0;
+    for _ in 0..5 {
+        let path = d.app.inspector_state.conflict_editor.as_ref().map(|e| e.path.clone());
+        click(&mut d, "Take all", true);
+        d.step(Vec::new());
+        let before = last_git_command_id();
+        let took = click(&mut d, "Save and mark resolved", false);
+        let next = d.app.inspector_state.conflict_editor.as_ref().map(|e| e.path.clone());
+        assert_ne!(path, next, "Save opens the next conflict");
+        saves.push(took);
+        processes = git_commands_since(&repo, before).len();
+        d.run_until("the refresh after saving", |app| !app.is_refreshing);
+        d.step(Vec::new());
+    }
+    report("save and open the next conflict (2 frames)", saves);
+    eprintln!("git processes per save: {processes}");
 }

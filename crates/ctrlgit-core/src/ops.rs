@@ -446,6 +446,12 @@ pub struct ConflictVersions {
 /// Labels for the two merge sides, e.g. `Commit 9b67bc on dev`.
 /// Falls back to the generic names when the repository has no merge state.
 fn short_hash(root: &str, rev: &str) -> Option<String> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::short_id(root, rev) {
+            Ok(hash) => return hash,
+            Err(e) => log::debug!("in-process rev-parse --short {rev} fell back to git: {e}"),
+        }
+    }
     git_exec(root, &["rev-parse", "--verify", "--quiet", "--short", rev])
         .ok()
         .map(|hash| hash.trim().to_string())
@@ -454,23 +460,33 @@ fn short_hash(root: &str, rev: &str) -> Option<String> {
 
 /// A branch pointing at `rev`, local ones first, or `None`.
 fn branch_at(root: &str, rev: &str) -> Option<String> {
-    let mut names: Vec<String> = git_exec(
-        root,
-        &[
-            "for-each-ref",
-            "--points-at",
-            rev,
-            "--format=%(refname)",
-            "refs/heads",
-            "refs/remotes",
-        ],
-    )
-    .unwrap_or_default()
-    .lines()
-    .map(str::trim)
-    .filter(|line| !line.is_empty())
-    .map(str::to_string)
-    .collect();
+    let in_process = crate::git::inproc::enabled()
+        .then(|| crate::git::inproc::branches_at(root, rev))
+        .and_then(|names| {
+            names
+                .map_err(|e| log::debug!("in-process for-each-ref --points-at fell back to git: {e}"))
+                .ok()
+        });
+    let mut names: Vec<String> = match in_process {
+        Some(names) => names,
+        None => git_exec(
+            root,
+            &[
+                "for-each-ref",
+                "--points-at",
+                rev,
+                "--format=%(refname)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+        )
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect(),
+    };
     names.sort_by_key(|name| !name.starts_with("refs/heads/"));
     names.into_iter().next().map(|name| {
         name.strip_prefix("refs/heads/")
@@ -481,6 +497,12 @@ fn branch_at(root: &str, rev: &str) -> Option<String> {
 }
 
 fn current_branch_name(root: &str) -> Option<String> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::head_branch(root) {
+            Ok(branch) => return branch,
+            Err(e) => log::debug!("in-process symbolic-ref HEAD fell back to git: {e}"),
+        }
+    }
     git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
         .ok()
         .map(|branch| branch.trim().to_string())
@@ -559,9 +581,9 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
 pub fn get_merge_side_labels(root: &str) -> (String, String) {
     let kind = crate::git::gitdir::detect_operation(Path::new(root));
     let detail = kind.as_deref().and_then(|kind| operation_detail(root, kind));
-    let incoming_rev = ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
+    let incoming_hash = ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
         .into_iter()
-        .find(|rev| short_hash(root, rev).is_some());
+        .find_map(|rev| short_hash(root, rev));
 
     let label = |hash: Option<String>, joiner: &str, place: Option<&str>, fallback: &str| match (
         hash, place,
@@ -590,7 +612,7 @@ pub fn get_merge_side_labels(root: &str) -> (String, String) {
         "Current (ours)",
     );
     let incoming = label(
-        incoming_rev.and_then(|rev| short_hash(root, rev)),
+        incoming_hash,
         incoming_joiner,
         incoming_place,
         "Incoming (theirs)",
@@ -670,10 +692,28 @@ pub fn get_unresolved_conflict_paths(root: &str) -> AppResult<Vec<String>> {
 pub fn get_conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
     let stage_entries = conflict_stage_entries(root, path)?;
     let is_gitlink = stage_entries.values().any(|(mode, _)| mode == "160000");
+    // The three versions in one in-process read; git shows each one otherwise.
+    let blobs: Vec<(u8, &str)> = (1..=3)
+        .filter_map(|stage| match stage_entries.get(&stage) {
+            Some((mode, object_id)) if mode != "160000" => Some((stage, object_id.as_str())),
+            _ => None,
+        })
+        .collect();
+    let mut texts: std::collections::HashMap<u8, String> = std::collections::HashMap::new();
+    if crate::git::inproc::enabled() && !blobs.is_empty() {
+        let ids: Vec<&str> = blobs.iter().map(|(_, id)| *id).collect();
+        match crate::git::inproc::blob_texts(root, &ids) {
+            Ok(found) => texts = blobs.iter().map(|(stage, _)| *stage).zip(found).collect(),
+            Err(e) => log::debug!("in-process conflict versions fell back to git: {e}"),
+        }
+    }
     let stage_content = |stage: u8| -> AppResult<Option<String>> {
         if let Some((mode, object_id)) = stage_entries.get(&stage) {
             if mode == "160000" {
                 return Ok(Some(object_id.clone()));
+            }
+            if let Some(text) = texts.get(&stage) {
+                return Ok(Some(text.clone()));
             }
             git_exec(root, &["show", &format!(":{stage}:{path}")]).map(Some)
         } else {
@@ -798,6 +838,19 @@ pub fn resolve_conflict_with_side(root: &str, path: &str, use_current: bool) -> 
 }
 
 pub fn mark_conflict_resolved(root: &str, path: &str) -> AppResult<()> {
+    let literal_path = format!(":(literal){path}");
+    if resolved_file_exists(root, path)? {
+        git_exec(root, &["add", "--", &literal_path])?;
+    } else {
+        git_exec(root, &["rm", "-f", "--", &literal_path])?;
+    }
+    Ok(())
+}
+
+/// Checks that `path` is a conflict that can be staged as it is on disk: whether it still
+/// exists (staged with `git add`) or was deleted (`git rm`). Conflict markers left in it are an
+/// error.
+fn resolved_file_exists(root: &str, path: &str) -> AppResult<bool> {
     conflict_stage_numbers(root, path)?;
     let file_path = std::path::Path::new(root).join(path);
     match std::fs::read_to_string(file_path) {
@@ -814,18 +867,43 @@ pub fn mark_conflict_resolved(root: &str, path: &str) -> AppResult<()> {
                         .to_string(),
                 ));
             }
+            Ok(true)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let literal_path = format!(":(literal){path}");
-            git_exec(root, &["rm", "-f", "--", &literal_path])?;
-            return Ok(());
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {}
-        Err(error) => return Err(AppError::IoError(error)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Ok(true),
+        Err(error) => Err(AppError::IoError(error)),
     }
-    let literal_path = format!(":(literal){path}");
-    git_exec(root, &["add", "--", &literal_path])?;
-    Ok(())
+}
+
+/// [`mark_conflict_resolved`] on every one of `paths`, with one `git add` (and one `git rm` for
+/// deleted files) per command line's worth of paths instead of one per file. A batch git
+/// refuses is retried file by file, so the others are still staged. Returns the files that
+/// could not be marked, with why.
+pub fn mark_conflicts_resolved(root: &str, paths: &[String]) -> Vec<(String, AppError)> {
+    let mut failures = Vec::new();
+    let (mut add, mut remove) = (Vec::new(), Vec::new());
+    for path in paths {
+        match resolved_file_exists(root, path) {
+            Ok(true) => add.push(path.clone()),
+            Ok(false) => remove.push(path.clone()),
+            Err(error) => failures.push((path.clone(), error)),
+        }
+    }
+    for (command, paths) in [(&["add"][..], add), (&["rm", "-f"][..], remove)] {
+        for batch in command_line_batches(&paths) {
+            let literal = |path: &String| format!(":(literal){path}");
+            let batch_paths: Vec<String> = batch.iter().map(literal).collect();
+            if git_exec_paths(root, command, &batch_paths).is_ok() {
+                continue;
+            }
+            for (path, literal_path) in batch.iter().zip(&batch_paths) {
+                if let Err(error) = git_exec_paths(root, command, std::slice::from_ref(literal_path)) {
+                    failures.push((path.clone(), error));
+                }
+            }
+        }
+    }
+    failures
 }
 
 /// `core.autocrlf` as set in this repository's config (`global` false) or the user's global
@@ -962,6 +1040,17 @@ pub(crate) fn conflict_stage_entries(
     root: &str,
     path: &str,
 ) -> AppResult<std::collections::HashMap<u8, (String, String)>> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::unmerged_entries(root, path) {
+            Ok(entries) => {
+                return Ok(entries
+                    .into_iter()
+                    .map(|(stage, mode, object_id)| (stage, (mode, object_id)))
+                    .collect());
+            }
+            Err(e) => log::debug!("in-process ls-files --unmerged {path} fell back to git: {e}"),
+        }
+    }
     let literal_path = format!(":(literal){path}");
     let output = git_exec(root, &["ls-files", "--unmerged", "-z", "--", &literal_path])?;
     let stages: std::collections::HashMap<u8, (String, String)> = output

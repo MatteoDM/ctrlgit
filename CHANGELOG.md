@@ -28,6 +28,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   is closed, or scrolls and jumps between files slowly.
 - The periodic refresh with thousands of changed files took a fifth of a second on Windows:
   their sizes and times are read from directory listings instead of one file at a time.
+- Opening a conflicted file started ten `git` processes and saving it sixteen, each of which can
+  take a second under an antivirus: opening now reads in process and saving runs only the
+  `git add`. *Mark resolved* on many files stages them with one command instead of one per file.
+- The conflict editor on a long file (thousands of lines, hundreds of conflicts) redrew every
+  line of the output on each frame and lagged on every click and mouse move; *Take all* rebuilt
+  the output once per conflict.
 - Discarding a selection of files starts a few git commands instead of two per file.
 - Staging or unstaging thousands of files at once failed on Windows when their paths did not fit
   on one command line; they are split over several commands.

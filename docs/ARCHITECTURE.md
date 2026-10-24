@@ -101,6 +101,9 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   untracked files), reading the working-tree side through git's conversions (`autocrlf`, `eol`,
   clean filters).
 - `working_status`, the `git status --porcelain=v1 -z` of every refresh (`status_porcelain`).
+- What opening a conflict reads: its index stages (`ls-files --unmerged`), the three versions
+  (`show :N:path`) and the side labels (`rev-parse --short`, `symbolic-ref --short HEAD`,
+  `for-each-ref --points-at`), also used by the refresh's operation details.
 - Every read of a full refresh, in `git/inproc_state.rs`: the graph's `git log` (git's default
   order: committer date, ties in arrival order), `for-each-ref` with upstreams and
   ahead/behind, `stash list`, the HEAD reflog, remotes and their URLs, identity, bisect refs, and

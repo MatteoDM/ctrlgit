@@ -1446,12 +1446,10 @@ impl CtrlGitApp {
 
     /// Stages conflicted files as they are on disk, then opens the next unresolved one, if any.
     fn mark_conflicts_resolved(&mut self, paths: Vec<String>) {
-        let mut failures = Vec::new();
-        for path in &paths {
-            if let Err(error) = mark_conflict_resolved(&self.repo_root, path) {
-                failures.push(format!("{path}: {error}"));
-            }
-        }
+        let failures: Vec<String> = ctrlgit_core::mark_conflicts_resolved(&self.repo_root, &paths)
+            .into_iter()
+            .map(|(path, error)| format!("{path}: {error}"))
+            .collect();
         let resolved = paths.len() - failures.len();
         if failures.is_empty() {
             self.set_status(format!("Marked {resolved} file(s) as resolved"));

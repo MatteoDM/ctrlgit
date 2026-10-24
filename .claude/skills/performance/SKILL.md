@@ -11,6 +11,25 @@ where an antivirus inspects every process start and every file open. Reason abou
 of *what the user sees* and *how many times the OS is asked*, not in terms of the small fixture
 the tests use.
 
+## Rule 0 — faster, never worse
+
+An optimization is done only when it makes the targeted path faster **and nothing else gets
+worse**: no other benchmark slower, no click that answers later, no frame that stutters, no
+behavior that changes (same output as git, same labels, same errors, same files written). A
+speed-up that trades away responsiveness or a feature is a regression, not an optimization.
+
+- Measure the path before touching it, and again after: the benchmark that covers it (add one
+  if none does) and the benchmarks of the paths the change also runs through. Put both numbers
+  in the commit message. A number that got worse is a blocker, not a footnote.
+- Keep behavior identical: a new in-process read gets a comparison against the `git` command it
+  replaces in `tests/inproc_vs_cli.rs`, a cache gets a test that it follows every change of its
+  inputs (typing included, not only the code paths that bump a version), a batched command
+  gets a test that one bad file still lets the others through.
+- Assert the gains so they stay: process counts (`git_commands_since`), O(visible) loops, the
+  benchmark's numbers in this file.
+- When a cost can't be removed without changing what the user gets, leave it, and list it under
+  the known remaining costs below rather than trading it away.
+
 ## The budgets
 
 | What | Budget | Why |
@@ -58,7 +77,18 @@ somebody's repository.
   the input changes and keep it (`compare_list` is rebuilt only when the comparison or the
   filter changes).
 - Lookups by path in a loop over paths: use a `HashMap<path, index>`, not `iter().find` or
-  `Vec::contains` (quadratic).
+  `Vec::contains` (quadratic). The same for "the n-th conflict": `iter().filter().nth(n)`
+  inside a loop is quadratic; keep an index (`conflict_pieces`), and a picked-line lookup
+  instead of `choices.contains` per drawn row.
+- **Editors over a whole file** (the conflict editor's output is a `TextEdit`): egui lays out
+  all of its text, but everything *around* it must still be O(visible): derive the panes' rows
+  and their widest line once per file, keep the line-origin layout until the selections or the
+  text change (`refresh_layout` compares the text it was built from, so typing invalidates
+  it), and draw the gutter only for the rows inside `ui.clip_rect()`. Use
+  `response.changed()` rather than cloning the text every frame to compare. A 20 000-line
+  conflict went from **24 ms to 1.3 ms per frame**.
+- **Bulk actions do the expensive step once**: "Take all" picked each conflict and rebuilt the
+  output after each (O(conflicts × file)); pick all, rebuild once (120 ms → 15 ms).
 
 ## Rule 3 — read in process, batch what must be `git`
 
@@ -72,6 +102,11 @@ somebody's repository.
   (`run_or_one_by_one`).
 - Checks around an operation (does this ref exist, the latest stash, unresolved conflicts) are
   reads: do them in process (`reference_exists`, `latest_stash`, `unmerged_paths`).
+- Clicks on conflicts read in process too: the stages from the index (`unmerged_entries`),
+  the three versions (`blob_texts`), the side labels (`short_id`, `head_branch`,
+  `branches_at`). Opening a conflict used to start 10 git processes and Save 16 (**360 ms /
+  490 ms here, seconds under an antivirus**); now 0 and 1 (the `git add`). "Mark resolved" on
+  a selection is one `git add` for all of it (`mark_conflicts_resolved`), not one per file.
 - Resolve a revision once (`ops::resolve_commit`) and pass the commit id to every later read:
   no `rev-parse` per file, results cacheable by id (`inproc_cache`), and no surprise if the
   branch moves meanwhile.
@@ -125,7 +160,14 @@ Then, in release mode (debug is 10–50× slower and misleading):
 CTRLGIT_BENCH_REPO=<scratch>/big-compare cargo test --release -p ctrlgit-ui --lib bench_compare -- --ignored --nocapture
 CTRLGIT_BENCH_REPO=<scratch>/big-history cargo test --release -p ctrlgit-ui --lib bench_graph -- --ignored --nocapture
 CTRLGIT_BENCH_REPO=<scratch>/big-history cargo test --release -p ctrlgit-ui --lib bench_workflows -- --ignored --nocapture
+python scripts/bench_repos.py conflicts <scratch>/big-conflicts # a merge stopped at 300 conflicts, one 20 000 lines long
+CTRLGIT_BENCH_REPO=<scratch>/big-conflicts cargo test --release -p ctrlgit-ui --lib bench_conflicts -- --ignored --nocapture
 ```
+
+`bench_conflicts` restarts the merge each run (Save resolves files). Benchmarks run with
+AccessKit off, as the window does without a screen reader: with it on, a long `TextEdit` builds
+a node per row and the numbers are 2× too slow. Turn it on only for the untimed frame that
+finds a widget to click.
 
 They print median/p90/max frame times (with tessellation, as the window does) and the heap the
 test binary holds (`live_mb`, a counting allocator in `e2e_tests.rs`). Run them before and after
@@ -140,6 +182,10 @@ machine, after the work that introduced this skill:
 | heap after leaving Compare | 5 MB (was 235 MB) |
 | idle refresh tick, 5 000 changes / full refresh | 44 ms / 92 ms (was 222 ms / 347 ms) |
 | 100k-line diff, side by side | 7 ms per frame (was 17 ms) |
+| open a 200-line conflict until drawn | 11 ms, 0 git processes (was 360 ms, 10) |
+| Save a conflict and open the next one | 82 ms, 1 git process (was 490 ms, 16) |
+| 20 000-line conflict: idle / scroll frame | 1.3 ms / 1.6 ms (was 24 ms) |
+| 20 000-line conflict: Take all | 15 ms (was 120 ms) |
 
 To find where a frame goes, time `logic` and `ui` separately and bisect `ui()` with
 `Instant::now()` prints around its panels — that is how the PATH lookup was found. Remove the
@@ -148,7 +194,9 @@ prints before committing.
 Known remaining costs worth attacking next: `parse_diff` runs every frame for the open diff
 (3 ms on 100k lines — cache an owned parse); `get_compare_files` still starts `git diff
 --name-status` once per comparison (gix lacks git's exact rename detection here); `config_stamp`
-probes five config files on every in-process read.
+probes five config files on every in-process read (the conflict side labels make about eight
+reads: 7 ms here); the first frame of a very long conflict output (egui lays out the whole
+`TextEdit` once: 150 ms for 20 000 lines, then it reuses the laid-out lines).
 
 ## Review checklist
 
@@ -158,4 +206,5 @@ probes five config files on every in-process read.
 - [ ] No git process per file; long path lists are batched; reads are in process.
 - [ ] New background reads are cancellable (epoch) and bounded in concurrency.
 - [ ] New caches have a byte bound, an eviction order and an owner that frees them.
-- [ ] Benchmarked in release on the large repositories when the change touches a hot path.
+- [ ] Benchmarked in release on the large repositories when the change touches a hot path,
+      before and after, and no benchmark or behavior got worse (Rule 0).

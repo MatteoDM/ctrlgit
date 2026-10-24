@@ -1,6 +1,7 @@
 use crate::theme::*;
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Stroke, Ui, Vec2, vec2};
 use ctrlgit_core::ops::ConflictVersions;
+use std::sync::Arc;
 
 /// The two sides of a conflict and the lines still to resolve.
 fn current_color() -> Color32 {
@@ -74,6 +75,19 @@ pub struct ConflictEditorState {
     pending_output_lines: Option<(usize, usize, u8)>,
     needs_pane_sync: Option<f32>,
     pane_scroll_y: f32,
+    /// What the editor draws, derived once instead of on every frame (a long file has tens of
+    /// thousands of lines): the position in `pieces` of each conflict, the rows both panes
+    /// share and the length of the longest of their lines.
+    conflict_pieces: Vec<usize>,
+    rows: Arc<[AlignedRow]>,
+    longest_line: usize,
+    /// Per conflict and side (A, B), whether each line is picked: `choices` as a lookup.
+    chosen: Vec<[Vec<bool>; 2]>,
+    /// Bumped whenever the selections change; with the text it was built from, it tells
+    /// whether `layout` is still the output's.
+    selections_version: u64,
+    layout: OutputLayout,
+    layout_key: Option<(u64, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,7 +154,30 @@ impl ConflictEditorState {
             pending_output_lines: None,
             needs_pane_sync: None,
             pane_scroll_y: 0.0,
+            conflict_pieces: Vec::new(),
+            rows: Arc::from(Vec::new()),
+            longest_line: 0,
+            chosen: Vec::new(),
+            selections_version: 0,
+            layout: OutputLayout::default(),
+            layout_key: None,
         };
+        state.conflict_pieces = state
+            .pieces
+            .iter()
+            .enumerate()
+            .filter(|(_, piece)| matches!(piece, ConflictPiece::Conflict { .. }))
+            .map(|(index, _)| index)
+            .collect();
+        let rows = aligned_rows(&state);
+        state.longest_line = rows
+            .iter()
+            .flat_map(|row| [row.current.as_ref(), row.incoming.as_ref()])
+            .flatten()
+            .map(|line| line.text.trim_end().chars().count())
+            .max()
+            .unwrap_or(0);
+        state.rows = Arc::from(rows);
         state.rebuild_proposal();
         state
     }
@@ -177,15 +214,12 @@ impl ConflictEditorState {
     }
 
     fn conflict_sides(&self, conflict: usize) -> Option<(&[String], &[String])> {
-        self.pieces
-            .iter()
-            .filter_map(|piece| match piece {
-                ConflictPiece::Conflict {
-                    current, incoming, ..
-                } => Some((current.as_slice(), incoming.as_slice())),
-                ConflictPiece::Context(_) => None,
-            })
-            .nth(conflict)
+        match self.pieces.get(*self.conflict_pieces.get(conflict)?)? {
+            ConflictPiece::Conflict {
+                current, incoming, ..
+            } => Some((current.as_slice(), incoming.as_slice())),
+            ConflictPiece::Context(_) => None,
+        }
     }
 
     fn side_lines(&self, conflict: usize, side: Side) -> &[String] {
@@ -203,15 +237,18 @@ impl ConflictEditorState {
     }
 
     fn is_selected(&self, conflict: usize, line: LineRef) -> bool {
-        self.choices
+        self.chosen
             .get(conflict)
-            .is_some_and(|choices| choices.contains(&line))
+            .and_then(|sides| sides[side_slot(line.side)].get(line.index))
+            .copied()
+            .unwrap_or(false)
     }
 
     /// An empty side is represented by its placeholder row, selectable as index 0.
     fn side_fully_chosen(&self, conflict: usize, side: Side) -> bool {
-        let count = self.side_lines(conflict, side).len().max(1);
-        (0..count).all(|index| self.is_selected(conflict, LineRef { side, index }))
+        self.chosen
+            .get(conflict)
+            .is_some_and(|sides| sides[side_slot(side)].iter().all(|picked| *picked))
     }
 
     fn side_all_chosen(&self, side: Side) -> bool {
@@ -220,6 +257,12 @@ impl ConflictEditorState {
     }
 
     fn choose_side(&mut self, active: usize, side: Side) {
+        self.pick_side(active, side);
+        self.rebuild_proposal();
+    }
+
+    /// [`Self::choose_side`] without rebuilding the output, for picks made many at a time.
+    fn pick_side(&mut self, active: usize, side: Side) {
         if active >= self.conflict_count() {
             return;
         }
@@ -235,13 +278,13 @@ impl ConflictEditorState {
         } else {
             None
         };
-        self.rebuild_proposal();
     }
 
     fn choose_side_everywhere(&mut self, side: Side) {
         for conflict in 0..self.conflict_count() {
-            self.choose_side(conflict, side);
+            self.pick_side(conflict, side);
         }
+        self.rebuild_proposal();
     }
 
     fn toggle_line(&mut self, conflict: usize, line: LineRef) {
@@ -297,7 +340,10 @@ impl ConflictEditorState {
             .collect();
         // The same as clicking "Take all" on that side, empty sides included.
         for &(index, side) in &picks {
-            self.choose_side(index, side);
+            self.pick_side(index, side);
+        }
+        if !picks.is_empty() {
+            self.rebuild_proposal();
         }
         picks.len()
     }
@@ -322,6 +368,40 @@ impl ConflictEditorState {
         }
         self.proposal = output;
         self.generated_proposal.clone_from(&self.proposal);
+        self.chosen = (0..self.conflict_count())
+            .map(|conflict| {
+                let mut sides = [Side::Current, Side::Incoming]
+                    .map(|side| vec![false; self.side_lines(conflict, side).len().max(1)]);
+                for choice in &self.choices[conflict] {
+                    if let Some(picked) = sides[side_slot(choice.side)].get_mut(choice.index) {
+                        *picked = true;
+                    }
+                }
+                sides
+            })
+            .collect();
+        self.selections_version += 1;
+    }
+
+    /// Brings `layout` up to date with the selections and the output text, which typing changes.
+    fn refresh_layout(&mut self) {
+        let current = self.layout_key.as_ref().is_some_and(|(version, text)| {
+            *version == self.selections_version && *text == self.proposal
+        });
+        if current {
+            return;
+        }
+        self.layout = output_layout(self);
+        let mut text = self.layout_key.take().map(|(_, text)| text).unwrap_or_default();
+        text.clone_from(&self.proposal);
+        self.layout_key = Some((self.selections_version, text));
+    }
+}
+
+fn side_slot(side: Side) -> usize {
+    match side {
+        Side::Current => 0,
+        Side::Incoming => 1,
     }
 }
 
@@ -738,8 +818,8 @@ pub fn render_conflict_merge(
         }
         let selections_enabled = !manual_override;
 
-        let rows = aligned_rows(state);
-        let layout = output_layout(state);
+        let rows = Arc::clone(&state.rows);
+        state.refresh_layout();
         let pane_pitch = pane_row_height(ui);
         let panes_height = ((ui.available_height() - 40.0) * 0.5).clamp(160.0, 560.0);
         let active = state.active_conflict;
@@ -755,7 +835,8 @@ pub fn render_conflict_merge(
                 .map(|row| (row as f32 * pane_pitch - ((visible - block_rows * pane_pitch) / 2.0).max(0.0)).max(0.0));
             // The output is centred on its real rows once the editor has laid them out.
             let picked = state.choices.get(active).map(Vec::len).unwrap_or(0);
-            state.pending_output_lines = layout
+            state.pending_output_lines = state
+                .layout
                 .conflict_lines
                 .get(active)
                 .map(|line| (*line, if state.has_manual_edits() { 1 } else { picked.max(1) }, 3));
@@ -785,7 +866,8 @@ pub fn render_conflict_merge(
                 }
             });
         }
-        let layout = output_layout(state);
+        state.refresh_layout();
+        let layout = std::mem::take(&mut state.layout);
         let output_height = ui.available_height().max(140.0);
         let focus_lines = state.pending_output_lines.take();
         if let Some((first, count, frames)) = focus_lines {
@@ -803,6 +885,7 @@ pub fn render_conflict_merge(
                 let inner_height = (output_height - 2.0 * f32::from(FRAME_MARGIN) - 2.0).max(100.0);
                 render_output_editor(ui, state, &layout, inner_height, focus_lines);
             });
+        state.layout = layout;
     });
 
     action
@@ -992,13 +1075,7 @@ fn render_panes(
 ) {
     let row_height = pane_row_height(ui);
     let char_width = monospace_char_width(ui);
-    let longest = rows
-        .iter()
-        .flat_map(|row| [row.current.as_ref(), row.incoming.as_ref()])
-        .flatten()
-        .map(|line| line.text.trim_end().chars().count())
-        .max()
-        .unwrap_or(0) as f32;
+    let longest = state.longest_line as f32;
     let fixed_width = ACCENT_BAR_WIDTH + LINE_NUMBER_WIDTH + SELECT_WIDTH + 16.0;
     let width = ((ui.available_width() - CELL_GAP) / 2.0).max(0.0);
     let inner_width = (width - 2.0 * f32::from(FRAME_MARGIN) - 2.0).max(0.0);
@@ -1302,7 +1379,7 @@ fn render_output_editor(
         let backgrounds = ui.painter().add(egui::Shape::Noop);
         let available = ui.available_width();
         ui.horizontal_top(|ui| {
-            let line_count = state.proposal.lines().count().max(1);
+            let line_count = layout.origins.len().max(1);
             let (gutter, _) = ui.allocate_exact_size(
                 vec2(gutter_width, line_count as f32 * monospace_row_height(ui)),
                 egui::Sense::hover(),
@@ -1316,7 +1393,6 @@ fn render_output_editor(
                 );
                 ui.fonts_mut(|fonts| fonts.layout_job(job))
             };
-            let before = state.proposal.clone();
             let output = egui::TextEdit::multiline(&mut state.proposal)
                 .id_salt("merge-output-text")
                 .code_editor()
@@ -1331,7 +1407,7 @@ fn render_output_editor(
                 None,
                 "Merge output",
             );
-            if state.proposal != before {
+            if output.response.changed() {
                 // Typing invalidates where unresolved conflicts sat; the layout is rebuilt next frame.
                 ui.ctx().request_repaint();
             }
@@ -1346,8 +1422,16 @@ fn render_output_editor(
                     (output.galley_pos.y + rect.min.y, output.galley_pos.y + rect.max.y)
                 })
             };
-            for (index, origin) in layout.origins.iter().enumerate() {
+            // Only the rows in view: a long output has tens of thousands.
+            let visible = ui.clip_rect();
+            let first = galley
+                .rows
+                .partition_point(|row| output.galley_pos.y + row.rect().max.y < visible.top());
+            for (index, origin) in layout.origins.iter().enumerate().skip(first) {
                 let Some((top, bottom)) = row_y(index) else { break };
+                if top > visible.bottom() {
+                    break;
+                }
                 let (fill, letter, color) = match origin {
                     Origin::Side(Side::Current) => (Some(current_color()), "A", current_color()),
                     Origin::Side(Side::Incoming) => (Some(incoming_color()), "B", incoming_color()),
@@ -1384,6 +1468,9 @@ fn render_output_editor(
                     .map(|(top, _)| top)
                     .or_else(|| galley.rows.last().map(|row| output.galley_pos.y + row.rect().max.y))
                     .unwrap_or(output.galley_pos.y);
+                if top < visible.top() - 20.0 || top > visible.bottom() + 20.0 {
+                    continue;
+                }
                 let marker = egui::Rect::from_min_max(
                     egui::pos2(gutter.left(), top - 1.0),
                     egui::pos2(full_right, top + 1.0),
@@ -1807,6 +1894,49 @@ mod tests {
         assert!(state.can_save(), "no markers left in a hand-written output");
         state.proposal.push_str(">>>>>>> theirs\n");
         assert!(!state.can_save());
+    }
+
+    #[test]
+    fn the_cached_layout_and_picks_follow_selections_and_typing() {
+        let mut state = ConflictEditorState::new(
+            "file.txt".to_string(),
+            versions("a
+<<<<<<< ours
+x
+=======
+y
+>>>>>>> theirs
+b
+<<<<<<< ours
+m
+=======
+n
+>>>>>>> theirs
+"),
+        );
+        state.refresh_layout();
+        assert_eq!(state.layout, output_layout(&state));
+        state.choose_side(0, Side::Incoming);
+        state.refresh_layout();
+        assert_eq!(state.layout, output_layout(&state));
+        assert!(state.is_selected(0, line(Side::Incoming, 0)));
+        assert!(!state.is_selected(0, line(Side::Current, 0)) && !state.is_selected(1, line(Side::Incoming, 0)));
+        assert!(state.side_fully_chosen(0, Side::Incoming) && !state.side_all_chosen(Side::Incoming));
+
+        state.choose_side_everywhere(Side::Current);
+        let mut one_by_one = state.clone();
+        for conflict in 0..2 {
+            one_by_one.choose_side(conflict, Side::Current);
+        }
+        assert_eq!(state.proposal, one_by_one.proposal);
+        assert!(state.side_all_chosen(Side::Current));
+
+        // Typing changes the text without going through the selections.
+        state.proposal.push_str("typed
+");
+        state.refresh_layout();
+        assert_eq!(state.layout, output_layout(&state));
+        assert_eq!(state.layout.origins.last(), Some(&Origin::Manual));
     }
 
     #[test]

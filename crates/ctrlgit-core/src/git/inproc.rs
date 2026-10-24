@@ -278,6 +278,118 @@ pub fn unmerged_paths(root: &str) -> InprocResult<Vec<String>> {
     Ok(paths)
 }
 
+/// The conflict stages of the file `path` in the index, `(stage, mode, object id)` in stage
+/// order, as `git ls-files --unmerged -- :(literal)<path>` lists them. A path without conflict
+/// stages is an error, so git answers it (a directory's pathspec also matches what is inside).
+pub fn unmerged_entries(root: &str, path: &str) -> InprocResult<Vec<(u8, String, String)>> {
+    let repo = open(root)?;
+    let index = repo.index_or_empty().map_err(err)?;
+    let entries: Vec<(u8, String, String)> = index
+        .entry_range(path.into())
+        .map(|range| &index.entries()[range])
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| entry.stage() != gix::index::entry::Stage::Unconflicted)
+        .map(|entry| {
+            (
+                entry.stage_raw() as u8,
+                format!("{:06o}", entry.mode.bits()),
+                entry.id.to_string(),
+            )
+        })
+        .collect();
+    if entries.is_empty() {
+        return Err(format!("'{path}' has no conflict stages"));
+    }
+    Ok(entries)
+}
+
+/// The contents of the blobs `ids`, as `git show` prints them: as stored, no filters or
+/// text conversion.
+pub fn blob_texts(root: &str, ids: &[&str]) -> InprocResult<Vec<String>> {
+    let repo = open(root)?;
+    ids.iter()
+        .map(|id| {
+            let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(err)?;
+            let blob = repo.find_blob(id).map_err(err)?;
+            Ok(String::from_utf8_lossy(&blob.data).into_owned())
+        })
+        .collect()
+}
+
+/// `git rev-parse --verify --quiet --short <rev>` for a reference name (`HEAD`, `MERGE_HEAD`,
+/// ...) or a full object id: `None` when there is no such reference. A reference that doesn't
+/// resolve to an object, or an id the object database lacks, is left to git.
+pub fn short_id(root: &str, rev: &str) -> InprocResult<Option<String>> {
+    let repo = open(root)?;
+    let id = match gix::ObjectId::from_hex(rev.as_bytes()) {
+        Ok(id) => id,
+        Err(_) => match repo.try_find_reference(rev).map_err(err)? {
+            Some(mut reference) => reference.peel_to_id().map_err(err)?.detach(),
+            None => return Ok(None),
+        },
+    };
+    Ok(Some(gix::prelude::ObjectIdExt::attach(id, &repo).shorten().map_err(err)?.to_string()))
+}
+
+/// `git symbolic-ref --quiet --short HEAD`: the checked-out branch, `None` when HEAD is
+/// detached. A name git would shorten differently (to stay unambiguous) is left to git.
+pub fn head_branch(root: &str) -> InprocResult<Option<String>> {
+    let repo = open(root)?;
+    let Some(name) = repo.head_name().map_err(err)? else {
+        return Ok(None);
+    };
+    let full = lossy(name.as_bstr());
+    let Some(short) = full.strip_prefix("refs/heads/") else {
+        return Err(format!("HEAD points to {full}"));
+    };
+    // git keeps a prefix when the short name also means another reference. A bare name is
+    // looked up as is only in the git directory (lookups by name also try `refs/heads/`).
+    if repo.git_dir().join(short).exists() {
+        return Err(format!("'{short}' is ambiguous"));
+    }
+    for other in [
+        format!("refs/{short}"),
+        format!("refs/tags/{short}"),
+        format!("refs/remotes/{short}"),
+        format!("refs/remotes/{short}/HEAD"),
+    ] {
+        if repo.try_find_reference(other.as_str()).map_err(err)?.is_some() {
+            return Err(format!("'{short}' is ambiguous"));
+        }
+    }
+    Ok(Some(short.to_string()))
+}
+
+/// `git for-each-ref --points-at <rev> --format=%(refname) refs/heads refs/remotes`: the full
+/// names of the branches whose commit `rev` (a reference name or object id) is, sorted.
+pub fn branches_at(root: &str, rev: &str) -> InprocResult<Vec<String>> {
+    let repo = open(root)?;
+    let target = match gix::ObjectId::from_hex(rev.as_bytes()) {
+        Ok(id) => id,
+        Err(_) => match repo.try_find_reference(rev).map_err(err)? {
+            Some(mut reference) => reference.peel_to_id().map_err(err)?.detach(),
+            None => return Ok(Vec::new()),
+        },
+    };
+    let platform = repo.references().map_err(err)?;
+    let mut names = Vec::new();
+    for prefix in ["refs/heads/", "refs/remotes/"] {
+        for reference in platform.prefixed(prefix).map_err(err)? {
+            let mut reference = reference.map_err(err)?;
+            // Peeling a symbolic reference (`origin/HEAD`) turns it into its target: name first.
+            let name = lossy(reference.name().as_bstr());
+            let direct = reference.target().try_id().map(ToOwned::to_owned);
+            let peeled = reference.peel_to_id().map_err(err)?.detach();
+            if direct == Some(target) || peeled == target {
+                names.push(name);
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 fn tree_of<'r>(repo: &'r gix::Repository, spec: Option<&str>) -> InprocResult<gix::Tree<'r>> {
     match spec {
         None => Ok(repo.empty_tree()),
