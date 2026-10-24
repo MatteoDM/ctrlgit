@@ -268,7 +268,6 @@ impl ConflictEditorState {
     /// common ancestor is known (diff3 markers), only one side changed it. The picks are only a
     /// proposal, written when the file is saved. Returns how many conflicts were resolved.
     pub fn auto_resolve_trivial(&mut self) -> usize {
-        let mut resolved = 0;
         let conflicts = self.pieces.iter().filter_map(|piece| match piece {
             ConflictPiece::Conflict {
                 current,
@@ -277,30 +276,24 @@ impl ConflictEditorState {
             } => Some((current, base, incoming)),
             ConflictPiece::Context(_) => None,
         });
-        for (index, (current, base, incoming)) in conflicts.enumerate() {
-            if self.is_resolved(index) {
-                continue;
-            }
-            let side = if current == incoming || (!base.is_empty() && incoming == base) {
-                Side::Current
-            } else if !base.is_empty() && current == base {
-                Side::Incoming
-            } else {
-                continue;
-            };
-            let count = match side {
-                Side::Current => current.len(),
-                Side::Incoming => incoming.len(),
-            };
-            self.choices[index] = (0..count).map(|index| LineRef { side, index }).collect();
-            // A side with no lines (a deletion) is still a decision.
-            self.completed[index] = true;
-            resolved += 1;
+        let picks: Vec<(usize, Side)> = conflicts
+            .enumerate()
+            .filter_map(|(index, (current, base, incoming))| {
+                if current == incoming || (!base.is_empty() && incoming == base) {
+                    Some((index, Side::Current))
+                } else if !base.is_empty() && current == base {
+                    Some((index, Side::Incoming))
+                } else {
+                    None
+                }
+            })
+            .filter(|(index, _)| !self.is_resolved(*index))
+            .collect();
+        // The same as clicking "Take all" on that side, empty sides included.
+        for &(index, side) in &picks {
+            self.choose_side(index, side);
         }
-        if resolved > 0 {
-            self.rebuild_proposal();
-        }
-        resolved
+        picks.len()
     }
 
     pub fn rebuild_proposal(&mut self) {
@@ -601,6 +594,9 @@ fn output_layout(state: &ConflictEditorState) -> OutputLayout {
             origin => generated.push((origin, row.text.as_str())),
         }
     }
+    // A conflict whose picks give no line (an empty side) starts after the last row, possibly
+    // in an output with no row at all.
+    real_index.push(generated.len());
     let conflict_lines: Vec<usize> = starts.iter().map(|row| real_index[*row]).collect();
     let lines = split_lines(Some(&state.proposal));
     let prefix = generated
@@ -1865,6 +1861,128 @@ mod tests {
         state.choose_side(0, Side::Current);
         assert_eq!(state.delete_on_resolution, Some(true));
         assert!(state.completed[0]);
+    }
+
+    /// A file deleted on one side, edited on the other (modify/delete): picking the empty
+    /// side leaves an output with no line at all, which drew without panicking.
+    #[test]
+    fn picking_the_empty_side_of_a_whole_file_conflict_draws() {
+        let versions = ConflictVersions {
+            base: Some("one\n".into()),
+            current: Some("one\ntwo\n".into()),
+            incoming: None,
+            working: Some("one\ntwo\n".into()),
+            working_error: None,
+        };
+        let mut state = ConflictEditorState::new("file.txt".into(), versions);
+        assert!(state.synthetic_conflict);
+        let draw = |state: &mut ConflictEditorState| {
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                render_conflict_merge(ui, state);
+            });
+            output.textures_delta.clear();
+        };
+        draw(&mut state);
+
+        // A preselected, then B's "(no lines on this side)" added.
+        state.toggle_line(0, line(Side::Incoming, 0));
+        assert_eq!(state.proposal, "one\ntwo\n");
+        draw(&mut state);
+
+        // A's lines taken away: only the empty side is left.
+        state.toggle_line(0, line(Side::Current, 0));
+        state.toggle_line(0, line(Side::Current, 1));
+        assert_eq!(state.proposal, "");
+        let layout = output_layout(&state);
+        assert_eq!(layout.conflict_lines, vec![0]);
+        draw(&mut state);
+
+        state.choose_side(0, Side::Incoming);
+        assert_eq!(state.proposal, "");
+        assert_eq!(state.delete_on_resolution, Some(false));
+        draw(&mut state);
+
+        state.choose_side_everywhere(Side::Incoming);
+        draw(&mut state);
+    }
+
+    /// Every combination of empty and non-empty sides, with and without the common ancestor
+    /// and text around the conflict, through every editor action, one at a time and in a row:
+    /// the editor never panics while laying out or drawing the result.
+    #[test]
+    fn every_pick_on_every_small_conflict_draws() {
+        let side = |count: usize, name: &str| -> String {
+            (0..count).map(|n| format!("{name}{n}\n")).collect()
+        };
+        let mut files: Vec<ConflictVersions> = Vec::new();
+        for (before, after) in [("", ""), ("top\n", ""), ("", "end\n"), ("top\n", "end\n")] {
+            for current in 0..3 {
+                for incoming in 0..3 {
+                    for base in [None, Some(0), Some(1)] {
+                        let base_text = base.map_or(String::new(), |count| {
+                            format!("||||||| base\n{}", side(count, "b"))
+                        });
+                        files.push(versions(&format!(
+                            "{before}<<<<<<< ours\n{}{base_text}=======\n{}>>>>>>> theirs\n{after}",
+                            side(current, "c"),
+                            side(incoming, "i"),
+                        )));
+                    }
+                }
+            }
+        }
+        // Deleted on one side (modify/delete), and added on both sides.
+        for (current, incoming) in [
+            (None, Some("i0\ni1\n")),
+            (Some("c0\n"), None),
+            (Some("c0\n"), Some("i0\n")),
+        ] {
+            files.push(ConflictVersions {
+                base: Some("b0\n".into()),
+                current: current.map(Into::into),
+                incoming: incoming.map(Into::into),
+                working: current.map(Into::into),
+                working_error: None,
+            });
+        }
+
+        type Action = fn(&mut ConflictEditorState);
+        let actions: [Action; 10] = [
+            |s| s.toggle_line(0, LineRef { side: Side::Current, index: 0 }),
+            |s| s.toggle_line(0, LineRef { side: Side::Current, index: 1 }),
+            |s| s.toggle_line(0, LineRef { side: Side::Incoming, index: 0 }),
+            |s| s.toggle_line(0, LineRef { side: Side::Incoming, index: 1 }),
+            |s| s.choose_side(0, Side::Current),
+            |s| s.choose_side(0, Side::Incoming),
+            |s| s.choose_side_everywhere(Side::Incoming),
+            |s| s.clear_conflict(0),
+            |s| {
+                s.auto_resolve_trivial();
+            },
+            |s| s.proposal.clear(),
+        ];
+        let ctx = egui::Context::default();
+        let check = |state: &mut ConflictEditorState| {
+            let _ = output_layout(state);
+            let _ = state.can_save();
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                render_conflict_merge(ui, state);
+            });
+            output.textures_delta.clear();
+        };
+        for versions in files {
+            let fresh = ConflictEditorState::new("file.txt".into(), versions);
+            let mut in_a_row = fresh.clone();
+            check(&mut in_a_row.clone());
+            for action in actions {
+                let mut alone = fresh.clone();
+                action(&mut alone);
+                check(&mut alone);
+                action(&mut in_a_row);
+                check(&mut in_a_row);
+            }
+        }
     }
 
     #[test]

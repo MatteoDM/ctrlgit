@@ -53,6 +53,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   one graph row.
 
 ### Fixed
+- The conflict editor no longer crashes when the side picked has no lines — a file deleted on
+  one side and edited on the other, where taking the deleted side (or adding its
+  *(no lines on this side)* row after removing the other side's lines) left an empty output.
 - Dragged widths of the sidebar, the inspector and the graph columns are saved; they were lost
   on restart. The configuration is also saved on exit, and written to a temporary file then
   renamed, so a crash mid-write cannot leave a truncated file.
