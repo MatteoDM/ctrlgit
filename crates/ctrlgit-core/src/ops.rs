@@ -1680,6 +1680,20 @@ pub fn get_compare_diff(root: &str, base: &str, target: &str) -> AppResult<Strin
 
 /// The files changed between `base` and `target`, with renames as `git diff` detects them;
 /// remembered when both are full commit ids.
+/// The full id of the commit `rev` names. A comparison resolves its two sides once, so the
+/// diff of each file neither looks them up again nor shows a branch that moved meanwhile, and
+/// its results are cached by commit (see `inproc_cache`).
+pub fn resolve_commit(root: &str, rev: &str) -> AppResult<String> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::resolve_commit(root, rev) {
+            Ok(id) => return Ok(id),
+            Err(e) => log::debug!("in-process rev-parse of {rev} fell back to git: {e}"),
+        }
+    }
+    let output = git_exec(root, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?;
+    Ok(output.trim().to_string())
+}
+
 pub fn get_compare_files(root: &str, base: &str, target: &str) -> AppResult<Vec<FileChange>> {
     use crate::git::inproc_cache;
     if let Some(files) = inproc_cache::compare_files(root, base, target) {

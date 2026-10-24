@@ -142,6 +142,21 @@ pub(crate) fn open(root: &str) -> InprocResult<Repo> {
     })
 }
 
+/// Lets go of the idle repository handles of every repository but one each, with the objects
+/// and delta bases they hold (up to [`PACK_CACHE_BYTES`] + [`OBJECT_CACHE_BYTES`] apiece). Call
+/// it when a view that read a lot in parallel closes; the next reads start from a cold cache.
+pub fn release_idle_handles() {
+    let Some(repos) = REPOS.get() else {
+        return;
+    };
+    let Ok(mut repos) = repos.lock() else {
+        return;
+    };
+    for pooled in repos.values_mut() {
+        pooled.idle.truncate(1);
+    }
+}
+
 /// Modification times of the configuration files git reads for `root`: the repository's own
 /// and the user's global ones.
 pub(crate) fn config_stamp(root: &std::path::Path) -> Vec<Option<std::time::SystemTime>> {
@@ -219,6 +234,19 @@ pub fn commit_detail(root: &str, hash: &str) -> InprocResult<Option<CommitDetail
         files,
         untracked,
     }))
+}
+
+/// The full id of the commit `rev` names (`HEAD~1`, a branch, a tag, an abbreviated id).
+pub fn resolve_commit(root: &str, rev: &str) -> InprocResult<String> {
+    let repo = open(root)?;
+    let commit = repo
+        .rev_parse_single(rev)
+        .map_err(err)?
+        .object()
+        .map_err(err)?
+        .peel_to_commit()
+        .map_err(err)?;
+    Ok(commit.id.to_string())
 }
 
 /// Whether the reference `name` (`refs/heads/main`) exists: `git show-ref --verify <name>`.

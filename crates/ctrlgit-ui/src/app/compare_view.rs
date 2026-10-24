@@ -1,0 +1,1098 @@
+//! The Compare tab. A comparison can change thousands of files, so the tab costs what is on
+//! screen, not what changed:
+//! - the stream of diffs lays out and draws only the files in view; the others are space of
+//!   their measured (or, before they are drawn, computed) height, and the file at the top of
+//!   the view stays put when files above it change height;
+//! - a couple of worker threads read the diffs in the order the view needs them: files in
+//!   view first, then a few ahead. Jumping elsewhere drops the reads that are no longer wanted;
+//! - only diffs near the view are kept ([`DIFF_MEMORY_BUDGET`]), and leaving the tab frees
+//!   them all; coming back reads the files in view again;
+//! - the file list draws only its visible rows, in tree mode too.
+
+use super::*;
+use crate::inspector::diff_view::diff_content_heights;
+use crossbeam_channel::Sender;
+use std::collections::VecDeque;
+use std::ops::Range;
+use std::sync::{Arc, Mutex};
+
+/// Threads reading diffs at once: enough to keep up with scrolling, few enough that each finds
+/// a warm repository handle (see `inproc::open`).
+const DIFF_WORKERS: usize = 2;
+/// Files read ahead below and above the ones in view, so scrolling finds them ready.
+const PREFETCH_BELOW: usize = 6;
+const PREFETCH_ABOVE: usize = 2;
+/// Diff text the stream keeps. Past it, the diffs farthest from the view are dropped; they are
+/// read again when scrolled back to.
+const DIFF_MEMORY_BUDGET: usize = 48 * 1024 * 1024;
+/// A file's header row, and the space under a collapsed and an expanded file.
+const HEADER_H: f32 = 28.0;
+const COLLAPSED_GAP: f32 = 4.0;
+const EXPANDED_GAP: f32 = 14.0;
+/// Where a diff not read yet will be: its spinner.
+const LOADING_H: f32 = 32.0;
+/// Rows of the changed files list.
+const LIST_ROW_H: f32 = 22.0;
+
+/// The comparison whose diffs a worker reads.
+struct DiffJob {
+    epoch: u64,
+    root: String,
+    base: String,
+    target: String,
+}
+
+#[derive(Default)]
+struct QueueState {
+    job: Option<Arc<DiffJob>>,
+    /// Paths still to read, most wanted first.
+    waiting: VecDeque<String>,
+    /// Paths a worker is reading now.
+    reading: HashSet<String>,
+    workers: usize,
+}
+
+/// The Compare diffs still to read, shared with the threads that read them.
+pub(super) struct DiffQueue {
+    state: Arc<Mutex<QueueState>>,
+    tx: Sender<CompareMessage>,
+    repaint: egui::Context,
+}
+
+impl DiffQueue {
+    pub(super) fn new(tx: Sender<CompareMessage>, repaint: egui::Context) -> Self {
+        Self {
+            state: Arc::default(),
+            tx,
+            repaint,
+        }
+    }
+
+    /// Makes `wanted` what is read next, in this order, for the comparison `job` describes;
+    /// what waited and is no longer wanted is dropped. Returns every path waiting or being
+    /// read now.
+    fn replace(&self, job: DiffJob, wanted: Vec<String>) -> HashSet<String> {
+        let Ok(mut state) = self.state.lock() else {
+            return HashSet::new();
+        };
+        let state = &mut *state;
+        if !state
+            .job
+            .as_ref()
+            .is_some_and(|current| current.epoch == job.epoch && current.root == job.root)
+        {
+            state.job = Some(Arc::new(job));
+            // Reads of the previous comparison still finish, and are ignored.
+            state.reading.clear();
+        }
+        state.waiting.clear();
+        for path in wanted {
+            if !state.reading.contains(&path) && !state.waiting.contains(&path) {
+                state.waiting.push_back(path);
+            }
+        }
+        while state.workers < DIFF_WORKERS && state.workers < state.waiting.len() {
+            let spawned = std::thread::Builder::new()
+                .name("ctrlgit-compare-diff".into())
+                .spawn({
+                    let (shared, tx, repaint) =
+                        (Arc::clone(&self.state), self.tx.clone(), self.repaint.clone());
+                    move || read_diffs(&shared, &tx, &repaint)
+                });
+            if spawned.is_err() {
+                // Asked again on the next frame.
+                break;
+            }
+            state.workers += 1;
+        }
+        state.waiting.iter().chain(&state.reading).cloned().collect()
+    }
+
+    /// Forgets every diff still waiting; the ones being read finish and are ignored.
+    fn clear(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.waiting.clear();
+            state.reading.clear();
+            state.job = None;
+        }
+    }
+}
+
+/// A worker: reads the diffs waiting in the queue until there are none.
+fn read_diffs(state: &Mutex<QueueState>, tx: &Sender<CompareMessage>, repaint: &egui::Context) {
+    loop {
+        let next = {
+            let Ok(mut state) = state.lock() else {
+                return;
+            };
+            match (state.job.clone(), state.waiting.pop_front()) {
+                (Some(job), Some(path)) => {
+                    state.reading.insert(path.clone());
+                    Some((job, path))
+                }
+                _ => {
+                    state.workers -= 1;
+                    None
+                }
+            }
+        };
+        let Some((job, path)) = next else {
+            return;
+        };
+        let diff = get_compare_file_diff(&job.root, &job.base, &job.target, &path)
+            .unwrap_or_default();
+        let message = CompareMessage::Diff {
+            epoch: job.epoch,
+            root: job.root.clone(),
+            path: path.clone(),
+            diff,
+        };
+        let sent = tx.send(message).is_ok();
+        if let Ok(mut state) = state.lock() {
+            state.reading.remove(&path);
+            if !sent {
+                state.workers -= 1;
+            }
+        }
+        if !sent {
+            return;
+        }
+        repaint.request_repaint();
+    }
+}
+
+/// Heights and scroll position of the stream of diffs.
+#[derive(Default)]
+pub(super) struct Stream {
+    /// Each file's block height as drawn while expanded in `mode`.
+    measured: Vec<Option<f32>>,
+    /// Each file's block height worked out from its diff: (unified, side by side).
+    computed: Vec<Option<(f32, f32)>>,
+    mode: Option<DiffMode>,
+    /// Where each file's block starts; one more entry for the end of the stream.
+    tops: Vec<f32>,
+    /// A file and how far below the top of the view it started (negative: above it) when the
+    /// last frame ended. When files above it change height, the view moves with them, so what
+    /// is on screen stays put.
+    pub(super) anchor: Option<(usize, f32)>,
+    /// The scroll offset the stream ended the last frame with.
+    pub(super) offset: f32,
+    /// The height of the view last frame.
+    view_height: f32,
+    /// A file to bring to the top of the view on the next frame.
+    jump: Option<usize>,
+    /// The file jumped to, which stays the anchor (where it is on screen, even when the end of
+    /// the stream keeps it from reaching the top) until the view is scrolled.
+    jumped: Option<usize>,
+    /// The files drawn last frame.
+    pub(super) shown: Range<usize>,
+}
+
+impl Stream {
+    fn new(files: usize) -> Self {
+        Self {
+            measured: vec![None; files],
+            computed: vec![None; files],
+            ..Default::default()
+        }
+    }
+
+    fn block_height(&self, idx: usize, collapsed: bool, mode: DiffMode) -> f32 {
+        if collapsed {
+            return HEADER_H + COLLAPSED_GAP;
+        }
+        if let Some(height) = self.measured[idx] {
+            return height;
+        }
+        let body = match (self.computed[idx], mode) {
+            (Some((unified, _)), DiffMode::Unified) => unified,
+            (Some((_, split)), DiffMode::SideBySide) => split,
+            (None, _) => LOADING_H,
+        };
+        HEADER_H + body + EXPANDED_GAP
+    }
+
+    /// Lays the files out with these heights. Returns the scroll offset to show this frame,
+    /// when a jump asks for one or files above the anchor changed height.
+    fn layout(&mut self, heights: impl Iterator<Item = f32>) -> Option<f32> {
+        self.tops.clear();
+        self.tops.push(0.0);
+        let mut y = 0.0;
+        for height in heights {
+            y += height;
+            self.tops.push(y);
+        }
+        // Never past the end: the scroll area would spring back on its own, which reads as the
+        // user scrolling.
+        let max_offset = (y - self.view_height).max(0.0);
+        if let Some(idx) = self.jump.take()
+            && let Some(&top) = self.tops.get(idx)
+        {
+            self.jumped = Some(idx);
+            return Some(top.min(max_offset));
+        }
+        let (idx, below) = self.anchor?;
+        let want = (*self.tops.get(idx)? - below).clamp(0.0, max_offset);
+        ((want - self.offset).abs() > 0.5).then_some(want)
+    }
+
+    /// The files with some part between `top` and `bottom`.
+    fn files_in(&self, top: f32, bottom: f32) -> Range<usize> {
+        let count = self.tops.len().saturating_sub(1);
+        let first = self.tops.partition_point(|&t| t <= top).saturating_sub(1).min(count);
+        let end = self.tops.partition_point(|&t| t < bottom).min(count);
+        first..end.max(first)
+    }
+
+    /// Remembers the anchor for the offset the frame ended with; `drawn_at` was the offset it
+    /// was drawn at, so a difference is the user scrolling.
+    fn finish(&mut self, drawn_at: f32, offset: f32, view_height: f32, shown: Range<usize>) {
+        let count = self.tops.len().saturating_sub(1);
+        if (offset - drawn_at).abs() > 0.5 {
+            self.jumped = None;
+        }
+        self.view_height = view_height;
+        self.shown = shown;
+        self.offset = offset;
+        self.anchor = (count > 0).then(|| {
+            let idx = self.jumped.filter(|&idx| idx < count).unwrap_or_else(|| {
+                let top = self.tops.partition_point(|&t| t <= offset).saturating_sub(1);
+                top.min(count - 1)
+            });
+            (idx, self.tops[idx] - offset)
+        });
+    }
+}
+
+/// One row of the changed files list in tree mode.
+enum ListRow {
+    Folder {
+        path: String,
+        name: String,
+        files: usize,
+        depth: usize,
+    },
+    File {
+        idx: usize,
+        name: String,
+        depth: usize,
+    },
+}
+
+/// The changed files list as last built: which files match the filter, and the tree rows.
+pub(super) struct FileList {
+    epoch: u64,
+    filter: String,
+    matched: Vec<usize>,
+    tree: BTreeMap<String, TreeNode>,
+    rows: Option<Vec<ListRow>>,
+}
+
+impl FileList {
+    fn build(files: &[FileChange], epoch: u64, filter: &str) -> Self {
+        let matched: Vec<usize> = files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| filter.is_empty() || f.path.to_lowercase().contains(filter))
+            .map(|(idx, _)| idx)
+            .collect();
+        let tree = TreeNode::build_tree(&matched.iter().map(|&i| files[i].clone()).collect::<Vec<_>>());
+        Self {
+            epoch,
+            filter: filter.to_string(),
+            matched,
+            tree,
+            rows: None,
+        }
+    }
+
+    /// The tree's rows with the folders in `closed` folded.
+    fn tree_rows(&mut self, index: &HashMap<String, usize>, closed: &HashSet<String>) -> &[ListRow] {
+        fn walk(
+            nodes: &BTreeMap<String, TreeNode>,
+            depth: usize,
+            index: &HashMap<String, usize>,
+            closed: &HashSet<String>,
+            out: &mut Vec<ListRow>,
+        ) {
+            for node in nodes.values() {
+                match node {
+                    TreeNode::Folder {
+                        path,
+                        name,
+                        children,
+                        file_count,
+                    } => {
+                        out.push(ListRow::Folder {
+                            path: path.clone(),
+                            name: name.clone(),
+                            files: *file_count,
+                            depth,
+                        });
+                        if !closed.contains(path) {
+                            walk(children, depth + 1, index, closed, out);
+                        }
+                    }
+                    TreeNode::File { name, file } => {
+                        if let Some(&idx) = index.get(&file.path) {
+                            out.push(ListRow::File {
+                                idx,
+                                name: name.clone(),
+                                depth,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        self.rows.get_or_insert_with(|| {
+            let mut rows = Vec::new();
+            walk(&self.tree, 0, index, closed, &mut rows);
+            rows
+        })
+    }
+}
+
+impl CtrlGitApp {
+    /// Starts reading the files changed between the Compare tab's two revisions. Both sides are
+    /// resolved to commits first, so every diff then reads the same two commits and is cached
+    /// by them; their diffs follow as the view asks for them.
+    pub(super) fn start_compare(&mut self) {
+        self.compare_last_key = Some((self.compare_base.clone(), self.compare_target.clone()));
+        self.compare_epoch += 1;
+        self.compare_files_loading = true;
+        self.clear_compare_diffs();
+        let epoch = self.compare_epoch;
+        let tx = self.compare_tx.clone();
+        let repaint = self.repaint.clone();
+        let root = self.repo_root.clone();
+        let (base, target) = (self.compare_base.clone(), self.compare_target.clone());
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-compare".into())
+            .spawn(move || {
+                // A side that doesn't resolve is left to `git diff`, which says why.
+                let base = resolve_commit(&root, &base).unwrap_or(base);
+                let target = resolve_commit(&root, &target).unwrap_or(target);
+                let result = get_compare_files(&root, &base, &target)
+                    .map(|files| (base, target, files))
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(CompareMessage::Files {
+                    epoch,
+                    root,
+                    result,
+                });
+                repaint.request_repaint();
+            });
+        if spawned.is_err() {
+            self.compare_files_loading = false;
+        }
+    }
+
+    /// Forgets the diffs read so far and the reads still to come, keeping the files.
+    pub(super) fn clear_compare_diffs(&mut self) {
+        self.compare_diff_epoch += 1;
+        self.compare_queue.clear();
+        self.compare_diff_pending.clear();
+        self.compare_diff_wanted.clear();
+        self.compare_diff_cache = HashMap::new();
+        self.compare_diff_bytes = 0;
+        let files = self.compare_files.len();
+        self.compare_stream.measured = vec![None; files];
+        self.compare_stream.computed = vec![None; files];
+    }
+
+    /// Frees what the Compare tab holds once it is no longer shown: its diffs, the copies the
+    /// core cache keeps of them, and the spare repository handles that read them. The files,
+    /// and where the view was, stay for when the tab is shown again.
+    pub(super) fn release_compare_memory(&mut self) {
+        if self.compare_diff_cache.is_empty() && self.compare_diff_pending.is_empty() {
+            return;
+        }
+        self.clear_compare_diffs();
+        ctrlgit_core::git::inproc_cache::forget_compare_diffs();
+        ctrlgit_core::git::inproc::release_idle_handles();
+    }
+
+    /// Sends the diffs the view wants this frame to the readers, in its order, and drops the
+    /// waiting ones it no longer wants.
+    pub(super) fn request_compare_diffs(&mut self) {
+        let wanted = std::mem::take(&mut self.compare_diff_wanted);
+        let Some((base, target)) = self.compare_revs.clone() else {
+            return;
+        };
+        let wanted: Vec<String> = wanted
+            .into_iter()
+            .filter(|path| !self.compare_diff_cache.contains_key(path))
+            .collect();
+        if wanted.is_empty() && self.compare_diff_pending.is_empty() {
+            return;
+        }
+        let job = DiffJob {
+            epoch: self.compare_diff_epoch,
+            root: self.repo_root.clone(),
+            base,
+            target,
+        };
+        self.compare_diff_pending = self.compare_queue.replace(job, wanted);
+    }
+
+    /// Shows `file` in the stream and brings it to the top, as clicking it in the list does.
+    pub(crate) fn compare_jump_to(&mut self, file: &FileChange) {
+        self.compare_selected_file = Some(file.clone());
+        self.compare_collapsed_files.remove(&file.path);
+        if let Some(&idx) = self.compare_index.get(&file.path) {
+            self.compare_stream.jump = Some(idx);
+        }
+    }
+
+    pub(super) fn receive_compare(&mut self, message: CompareMessage) {
+        match message {
+            CompareMessage::Files {
+                epoch,
+                root,
+                result,
+            } => {
+                if epoch != self.compare_epoch || root != self.repo_root {
+                    return;
+                }
+                self.compare_files_loading = false;
+                self.compare_list = None;
+                self.compare_collapsed_files.clear();
+                self.compare_closed_folders.clear();
+                match result {
+                    Ok((base, target, files)) => {
+                        self.compare_revs = Some((base, target));
+                        self.compare_index = files
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, f)| (f.path.clone(), idx))
+                            .collect();
+                        self.compare_stream = Stream::new(files.len());
+                        self.compare_selected_file = files.first().cloned();
+                        self.compare_files = files;
+                    }
+                    Err(e) => {
+                        self.set_status(format!("Compare failed: {}", e));
+                        self.compare_revs = None;
+                        self.compare_files.clear();
+                        self.compare_index.clear();
+                        self.compare_stream = Stream::default();
+                        self.compare_selected_file = None;
+                        self.compare_diff = None;
+                    }
+                }
+            }
+            CompareMessage::Diff {
+                epoch,
+                root,
+                path,
+                diff,
+            } => {
+                if epoch != self.compare_diff_epoch || root != self.repo_root {
+                    return;
+                }
+                self.compare_diff_pending.remove(&path);
+                if let Some(&idx) = self.compare_index.get(&path) {
+                    self.compare_stream.computed[idx] = Some(diff_content_heights(&diff));
+                    self.compare_stream.measured[idx] = None;
+                }
+                self.compare_diff_bytes += diff.len();
+                if let Some(old) = self.compare_diff_cache.insert(path, diff) {
+                    self.compare_diff_bytes -= old.len();
+                }
+            }
+        }
+    }
+
+    /// Drops the diffs farthest from the view once they take more than the budget.
+    fn trim_compare_diffs(&mut self) {
+        if self.compare_diff_bytes <= DIFF_MEMORY_BUDGET {
+            return;
+        }
+        let shown = self.compare_stream.shown.clone();
+        let keep = shown.start.saturating_sub(PREFETCH_ABOVE)..shown.end + PREFETCH_BELOW;
+        let distance = |idx: usize| {
+            if idx < keep.start {
+                keep.start - idx
+            } else {
+                idx.saturating_sub(keep.end - 1)
+            }
+        };
+        let mut far: Vec<(usize, String)> = self
+            .compare_diff_cache
+            .keys()
+            .filter_map(|path| {
+                let idx = *self.compare_index.get(path)?;
+                (!keep.contains(&idx)).then(|| (distance(idx), path.clone()))
+            })
+            .collect();
+        far.sort_unstable_by_key(|(distance, _)| std::cmp::Reverse(*distance));
+        for (_, path) in far {
+            if self.compare_diff_bytes <= DIFF_MEMORY_BUDGET * 3 / 4 {
+                break;
+            }
+            if let Some(diff) = self.compare_diff_cache.remove(&path) {
+                self.compare_diff_bytes -= diff.len();
+            }
+        }
+        self.compare_diff_cache.shrink_to_fit();
+    }
+
+    /// The Compare tab: the two revisions, the stream of diffs and the changed files list.
+    pub(super) fn render_compare_view(&mut self, ui: &mut egui::Ui) {
+        let mut run_compare = false;
+
+        let current_key = (self.compare_base.clone(), self.compare_target.clone());
+        if self.compare_last_key.as_ref() != Some(&current_key) {
+            run_compare = true;
+        }
+
+        ui.vertical(|ui| {
+            // Compare Control Bar
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 28.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.label(
+                            egui::RichText::new("From:")
+                                .font(font_small())
+                                .color(text_muted())
+                                .strong(),
+                        );
+                        if render_ref_picker(
+                            ui,
+                            "compare_base_picker",
+                            &mut self.compare_base,
+                            &mut self.compare_base_open,
+                            self.repo_state.as_ref(),
+                        ) {
+                            run_compare = true;
+                        }
+
+                        let swap_btn = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new("⇄ Swap").strong().color(text_bright()),
+                            )
+                            .fill(bg_tertiary())
+                            .stroke(Stroke::new(1.0, border()))
+                            .corner_radius(CornerRadius::same(3)),
+                        );
+                        if swap_btn.on_hover_text("Swap From and To").clicked() {
+                            std::mem::swap(&mut self.compare_base, &mut self.compare_target);
+                            run_compare = true;
+                        }
+
+                        ui.label(
+                            egui::RichText::new("To:")
+                                .font(font_small())
+                                .color(text_muted())
+                                .strong(),
+                        );
+                        if render_ref_picker(
+                            ui,
+                            "compare_target_picker",
+                            &mut self.compare_target,
+                            &mut self.compare_target_open,
+                            self.repo_state.as_ref(),
+                        ) {
+                            run_compare = true;
+                        }
+
+                        let cmp_btn = ui.add(solid_button("🔍 Compare", Tone::Purple));
+                        if cmp_btn.clicked() {
+                            run_compare = true;
+                        }
+                    },
+                );
+            });
+
+            ui.separator();
+
+            if run_compare {
+                self.start_compare();
+            }
+
+            // Comparison Body
+            if self.compare_files_loading {
+                ui.centered_and_justified(|ui| {
+                    ui.spinner();
+                });
+            } else if self.compare_files.is_empty() {
+                ui.centered_and_justified(|ui| {
+                    ui.vertical_centered(|ui| {
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                        paint_codicon(ui.painter(), icon_rect, Codicon::Check, success());
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "No differences between '{}' and '{}'",
+                                self.compare_base, self.compare_target
+                            ))
+                            .font(font_heading())
+                            .color(text_bright()),
+                        );
+                        ui.label(
+                            egui::RichText::new(
+                                "Both revisions are identical or have no file changes.",
+                            )
+                            .font(font_body())
+                            .color(text_muted()),
+                        );
+                        ui.add_space(12.0);
+                        if codicon_button(ui, Codicon::GitCompare, "Run Comparison").clicked() {
+                            self.start_compare();
+                        }
+                    });
+                });
+            } else {
+                // Two-column layout: Center Consecutive Diffs | Splitter | Right Changed Files Panel
+                let total_h = ui.available_height();
+                let right_w = self.config.inspector_width.clamp(220.0, 600.0);
+                let center_w = (ui.available_width() - right_w - 6.0).max(100.0);
+
+                ui.horizontal(|ui| {
+                    ui.allocate_ui(vec2(center_w, total_h), |center_ui| {
+                        center_ui.vertical(|ui| {
+                            self.render_compare_actions(ui);
+                            ui.separator();
+                            self.render_compare_stream(ui);
+                        });
+                    });
+
+                    // Splitter handle between center diffs and right file list
+                    let (sep_rect, sep_resp) =
+                        ui.allocate_exact_size(vec2(6.0, total_h), Sense::click_and_drag());
+                    let stroke = if sep_resp.hovered() || sep_resp.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                        Stroke::new(2.0, accent())
+                    } else {
+                        Stroke::new(1.0, border())
+                    };
+                    ui.painter().line_segment(
+                        [
+                            pos2(sep_rect.center().x, sep_rect.top()),
+                            pos2(sep_rect.center().x, sep_rect.bottom()),
+                        ],
+                        stroke,
+                    );
+                    if sep_resp.dragged() {
+                        let delta = sep_resp.drag_delta().x;
+                        self.config.inspector_width =
+                            (self.config.inspector_width - delta).clamp(220.0, 600.0);
+                    }
+                    if sep_resp.drag_stopped() {
+                        let _ = ctrlgit_core::config::save_config(&self.config);
+                    }
+                    if sep_resp.double_clicked() {
+                        self.config.inspector_width = 300.0;
+                        let _ = ctrlgit_core::config::save_config(&self.config);
+                    }
+
+                    let actual_right_w = ui.available_width();
+                    ui.allocate_ui(vec2(actual_right_w, total_h), |right_ui| {
+                        right_ui.vertical(|ui| self.render_compare_file_list(ui));
+                    });
+                });
+            }
+        });
+    }
+
+    /// The bar above the stream: diff style, collapse and expand, and the file count.
+    fn render_compare_actions(&mut self, ui: &mut egui::Ui) {
+        let count = format!("{} changed files", self.compare_files.len());
+        crate::fit::row_with_trailing(
+            ui,
+            "compare_actions",
+            150.0,
+            |ui| {
+                let is_split = self.inspector_state.diff_mode == DiffMode::SideBySide;
+                if codicon_icon_toggle_button(
+                    ui,
+                    Codicon::DiffSplit,
+                    14.0,
+                    is_split,
+                    "Side-by-Side Diff",
+                )
+                .clicked()
+                {
+                    self.set_diff_mode(DiffMode::SideBySide);
+                }
+                if codicon_icon_toggle_button(
+                    ui,
+                    Codicon::DiffUnified,
+                    14.0,
+                    !is_split,
+                    "Unified Diff",
+                )
+                .clicked()
+                {
+                    self.set_diff_mode(DiffMode::Unified);
+                }
+                ui.separator();
+                if ui
+                    .button(egui::RichText::new("Collapse All").font(font_small()))
+                    .clicked()
+                {
+                    self.compare_collapsed_files =
+                        self.compare_files.iter().map(|f| f.path.clone()).collect();
+                }
+                if ui
+                    .button(egui::RichText::new("Expand All").font(font_small()))
+                    .clicked()
+                {
+                    self.compare_collapsed_files.clear();
+                }
+            },
+            |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&count)
+                            .font(font_body())
+                            .color(text_dim()),
+                    )
+                    .truncate(),
+                );
+            },
+        );
+    }
+
+    /// Every changed file's diff, one after the other; only the ones in view are drawn.
+    fn render_compare_stream(&mut self, ui: &mut egui::Ui) {
+        let mode = self.inspector_state.diff_mode;
+        if self.compare_stream.mode != Some(mode) {
+            self.compare_stream.mode = Some(mode);
+            self.compare_stream.measured.fill(None);
+        }
+        let (stream, collapsed) = (&self.compare_stream, &self.compare_collapsed_files);
+        let heights: Vec<f32> = (self.compare_files.iter().enumerate())
+            .map(|(idx, f)| {
+                let is_collapsed = !collapsed.is_empty() && collapsed.contains(&f.path);
+                stream.block_height(idx, is_collapsed, mode)
+            })
+            .collect();
+        let forced = self.compare_stream.layout(heights.into_iter());
+
+        let mut area = egui::ScrollArea::both()
+            .id_salt("compare_consecutive_diffs_scroll")
+            .auto_shrink([false, false]);
+        if let Some(offset) = forced {
+            area = area.vertical_scroll_offset(offset);
+        }
+        // An offset set past where the stream ended last frame (it grew since) would otherwise
+        // spring back as if dragged past the edge.
+        ui.spacing_mut().scroll.kinetic.rubber_band = false;
+        let output = area.show_viewport(ui, |ui, viewport| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let files = self.compare_stream.files_in(viewport.top(), viewport.bottom());
+            let tops = &self.compare_stream.tops;
+            let (before, end) = (tops[files.start], tops[tops.len() - 1]);
+            let origin = ui.cursor().min.y;
+            ui.add_space(before);
+            for idx in files.clone() {
+                let start = ui.cursor().min.y;
+                self.render_compare_file(ui, idx, mode);
+                let height = ui.cursor().min.y - start;
+                let path = &self.compare_files[idx].path;
+                if !self.compare_collapsed_files.contains(path) {
+                    self.compare_stream.measured[idx] = Some(height);
+                }
+            }
+            // The whole stream's height even where a file just drawn came out shorter than laid
+            // out, so the scroll area never pulls the view back on its own.
+            ui.add_space((origin + end - ui.cursor().min.y).max(0.0));
+            (viewport, files)
+        });
+        let (viewport, files) = output.inner;
+        self.compare_stream.finish(
+            viewport.top(),
+            output.state.unclamped_offset().y,
+            output.inner_rect.height(),
+            files.clone(),
+        );
+
+        // Diffs to read: the files in view, then the next ones below, then the ones above.
+        let count = self.compare_files.len();
+        let below = files.end..(files.end + PREFETCH_BELOW).min(count);
+        let above = files.start.saturating_sub(PREFETCH_ABOVE)..files.start;
+        for idx in files.chain(below).chain(above.rev()) {
+            let path = &self.compare_files[idx].path;
+            if !self.compare_collapsed_files.contains(path) && !self.compare_diff_cache.contains_key(path) {
+                self.compare_diff_wanted.push(path.clone());
+            }
+        }
+        self.trim_compare_diffs();
+    }
+
+    /// One file of the stream: its header and, unless collapsed, its diff.
+    fn render_compare_file(&mut self, ui: &mut egui::Ui, idx: usize, mode: DiffMode) {
+        let file = &self.compare_files[idx];
+        let file_path = file.path.as_str();
+        let is_collapsed = self.compare_collapsed_files.contains(file_path);
+        let mut toggle = false;
+        ui.push_id(file_path, |ui| {
+            let (h_rect, h_resp) = ui.allocate_exact_size(
+                vec2(ui.available_width().max(640.0), HEADER_H),
+                Sense::click(),
+            );
+            let bg_color = if h_resp.hovered() { bg_hover() } else { bg_tertiary() };
+            ui.painter().rect_filled(h_rect, CornerRadius::same(3), bg_color);
+            ui.painter().rect_stroke(
+                h_rect,
+                CornerRadius::same(3),
+                Stroke::new(1.0, border()),
+                egui::epaint::StrokeKind::Inside,
+            );
+            let ic_r = Rect::from_min_size(
+                pos2(h_rect.left() + 8.0, h_rect.center().y - 6.0),
+                vec2(12.0, 12.0),
+            );
+            paint_codicon(
+                ui.painter(),
+                ic_r,
+                if is_collapsed {
+                    Codicon::ChevronRight
+                } else {
+                    Codicon::ChevronDown
+                },
+                text_muted(),
+            );
+            let b_r = Rect::from_min_size(
+                pos2(h_rect.left() + 26.0, h_rect.center().y - 8.0),
+                vec2(16.0, 16.0),
+            );
+            paint_file_status(ui.painter(), b_r, &file.status);
+            // File path, shortened to the header's width
+            crate::fit::paint_elided(
+                ui.painter(),
+                pos2(h_rect.left() + 48.0, h_rect.center().y),
+                egui::Align::Min,
+                file_path,
+                font_body(),
+                text_bright(),
+                h_rect.right().min(ui.clip_rect().right()) - 8.0 - (h_rect.left() + 48.0),
+            );
+            toggle = h_resp.clicked();
+
+            if is_collapsed {
+                ui.add_space(COLLAPSED_GAP);
+                return;
+            }
+            match self.compare_diff_cache.get(file_path) {
+                Some(diff) => render_diff_content(ui, diff, file_path, mode),
+                None => {
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), LOADING_H), Sense::hover());
+                    let spinner = Rect::from_min_size(
+                        pos2(rect.left() + 8.0, rect.top() + 6.0),
+                        vec2(18.0, 18.0),
+                    );
+                    egui::Spinner::new().paint_at(ui, spinner);
+                }
+            }
+            ui.add_space(EXPANDED_GAP);
+        });
+        if toggle {
+            let path = self.compare_files[idx].path.clone();
+            if !self.compare_collapsed_files.remove(&path) {
+                self.compare_collapsed_files.insert(path);
+            }
+        }
+    }
+
+    /// The changed files, as a tree or a flat list, filtered by the text above them.
+    fn render_compare_file_list(&mut self, ui: &mut egui::Ui) {
+        let filter = self.compare_files_filter.trim().to_lowercase();
+        if self
+            .compare_list
+            .as_ref()
+            .is_none_or(|list| list.epoch != self.compare_epoch || list.filter != filter)
+        {
+            self.compare_list = Some(FileList::build(&self.compare_files, self.compare_epoch, &filter));
+        }
+        let matched = self.compare_list.as_ref().map_or(0, |list| list.matched.len());
+
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!("Changed Files ({})", self.compare_files.len()))
+                    .font(font_body())
+                    .strong(),
+            );
+            if !filter.is_empty() {
+                ui.label(
+                    egui::RichText::new(format!("({} matched)", matched))
+                        .font(font_small())
+                        .color(text_muted()),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let is_tree = self.inspector_state.tree_mode;
+                if codicon_icon_toggle_button(ui, Codicon::ListTree, 14.0, is_tree, "Tree View")
+                    .clicked()
+                {
+                    self.inspector_state.tree_mode = true;
+                }
+                if codicon_icon_toggle_button(ui, Codicon::ListFlat, 14.0, !is_tree, "Flat View")
+                    .clicked()
+                {
+                    self.inspector_state.tree_mode = false;
+                }
+            });
+        });
+
+        ui.add_space(4.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.compare_files_filter)
+                .hint_text("Filter files...")
+                .desired_width(ui.available_width()),
+        );
+        ui.add_space(4.0);
+        ui.separator();
+
+        let active_path = self.compare_selected_file.as_ref().map(|f| f.path.clone());
+        let mut file_to_select = None;
+        let mut folder_to_toggle = None;
+        let Some(list) = self.compare_list.as_mut() else {
+            return;
+        };
+
+        if self.inspector_state.tree_mode {
+            let rows = list.tree_rows(&self.compare_index, &self.compare_closed_folders);
+            egui::ScrollArea::vertical()
+                .id_salt("compare_files_tree_scroll")
+                .auto_shrink([false, false])
+                .show_rows(ui, LIST_ROW_H, rows.len(), |ui, range| {
+                    for row in &rows[range] {
+                        match row {
+                            ListRow::Folder {
+                                path,
+                                name,
+                                files,
+                                depth,
+                            } => {
+                                let open = !self.compare_closed_folders.contains(path);
+                                if paint_folder_row(ui, name, *files, *depth, open) {
+                                    folder_to_toggle = Some(path.clone());
+                                }
+                            }
+                            ListRow::File { idx, name, depth } => {
+                                let file = &self.compare_files[*idx];
+                                let selected = active_path.as_deref() == Some(file.path.as_str());
+                                if paint_file_row(ui, name, &file.status, *depth, selected) {
+                                    file_to_select = Some(file.clone());
+                                }
+                            }
+                        }
+                    }
+                });
+        } else {
+            let matched = &list.matched;
+            egui::ScrollArea::vertical()
+                .id_salt("compare_files_right_scroll")
+                .auto_shrink([false, false])
+                .show_rows(ui, LIST_ROW_H, matched.len(), |ui, range| {
+                    for &idx in &matched[range] {
+                        let file = &self.compare_files[idx];
+                        let selected = active_path.as_deref() == Some(file.path.as_str());
+                        if paint_file_row(ui, &file.path, &file.status, 0, selected) {
+                            file_to_select = Some(file.clone());
+                        }
+                    }
+                });
+        }
+
+        if let Some(path) = folder_to_toggle {
+            if !self.compare_closed_folders.remove(&path) {
+                self.compare_closed_folders.insert(path);
+            }
+            if let Some(list) = self.compare_list.as_mut() {
+                list.rows = None;
+            }
+        }
+        if let Some(file) = file_to_select {
+            self.compare_jump_to(&file);
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// A folder row of the changed files tree; true when clicked.
+fn paint_folder_row(ui: &mut egui::Ui, name: &str, files: usize, depth: usize, open: bool) -> bool {
+    let (row_rect, resp) =
+        ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW_H), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(row_rect, CornerRadius::same(2), bg_hover());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let left = row_rect.left() + depth as f32 * 14.0;
+    paint_codicon(
+        ui.painter(),
+        Rect::from_center_size(pos2(left + 8.0, row_rect.center().y), vec2(12.0, 12.0)),
+        if open {
+            Codicon::ChevronDown
+        } else {
+            Codicon::ChevronRight
+        },
+        if resp.hovered() { text_primary() } else { text_muted() },
+    );
+    paint_codicon(
+        ui.painter(),
+        Rect::from_center_size(pos2(left + 24.0, row_rect.center().y), vec2(14.0, 14.0)),
+        if open {
+            Codicon::FolderOpen
+        } else {
+            Codicon::Folder
+        },
+        adapt(egui::Color32::from_rgb(220, 180, 100)),
+    );
+    crate::fit::paint_name_and_suffix(
+        ui.painter(),
+        left + 36.0,
+        row_rect.center().y,
+        row_rect.right().min(ui.clip_rect().right()) - 6.0,
+        name,
+        font_body(),
+        text_primary(),
+        &format!("({})", files),
+        font_small(),
+        text_muted(),
+    );
+    resp.clicked()
+}
+
+/// A file row of the changed files list; true when clicked.
+fn paint_file_row(ui: &mut egui::Ui, name: &str, status: &str, depth: usize, selected: bool) -> bool {
+    let (row_rect, resp) =
+        ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW_H), Sense::click());
+    if selected {
+        paint_azzurrino_selection(ui.painter(), row_rect);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(row_rect, CornerRadius::same(2), bg_hover());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let left = row_rect.left() + depth as f32 * 14.0;
+    paint_file_status(
+        ui.painter(),
+        Rect::from_min_size(pos2(left + 4.0, row_rect.center().y - 8.0), vec2(16.0, 16.0)),
+        status,
+    );
+    crate::inspector::file_tree::paint_file_icon(
+        ui.painter(),
+        Rect::from_min_size(pos2(left + 24.0, row_rect.center().y - 7.0), vec2(14.0, 14.0)),
+        name,
+    );
+    let text_left = left + 42.0;
+    let text_clip = ui.painter().with_clip_rect(
+        ui.clip_rect()
+            .intersect(Rect::from_min_max(pos2(text_left, row_rect.top()), row_rect.max)),
+    );
+    crate::fit::paint_elided_clipped(
+        &text_clip,
+        pos2(text_left, row_rect.center().y),
+        name,
+        font_small(),
+        if selected { text_bright() } else { text_primary() },
+    );
+    resp.clicked()
+}

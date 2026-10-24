@@ -43,6 +43,7 @@ ctrlgit-app/
     └── ctrlgit-ui/               # Immediate-mode desktop UI
         └── src/
             ├── app.rs            # Main eframe::App workbench lifecycle & modal router
+            ├── app/compare_view.rs # Compare tab: virtualized diff stream, prioritized diff reads
             ├── console.rs        # Live Git diagnostic command log drawer
             ├── dialog.rs         # Safe native dialog launcher
             ├── graph/
@@ -164,7 +165,7 @@ The commit graph uses a multi-lane routing algorithm:
 - **Column Splitters**: Full-height hitboxes between graph columns enable smooth drag resizing.
 
 ### 4.3 Inspector & Diff Viewer (`inspector/diff_view.rs`)
-- **Viewport culling**: the unified view lays out and paints only rows inside the clip rect; rows above and below are plain space, so frame cost depends on the window height, not the diff length. Line positions for range selection come from per-hunk offsets, not a scan.
+- **Viewport culling**: both views lay out and paint only rows inside the clip rect; rows above and below are one block of plain space each (`visible_rows`), and side by side builds its paired rows only for the visible range (`split_rows_in`), so frame cost depends on the window height, not the diff length. Line positions for range selection come from per-hunk offsets, not a scan; the widest line of each side is measured once per diff (`split_widths`).
 - **Drag-to-Select State Machine**:
   - `PointerButton::Primary` down captures the start line.
   - Hover coordinates during drag update the active selection range `[min_line, max_line]`.
@@ -172,7 +173,15 @@ The commit graph uses a multi-lane routing algorithm:
   - Floating action pill is computed dynamically based on the selection bounding rectangle.
 - **Side-by-Side (Split) Metrics**: Computes column bounds and aligns deletion/addition blocks horizontally.
 
-### 4.4 Theme, Buttons & Icons (`theme.rs`, `buttons.rs`, `icons.rs`)
+### 4.4 Compare Tab (`app/compare_view.rs`)
+A comparison can change thousands of files, so the tab costs what is on screen:
+- Both sides are resolved to commits once (`ops::resolve_commit`); the files come from one `git diff --name-status`, every diff from the in-process reader by commit id, cacheable in `inproc_cache`.
+- The stream of diffs is a `ScrollArea::show_viewport` over prefix sums of each file's height (measured when drawn, computed from its diff before that, a spinner's before it is read). Only the files in the viewport are laid out. An anchor (a file and its distance from the top of the view) keeps what is on screen in place when files above it change height; a file clicked in the list stays the anchor until the user scrolls.
+- `DiffQueue`: each frame the view lists the diffs it wants (in view, then six below and two above) and the queue is rewritten in that order; two worker threads read from it, so a jump never waits behind reads of files scrolled past. Answers carry an epoch and are dropped once stale.
+- At most `DIFF_MEMORY_BUDGET` (48 MB) of diff text is kept, dropping the files farthest from the view. Leaving the tab frees all of it, the core cache's copies and the spare gix handles (`release_compare_memory`); the files and the scroll position stay.
+- The changed files list is built once per comparison and filter, and its tree is flattened to rows drawn with `show_rows`.
+
+### 4.5 Theme, Buttons & Icons (`theme.rs`, `buttons.rs`, `icons.rs`)
 - **Colors**: a theme picks 19 colors (`ThemeColors`: surfaces, text, accents, diff added and
   removed) and a lane set for the graph (`LaneSet`). `Palette::derive` computes every other color
   from them (diff tints, selection, borders, hover, text on filled buttons), lightening tints and
@@ -193,7 +202,7 @@ The commit graph uses a multi-lane routing algorithm:
   a-z). `paint_file_status` draws a file's git status (M, A, D, R, ?, C) as a tinted square with
   a symbol; use it for every file list.
 
-### 4.5 Text That Fits (`fit.rs`)
+### 4.6 Text That Fits (`fit.rs`)
 Branch, tag, remote and file names have no length limit, so variable text never decides the
 layout. Three rules, each with a helper in `fit.rs`:
 - **One line, shortened**: names in rows and headers are cut with "…" to the room they have

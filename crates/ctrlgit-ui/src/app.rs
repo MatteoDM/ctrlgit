@@ -28,7 +28,7 @@ use crate::inspector::conflict_merge::{
     ConflictEditorState, ConflictMergeAction, Side, render_conflict_merge,
 };
 use crate::inspector::diff_view::{DiffAction, DiffMode, render_diff_content, render_diff_viewer};
-use crate::inspector::file_tree::{TreeNode, render_tree_node};
+use crate::inspector::file_tree::TreeNode;
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
 use crate::modals::{
     CloneRepoModal, OpenRepoModal, PreferencesModalState, render_preferences_modal,
@@ -234,10 +234,11 @@ type MultiFilesMessage = (u64, String, String, String, Result<Vec<FileChange>, S
 
 /// A background read for the Compare tab, tagged with the comparison it belongs to.
 enum CompareMessage {
+    /// The two sides resolved to commits, and the files changed between them.
     Files {
         epoch: u64,
         root: String,
-        result: Result<Vec<FileChange>, String>,
+        result: Result<(String, String, Vec<FileChange>), String>,
     },
     Diff {
         epoch: u64,
@@ -293,9 +294,6 @@ pub struct CachedRepo {
 const FIRST_AUTO_FETCH_DELAY: Duration = Duration::from_secs(3);
 /// Slowest periodic refresh while the window is in the background.
 const UNFOCUSED_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
-
-/// (last compare key, filter text) identifying a cached Compare file tree.
-type CompareTreeKey = (Option<(String, String)>, String);
 
 /// What the toolbar's Fetch button runs (`ctrlgit.toolbar.fetchAction`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -384,22 +382,35 @@ pub struct CtrlGitApp {
     pub compare_selected_file: Option<FileChange>,
     pub compare_last_key: Option<(String, String)>,
     pub compare_files_filter: String,
+    /// Diffs of the files in or near the view, by path (see `compare_view`).
     pub compare_diff_cache: HashMap<String, String>,
+    /// Bytes of diff text in `compare_diff_cache`.
+    compare_diff_bytes: usize,
     compare_tx: crossbeam_channel::Sender<CompareMessage>,
     compare_rx: crossbeam_channel::Receiver<CompareMessage>,
     /// Bumped by every comparison run; answers for an older one are ignored.
     compare_epoch: u64,
+    /// Bumped whenever the diffs read so far stop being wanted (a new comparison, another
+    /// diff context, the tab left); diffs read for an older one are ignored.
+    compare_diff_epoch: u64,
+    /// The commits the current comparison's two sides resolved to.
+    compare_revs: Option<(String, String)>,
+    /// Where each changed file is in `compare_files`.
+    compare_index: HashMap<String, usize>,
     /// The changed files of the current comparison are being read.
     pub compare_files_loading: bool,
-    /// Diffs being read for the current comparison.
+    /// Diffs waiting to be read or being read for the current comparison.
     compare_diff_pending: HashSet<String>,
-    /// Diffs the Compare view wanted while drawing this frame, read once it is drawn.
+    /// Diffs the Compare view wanted while drawing this frame, most wanted first.
     compare_diff_wanted: Vec<String>,
+    compare_queue: compare_view::DiffQueue,
+    /// Heights and scroll position of the stream of diffs.
+    compare_stream: compare_view::Stream,
     pub compare_collapsed_files: HashSet<String>,
-    pub compare_stream_files: Vec<String>,
-    pub compare_scroll_to_file: Option<String>,
-    /// Cached file tree for the Compare file list, keyed by (last compare key, filter).
-    pub compare_tree_cache: Option<(CompareTreeKey, BTreeMap<String, TreeNode>)>,
+    /// Folders folded in the changed files tree.
+    pub compare_closed_folders: HashSet<String>,
+    /// The changed files list, built for the current comparison and filter.
+    compare_list: Option<compare_view::FileList>,
 
     // Editor & Blame State
     pub editor_file_path: Option<String>,
@@ -636,16 +647,21 @@ impl CtrlGitApp {
             compare_last_key: None,
             compare_files_filter: String::new(),
             compare_diff_cache: HashMap::new(),
+            compare_diff_bytes: 0,
+            compare_queue: compare_view::DiffQueue::new(compare_tx.clone(), ctx.clone()),
             compare_tx,
             compare_rx,
             compare_epoch: 0,
+            compare_diff_epoch: 0,
+            compare_revs: None,
+            compare_index: HashMap::new(),
             compare_files_loading: false,
             compare_diff_pending: HashSet::new(),
             compare_diff_wanted: Vec::new(),
+            compare_stream: compare_view::Stream::default(),
             compare_collapsed_files: HashSet::new(),
-            compare_stream_files: Vec::new(),
-            compare_scroll_to_file: None,
-            compare_tree_cache: None,
+            compare_closed_folders: HashSet::new(),
+            compare_list: None,
 
             editor_file_path: None,
             editor_file_content: None,
@@ -2016,124 +2032,6 @@ impl CtrlGitApp {
         }
     }
 
-    /// Starts reading the files changed between the Compare tab's two revisions; their diffs
-    /// follow as the view asks for them.
-    fn start_compare(&mut self) {
-        self.compare_last_key = Some((self.compare_base.clone(), self.compare_target.clone()));
-        self.compare_epoch += 1;
-        self.compare_files_loading = true;
-        self.compare_diff_cache.clear();
-        self.compare_diff_pending.clear();
-        self.compare_diff_wanted.clear();
-        let epoch = self.compare_epoch;
-        let tx = self.compare_tx.clone();
-        let repaint = self.repaint.clone();
-        let root = self.repo_root.clone();
-        let (base, target) = (self.compare_base.clone(), self.compare_target.clone());
-        let spawned = std::thread::Builder::new()
-            .name("ctrlgit-compare".into())
-            .spawn(move || {
-                let result = get_compare_files(&root, &base, &target).map_err(|e| e.to_string());
-                let _ = tx.send(CompareMessage::Files {
-                    epoch,
-                    root,
-                    result,
-                });
-                repaint.request_repaint();
-            });
-        if spawned.is_err() {
-            self.compare_files_loading = false;
-        }
-    }
-
-    /// Reads, on one worker thread and in order, the Compare diffs the view asked for that are
-    /// neither shown nor already being read.
-    fn request_compare_diffs(&mut self) {
-        let mut paths = std::mem::take(&mut self.compare_diff_wanted);
-        paths.retain(|path| {
-            !self.compare_diff_cache.contains_key(path) && self.compare_diff_pending.insert(path.clone())
-        });
-        if paths.is_empty() {
-            return;
-        }
-        let epoch = self.compare_epoch;
-        let tx = self.compare_tx.clone();
-        let repaint = self.repaint.clone();
-        let root = self.repo_root.clone();
-        let (base, target) = (self.compare_base.clone(), self.compare_target.clone());
-        let spawned = std::thread::Builder::new()
-            .name("ctrlgit-compare-diff".into())
-            .spawn({
-                let paths = paths.clone();
-                move || {
-                    for path in paths {
-                        let diff = get_compare_file_diff(&root, &base, &target, &path)
-                            .unwrap_or_default();
-                        let message = CompareMessage::Diff {
-                            epoch,
-                            root: root.clone(),
-                            path,
-                            diff,
-                        };
-                        if tx.send(message).is_err() {
-                            break;
-                        }
-                        repaint.request_repaint();
-                    }
-                }
-            });
-        if spawned.is_err() {
-            for path in &paths {
-                self.compare_diff_pending.remove(path);
-            }
-        }
-    }
-
-    fn receive_compare(&mut self, message: CompareMessage) {
-        match message {
-            CompareMessage::Files {
-                epoch,
-                root,
-                result,
-            } => {
-                if epoch != self.compare_epoch || root != self.repo_root {
-                    return;
-                }
-                self.compare_files_loading = false;
-                self.compare_tree_cache = None;
-                self.compare_collapsed_files.clear();
-                self.compare_stream_files.clear();
-                match result {
-                    Ok(files) => {
-                        self.compare_files = files;
-                        self.compare_selected_file = self.compare_files.first().cloned();
-                        self.compare_stream_files
-                            .extend(self.compare_files.iter().take(15).map(|f| f.path.clone()));
-                        self.compare_diff_wanted.extend(self.compare_stream_files.iter().cloned());
-                    }
-                    Err(e) => {
-                        self.set_status(format!("Compare failed: {}", e));
-                        self.compare_files.clear();
-                        self.compare_selected_file = None;
-                        self.compare_diff = None;
-                    }
-                }
-            }
-            CompareMessage::Diff {
-                epoch,
-                root,
-                path,
-                diff,
-            } => {
-                if epoch != self.compare_epoch || root != self.repo_root {
-                    return;
-                }
-                self.compare_diff_pending.remove(&path);
-                self.compare_diff_cache.insert(path, diff);
-            }
-        }
-    }
-
     /// Switches between unified and side-by-side diffs and remembers the choice: it is the
     /// "Default Diff Presentation" setting.
     fn set_diff_mode(&mut self, mode: DiffMode) {
@@ -2154,10 +2052,7 @@ impl CtrlGitApp {
         }
         self.diff_collapse_unchanged = collapse;
         set_collapse_unchanged(collapse);
-        self.compare_diff_cache.clear();
-        self.compare_diff_pending.clear();
-        self.compare_epoch += 1;
-        self.compare_diff_wanted.extend(self.compare_stream_files.iter().cloned());
+        self.clear_compare_diffs();
         let Some(file) = self.inspector_state.selected_file.clone() else {
             return;
         };
@@ -2496,12 +2391,15 @@ impl CtrlGitApp {
         self.inspector_state.diff_content = None;
         self.inspector_state.conflict_editor = None;
         self.inspector_state.diff_selection.clear();
-        self.compare_diff_cache.clear();
         self.compare_files.clear();
+        self.compare_index.clear();
+        self.compare_revs = None;
+        self.compare_list = None;
         self.compare_diff = None;
         self.compare_epoch += 1;
         self.compare_files_loading = false;
-        self.compare_diff_pending.clear();
+        self.clear_compare_diffs();
+        self.compare_stream = compare_view::Stream::default();
         self.editor_file_path = None;
         self.editor_file_content = None;
         self.editor_blame_result = None;
@@ -3000,7 +2898,11 @@ impl eframe::App for CtrlGitApp {
             self.receive_compare(message);
             ctx.request_repaint();
         }
-        self.request_compare_diffs();
+        if self.active_tab == AppTab::Compare {
+            self.request_compare_diffs();
+        } else {
+            self.release_compare_memory();
+        }
 
         while let Ok(message) = self.blame_rx.try_recv() {
             self.receive_blame(message);
@@ -5021,689 +4923,7 @@ impl eframe::App for CtrlGitApp {
                 self.graph_state.scroll_to_hash = Some("WORKTREE".to_string());
             }
             AppTab::Compare => {
-                // Branch / Commit Comparison View (Searchable Autocomplete & Diff)
-                egui::CentralPanel::default().show(ui, |ui| {
-                    let mut run_compare = false;
-
-                    let current_key = (self.compare_base.clone(), self.compare_target.clone());
-                    if self.compare_last_key.as_ref() != Some(&current_key) {
-                        run_compare = true;
-                    }
-
-                    ui.vertical(|ui| {
-                        // Compare Control Bar
-                        ui.horizontal(|ui| {
-                            ui.allocate_ui_with_layout(
-                                vec2(ui.available_width(), 28.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        egui::RichText::new("From:")
-                                            .font(font_small())
-                                            .color(text_muted())
-                                            .strong(),
-                                    );
-                                    if render_ref_picker(
-                                        ui,
-                                        "compare_base_picker",
-                                        &mut self.compare_base,
-                                        &mut self.compare_base_open,
-                                        self.repo_state.as_ref(),
-                                    ) {
-                                        run_compare = true;
-                                    }
-
-                                    let swap_btn = ui.add(
-                                        egui::Button::new(
-                                            egui::RichText::new("⇄ Swap")
-                                                .strong()
-                                                .color(text_bright()),
-                                        )
-                                        .fill(bg_tertiary())
-                                        .stroke(Stroke::new(1.0, border()))
-                                        .corner_radius(CornerRadius::same(3)),
-                                    );
-                                    if swap_btn.on_hover_text("Swap From and To").clicked() {
-                                        std::mem::swap(
-                                            &mut self.compare_base,
-                                            &mut self.compare_target,
-                                        );
-                                        run_compare = true;
-                                    }
-
-                                    ui.label(
-                                        egui::RichText::new("To:")
-                                            .font(font_small())
-                                            .color(text_muted())
-                                            .strong(),
-                                    );
-                                    if render_ref_picker(
-                                        ui,
-                                        "compare_target_picker",
-                                        &mut self.compare_target,
-                                        &mut self.compare_target_open,
-                                        self.repo_state.as_ref(),
-                                    ) {
-                                        run_compare = true;
-                                    }
-
-                                    let cmp_btn = ui.add(
-                                        solid_button("🔍 Compare", Tone::Purple),
-                                    );
-                                    if cmp_btn.clicked() {
-                                        run_compare = true;
-                                    }
-                                },
-                            );
-
-                        });
-
-                        ui.separator();
-
-                        if run_compare {
-                            self.start_compare();
-                        }
-
-                        // Comparison Body
-                        if self.compare_files_loading {
-                            ui.centered_and_justified(|ui| {
-                                ui.spinner();
-                            });
-                        } else if self.compare_files.is_empty() {
-                            ui.centered_and_justified(|ui| {
-                                ui.vertical_centered(|ui| {
-                                    let (icon_rect, _) =
-                                        ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                                    paint_codicon(
-                                        ui.painter(),
-                                        icon_rect,
-                                        Codicon::Check,
-                                        success(),
-                                    );
-                                    ui.add_space(8.0);
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "No differences between '{}' and '{}'",
-                                            self.compare_base, self.compare_target
-                                        ))
-                                        .font(font_heading())
-                                        .color(text_bright()),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Both revisions are identical or have no file changes.",
-                                        )
-                                        .font(font_body())
-                                        .color(text_muted()),
-                                    );
-                                    ui.add_space(12.0);
-                                    if codicon_button(ui, Codicon::GitCompare, "Run Comparison")
-                                        .clicked()
-                                    {
-                                        run_compare = true;
-                                    }
-                                });
-                            });
-                        } else {
-                            // Two-column layout: Center Consecutive Diffs | Splitter | Right Changed Files Panel
-                            let total_h = ui.available_height();
-                            let right_w = self.config.inspector_width.clamp(220.0, 600.0);
-                            let center_w = (ui.available_width() - right_w - 6.0).max(100.0);
-
-                            ui.horizontal(|ui| {
-                                // Center Stage: Consecutive Diffs per File
-                                ui.allocate_ui(vec2(center_w, total_h), |center_ui| {
-                                    center_ui.vertical(|ui| {
-                                        // Actions banner: buttons first, the count shortens in what is left.
-                                        let showing = format!(
-                                            "Showing {} of {} changed files",
-                                            self.compare_stream_files.len(),
-                                            self.compare_files.len()
-                                        );
-                                        crate::fit::row_with_trailing(
-                                            ui,
-                                            "compare_actions",
-                                            150.0,
-                                            |ui| {
-                                                    let is_split = self.inspector_state.diff_mode
-                                                        == DiffMode::SideBySide;
-                                                    let is_unified = self.inspector_state.diff_mode
-                                                        == DiffMode::Unified;
-                                                    if codicon_icon_toggle_button(
-                                                        ui,
-                                                        Codicon::DiffSplit,
-                                                        14.0,
-                                                        is_split,
-                                                        "Side-by-Side Diff",
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        self.set_diff_mode(DiffMode::SideBySide);
-                                                    }
-                                                    if codicon_icon_toggle_button(
-                                                        ui,
-                                                        Codicon::DiffUnified,
-                                                        14.0,
-                                                        is_unified,
-                                                        "Unified Diff",
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        self.set_diff_mode(DiffMode::Unified);
-                                                    }
-                                                    ui.separator();
-                                                    if ui
-                                                        .button(
-                                                            egui::RichText::new("Collapse All")
-                                                                .font(font_small()),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        for f in &self.compare_files {
-                                                            self.compare_collapsed_files
-                                                                .insert(f.path.clone());
-                                                        }
-                                                    }
-                                                    if ui
-                                                        .button(
-                                                            egui::RichText::new("Expand All")
-                                                                .font(font_small()),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.compare_collapsed_files.clear();
-                                                    }
-                                                    if self.compare_stream_files.len()
-                                                        < self.compare_files.len()
-                                                    {
-                                                        if ui
-                                                            .button(
-                                                                egui::RichText::new(
-                                                                    "+ Load Next 25 Files",
-                                                                )
-                                                                .font(font_small()),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            let next_files: Vec<String> = self
-                                                                .compare_files
-                                                                .iter()
-                                                                .filter(|f| {
-                                                                    !self
-                                                                        .compare_stream_files
-                                                                        .contains(&f.path)
-                                                                })
-                                                                .take(25)
-                                                                .map(|f| f.path.clone())
-                                                                .collect();
-                                                            self.compare_stream_files
-                                                                .extend(next_files);
-                                                        }
-                                                    }
-                                            },
-                                            |ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        egui::RichText::new(&showing)
-                                                            .font(font_body())
-                                                            .color(text_dim()),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                            },
-                                        );
-
-                                        ui.separator();
-
-                                        // Consecutive Diffs Scroll Area
-                                        egui::ScrollArea::both()
-                                            .id_salt("compare_consecutive_diffs_scroll")
-                                            .auto_shrink([false, false])
-                                            .show(ui, |ui| {
-                                                let stream_list = self.compare_stream_files.clone();
-                                                for file_path in &stream_list {
-                                                    ui.push_id(file_path, |ui| {
-                                                        let is_collapsed = self
-                                                            .compare_collapsed_files
-                                                            .contains(file_path);
-                                                        let file_entry = self
-                                                            .compare_files
-                                                            .iter()
-                                                            .find(|f| &f.path == file_path);
-                                                        let status_str = file_entry
-                                                            .map(|f| f.status.as_str())
-                                                            .unwrap_or("M");
-
-                                                        let header_h = 28.0;
-                                                        let (h_rect, h_resp) = ui
-                                                            .allocate_exact_size(
-                                                                vec2(
-                                                                    ui.available_width().max(640.0),
-                                                                    header_h,
-                                                                ),
-                                                                Sense::click(),
-                                                            );
-
-                                                        if self.compare_scroll_to_file.as_deref()
-                                                            == Some(file_path.as_str())
-                                                        {
-                                                            h_resp.scroll_to_me(Some(
-                                                                egui::Align::TOP,
-                                                            ));
-                                                            self.compare_scroll_to_file = None;
-                                                        }
-
-                                                        let is_hov = h_resp.hovered();
-                                                        let bg_color = if is_hov {
-                                                            bg_hover()
-                                                        } else {
-                                                            bg_tertiary()
-                                                        };
-
-                                                        ui.painter().rect_filled(
-                                                            h_rect,
-                                                            CornerRadius::same(3),
-                                                            bg_color,
-                                                        );
-                                                        ui.painter().rect_stroke(
-                                                            h_rect,
-                                                            CornerRadius::same(3),
-                                                            Stroke::new(1.0, border()),
-                                                            egui::epaint::StrokeKind::Inside,
-                                                        );
-
-                                                        // Chevron toggle icon
-                                                        let ic_r = Rect::from_min_size(
-                                                            pos2(
-                                                                h_rect.left() + 8.0,
-                                                                h_rect.center().y - 6.0,
-                                                            ),
-                                                            vec2(12.0, 12.0),
-                                                        );
-                                                        paint_codicon(
-                                                            ui.painter(),
-                                                            ic_r,
-                                                            if is_collapsed {
-                                                                Codicon::ChevronRight
-                                                            } else {
-                                                                Codicon::ChevronDown
-                                                            },
-                                                            text_muted(),
-                                                        );
-
-                                                        // Status badge
-                                                        let b_r = Rect::from_min_size(
-                                                            pos2(
-                                                                h_rect.left() + 26.0,
-                                                                h_rect.center().y - 8.0,
-                                                            ),
-                                                            vec2(16.0, 16.0),
-                                                        );
-                                                        paint_file_status(ui.painter(), b_r, status_str);
-
-                                                        // File path, shortened to the header's width
-                                                        crate::fit::paint_elided(
-                                                            ui.painter(),
-                                                            pos2(
-                                                                h_rect.left() + 48.0,
-                                                                h_rect.center().y,
-                                                            ),
-                                                            egui::Align::Min,
-                                                            file_path,
-                                                            font_body(),
-                                                            text_bright(),
-                                                            h_rect.right().min(ui.clip_rect().right())
-                                                                - 8.0
-                                                                - (h_rect.left() + 48.0),
-                                                        );
-
-                                                        if h_resp.clicked() {
-                                                            if is_collapsed {
-                                                                self.compare_collapsed_files
-                                                                    .remove(file_path);
-                                                            } else {
-                                                                self.compare_collapsed_files
-                                                                    .insert(file_path.clone());
-                                                            }
-                                                        }
-
-                                                        if !is_collapsed {
-                                                            if let Some(diff) = self
-                                                                .compare_diff_cache
-                                                                .get(file_path)
-                                                            {
-                                                                render_diff_content(
-                                                                    ui,
-                                                                    diff,
-                                                                    file_path,
-                                                                    self.inspector_state.diff_mode,
-                                                                );
-                                                            } else {
-                                                                self.compare_diff_wanted
-                                                                    .push(file_path.clone());
-                                                                ui.add_space(6.0);
-                                                                ui.spinner();
-                                                            }
-                                                            ui.add_space(14.0);
-                                                        } else {
-                                                            ui.add_space(4.0);
-                                                        }
-                                                    });
-                                                }
-
-                                                // Bottom batch loader
-                                                if self.compare_stream_files.len()
-                                                    < self.compare_files.len()
-                                                {
-                                                    ui.add_space(16.0);
-                                                    ui.vertical_centered(|ui| {
-                                                        let remaining = self.compare_files.len()
-                                                            - self.compare_stream_files.len();
-                                                        ui.label(
-                                                            egui::RichText::new(format!(
-                                                                "... and {} more changed files",
-                                                                remaining
-                                                            ))
-                                                            .font(font_body())
-                                                            .color(text_muted()),
-                                                        );
-                                                        ui.add_space(6.0);
-                                                        ui.horizontal(|ui| {
-                                                            if ui
-                                                                .button(format!(
-                                                                    "Load Next {} Files",
-                                                                    remaining.min(25)
-                                                                ))
-                                                                .clicked()
-                                                            {
-                                                                let next_files: Vec<String> = self
-                                                                    .compare_files
-                                                                    .iter()
-                                                                    .filter(|f| {
-                                                                        !self
-                                                                            .compare_stream_files
-                                                                            .contains(&f.path)
-                                                                    })
-                                                                    .take(25)
-                                                                    .map(|f| f.path.clone())
-                                                                    .collect();
-                                                                self.compare_stream_files
-                                                                    .extend(next_files);
-                                                            }
-                                                            if ui
-                                                                .button(format!(
-                                                                    "Load All Remaining ({})",
-                                                                    remaining
-                                                                ))
-                                                                .clicked()
-                                                            {
-                                                                for f in &self.compare_files {
-                                                                    if !self
-                                                                        .compare_stream_files
-                                                                        .contains(&f.path)
-                                                                    {
-                                                                        self.compare_stream_files
-                                                                            .push(f.path.clone());
-                                                                    }
-                                                                }
-                                                            }
-                                                        });
-                                                    });
-                                                    ui.add_space(20.0);
-                                                }
-                                            });
-                                    });
-                                });
-
-                                // Splitter handle between center diffs and right file list
-                                let (sep_rect, sep_resp) = ui.allocate_exact_size(
-                                    vec2(6.0, total_h),
-                                    Sense::click_and_drag(),
-                                );
-                                if sep_resp.hovered() || sep_resp.dragged() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                                    ui.painter().line_segment(
-                                        [
-                                            pos2(sep_rect.center().x, sep_rect.top()),
-                                            pos2(sep_rect.center().x, sep_rect.bottom()),
-                                        ],
-                                        Stroke::new(2.0, accent()),
-                                    );
-                                } else {
-                                    ui.painter().line_segment(
-                                        [
-                                            pos2(sep_rect.center().x, sep_rect.top()),
-                                            pos2(sep_rect.center().x, sep_rect.bottom()),
-                                        ],
-                                        Stroke::new(1.0, border()),
-                                    );
-                                }
-                                if sep_resp.dragged() {
-                                    let delta = sep_resp.drag_delta().x;
-                                    self.config.inspector_width =
-                                        (self.config.inspector_width - delta).clamp(220.0, 600.0);
-                                }
-                                if sep_resp.drag_stopped() {
-                                    let _ = ctrlgit_core::config::save_config(&self.config);
-                                }
-                                if sep_resp.double_clicked() {
-                                    self.config.inspector_width = 300.0;
-                                    let _ = ctrlgit_core::config::save_config(&self.config);
-                                }
-
-                                // Right Column: Changed Files Toolbar
-                                let actual_right_w = ui.available_width();
-                                ui.allocate_ui(vec2(actual_right_w, total_h), |right_ui| {
-                                    right_ui.vertical(|ui| {
-                                        let filter_str =
-                                            self.compare_files_filter.trim().to_lowercase();
-                                        let filtered_indices: Vec<usize> = self
-                                            .compare_files
-                                            .iter()
-                                            .enumerate()
-                                            .filter(|(_, f)| {
-                                                filter_str.is_empty()
-                                                    || f.path.to_lowercase().contains(&filter_str)
-                                            })
-                                            .map(|(i, _)| i)
-                                            .collect();
-
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "Changed Files ({})",
-                                                    self.compare_files.len()
-                                                ))
-                                                .font(font_body())
-                                                .strong(),
-                                            );
-                                            if !filter_str.is_empty() {
-                                                ui.label(
-                                                    egui::RichText::new(format!(
-                                                        "({} matched)",
-                                                        filtered_indices.len()
-                                                    ))
-                                                    .font(font_small())
-                                                    .color(text_muted()),
-                                                );
-                                            }
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    let is_tree = self.inspector_state.tree_mode;
-                                                    if codicon_icon_toggle_button(
-                                                        ui,
-                                                        Codicon::ListTree,
-                                                        14.0,
-                                                        is_tree,
-                                                        "Tree View",
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        self.inspector_state.tree_mode = true;
-                                                    }
-                                                    if codicon_icon_toggle_button(
-                                                        ui,
-                                                        Codicon::ListFlat,
-                                                        14.0,
-                                                        !is_tree,
-                                                        "Flat View",
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        self.inspector_state.tree_mode = false;
-                                                    }
-                                                },
-                                            );
-                                        });
-
-                                        ui.add_space(4.0);
-                                        ui.add(
-                                            egui::TextEdit::singleline(
-                                                &mut self.compare_files_filter,
-                                            )
-                                            .hint_text("Filter files...")
-                                            .desired_width(ui.available_width()),
-                                        );
-                                        ui.add_space(4.0);
-                                        ui.separator();
-
-                                        let row_height = 24.0;
-                                        let active_path = self
-                                            .compare_selected_file
-                                            .as_ref()
-                                            .map(|f| f.path.clone());
-                                        let mut file_to_select = None;
-
-                                        if self.inspector_state.tree_mode {
-                                            let tree_key =
-                                                (self.compare_last_key.clone(), filter_str.clone());
-                                            if self.compare_tree_cache.as_ref().map(|(k, _)| k)
-                                                != Some(&tree_key)
-                                            {
-                                                let filtered_files: Vec<FileChange> =
-                                                    filtered_indices
-                                                        .iter()
-                                                        .map(|&i| self.compare_files[i].clone())
-                                                        .collect();
-                                                self.compare_tree_cache = Some((
-                                                    tree_key,
-                                                    TreeNode::build_tree(&filtered_files),
-                                                ));
-                                            }
-                                            egui::ScrollArea::vertical()
-                                                .id_salt("compare_files_tree_scroll")
-                                                .auto_shrink([false, false])
-                                                .show(ui, |ui| {
-                                                    if let Some((_, tree)) =
-                                                        &self.compare_tree_cache
-                                                    {
-                                                        for node in tree.values() {
-                                                            if let Some(f) = render_tree_node(
-                                                                ui,
-                                                                node,
-                                                                active_path.as_deref(),
-                                                            ) {
-                                                                file_to_select = Some(f);
-                                                            }
-                                                        }
-                                                    }
-                                                });
-                                        } else {
-                                            egui::ScrollArea::vertical()
-                                                .id_salt("compare_files_right_scroll")
-                                                .show_rows(
-                                                    ui,
-                                                    row_height,
-                                                    filtered_indices.len(),
-                                                    |ui, row_range| {
-                                                        for &idx in &filtered_indices[row_range] {
-                                                            let f = &self.compare_files[idx];
-                                                            let is_selected = active_path
-                                                                .as_deref()
-                                                                == Some(&f.path);
-                                                            let (row_rect, resp) = ui
-                                                                .allocate_exact_size(
-                                                                    vec2(
-                                                                        ui.available_width(),
-                                                                        row_height,
-                                                                    ),
-                                                                    Sense::click(),
-                                                                );
-                                                            if is_selected {
-                                                                ui.painter().rect_filled(
-                                                                    row_rect,
-                                                                    CornerRadius::same(2),
-                                                                    bg_selected(),
-                                                                );
-                                                            } else if resp.hovered() {
-                                                                ui.painter().rect_filled(
-                                                                    row_rect,
-                                                                    CornerRadius::same(2),
-                                                                    bg_hover(),
-                                                                );
-                                                                ui.ctx().set_cursor_icon(
-                                                                    egui::CursorIcon::PointingHand,
-                                                                );
-                                                            }
-                                                            let b_rect = Rect::from_min_size(
-                                                                pos2(
-                                                                    row_rect.left() + 4.0,
-                                                                    row_rect.center().y - 8.0,
-                                                                ),
-                                                                vec2(16.0, 16.0),
-                                                            );
-                                                            paint_file_status(ui.painter(), b_rect, &f.status);
-
-                                                            let text_clip =
-                                                                ui.painter().with_clip_rect(
-                                                                    Rect::from_min_max(
-                                                                        pos2(
-                                                                            row_rect.left() + 26.0,
-                                                                            row_rect.top(),
-                                                                        ),
-                                                                        row_rect.max,
-                                                                    ),
-                                                                );
-                                                            text_clip.text(
-                                                                pos2(
-                                                                    row_rect.left() + 26.0,
-                                                                    row_rect.center().y,
-                                                                ),
-                                                                Align2::LEFT_CENTER,
-                                                                &f.path,
-                                                                font_small(),
-                                                                if is_selected {
-                                                                    text_bright()
-                                                                } else {
-                                                                    text_primary()
-                                                                },
-                                                            );
-
-                                                            if resp.clicked() {
-                                                                file_to_select = Some(f.clone());
-                                                            }
-                                                        }
-                                                    },
-                                                );
-                                        }
-
-                                        if let Some(file) = file_to_select {
-                                            self.compare_selected_file = Some(file.clone());
-                                            if !self.compare_stream_files.contains(&file.path) {
-                                                self.compare_stream_files.push(file.path.clone());
-                                            }
-                                            self.compare_collapsed_files.remove(&file.path);
-                                            self.compare_scroll_to_file = Some(file.path.clone());
-                                            self.compare_diff_wanted.push(file.path.clone());
-                                            ui.ctx().request_repaint();
-                                        }
-                                    });
-                                });
-                            });
-                        }
-                    });
-                });
+                egui::CentralPanel::default().show(ui, |ui| self.render_compare_view(ui));
             }
         }
 
@@ -8173,5 +7393,6 @@ mod tests {
     }
 }
 
+mod compare_view;
 #[cfg(test)]
 mod e2e_tests;

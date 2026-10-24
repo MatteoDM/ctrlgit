@@ -123,6 +123,24 @@ pub fn render_diff_content(ui: &mut Ui, diff_text: &str, file_path: &str, mode: 
     }
 }
 
+/// The height `render_diff_content` gives `diff_text`, without laying it out: (unified, side
+/// by side). Side by side leaves out its horizontal slide bar, which depends on the width.
+pub fn diff_content_heights(diff_text: &str) -> (f32, f32) {
+    if diff_text.trim().is_empty() {
+        // "Binary file or no differences." under 10 points of space.
+        return (28.0, 28.0);
+    }
+    let row = editor_row_height();
+    let (mut unified, mut split) = (0.0, 0.0);
+    for (idx, hunk) in parse_diff(diff_text).iter().enumerate() {
+        // Space above the banner, the banner and the space under it, as the renderers add them.
+        let banner = if idx > 0 { 10.0 } else { 4.0 } + 24.0 + 2.0;
+        unified += banner + hunk.lines.len() as f32 * row;
+        split += banner + split_row_count(&hunk.lines) as f32 * row;
+    }
+    (unified, split)
+}
+
 pub struct ParsedHunk<'a> {
     pub header: &'a str,
     pub lines: Vec<DiffLine<'a>>,
@@ -217,12 +235,15 @@ pub fn render_unified(
 
     let mut flat_map: Vec<(usize, usize)> = Vec::new();
     // Index of each hunk's first line in `flat_map`, so a line's flat position is a lookup
-    // instead of a scan (the scan made drag-selection quadratic in the diff length).
+    // instead of a scan (the scan made drag-selection quadratic in the diff length). Only
+    // selectable (working-tree) lines need them.
     let mut hunk_offsets: Vec<usize> = Vec::with_capacity(hunks.len());
-    for (h_idx, hunk) in hunks.iter().enumerate() {
-        hunk_offsets.push(flat_map.len());
-        for (l_idx, _) in hunk.lines.iter().enumerate() {
-            flat_map.push((h_idx, l_idx));
+    if is_working_tree {
+        for (h_idx, hunk) in hunks.iter().enumerate() {
+            hunk_offsets.push(flat_map.len());
+            for (l_idx, _) in hunk.lines.iter().enumerate() {
+                flat_map.push((h_idx, l_idx));
+            }
         }
     }
     let flat_index = |(h, l): (usize, usize)| hunk_offsets.get(h).map(|offset| offset + l);
@@ -276,12 +297,9 @@ pub fn render_unified(
 
         ui.add_space(2.0);
 
-        for (line_idx, line) in hunk.lines.iter().enumerate() {
-            let row_top = ui.cursor().min.y;
-            if row_top + row_height < visible.top() || row_top > visible.bottom() {
-                ui.add_space(row_height);
-                continue;
-            }
+        let (first, end) = visible_rows(ui.cursor().min.y, row_height, hunk.lines.len(), visible);
+        ui.add_space(first as f32 * row_height);
+        for (line_idx, line) in hunk.lines.iter().enumerate().take(end).skip(first) {
             let (gutter_bg, code_bg, stripe_color, text_color, l_old, l_new, prefix) = match line {
                 DiffLine::Add { new_num, .. } => (
                     diff_add_gutter_bg(),
@@ -611,9 +629,18 @@ pub fn render_unified(
                 );
             }
         }
+        ui.add_space((hunk.lines.len() - end) as f32 * row_height);
     }
 
     requested_action
+}
+
+/// The rows `first..end` of a block of `count` rows of `row_height`, starting at `top`, that
+/// fall inside `visible`. The rest is plain space, so a long diff costs what fits the window.
+fn visible_rows(top: f32, row_height: f32, count: usize, visible: Rect) -> (usize, usize) {
+    let first = ((visible.top() - top) / row_height).floor().max(0.0) as usize;
+    let end = ((visible.bottom() - top) / row_height).ceil().max(0.0) as usize + 1;
+    (first.min(count), end.min(count).max(first.min(count)))
 }
 
 pub struct SplitSide<'a> {
@@ -630,90 +657,133 @@ pub struct SplitRow<'a> {
 }
 
 pub fn build_split_rows<'a>(hunk_idx: usize, lines: &[DiffLine<'a>]) -> Vec<SplitRow<'a>> {
-    let mut rows = Vec::new();
-    let mut i = 0;
+    split_rows_in(hunk_idx, lines, 0..usize::MAX)
+}
 
-    while i < lines.len() {
-        match &lines[i] {
-            DiffLine::Context {
-                old_num,
-                new_num,
-                text,
-            } => {
-                rows.push(SplitRow {
-                    left: Some(SplitSide {
-                        num: *old_num,
-                        text,
-                        is_change: false,
-                        hunk_idx,
-                        line_idx: i,
-                    }),
-                    right: Some(SplitSide {
-                        num: *new_num,
-                        text,
-                        is_change: false,
-                        hunk_idx,
-                        line_idx: i,
-                    }),
-                });
-                i += 1;
+/// The rows `rows` of what `build_split_rows` gives for a hunk, without building the others:
+/// a hunk of a hundred thousand lines costs what is on screen.
+pub fn split_rows_in<'a>(
+    hunk_idx: usize,
+    lines: &[DiffLine<'a>],
+    rows: std::ops::Range<usize>,
+) -> Vec<SplitRow<'a>> {
+    let side = |line_idx: usize| -> SplitSide<'a> {
+        let (num, text, is_change) = match lines[line_idx] {
+            DiffLine::Context { new_num, text, .. } => (new_num, text, false),
+            DiffLine::Add { new_num, text } => (new_num, text, true),
+            DiffLine::Del { old_num, text } => (old_num, text, true),
+        };
+        SplitSide {
+            num,
+            text,
+            is_change,
+            hunk_idx,
+            line_idx,
+        }
+    };
+    let mut out = Vec::new();
+    walk_split_rows(lines, rows.end, |row, left, right| {
+        if rows.contains(&row) {
+            let left = left.map(|idx| match lines[idx] {
+                DiffLine::Context { old_num, .. } => SplitSide {
+                    num: old_num,
+                    ..side(idx)
+                },
+                _ => side(idx),
+            });
+            out.push(SplitRow {
+                left,
+                right: right.map(side),
+            });
+        }
+    });
+    out
+}
+
+/// How many rows `build_split_rows` gives for a hunk, without building them.
+pub fn split_row_count(lines: &[DiffLine]) -> usize {
+    let mut count = 0;
+    walk_split_rows(lines, usize::MAX, |_, _, _| count += 1);
+    count
+}
+
+/// Pairs a hunk's lines into side-by-side rows: a context line on both sides, a run of
+/// deletions next to the run of additions after it. Calls `row(index, left line, right line)`
+/// for each row before `stop`.
+fn walk_split_rows(
+    lines: &[DiffLine],
+    stop: usize,
+    mut row: impl FnMut(usize, Option<usize>, Option<usize>),
+) {
+    let (mut idx, mut next) = (0, 0);
+    while idx < lines.len() && next < stop {
+        match lines[idx] {
+            DiffLine::Context { .. } => {
+                row(next, Some(idx), Some(idx));
+                next += 1;
+                idx += 1;
+            }
+            DiffLine::Add { .. } => {
+                row(next, None, Some(idx));
+                next += 1;
+                idx += 1;
             }
             DiffLine::Del { .. } => {
-                let mut dels = Vec::new();
-                while i < lines.len() {
-                    if let DiffLine::Del { old_num, text } = &lines[i] {
-                        dels.push((*old_num, *text, i));
-                        i += 1;
-                    } else {
+                let dels = idx;
+                while idx < lines.len() && matches!(lines[idx], DiffLine::Del { .. }) {
+                    idx += 1;
+                }
+                let adds = idx;
+                while idx < lines.len() && matches!(lines[idx], DiffLine::Add { .. }) {
+                    idx += 1;
+                }
+                let (del_count, add_count) = (adds - dels, idx - adds);
+                for k in 0..del_count.max(add_count) {
+                    if next >= stop {
                         break;
                     }
+                    row(
+                        next,
+                        (k < del_count).then_some(dels + k),
+                        (k < add_count).then_some(adds + k),
+                    );
+                    next += 1;
                 }
-                let mut adds = Vec::new();
-                while i < lines.len() {
-                    if let DiffLine::Add { new_num, text } = &lines[i] {
-                        adds.push((*new_num, *text, i));
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-
-                let max_len = dels.len().max(adds.len());
-                for k in 0..max_len {
-                    let left = dels.get(k).map(|(num, text, l_idx)| SplitSide {
-                        num: *num,
-                        text,
-                        is_change: true,
-                        hunk_idx,
-                        line_idx: *l_idx,
-                    });
-                    let right = adds.get(k).map(|(num, text, l_idx)| SplitSide {
-                        num: *num,
-                        text,
-                        is_change: true,
-                        hunk_idx,
-                        line_idx: *l_idx,
-                    });
-                    rows.push(SplitRow { left, right });
-                }
-            }
-            DiffLine::Add { new_num, text } => {
-                rows.push(SplitRow {
-                    left: None,
-                    right: Some(SplitSide {
-                        num: *new_num,
-                        text,
-                        is_change: true,
-                        hunk_idx,
-                        line_idx: i,
-                    }),
-                });
-                i += 1;
             }
         }
     }
+}
 
-    rows
+/// The longest line on each side of a side-by-side diff, in characters with tabs expanded.
+/// Measuring every line is the costliest part of drawing a long diff, so the answer is kept
+/// for as long as the same diff is shown.
+fn split_widths(ui: &Ui, hunks: &[ParsedHunk]) -> (usize, usize) {
+    let lines = hunks.iter().map(|h| h.lines.len()).sum::<usize>();
+    let first = hunks.first().map_or(0, |h| h.header.as_ptr() as usize);
+    let last = hunks.last().and_then(|h| h.lines.last()).map_or(0, |line| match line {
+        DiffLine::Context { text, .. } | DiffLine::Add { text, .. } | DiffLine::Del { text, .. } => {
+            text.as_ptr() as usize + text.len()
+        }
+    });
+    let headers: Vec<&str> = hunks.iter().take(4).map(|h| h.header).collect();
+    let id = egui::Id::unique(("diff_split_widths", first, last, lines, headers, editor_tab_size()));
+    if let Some(widths) = ui.data(|d| d.get_temp::<(usize, usize)>(id)) {
+        return widths;
+    }
+    let (mut left, mut right) = (20, 20);
+    for line in hunks.iter().flat_map(|h| &h.lines) {
+        match line {
+            DiffLine::Context { text, .. } => {
+                let len = expanded_len(text);
+                left = left.max(len);
+                right = right.max(len);
+            }
+            DiffLine::Del { text, .. } => left = left.max(expanded_len(text)),
+            DiffLine::Add { text, .. } => right = right.max(expanded_len(text)),
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(id, (left, right)));
+    (left, right)
 }
 
 /// Dedicated Side-by-Side viewer with a single unified vertical scroll container,
@@ -741,23 +811,7 @@ fn render_side_by_side_viewer(
     let right_w = (content_w - left_w).max(80.0);
     let gutter_w = 58.0;
 
-    let all_split_rows: Vec<Vec<SplitRow>> = hunks
-        .iter()
-        .enumerate()
-        .map(|(h_idx, h)| build_split_rows(h_idx, &h.lines))
-        .collect();
-    let left_max_len = all_split_rows
-        .iter()
-        .flat_map(|rows| rows.iter())
-        .filter_map(|r| r.left.as_ref().map(|l| expand_tabs(l.text).len()))
-        .max()
-        .unwrap_or(20);
-    let right_max_len = all_split_rows
-        .iter()
-        .flat_map(|rows| rows.iter())
-        .filter_map(|r| r.right.as_ref().map(|l| expand_tabs(l.text).len()))
-        .max()
-        .unwrap_or(20);
+    let (left_max_len, right_max_len) = split_widths(ui, hunks);
 
     let left_code_avail_w = (left_w - gutter_w - 16.0).max(10.0);
     let right_code_avail_w = (right_w - gutter_w - 16.0).max(10.0);
@@ -823,7 +877,6 @@ fn render_side_by_side_viewer(
                 if let Some(act) = render_split_diff_table(
                     ui,
                     hunks,
-                    &all_split_rows,
                     avail_w,
                     left_w,
                     right_w,
@@ -907,23 +960,7 @@ fn render_side_by_side_embedded(ui: &mut Ui, hunks: &[ParsedHunk], file_path: &s
     let right_w = (content_w - left_w).max(80.0);
     let gutter_w = 58.0;
 
-    let all_split_rows: Vec<Vec<SplitRow>> = hunks
-        .iter()
-        .enumerate()
-        .map(|(h_idx, h)| build_split_rows(h_idx, &h.lines))
-        .collect();
-    let left_max_len = all_split_rows
-        .iter()
-        .flat_map(|rows| rows.iter())
-        .filter_map(|r| r.left.as_ref().map(|l| expand_tabs(l.text).len()))
-        .max()
-        .unwrap_or(20);
-    let right_max_len = all_split_rows
-        .iter()
-        .flat_map(|rows| rows.iter())
-        .filter_map(|r| r.right.as_ref().map(|l| expand_tabs(l.text).len()))
-        .max()
-        .unwrap_or(20);
+    let (left_max_len, right_max_len) = split_widths(ui, hunks);
 
     let left_code_avail_w = (left_w - gutter_w - 16.0).max(10.0);
     let right_code_avail_w = (right_w - gutter_w - 16.0).max(10.0);
@@ -968,7 +1005,6 @@ fn render_side_by_side_embedded(ui: &mut Ui, hunks: &[ParsedHunk], file_path: &s
     let _ = render_split_diff_table(
         ui,
         hunks,
-        &all_split_rows,
         avail_w,
         left_w,
         right_w,
@@ -1008,7 +1044,6 @@ fn render_side_by_side_embedded(ui: &mut Ui, hunks: &[ParsedHunk], file_path: &s
 fn render_split_diff_table(
     ui: &mut Ui,
     hunks: &[ParsedHunk],
-    all_split_rows: &[Vec<SplitRow>],
     row_w: f32,
     left_w: f32,
     right_w: f32,
@@ -1024,12 +1059,18 @@ fn render_split_diff_table(
     let row_height = editor_row_height();
     let mut requested_action = None;
 
+    // Each line's position across hunks, for range selection; see `render_unified`.
     let mut flat_map: Vec<(usize, usize)> = Vec::new();
-    for (h_idx, hunk) in hunks.iter().enumerate() {
-        for (l_idx, _) in hunk.lines.iter().enumerate() {
-            flat_map.push((h_idx, l_idx));
+    let mut hunk_offsets: Vec<usize> = Vec::with_capacity(hunks.len());
+    if is_working_tree {
+        for (h_idx, hunk) in hunks.iter().enumerate() {
+            hunk_offsets.push(flat_map.len());
+            for (l_idx, _) in hunk.lines.iter().enumerate() {
+                flat_map.push((h_idx, l_idx));
+            }
         }
     }
+    let flat_index = |(h, l): (usize, usize)| hunk_offsets.get(h).map(|offset| offset + l);
 
     for (hunk_idx, hunk) in hunks.iter().enumerate() {
         if hunk_idx > 0 {
@@ -1061,15 +1102,11 @@ fn render_split_diff_table(
 
         ui.add_space(2.0);
 
-        let split_rows = &all_split_rows[hunk_idx];
-        for row in split_rows {
+        let count = split_row_count(&hunk.lines);
+        let (first, end) = visible_rows(ui.cursor().min.y, row_height, count, ui.clip_rect());
+        ui.add_space(first as f32 * row_height);
+        for row in &split_rows_in(hunk_idx, &hunk.lines, first..end) {
             let (row_rect, _) = ui.allocate_exact_size(vec2(row_w, row_height), Sense::hover());
-
-            // View frustum culling: skip rendering commands for off-screen rows
-            if row_rect.bottom() < ui.clip_rect().top() || row_rect.top() > ui.clip_rect().bottom()
-            {
-                continue;
-            }
 
             let draw_bottom = row_rect.bottom() + 0.5;
             let left_rect = Rect::from_min_max(
@@ -1115,10 +1152,8 @@ fn render_split_diff_table(
                         if is_shift && selection_state.last_clicked.is_some() {
                             let anchor = selection_state.last_clicked.unwrap();
                             if let (Some(a_idx), Some(c_idx)) = (
-                                flat_map.iter().position(|&x| x == anchor),
-                                flat_map
-                                    .iter()
-                                    .position(|&x| x == (left.hunk_idx, left.line_idx)),
+                                flat_index(anchor),
+                                flat_index((left.hunk_idx, left.line_idx)),
                             ) {
                                 let min = a_idx.min(c_idx);
                                 let max = a_idx.max(c_idx);
@@ -1175,10 +1210,8 @@ fn render_split_diff_table(
                             {
                                 if let Some(anchor) = selection_state.drag_start {
                                     if let (Some(a_idx), Some(c_idx)) = (
-                                        flat_map.iter().position(|&x| x == anchor),
-                                        flat_map
-                                            .iter()
-                                            .position(|&x| x == (left.hunk_idx, left.line_idx)),
+                                        flat_index(anchor),
+                                        flat_index((left.hunk_idx, left.line_idx)),
                                     ) {
                                         let min = a_idx.min(c_idx);
                                         let max = a_idx.max(c_idx);
@@ -1471,10 +1504,8 @@ fn render_split_diff_table(
                         if is_shift && selection_state.last_clicked.is_some() {
                             let anchor = selection_state.last_clicked.unwrap();
                             if let (Some(a_idx), Some(c_idx)) = (
-                                flat_map.iter().position(|&x| x == anchor),
-                                flat_map
-                                    .iter()
-                                    .position(|&x| x == (right.hunk_idx, right.line_idx)),
+                                flat_index(anchor),
+                                flat_index((right.hunk_idx, right.line_idx)),
                             ) {
                                 let min = a_idx.min(c_idx);
                                 let max = a_idx.max(c_idx);
@@ -1532,10 +1563,8 @@ fn render_split_diff_table(
                             {
                                 if let Some(anchor) = selection_state.drag_start {
                                     if let (Some(a_idx), Some(c_idx)) = (
-                                        flat_map.iter().position(|&x| x == anchor),
-                                        flat_map
-                                            .iter()
-                                            .position(|&x| x == (right.hunk_idx, right.line_idx)),
+                                        flat_index(anchor),
+                                        flat_index((right.hunk_idx, right.line_idx)),
                                     ) {
                                         let min = a_idx.min(c_idx);
                                         let max = a_idx.max(c_idx);
@@ -1788,6 +1817,7 @@ fn render_split_diff_table(
                 );
             }
         }
+        ui.add_space((count - end) as f32 * row_height);
     }
 
     requested_action

@@ -12,15 +12,27 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- Compare shows every changed file in one scrolling stream, without *Load Next 25 Files*: only
+  the files in view are drawn and their diffs are read as they come into view (the files on
+  screen first, then a few ahead). Clicking a file in the list brings it to the top at once,
+  even thousands of files down, and the changed files tree draws only its visible rows.
+- Leaving the Compare tab frees the diffs it read; coming back reads the ones in view again.
+  While it is open it keeps only the diffs near the view.
+
 ### Fixed
 - Every frame spent tens of milliseconds on Windows looking for the editor command in `PATH`
   (twice: toolbar and status bar), in every view; the answer is now remembered and rechecked in
   the background.
+- A Compare of thousands of files no longer grows to gigabytes of memory, keeps it after the tab
+  is closed, or scrolls and jumps between files slowly.
 - The periodic refresh with thousands of changed files took a fifth of a second on Windows:
   their sizes and times are read from directory listings instead of one file at a time.
 - Discarding a selection of files starts a few git commands instead of two per file.
 - Staging or unstaging thousands of files at once failed on Windows when their paths did not fit
   on one command line; they are split over several commands.
+- Very long diffs (100 000 lines) scroll smoothly side by side: only the rows on screen are
+  built, and line widths are measured once.
 - Checking out a branch, stashing and checking for unresolved conflicts read refs and the index
   in process instead of starting extra git commands.
 - Shrinking the Git Console toward its minimum height no longer slides its top edge, with the

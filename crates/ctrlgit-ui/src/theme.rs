@@ -868,6 +868,10 @@ pub fn editor_font_size() -> f32 {
     f32::from_bits(EDITOR_FONT_SIZE_BITS.load(Ordering::Relaxed))
 }
 
+pub fn editor_tab_size() -> usize {
+    EDITOR_TAB_SIZE.load(Ordering::Relaxed)
+}
+
 pub fn font_editor() -> FontId {
     FontId::monospace(editor_font_size())
 }
@@ -880,6 +884,27 @@ pub fn editor_row_height() -> f32 {
 /// Approximate advance of one monospace character, for scroll extents.
 pub fn editor_char_width() -> f32 {
     editor_font_size() * 0.624
+}
+
+/// The length of `expand_tabs(text)` without building it: diffs measure every line per frame.
+pub fn expanded_len(text: &str) -> usize {
+    if !text.contains('\t') {
+        return text.len();
+    }
+    let tab = EDITOR_TAB_SIZE.load(Ordering::Relaxed);
+    let mut column = 0;
+    let mut len = 0;
+    for c in text.chars() {
+        if c == '\t' {
+            let spaces = tab - column % tab;
+            column += spaces;
+            len += spaces;
+        } else {
+            column += 1;
+            len += c.len_utf8();
+        }
+    }
+    len
 }
 
 /// `text` with each tab replaced by spaces up to the next tab stop.

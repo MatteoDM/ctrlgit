@@ -263,8 +263,10 @@ impl Driver {
         });
         output.textures_delta.clear();
         if self.tessellate {
+            // A benchmark times what the window does, not the test's own bookkeeping below.
             let shapes = std::mem::take(&mut output.shapes);
             std::hint::black_box(self.ctx.tessellate(shapes, output.pixels_per_point));
+            return;
         }
 
         if let Some(update) = output.platform_output.accesskit_update.take() {
@@ -543,10 +545,11 @@ fn open_compare(d: &mut Driver) {
 fn wait_for_compare(d: &mut Driver) {
     d.run_until("the comparison to load", |app| {
         !app.compare_files_loading
+            && app.compare_diff_pending.is_empty()
             && app
-                .compare_stream_files
+                .compare_files
                 .iter()
-                .all(|path| app.compare_diff_cache.contains_key(path))
+                .all(|f| app.compare_diff_cache.contains_key(&f.path))
     });
     d.settle();
 }
@@ -669,10 +672,66 @@ fn e2e_compare_flat_rows_select_files() {
                 .map(|f| f.path.as_str()),
             Some("dir/c.txt")
         );
-        assert!(d.app.compare_stream_files.iter().any(|p| p == "dir/c.txt"));
+        let shown = d.app.compare_index["dir/c.txt"];
+        assert!(d.app.compare_stream.shown.contains(&shown), "the clicked file is in view");
 
         d.click_label("Tree View");
         assert!(d.app.inspector_state.tree_mode);
+    });
+}
+
+/// A comparison of many files reads only the diffs in view, jumps to a file far down the list,
+/// and frees its diffs when the tab is left.
+#[test]
+fn e2e_compare_of_many_files_reads_what_is_in_view() {
+    run_isolated("e2e_compare_of_many_files_reads_what_is_in_view", |area| {
+        let repo = fixture_repo(area);
+        for i in 0..300 {
+            let lines: String = (0..40).map(|l| format!("line {l} of file {i}
+")).collect();
+            fs::write(repo.join(format!("many_{i:03}.txt")), lines).expect("write many file");
+        }
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "many files"]);
+        fs::write(repo.join("a.txt"), "edited
+").expect("edit a.txt");
+        let mut d = Driver::open(&repo);
+        d.app.compare_base = "HEAD~1".into();
+        d.app.compare_target = "HEAD".into();
+        d.click_label("Compare");
+        d.run_until("the first diffs", |app| {
+            !app.compare_files_loading
+                && app.compare_files.len() == 301
+                && app.compare_diff_pending.is_empty()
+                && !app.compare_diff_cache.is_empty()
+        });
+        assert!(
+            d.app.compare_diff_cache.len() < 40,
+            "only the files in view and a few ahead are read, not {}",
+            d.app.compare_diff_cache.len()
+        );
+
+        d.click_label("Flat View");
+        d.click_label("Filter files...");
+        d.type_text("many_299");
+        d.click_label("many_299.txt");
+        d.run_until("the diff of the file jumped to", |app| {
+            app.compare_diff_cache.contains_key("many_299.txt")
+        });
+        d.settle();
+        let last = d.app.compare_index["many_299.txt"];
+        assert!(d.app.compare_stream.shown.contains(&last), "the file jumped to is in view");
+        assert!(d.has("line 0 of file 299"), "its diff is drawn");
+
+        d.click_label("Graph");
+        d.settle();
+        assert!(d.app.compare_diff_cache.is_empty(), "leaving the tab frees the diffs");
+
+        d.click_label("Compare");
+        d.run_until("the diffs in view again", |app| {
+            app.compare_diff_cache.contains_key("many_299.txt")
+        });
+        assert_eq!(d.app.compare_files.len(), 301, "the comparison is kept");
     });
 }
 
@@ -3531,4 +3590,294 @@ fn bench_graph_navigation() {
     }
     report("arrow key frames", key_frames);
     report("arrow key until details shown", until_detail);
+}
+
+/// Counts the heap bytes the test binary holds, so the benchmarks can tell what a view keeps.
+struct CountingAlloc;
+
+static LIVE_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        LIVE_BYTES.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        LIVE_BYTES.fetch_sub(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        LIVE_BYTES.fetch_add(new_size, std::sync::atomic::Ordering::Relaxed);
+        LIVE_BYTES.fetch_sub(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        unsafe { std::alloc::System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: CountingAlloc = CountingAlloc;
+
+fn live_mb() -> f64 {
+    LIVE_BYTES.load(std::sync::atomic::Ordering::Relaxed) as f64 / (1024.0 * 1024.0)
+}
+
+/// Frame times and heap use of the Compare tab on a comparison with many changed files:
+/// `CTRLGIT_BENCH_REPO=/path [CTRLGIT_BENCH_BASE=HEAD~1] cargo test --release -p ctrlgit-ui
+/// --lib bench_compare -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_compare_navigation() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    let base = std::env::var("CTRLGIT_BENCH_BASE").unwrap_or_else(|_| "HEAD~1".into());
+    let repo = std::path::PathBuf::from(repo);
+    let ctx = egui::Context::default();
+    let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let mut d = Driver {
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        app,
+        widgets: Vec::new(),
+        texts: Vec::new(),
+        inputs: Vec::new(),
+        viewport: vec2(1600.0, 1000.0),
+        tessellate: true,
+    };
+    d.run_until("the history", |app| app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing);
+    d.settle();
+    eprintln!("heap after open: {:.1} MB", live_mb());
+
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let report = |what: &str, mut times: Vec<Duration>| {
+        times.sort();
+        eprintln!(
+            "{what}: median {:.2} ms, p90 {:.2} ms, max {:.2} ms over {} frames",
+            ms(times[times.len() / 2]),
+            ms(times[times.len() * 9 / 10]),
+            ms(*times.last().unwrap()),
+            times.len()
+        );
+    };
+    let time = |d: &mut Driver, events: Vec<Event>| {
+        let started = std::time::Instant::now();
+        d.step(events);
+        started.elapsed()
+    };
+    let wheel = |delta: f32| {
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, delta),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]
+    };
+
+    let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+    report("idle on the graph", idle);
+    d.app.compare_base = base;
+    d.app.compare_target = "HEAD".into();
+    d.app.active_tab = AppTab::Compare;
+    let started = std::time::Instant::now();
+    d.run_until("the changed files", |app| !app.compare_files_loading && !app.compare_files.is_empty());
+    eprintln!("files listed: {:.0?}, {} files", started.elapsed(), d.app.compare_files.len());
+    d.run_until("the first diffs", |app| app.compare_diff_pending.is_empty() && !app.compare_diff_cache.is_empty());
+    eprintln!("first diffs shown: {:.0?}; heap {:.1} MB", started.elapsed(), live_mb());
+
+    let over_diffs = pos2(600.0, 500.0);
+    d.step(vec![Event::PointerMoved(over_diffs)]);
+    let scroll: Vec<_> = (0..300).map(|i| time(&mut d, wheel(if i < 250 { -200.0 } else { 200.0 }))).collect();
+    report("scrolling the diffs", scroll);
+
+    // Jump to files spread over the list, as clicking them in the file list does.
+    let count = d.app.compare_files.len();
+    let mut jump_frames = Vec::new();
+    let mut until_shown = Vec::new();
+    for k in 0..40 {
+        let file = d.app.compare_files[(k * 7919) % count].clone();
+        let started = std::time::Instant::now();
+        d.app.compare_jump_to(&file);
+        jump_frames.push(time(&mut d, Vec::new()));
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < deadline && !d.app.compare_diff_cache.contains_key(&file.path) {
+            d.step(Vec::new());
+        }
+        d.step(Vec::new());
+        until_shown.push(started.elapsed());
+    }
+    report("frame after a jump", jump_frames);
+    report("jump until its diff is shown", until_shown);
+    let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+    report("idle after jumps", idle);
+    eprintln!("heap after jumps: {:.1} MB", live_mb());
+
+    // All the way down and back up, reading diffs as they come into view.
+    let started = std::time::Instant::now();
+    let mut peak = live_mb();
+    let mut frames = Vec::new();
+    for i in 0..600 {
+        frames.push(time(&mut d, wheel(if i < 500 { -2500.0 } else { 2500.0 })));
+        peak = peak.max(live_mb());
+    }
+    eprintln!(
+        "scrolled through: {:.0?}, {} diffs in memory, heap {:.1} MB (peak {:.1} MB)",
+        started.elapsed(),
+        d.app.compare_diff_cache.len(),
+        live_mb(),
+        peak
+    );
+    report("scrolling through every file", frames);
+
+    d.app.active_tab = AppTab::Graph;
+    for _ in 0..30 {
+        d.step(Vec::new());
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    d.settle();
+    eprintln!("heap after leaving Compare: {:.1} MB", live_mb());
+}
+
+/// What clicking the graph's working-changes row does.
+fn open_working_changes(app: &mut CtrlGitApp) {
+    app.selected_hashes.clear();
+    app.selected_hashes.insert("WORKTREE".to_string());
+    app.commit_detail = None;
+    app.inspector_state.selected_file = None;
+    app.inspector_state.diff_content = None;
+    app.inspector_state.is_working_tree = true;
+}
+
+/// Timings of the reads behind opening and refreshing a large repository, and frame times of
+/// the working changes and of a commit with many files:
+/// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --lib bench_workflows -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_workflows() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    let repo = std::path::PathBuf::from(repo);
+    let root = repo.to_string_lossy().to_string();
+    let config = CtrlGitConfig::default();
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let median = |what: &str, mut times: Vec<Duration>| {
+        times.sort();
+        eprintln!("{what}: median {:.1} ms, max {:.1} ms over {}", ms(times[times.len() / 2]), ms(*times.last().unwrap()), times.len());
+    };
+    let timed = |f: &mut dyn FnMut()| {
+        let started = std::time::Instant::now();
+        f();
+        started.elapsed()
+    };
+
+    let limit = config.initial_load_commits as usize;
+    let mut cursor = None;
+    let full: Vec<_> = (0..3)
+        .map(|_| {
+            timed(&mut || {
+                let (_, next) = ctrlgit_core::repo::refresh_repo_state(&root, limit, None, None, &config, None).expect("full refresh");
+                cursor = Some(next);
+            })
+        })
+        .collect();
+    median("full refresh", full);
+    let incremental: Vec<_> = (0..5)
+        .map(|_| {
+            timed(&mut || {
+                ctrlgit_core::repo::refresh_repo_state(&root, limit, None, None, &config, cursor.as_ref()).expect("incremental refresh");
+            })
+        })
+        .collect();
+    median("incremental refresh (idle tick)", incremental);
+    let status: Vec<_> = (0..5).map(|_| timed(&mut || { ctrlgit_core::repo::working_status(&root).expect("status"); })).collect();
+    median("status", status);
+    let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    let detail: Vec<_> = (0..3).map(|_| timed(&mut || { ctrlgit_core::repo::get_commit_detail(&root, &head).expect("detail"); })).collect();
+    median("detail of HEAD (first is cold)", detail);
+
+    let ctx = egui::Context::default();
+    let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), config.clone());
+    let mut d = Driver {
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        app,
+        widgets: Vec::new(),
+        texts: Vec::new(),
+        inputs: Vec::new(),
+        viewport: vec2(1600.0, 1000.0),
+        tessellate: true,
+    };
+    let started = std::time::Instant::now();
+    d.run_until("the history", |app| app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing);
+    eprintln!("open: {:.0?}; heap {:.1} MB", started.elapsed(), live_mb());
+
+    let report = |what: &str, mut times: Vec<Duration>| {
+        times.sort();
+        eprintln!(
+            "{what}: median {:.2} ms, p90 {:.2} ms, max {:.2} ms over {} frames",
+            ms(times[times.len() / 2]),
+            ms(times[times.len() * 9 / 10]),
+            ms(*times.last().unwrap()),
+            times.len()
+        );
+    };
+    let time = |d: &mut Driver, events: Vec<Event>| {
+        let started = std::time::Instant::now();
+        d.step(events);
+        started.elapsed()
+    };
+    let wheel = |delta: f32| {
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, delta),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]
+    };
+    let over_inspector = pos2(1450.0, 600.0);
+
+    for (what, tree) in [("tree", true), ("flat", false)] {
+        d.app.inspector_state.tree_mode = tree;
+        open_working_changes(&mut d.app);
+        d.settle();
+        let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+        report(&format!("working changes ({what}), idle"), idle);
+        d.step(vec![Event::PointerMoved(over_inspector)]);
+        let scroll: Vec<_> = (0..200).map(|i| time(&mut d, wheel(if i < 150 { -300.0 } else { 300.0 }))).collect();
+        report(&format!("working changes ({what}), scrolling"), scroll);
+
+        let started = std::time::Instant::now();
+        d.app.select_commit(head.clone());
+        d.run_until("the wide commit", |app| app.commit_detail.as_ref().is_some_and(|c| c.hash == head));
+        eprintln!("wide commit shown ({what}): {:.0?}", started.elapsed());
+        let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+        report(&format!("wide commit ({what}), idle"), idle);
+        d.step(vec![Event::PointerMoved(over_inspector)]);
+        let scroll: Vec<_> = (0..200).map(|i| time(&mut d, wheel(if i < 150 { -300.0 } else { 300.0 }))).collect();
+        report(&format!("wide commit ({what}), scrolling"), scroll);
+    }
+    // One huge diff in the diff view, when the repository has a changed `huge.txt`.
+    if repo.join("huge.txt").exists() {
+        open_working_changes(&mut d.app);
+        d.settle();
+        let file = FileChange { status: "M".into(), path: "huge.txt".into(), old_path: None };
+        let started = std::time::Instant::now();
+        d.app.inspector_state.selected_file = Some(file.clone());
+        d.app.inspector_state.is_working_tree = true;
+        d.app.inspector_state.is_staged = false;
+        d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+        d.run_until("the huge diff", |app| app.inspector_state.diff_content.as_ref().is_some_and(|diff| diff.len() > 1_000_000));
+        eprintln!("huge diff shown: {:.0?}", started.elapsed());
+        for mode in [DiffMode::Unified, DiffMode::SideBySide] {
+            d.app.config.diff_style = diff_style_of(mode).into();
+            d.settle();
+            let idle: Vec<_> = (0..30).map(|_| time(&mut d, Vec::new())).collect();
+            report(&format!("huge diff ({mode:?}), idle"), idle);
+            d.step(vec![Event::PointerMoved(pos2(700.0, 500.0))]);
+            let scroll: Vec<_> = (0..100).map(|_| time(&mut d, wheel(-3000.0))).collect();
+            report(&format!("huge diff ({mode:?}), scrolling"), scroll);
+        }
+    }
+    eprintln!("heap at the end: {:.1} MB", live_mb());
 }

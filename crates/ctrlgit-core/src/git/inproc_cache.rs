@@ -392,6 +392,30 @@ pub fn compare_file_diff(root: &str, from: &str, to: &str, path: &str) -> Option
     }
 }
 
+/// Drops the Compare tab's diffs of every repository: the tab keeps its own copy of what it
+/// shows, so once it is closed these only hold memory.
+pub fn forget_compare_diffs() {
+    let Some(cache) = CACHE.get() else {
+        return;
+    };
+    let Ok(mut cache) = cache.lock() else {
+        return;
+    };
+    let cache = &mut *cache;
+    let mut freed = 0;
+    for repo in cache.repos.values_mut() {
+        repo.entries.retain(|key, entry| {
+            let keep = !matches!(key, Key::CompareDiff { .. });
+            if !keep {
+                cache.by_use.remove(&entry.used);
+                freed += entry.bytes;
+            }
+            keep
+        });
+    }
+    cache.bytes -= freed;
+}
+
 /// Remembers the Compare-tab diff of `path` between commits `from` and `to`.
 pub fn put_compare_file_diff(
     root: &str,
