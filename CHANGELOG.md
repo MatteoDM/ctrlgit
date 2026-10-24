@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-10-24
+
 ### Added
 - Bisect in a view of its own: right-click a commit → *Git Bisect* → *Start Bisect: It Worked
   Here* (or *It's Broken Here*, then pick a good commit), answer **Good**, **Bad** or **Skip**
@@ -307,7 +309,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/MatteoDM/ctrlgit/compare/ce1f4b1...v0.3.0
