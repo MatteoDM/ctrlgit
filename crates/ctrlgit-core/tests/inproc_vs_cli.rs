@@ -1438,3 +1438,19 @@ fn submodule_config_and_gitlinks_match_git() {
     assert_eq!(links.get("lib/core"), Some(&gitlink));
     assert_ne!(links.get("plain.txt"), Some(&blob));
 }
+
+#[test]
+fn blame_can_ignore_whitespace_changes() {
+    use ctrlgit_core::ops::get_file_blame_with;
+    let fx = Fixture::new("blame_whitespace");
+    fx.write("a.txt", "fn main() {}\n");
+    fx.commit("first");
+    let first = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    fx.write("a.txt", "fn  main()  {}\n");
+    fx.commit("spaces");
+    let spaces = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let plain = get_file_blame_with(fx.root(), "a.txt", false).expect("blame");
+    assert_eq!(plain.lines[0].hash, spaces);
+    let ignoring = get_file_blame_with(fx.root(), "a.txt", true).expect("blame -w -M");
+    assert_eq!(ignoring.lines[0].hash, first, "cached apart from the plain blame");
+}

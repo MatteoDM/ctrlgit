@@ -43,6 +43,8 @@ enum Key {
     /// size and modification time.
     Blame {
         path: String,
+        /// `-w -M`: whitespace changes and moved lines ignored.
+        ignore_whitespace_and_moves: bool,
         head: String,
         file: Option<(u64, SystemTime)>,
     },
@@ -68,8 +70,8 @@ struct Repo {
     entries: HashMap<Key, Entry>,
 }
 
-/// A repository and whether its entries were read in process.
-type Shelf = (PathBuf, bool);
+/// A repository and how its entries were read.
+type Shelf = (PathBuf, ReadMode);
 
 #[derive(Default)]
 struct Cache {
@@ -82,14 +84,21 @@ struct Cache {
 
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 
-/// How a read about to start will run: in process or with `git`. Taken before the read, so a
-/// setting changed while it runs never files its result under the other mode.
-#[derive(Clone, Copy, Debug)]
-pub struct ReadMode(bool);
+/// How a read about to start will run: in process or with `git`, and with how many lines of
+/// diff context. Taken before the read, so a setting changed while it runs never files its
+/// result under the other mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ReadMode {
+    in_process: bool,
+    context_lines: u32,
+}
 
 /// The mode reads run in now.
 pub fn read_mode() -> ReadMode {
-    ReadMode(crate::git::inproc::enabled())
+    ReadMode {
+        in_process: crate::git::inproc::enabled(),
+        context_lines: crate::ops::diff_context_lines(),
+    }
 }
 
 /// Whether `rev` is a full object id, so that what it names can never change.
@@ -103,10 +112,10 @@ fn with_repo<T>(
     mode: Option<ReadMode>,
     f: impl FnOnce(&mut Cache, &Shelf) -> T,
 ) -> Option<T> {
-    let ReadMode(in_process) = mode.unwrap_or_else(read_mode);
+    let mode = mode.unwrap_or_else(read_mode);
     let stamp = crate::git::inproc::config_stamp(Path::new(root));
     let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
-    let key = (PathBuf::from(root), in_process);
+    let key = (PathBuf::from(root), mode);
     let stale = cache
         .repos
         .get(&key)
@@ -268,13 +277,14 @@ pub fn put_file_diff(
     });
 }
 
-fn blame_key(root: &str, path: &str) -> Option<Key> {
+fn blame_key(root: &str, path: &str, ignore_whitespace_and_moves: bool) -> Option<Key> {
     let head = crate::git::inproc_state::head_commit(root).ok()??;
     let file = std::fs::symlink_metadata(Path::new(root).join(path))
         .and_then(|m| Ok((m.len(), m.modified()?)))
         .ok();
     Some(Key::Blame {
         path: path.to_string(),
+        ignore_whitespace_and_moves,
         head,
         file,
     })
@@ -282,11 +292,15 @@ fn blame_key(root: &str, path: &str) -> Option<Key> {
 
 /// The cached blame of the working-tree file `path`, if neither `HEAD` nor the file changed
 /// since it was read.
-pub fn file_blame(root: &str, path: &str) -> Option<FileBlameResult> {
+pub fn file_blame(
+    root: &str,
+    path: &str,
+    ignore_whitespace_and_moves: bool,
+) -> Option<FileBlameResult> {
     if !crate::git::inproc::enabled() {
         return None;
     }
-    let key = blame_key(root, path)?;
+    let key = blame_key(root, path, ignore_whitespace_and_moves)?;
     match with_repo(root, None, |cache, root| cache.get(root, &key))?? {
         Value::Blame(blame) => Some(*blame),
         _ => None,
@@ -314,14 +328,18 @@ pub struct BlameKey {
 
 /// The cache key of the blame of `path` as the repository is now; `None` when it can't be
 /// cached (in-process reads off, unborn `HEAD`).
-pub fn blame_cache_key(root: &str, path: &str) -> Option<BlameKey> {
+pub fn blame_cache_key(
+    root: &str,
+    path: &str,
+    ignore_whitespace_and_moves: bool,
+) -> Option<BlameKey> {
     if !crate::git::inproc::enabled() {
         return None;
     }
     Some(BlameKey {
         root: root.to_string(),
-        mode: ReadMode(true),
-        key: blame_key(root, path)?,
+        mode: read_mode(),
+        key: blame_key(root, path, ignore_whitespace_and_moves)?,
     })
 }
 

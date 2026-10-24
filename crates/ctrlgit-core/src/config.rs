@@ -111,6 +111,8 @@ pub struct AppConfig {
     )]
     pub submodules_update_on_checkout: bool,
 
+    /// No longer read: submodule updates always run in the background. Kept so the key still
+    /// loads.
     #[serde(
         rename = "ctrlgit.submodules.updateInBackground",
         default = "default_true"
@@ -129,6 +131,7 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.clone.recurseSubmodules", default = "default_true")]
     pub clone_recurse_submodules: bool,
 
+    /// No longer read: clones always run in the background. Kept so the key still loads.
     #[serde(rename = "ctrlgit.clone.inBackground", default = "default_true")]
     pub clone_in_background: bool,
 
@@ -558,11 +561,43 @@ pub fn get_config_path() -> PathBuf {
     }
 }
 
+/// Reads a config file, keeping every value it can: one value of the wrong type (a file edited
+/// by hand, or written by another version) resets only that setting, not all of them. The
+/// second value says whether anything was dropped.
+pub fn parse_config(content: &str) -> (AppConfig, bool) {
+    if let Ok(config) = serde_json::from_str::<AppConfig>(content) {
+        return (config, false);
+    }
+    let Ok(serde_json::Value::Object(file)) = serde_json::from_str::<serde_json::Value>(content)
+    else {
+        return (AppConfig::default(), true);
+    };
+    let Ok(mut merged) = serde_json::to_value(AppConfig::default()) else {
+        return (AppConfig::default(), true);
+    };
+    for (key, value) in file {
+        let mut candidate = merged.clone();
+        candidate[key.as_str()] = value;
+        if serde_json::from_value::<AppConfig>(candidate.clone()).is_ok() {
+            merged = candidate;
+        } else {
+            log::warn!("ignoring unreadable setting `{key}` in config.json");
+        }
+    }
+    let config = serde_json::from_value(merged).unwrap_or_default();
+    (config, true)
+}
+
 pub fn load_config() -> AppConfig {
     let path = get_config_path();
     let mut config = if path.exists() {
         if let Ok(content) = fs::read_to_string(&path) {
-            serde_json::from_str::<AppConfig>(&content).unwrap_or_default()
+            let (config, dropped) = parse_config(&content);
+            if dropped {
+                // The next save rewrites the file: keep the original for the values lost.
+                let _ = fs::write(path.with_extension("json.bak"), &content);
+            }
+            config
         } else {
             AppConfig::default()
         }
@@ -590,7 +625,11 @@ pub fn save_config(config: &AppConfig) -> AppResult<()> {
         fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(config)?;
-    fs::write(&path, json)?;
+    // Write a sibling file and rename it over the config, so a crash or a full disk mid-write
+    // never leaves a truncated file that would load as defaults.
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json)?;
+    fs::rename(&tmp, &path)?;
     Ok(())
 }
 pub type CtrlGitConfig = AppConfig;
@@ -612,6 +651,29 @@ mod tests {
         assert_eq!(config.editor_tab_size, 4);
         assert_eq!(config.editor_line_ending, "auto");
         assert!(config.git_in_process_reads);
+    }
+
+    #[test]
+    fn one_unreadable_value_keeps_the_other_settings() {
+        let (config, dropped) = super::parse_config(
+            r#"{
+                "ctrlgit.diff.style": "side-by-side",
+                "ctrlgit.sidebarWidth": 333.0,
+                "ctrlgit.ui.zoomFactor": "big",
+                "ctrlgit.confirm.hardReset": false
+            }"#,
+        );
+        assert!(dropped);
+        assert_eq!(config.diff_style, "side-by-side");
+        assert_eq!(config.sidebar_width, 333.0);
+        assert!(!config.confirm_hard_reset);
+        assert_eq!(config.ui_zoom_factor, AppConfig::default().ui_zoom_factor);
+
+        let (_, dropped) = super::parse_config(r#"{"ctrlgit.diff.style": "unified"}"#);
+        assert!(!dropped);
+        let (config, dropped) = super::parse_config("{ not json");
+        assert!(dropped);
+        assert_eq!(config.diff_style, AppConfig::default().diff_style);
     }
 
     #[test]

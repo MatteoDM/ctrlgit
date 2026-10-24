@@ -23,7 +23,7 @@ use crate::console::{ConsoleDrawerState, render_console_drawer};
 use crate::dialog::{spawn_safe_folder_dialog, spawn_safe_folder_dialog_with_title};
 use crate::graph::{GraphAction, GraphCanvasState, render_graph_canvas};
 use crate::icons::*;
-use crate::inspector::blame_view::{render_file_editor_view, render_interactive_blame};
+use crate::inspector::blame_view::{BlameHeat, render_file_editor_view, render_interactive_blame};
 use crate::inspector::conflict_merge::{
     ConflictEditorState, ConflictMergeAction, Side, render_conflict_merge,
 };
@@ -246,6 +246,23 @@ enum CompareMessage {
     },
 }
 
+/// The diff mode a `ctrlgit.diff.style` value stands for.
+fn diff_mode_of(style: &str) -> DiffMode {
+    if style == "side-by-side" {
+        DiffMode::SideBySide
+    } else {
+        DiffMode::Unified
+    }
+}
+
+/// The `ctrlgit.diff.style` value of a diff mode.
+fn diff_style_of(mode: DiffMode) -> &'static str {
+    match mode {
+        DiffMode::SideBySide => "side-by-side",
+        DiffMode::Unified => "unified",
+    }
+}
+
 /// Which view asked for a file's blame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BlameTarget {
@@ -390,6 +407,8 @@ pub struct CtrlGitApp {
     blame_rx: crossbeam_channel::Receiver<BlameMessage>,
     /// The latest blame requested; older answers are ignored.
     blame_request_id: u64,
+    /// `(enabled, -w -M)` from Settings when the blames on screen were requested.
+    blame_options: (bool, bool),
     multi_files_tx: crossbeam_channel::Sender<MultiFilesMessage>,
     multi_files_rx: crossbeam_channel::Receiver<MultiFilesMessage>,
     /// The latest multi-commit file list requested; older answers are ignored.
@@ -450,6 +469,10 @@ pub struct CtrlGitApp {
     pub open_first_file_on_detail: bool,
     /// Wakes the window when a background read finishes, instead of waiting for the next poll.
     pub repaint: egui::Context,
+    /// Graph column widths or visibility changed and are not saved yet.
+    graph_columns_unsaved: bool,
+    /// "Collapse unchanged regions" as the diffs on screen were read.
+    diff_collapse_unchanged: bool,
     pub window_focused: bool,
 
     /// Results of the external merge tool: the file and what happened once the tool closed.
@@ -505,6 +528,9 @@ impl CtrlGitApp {
             });
 
         let mut config = config;
+        let blame_options = (config.blame_enabled, config.blame_ignore_whitespace_and_moves);
+        let diff_collapse_unchanged = config.flow_diff_collapse_unchanged;
+        set_collapse_unchanged(diff_collapse_unchanged);
         if std::path::Path::new(&root_str).join(".git").exists() {
             config.last_opened_repo = Some(root_str.clone());
         }
@@ -613,6 +639,7 @@ impl CtrlGitApp {
             blame_tx,
             blame_rx,
             blame_request_id: 0,
+            blame_options,
             multi_files_tx,
             multi_files_rx,
             multi_files_request_id: 0,
@@ -656,6 +683,8 @@ impl CtrlGitApp {
             commit_detail_loading: None,
             open_first_file_on_detail: false,
             repaint: ctx.clone(),
+            graph_columns_unsaved: false,
+            diff_collapse_unchanged,
             window_focused: true,
             auto_fetch_tx,
             auto_fetch_rx,
@@ -1313,7 +1342,7 @@ impl CtrlGitApp {
             outcome.tool
         ));
         if editing_this {
-            if let Ok(mut editor) = new_conflict_editor(&self.repo_root, &path) {
+            if let Ok(mut editor) = new_conflict_editor(&self.repo_root, &path, self.config.conflicts_auto_resolve) {
                 editor.external_tool = Some(outcome.tool);
                 self.inspector_state.conflict_editor = Some(editor);
             }
@@ -1335,7 +1364,8 @@ impl CtrlGitApp {
         self.prompt_modal = Some(PromptModal::RewordCommit { hash, message, impact });
     }
 
-    /// Opens the interactive cherry-pick editor for `hashes`, applied on top of HEAD.
+    /// Opens the interactive cherry-pick editor for `hashes`, applied on top of HEAD, or applies
+    /// them right away when cherry-picks are not to be confirmed.
     fn open_cherry_pick_editor(&mut self, hashes: &[String]) {
         let commits = match cherry_pick_plan(&self.repo_root, hashes) {
             Ok(commits) if !commits.is_empty() => commits,
@@ -1356,6 +1386,10 @@ impl CtrlGitApp {
             commits,
             &HashSet::new(),
         ));
+        // "Prompt before cherry-pick" off: apply the plan as listed, without the review step.
+        if !self.config.cherry_pick_prompt_confirmation {
+            self.start_rebase_editor();
+        }
     }
 
     /// Opens the interactive rebase editor for the current branch, from the oldest of `hashes`
@@ -1482,7 +1516,7 @@ impl CtrlGitApp {
     }
 
     fn open_conflict_file(&mut self, mut file: FileChange) {
-        match new_conflict_editor(&self.repo_root, &file.path) {
+        match new_conflict_editor(&self.repo_root, &file.path, self.config.conflicts_auto_resolve) {
             Ok(mut editor) => {
                 editor.external_tool =
                     effective_merge_tool(&self.config.merge_tool_command).map(|command| merge_tool_name(&command));
@@ -1727,10 +1761,13 @@ impl CtrlGitApp {
         let tx = self.blame_tx.clone();
         let repaint = self.repaint.clone();
         let root = self.repo_root.clone();
+        let ignore_whitespace_and_moves = self.config.blame_ignore_whitespace_and_moves;
+        self.blame_options = (self.config.blame_enabled, ignore_whitespace_and_moves);
         let spawned = std::thread::Builder::new()
             .name("ctrlgit-blame".into())
             .spawn(move || {
-                let result = get_file_blame(&root, &path).map_err(|e| e.to_string());
+                let result = get_file_blame_with(&root, &path, ignore_whitespace_and_moves)
+                    .map_err(|e| e.to_string());
                 let _ = tx.send((id, root, path, target, result));
                 repaint.request_repaint();
             });
@@ -1879,6 +1916,88 @@ impl CtrlGitApp {
                 self.compare_diff_pending.remove(&path);
                 self.compare_diff_cache.insert(path, diff);
             }
+        }
+    }
+
+    /// Switches between unified and side-by-side diffs and remembers the choice: it is the
+    /// "Default Diff Presentation" setting.
+    fn set_diff_mode(&mut self, mode: DiffMode) {
+        self.inspector_state.diff_mode = mode;
+        let style = diff_style_of(mode);
+        if self.config.diff_style != style {
+            self.config.diff_style = style.to_string();
+            let _ = ctrlgit_core::config::save_config(&self.config);
+        }
+    }
+
+    /// Follows "Collapse unchanged regions": diffs read from now on use the new context, and
+    /// the ones on screen are read again.
+    fn apply_diff_context_setting(&mut self) {
+        let collapse = self.config.flow_diff_collapse_unchanged;
+        if collapse == self.diff_collapse_unchanged {
+            return;
+        }
+        self.diff_collapse_unchanged = collapse;
+        set_collapse_unchanged(collapse);
+        self.compare_diff_cache.clear();
+        self.compare_diff_pending.clear();
+        self.compare_epoch += 1;
+        self.compare_diff_wanted.extend(self.compare_stream_files.iter().cloned());
+        let Some(file) = self.inspector_state.selected_file.clone() else {
+            return;
+        };
+        if self.inspector_state.conflict_editor.is_some() {
+            return;
+        }
+        let source = if self.inspector_state.is_working_tree {
+            if self.inspector_state.is_staged {
+                DiffSource::Staged
+            } else {
+                DiffSource::Unstaged
+            }
+        } else if let Some(md) = self.multi_commit_detail.as_ref() {
+            DiffSource::Compare {
+                from: md.base.clone(),
+                to: md.target.clone(),
+            }
+        } else if let Some(detail) = self.commit_detail.as_ref() {
+            DiffSource::Commit {
+                hash: detail.hash.clone(),
+                parent: detail.parents.first().cloned(),
+            }
+        } else {
+            return;
+        };
+        self.inspector_state.diff_selection.clear();
+        self.request_file_diff(source, &file, false);
+    }
+
+    /// Follows the blame settings: turning blame off closes the blames on screen; changing
+    /// `-w -M` reads them again.
+    fn apply_blame_settings(&mut self) {
+        let options = (
+            self.config.blame_enabled,
+            self.config.blame_ignore_whitespace_and_moves,
+        );
+        if options == self.blame_options {
+            return;
+        }
+        self.blame_options = options;
+        self.editor_blame_result = None;
+        self.diff_blame_result = None;
+        if !self.config.blame_enabled {
+            self.editor_blame_active = false;
+            self.diff_blame_active = false;
+            return;
+        }
+        if self.editor_blame_active
+            && let Some(path) = self.editor_file_path.clone()
+        {
+            self.request_blame(BlameTarget::Editor, path);
+        } else if self.diff_blame_active
+            && let Some(file) = self.inspector_state.selected_file.clone()
+        {
+            self.request_blame(BlameTarget::Diff, file.path);
         }
     }
 
@@ -2504,6 +2623,10 @@ impl CtrlGitApp {
 impl eframe::App for CtrlGitApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctrlgit_core::git::inproc::set_enabled(self.config.git_in_process_reads);
+        // The Settings page and the diff toolbar both change the diff style.
+        self.inspector_state.diff_mode = diff_mode_of(&self.config.diff_style);
+        self.apply_blame_settings();
+        self.apply_diff_context_setting();
         crate::theme::set_editor_settings(self.config.editor_font_size, self.config.editor_tab_size);
         let refresh_interval_seconds = self.config.repository_refresh_interval_seconds.clamp(1, 60);
         if refresh_interval_seconds != self.last_refresh_interval_seconds {
@@ -2835,6 +2958,8 @@ impl eframe::App for CtrlGitApp {
         }) {
             let default_dir = self.default_clone_dir();
             self.clone_repo_modal.open(default_dir);
+            // The Settings default, as it is now (the modal outlives a change to it).
+            self.clone_repo_modal.recurse_submodules = self.config.clone_recurse_submodules;
         } else if ui
             .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::O))
         {
@@ -3017,6 +3142,8 @@ impl eframe::App for CtrlGitApp {
                             if ui.button("Clone Repository... (Ctrl+Shift+O)").clicked() {
                                 let default_dir = self.default_clone_dir();
                                 self.clone_repo_modal.open(default_dir);
+                                // The Settings default, as it is now (the modal outlives a change to it).
+                                self.clone_repo_modal.recurse_submodules = self.config.clone_recurse_submodules;
                                 ui.close();
                             }
                             if self.active_tab == AppTab::Settings {
@@ -3052,6 +3179,8 @@ impl eframe::App for CtrlGitApp {
                             if ui.button("Clone Repository... (Ctrl+Shift+O)").clicked() {
                                 let default_dir = self.default_clone_dir();
                                 self.clone_repo_modal.open(default_dir);
+                                // The Settings default, as it is now (the modal outlives a change to it).
+                                self.clone_repo_modal.recurse_submodules = self.config.clone_recurse_submodules;
                                 ui.close();
                             }
                             ui.separator();
@@ -3748,6 +3877,8 @@ impl eframe::App for CtrlGitApp {
                             SidebarAction::CloneRepoPrompt => {
                                 let default_dir = self.default_clone_dir();
                                 self.clone_repo_modal.open(default_dir);
+                                // The Settings default, as it is now (the modal outlives a change to it).
+                                self.clone_repo_modal.recurse_submodules = self.config.clone_recurse_submodules;
                             }
                             SidebarAction::OpenWorktree(path) => {
                                 next_open_repo = Some(path);
@@ -3809,6 +3940,8 @@ impl eframe::App for CtrlGitApp {
                             if ui.button("Clone Repository...").clicked() {
                                 let default_dir = self.default_clone_dir();
                                 self.clone_repo_modal.open(default_dir);
+                                // The Settings default, as it is now (the modal outlives a change to it).
+                                self.clone_repo_modal.recurse_submodules = self.config.clone_recurse_submodules;
                             }
                         });
                     });
@@ -3838,9 +3971,10 @@ impl eframe::App for CtrlGitApp {
             if sb_sep_resp.dragged() {
                 let delta = sb_sep_resp.drag_delta().x;
                 self.config.sidebar_width = (self.config.sidebar_width + delta).clamp(140.0, 600.0);
-                if ui.input(|i| i.pointer.any_released()) {
-                    let _ = ctrlgit_core::config::save_config(&self.config);
-                }
+            }
+            // Saved once, when the drag ends: `dragged()` is already false on the release frame.
+            if sb_sep_resp.drag_stopped() {
+                let _ = ctrlgit_core::config::save_config(&self.config);
             }
             if sb_sep_resp.double_clicked() {
                 self.config.sidebar_width = 240.0;
@@ -4030,9 +4164,9 @@ impl eframe::App for CtrlGitApp {
                         let delta = insp_sep_resp.drag_delta().x;
                         self.config.inspector_width =
                             (self.config.inspector_width - delta).clamp(200.0, 750.0);
-                        if ui.input(|i| i.pointer.any_released()) {
-                            let _ = ctrlgit_core::config::save_config(&self.config);
-                        }
+                    }
+                    if insp_sep_resp.drag_stopped() {
+                        let _ = ctrlgit_core::config::save_config(&self.config);
                     }
                     if insp_sep_resp.double_clicked() {
                         self.config.inspector_width = 340.0;
@@ -4210,17 +4344,20 @@ impl eframe::App for CtrlGitApp {
                                     let is_split = self.inspector_state.diff_mode == DiffMode::SideBySide;
                                     let is_unified = self.inspector_state.diff_mode == DiffMode::Unified;
                                     if codicon_icon_toggle_button(ui, Codicon::DiffSplit, 14.0, is_split, "Side-by-Side Diff").clicked() {
-                                        self.inspector_state.diff_mode = DiffMode::SideBySide;
+                                        self.set_diff_mode(DiffMode::SideBySide);
                                     }
                                     if codicon_icon_toggle_button(ui, Codicon::DiffUnified, 14.0, is_unified, "Unified Diff").clicked() {
-                                        self.inspector_state.diff_mode = DiffMode::Unified;
+                                        self.set_diff_mode(DiffMode::Unified);
                                     }
                                     ui.separator();
-                                    let is_blame = self.diff_blame_active;
-                                    if codicon_icon_toggle_button(ui, Codicon::Search, 14.0, is_blame, "Toggle Git Blame").clicked() {
-                                        self.diff_blame_active = !self.diff_blame_active;
-                                        if self.diff_blame_active && self.diff_blame_result.is_none() {
-                                            self.request_blame(BlameTarget::Diff, file.path.clone());
+                                    // Hidden when blame is turned off in Settings.
+                                    if self.config.blame_enabled {
+                                        let is_blame = self.diff_blame_active;
+                                        if codicon_icon_toggle_button(ui, Codicon::Search, 14.0, is_blame, "Toggle Git Blame").clicked() {
+                                            self.diff_blame_active = !self.diff_blame_active;
+                                            if self.diff_blame_active && self.diff_blame_result.is_none() {
+                                                self.request_blame(BlameTarget::Diff, file.path.clone());
+                                            }
                                         }
                                     }
                                     ui.label(egui::RichText::new(if self.diff_blame_active { "Blame" } else { "Diff:" }).font(font_small()).color(if self.diff_blame_active { COLOR_ACCENT_CYAN } else { COLOR_TEXT_DIM }));
@@ -4272,7 +4409,8 @@ impl eframe::App for CtrlGitApp {
                             // Diff Viewer Full Width/Height Body or Blame
                             if self.diff_blame_active {
                                 if let Some(ref blame) = self.diff_blame_result {
-                                    render_interactive_blame(ui, &file.path, blame, &mut self.blame_jump_commit);
+                                    let heat = BlameHeat::from_config(&self.config);
+                                    render_interactive_blame(ui, &file.path, blame, heat, &mut self.blame_jump_commit);
                                 } else {
                                     ui.centered_and_justified(|ui| {
                                         ui.spinner();
@@ -4429,6 +4567,8 @@ impl eframe::App for CtrlGitApp {
                             content,
                             self.editor_blame_result.as_ref(),
                             self.editor_blame_active,
+                            self.config.blame_enabled,
+                            BlameHeat::from_config(&self.config),
                             &mut toggle_blame,
                             &mut close_editor,
                             &mut self.blame_jump_commit,
@@ -4921,8 +5061,7 @@ impl eframe::App for CtrlGitApp {
                                                     )
                                                     .clicked()
                                                     {
-                                                        self.inspector_state.diff_mode =
-                                                            DiffMode::SideBySide;
+                                                        self.set_diff_mode(DiffMode::SideBySide);
                                                     }
                                                     if codicon_icon_toggle_button(
                                                         ui,
@@ -4933,8 +5072,7 @@ impl eframe::App for CtrlGitApp {
                                                     )
                                                     .clicked()
                                                     {
-                                                        self.inspector_state.diff_mode =
-                                                            DiffMode::Unified;
+                                                        self.set_diff_mode(DiffMode::Unified);
                                                     }
                                                     ui.separator();
                                                     if ui
@@ -5251,9 +5389,9 @@ impl eframe::App for CtrlGitApp {
                                     let delta = sep_resp.drag_delta().x;
                                     self.config.inspector_width =
                                         (self.config.inspector_width - delta).clamp(220.0, 600.0);
-                                    if ui.input(|i| i.pointer.any_released()) {
-                                        let _ = ctrlgit_core::config::save_config(&self.config);
-                                    }
+                                }
+                                if sep_resp.drag_stopped() {
+                                    let _ = ctrlgit_core::config::save_config(&self.config);
                                 }
                                 if sep_resp.double_clicked() {
                                     self.config.inspector_width = 300.0;
@@ -5560,6 +5698,8 @@ impl eframe::App for CtrlGitApp {
             self.open_repo_modal.close();
             let default_dir = self.default_clone_dir();
             self.clone_repo_modal.open(default_dir);
+            // The Settings default, as it is now (the modal outlives a change to it).
+            self.clone_repo_modal.recurse_submodules = self.config.clone_recurse_submodules;
         }
 
         if let Some((url, target_path, recurse)) = self.clone_repo_modal.render(&ctx) {
@@ -5615,10 +5755,19 @@ impl eframe::App for CtrlGitApp {
             self.config.show_author = self.graph_state.show_author;
             self.config.show_date = self.graph_state.show_date;
             self.config.show_sha = self.graph_state.show_sha;
-            if ui.input(|i| i.pointer.any_released()) {
-                let _ = ctrlgit_core::config::save_config(&self.config);
-            }
+            self.graph_columns_unsaved = true;
         }
+        // A column drag changes the config on every frame; save once the button is up.
+        if self.graph_columns_unsaved && !ui.input(|i| i.pointer.any_down()) {
+            self.graph_columns_unsaved = false;
+            let _ = ctrlgit_core::config::save_config(&self.config);
+        }
+    }
+
+    /// Saves the configuration once more on the way out, for anything changed since the last
+    /// save (a width still being dragged, say).
+    fn on_exit(&mut self) {
+        let _ = ctrlgit_core::config::save_config(&self.config);
     }
 }
 
@@ -5631,9 +5780,16 @@ fn last_opened_repo(config: &CtrlGitConfig) -> Option<String> {
         .filter(|repo| std::path::Path::new(repo).join(".git").exists())
 }
 
-fn new_conflict_editor(repo_root: &str, path: &str) -> Result<ConflictEditorState, String> {
+fn new_conflict_editor(
+    repo_root: &str,
+    path: &str,
+    auto_resolve: bool,
+) -> Result<ConflictEditorState, String> {
     let versions = get_conflict_versions(repo_root, path).map_err(|error| error.to_string())?;
     let mut editor = ConflictEditorState::new(path.to_string(), versions);
+    if auto_resolve {
+        editor.auto_resolve_trivial();
+    }
     let (current_label, incoming_label) = get_merge_side_labels(repo_root);
     editor.current_label = current_label;
     editor.incoming_label = incoming_label;

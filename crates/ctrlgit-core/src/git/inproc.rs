@@ -882,7 +882,7 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     String::from_utf8(out).map_err(|_| "non-UTF-8 path".into())
 }
 
-/// Hunks with 5 lines of context, in git's format: `@@ -a,b +c,d @@ <function>` headers where a
+/// Hunks with [`crate::ops::diff_context_lines`] lines of context (5 by default), in git's format: `@@ -a,b +c,d @@ <function>` headers where a
 /// count of 1 is omitted and an empty side starts at the line before, and
 /// `\ No newline at end of file` after a last line without one.
 pub(crate) fn unified_hunks(
@@ -901,9 +901,14 @@ pub(crate) fn unified_hunks(
         out: Vec::new(),
         old_lines,
     };
-    let out = UnifiedDiff::new(&diff, &input, sink, ContextSize::symmetrical(5))
-        .consume()
-        .map_err(err)?;
+    let out = UnifiedDiff::new(
+        &diff,
+        &input,
+        sink,
+        ContextSize::symmetrical(crate::ops::diff_context_lines()),
+    )
+    .consume()
+    .map_err(err)?;
     String::from_utf8(out).or_else(|e| Ok(String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 

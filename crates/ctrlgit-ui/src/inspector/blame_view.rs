@@ -2,7 +2,8 @@ use crate::app::render_tab_item;
 use crate::icons::*;
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
-use ctrlgit_core::types::FileBlameResult;
+use ctrlgit_core::config::CtrlGitConfig;
+use ctrlgit_core::types::{BlameLine, FileBlameResult};
 
 const COLOR_BLAME_BG_GUTTER: Color32 = Color32::from_rgb(17, 19, 23);
 const COLOR_BLAME_GUTTER_SEP: Color32 = Color32::from_rgb(44, 49, 58);
@@ -22,6 +23,8 @@ pub fn render_file_editor_view(
     content: &str,
     blame_result: Option<&FileBlameResult>,
     is_blame_active: bool,
+    blame_allowed: bool,
+    blame_heat: Option<BlameHeat>,
     on_toggle_blame: &mut bool,
     on_close: &mut bool,
     on_select_commit: &mut Option<String>,
@@ -98,43 +101,46 @@ pub fn render_file_editor_view(
                         }
                     }
 
-                    ui.separator();
+                    // Hidden when blame is turned off in Settings.
+                    if blame_allowed {
+                        ui.separator();
 
-                    // Blame Toggle Button with active highlight
-                    if codicon_icon_toggle_button(
-                        ui,
-                        Codicon::Search,
-                        14.0,
-                        is_blame_active,
-                        "Toggle Git Blame",
-                    )
-                    .clicked()
-                    {
-                        *on_toggle_blame = true;
-                    }
-                    let blame_btn = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new(if is_blame_active {
-                                "Hide Blame"
-                            } else {
-                                "Show Blame"
-                            })
-                            .font(font_small())
-                            .color(if is_blame_active {
-                                COLOR_ACCENT_CYAN
-                            } else {
-                                COLOR_TEXT_MUTED
-                            })
-                            .strong(),
+                        // Blame Toggle Button with active highlight
+                        if codicon_icon_toggle_button(
+                            ui,
+                            Codicon::Search,
+                            14.0,
+                            is_blame_active,
+                            "Toggle Git Blame",
                         )
-                        .fill(if is_blame_active {
-                            COLOR_BG_SELECTED
-                        } else {
-                            Color32::TRANSPARENT
-                        }),
-                    );
-                    if blame_btn.clicked() {
-                        *on_toggle_blame = true;
+                        .clicked()
+                        {
+                            *on_toggle_blame = true;
+                        }
+                        let blame_btn = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new(if is_blame_active {
+                                    "Hide Blame"
+                                } else {
+                                    "Show Blame"
+                                })
+                                .font(font_small())
+                                .color(if is_blame_active {
+                                    COLOR_ACCENT_CYAN
+                                } else {
+                                    COLOR_TEXT_MUTED
+                                })
+                                .strong(),
+                            )
+                            .fill(if is_blame_active {
+                                COLOR_BG_SELECTED
+                            } else {
+                                Color32::TRANSPARENT
+                            }),
+                        );
+                        if blame_btn.clicked() {
+                            *on_toggle_blame = true;
+                        }
                     }
                 },
             );
@@ -145,7 +151,7 @@ pub fn render_file_editor_view(
         // Editor Body
         if is_blame_active {
             if let Some(blame) = blame_result {
-                render_interactive_blame(ui, file_path, blame, on_select_commit);
+                render_interactive_blame(ui, file_path, blame, blame_heat, on_select_commit);
             } else {
                 ui.centered_and_justified(|ui| {
                     ui.label(
@@ -240,11 +246,69 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str) {
         });
 }
 
+/// The blame age heat-map (`ctrlgit.fileBlame.age.*`): a stripe at the left of each blamed line,
+/// from the recent colour for today's lines to the old one for lines older than `old_after_days`.
+#[derive(Debug, Clone, Copy)]
+pub struct BlameHeat {
+    pub recent: Color32,
+    pub old: Color32,
+    pub old_after_days: u32,
+    /// Unix seconds the ages are measured from.
+    pub now: i64,
+}
+
+impl BlameHeat {
+    /// The heat-map the settings ask for, `None` when it is turned off.
+    pub fn from_config(config: &CtrlGitConfig) -> Option<Self> {
+        if !config.file_blame_age_enabled {
+            return None;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |age| age.as_secs() as i64);
+        Some(Self {
+            recent: parse_hex_color(&config.file_blame_age_recent_color)
+                .unwrap_or(Color32::from_rgb(0xe5, 0x53, 0x4b)),
+            old: parse_hex_color(&config.file_blame_age_old_color)
+                .unwrap_or(Color32::from_rgb(0x31, 0x6d, 0xca)),
+            old_after_days: config.file_blame_age_old_after_days.max(1),
+            now,
+        })
+    }
+
+    /// The stripe colour of a blamed line; lines not committed yet count as new.
+    pub fn color(&self, line: &BlameLine) -> Color32 {
+        let age_days = if line.committed {
+            (self.now - line.date).max(0) as f32 / 86_400.0
+        } else {
+            0.0
+        };
+        let t = (age_days / self.old_after_days as f32).clamp(0.0, 1.0);
+        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+        Color32::from_rgb(
+            mix(self.recent.r(), self.old.r()),
+            mix(self.recent.g(), self.old.g()),
+            mix(self.recent.b(), self.old.b()),
+        )
+    }
+}
+
+/// `#rrggbb` (the `#` optional) as a colour.
+fn parse_hex_color(text: &str) -> Option<Color32> {
+    let hex = text.trim().trim_start_matches('#');
+    if hex.len() != 6 {
+        return None;
+    }
+    let channel = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
+    Some(Color32::from_rgb(channel(0)?, channel(2)?, channel(4)?))
+}
+
 /// Interactive Git Blame Viewer with sticky blame annotations, clickable commit hashes, and tooltips
 pub fn render_interactive_blame(
     ui: &mut Ui,
     file_path: &str,
     blame: &FileBlameResult,
+    heat: Option<BlameHeat>,
     on_select_commit: &mut Option<String>,
 ) {
     let lines_count = blame.lines.len().max(blame.content.len());
@@ -303,6 +367,13 @@ pub fn render_interactive_blame(
                 // 3. Sticky Blame Gutter
                 let gutter_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + blame_gutter_w, draw_bottom));
                 ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, COLOR_BLAME_BG_GUTTER);
+                if let (Some(heat), Some(line)) = (heat, blame_line) {
+                    let stripe = Rect::from_min_max(
+                        pos2(view_left, row_rect.top()),
+                        pos2(view_left + 3.0, draw_bottom),
+                    );
+                    ui.painter().rect_filled(stripe, CornerRadius::ZERO, heat.color(line));
+                }
 
                 // Line number
                 ui.painter().text(
@@ -429,5 +500,42 @@ fn format_full_date(ts: i64) -> String {
         dt.format("%Y-%m-%d %H:%M:%S UTC").to_string()
     } else {
         ts.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(date: i64, committed: bool) -> BlameLine {
+        BlameLine {
+            hash: "abc".into(),
+            author: "A".into(),
+            date,
+            summary: String::new(),
+            committed,
+            previous: None,
+        }
+    }
+
+    #[test]
+    fn heat_map_follows_the_age_settings() {
+        let mut config = CtrlGitConfig::default();
+        config.file_blame_age_recent_color = "#ff0000".into();
+        config.file_blame_age_old_color = "0000ff".into();
+        config.file_blame_age_old_after_days = 10;
+        let mut heat = BlameHeat::from_config(&config).expect("on by default");
+        heat.now = 100 * 86_400;
+        assert_eq!(heat.color(&line(heat.now, true)), Color32::from_rgb(255, 0, 0));
+        assert_eq!(heat.color(&line(heat.now - 5 * 86_400, true)), Color32::from_rgb(128, 0, 128));
+        assert_eq!(heat.color(&line(0, true)), Color32::from_rgb(0, 0, 255));
+        assert_eq!(heat.color(&line(0, false)), Color32::from_rgb(255, 0, 0), "not committed yet");
+
+        config.file_blame_age_recent_color = "not a colour".into();
+        let fallback = BlameHeat::from_config(&config).expect("heat-map");
+        assert_eq!(fallback.recent, Color32::from_rgb(0xe5, 0x53, 0x4b));
+
+        config.file_blame_age_enabled = false;
+        assert!(BlameHeat::from_config(&config).is_none());
     }
 }

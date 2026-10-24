@@ -1116,6 +1116,30 @@ pub fn update_submodules(root: &str, paths: Option<&[String]>, recursive: bool) 
     Ok(())
 }
 
+static DIFF_FULL_CONTEXT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Follows the "Collapse unchanged regions" setting (`ctrlgit.flowDiff.collapseUnchanged`):
+/// collapsed, diffs show 5 lines around each change; expanded, the whole file.
+pub fn set_collapse_unchanged(collapse: bool) {
+    DIFF_FULL_CONTEXT.store(!collapse, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Lines of context around each change in the diffs CtrlGit shows.
+pub fn diff_context_lines() -> u32 {
+    if DIFF_FULL_CONTEXT.load(std::sync::atomic::Ordering::Relaxed) {
+        // More than any file a diff is shown for: every unchanged line stays.
+        1_000_000
+    } else {
+        5
+    }
+}
+
+/// `-U<context>` for the `git diff` commands, matching [`diff_context_lines`].
+fn context_flag() -> String {
+    format!("-U{}", diff_context_lines())
+}
+
 /// The two commits a diff of `source` compares, when both are fixed (full object ids) and its
 /// result can be cached: `(from, to)`, `from` being `None` for the empty tree.
 fn fixed_revisions(source: &DiffSource) -> Option<(Option<&str>, &str)> {
@@ -1219,9 +1243,10 @@ pub fn get_file_diff_cli(
     file_path: &str,
     status: &str,
 ) -> AppResult<String> {
+    let context_arg = context_flag();
     let mut args = vec![
         "diff",
-        "-U5",
+        &context_arg,
         "--no-color",
         "--no-ext-diff",
         "--submodule=short",
@@ -1267,7 +1292,7 @@ pub fn get_file_diff_cli(
             root,
             &[
                 "diff",
-                "-U5",
+                &context_arg,
                 "--no-color",
                 "--no-index",
                 "/dev/null",
@@ -1283,6 +1308,7 @@ pub fn get_file_diff_cli(
 }
 
 pub fn get_commit_diff(root: &str, hash: &str) -> AppResult<Vec<FilePatch>> {
+    let context_arg = context_flag();
     let files_out = git_exec(
         root,
         &[
@@ -1305,7 +1331,7 @@ pub fn get_commit_diff(root: &str, hash: &str) -> AppResult<Vec<FilePatch>> {
         &[
             "show",
             "--patch",
-            "-U5",
+            &context_arg,
             "-m",
             "--first-parent",
             "--no-color",
@@ -1567,11 +1593,12 @@ pub fn get_blame(root: &str, file_path: &str) -> AppResult<String> {
 }
 
 pub fn get_compare_diff(root: &str, base: &str, target: &str) -> AppResult<String> {
+    let context_arg = context_flag();
     let output = git_exec(
         root,
         &[
             "diff",
-            "-U5",
+            &context_arg,
             "--stat",
             "--patch",
             "--no-color",
@@ -1621,6 +1648,7 @@ fn read_compare_file_diff(
     target: &str,
     path: &str,
 ) -> AppResult<String> {
+    let context_arg = context_flag();
     if crate::git::inproc::enabled() {
         match crate::git::inproc::tree_file_diff(root, Some(base), target, path) {
             Ok(diff) => return Ok(diff),
@@ -1629,7 +1657,7 @@ fn read_compare_file_diff(
     }
     let output = git_exec(
         root,
-        &["diff", "-U5", "--no-color", base, target, "--", path],
+        &["diff", &context_arg, "--no-color", base, target, "--", path],
     )?;
     Ok(output)
 }
@@ -1949,21 +1977,41 @@ pub fn worktree_prune(root: &str) -> AppResult<()> {
 
 /// Blame of the working-tree file `file_path`, remembered until `HEAD` or the file changes.
 pub fn get_file_blame(root: &str, file_path: &str) -> AppResult<FileBlameResult> {
+    get_file_blame_with(root, file_path, false)
+}
+
+/// [`get_file_blame`], with `-w -M` when `ignore_whitespace_and_moves` (the
+/// `ctrlgit.blame.ignoreWhitespaceAndMoves` setting): whitespace-only changes and lines moved
+/// within the file keep the commit that wrote them.
+pub fn get_file_blame_with(
+    root: &str,
+    file_path: &str,
+    ignore_whitespace_and_moves: bool,
+) -> AppResult<FileBlameResult> {
     use crate::git::inproc_cache;
-    if let Some(blame) = inproc_cache::file_blame(root, file_path) {
+    if let Some(blame) = inproc_cache::file_blame(root, file_path, ignore_whitespace_and_moves) {
         return Ok(blame);
     }
     // Read the key first: a commit or an edit while git runs then misses the cache.
-    let key = inproc_cache::blame_cache_key(root, file_path);
-    let blame = read_file_blame(root, file_path)?;
+    let key = inproc_cache::blame_cache_key(root, file_path, ignore_whitespace_and_moves);
+    let blame = read_file_blame(root, file_path, ignore_whitespace_and_moves)?;
     if let Some(key) = key {
         inproc_cache::put_file_blame(key, &blame);
     }
     Ok(blame)
 }
 
-fn read_file_blame(root: &str, file_path: &str) -> AppResult<FileBlameResult> {
-    let raw = git_exec(root, &["blame", "--line-porcelain", "--", file_path])?;
+fn read_file_blame(
+    root: &str,
+    file_path: &str,
+    ignore_whitespace_and_moves: bool,
+) -> AppResult<FileBlameResult> {
+    let mut args = vec!["blame", "--line-porcelain"];
+    if ignore_whitespace_and_moves {
+        args.extend(["-w", "-M"]);
+    }
+    args.extend(["--", file_path]);
+    let raw = git_exec(root, &args)?;
     let lines = parse_blame(&raw);
     let full_path = std::path::Path::new(root).join(file_path);
     let content = if full_path.exists() {

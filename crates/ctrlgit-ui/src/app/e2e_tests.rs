@@ -213,6 +213,13 @@ impl Driver {
         Self::open_with(repo, |_| {})
     }
 
+    /// Opens the repository with `config`, as the app does at startup with the saved one.
+    fn open_with_config(repo: &Path, config: CtrlGitConfig) -> Self {
+        Self::open_with(repo, |app| {
+            *app = CtrlGitApp::from_context(&app.repaint, Some(repo.to_path_buf()), config);
+        })
+    }
+
     /// Opens the repository after `setup` has changed the app's initial state, for panels that
     /// start collapsed.
     fn open_with(repo: &Path, setup: impl FnOnce(&mut CtrlGitApp)) -> Self {
@@ -719,6 +726,134 @@ fn e2e_multi_commit_selection_reads_files_in_the_background() {
             assert_eq!(paths, ["a.txt", "dir/c.txt"]);
         },
     );
+}
+
+#[test]
+fn e2e_diff_style_setting_applies_now_and_after_a_restart() {
+    run_isolated("e2e_diff_style_setting_applies_now_and_after_a_restart", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        assert_eq!(d.app.inspector_state.diff_mode, DiffMode::Unified);
+
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.click_label("Diff & Blame");
+        d.click_label("Side-by-Side (Split)");
+        assert_eq!(d.app.config.diff_style, "side-by-side");
+        d.settle();
+        assert_eq!(d.app.inspector_state.diff_mode, DiffMode::SideBySide);
+
+        // A restart reads the saved file.
+        let saved = ctrlgit_core::config::load_config();
+        assert_eq!(saved.diff_style, "side-by-side");
+        let mut restarted = Driver::open_with_config(&repo, saved);
+        restarted.settle();
+        assert_eq!(restarted.app.inspector_state.diff_mode, DiffMode::SideBySide);
+
+        // The diff toolbar's toggle is the same setting.
+        restarted.app.set_diff_mode(DiffMode::Unified);
+        assert_eq!(ctrlgit_core::config::load_config().diff_style, "unified");
+    });
+}
+
+#[test]
+fn e2e_dragged_sidebar_width_is_saved() {
+    run_isolated("e2e_dragged_sidebar_width_is_saved", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let before = d.app.config.sidebar_width;
+        let y = VIEWPORT.y / 2.0;
+        d.drag(Pos2::new(before, y), Pos2::new(before + 60.0, y));
+        let after = d.app.config.sidebar_width;
+        assert!(after > before + 30.0, "the drag widened the sidebar: {before} -> {after}");
+        assert_eq!(ctrlgit_core::config::load_config().sidebar_width, after);
+
+        // Anything not saved yet is saved on the way out.
+        d.app.config.inspector_width = 512.0;
+        eframe::App::on_exit(&mut d.app);
+        assert_eq!(ctrlgit_core::config::load_config().inspector_width, 512.0);
+    });
+}
+
+#[test]
+fn e2e_blame_settings_hide_and_reread_blame() {
+    run_isolated("e2e_blame_settings_hide_and_reread_blame", |area| {
+        let mut d = Driver::open(&fixture_repo(area));
+        d.app.editor_blame_active = true;
+        d.app.open_editor_file("a.txt".into());
+        d.run_until("the blame of a.txt", |app| app.editor_blame_result.is_some());
+
+        // -w -M changed: the blame is read again.
+        d.app.config.blame_ignore_whitespace_and_moves = true;
+        d.settle();
+        assert!(d.app.editor_blame_active);
+        d.run_until("the blame read again", |app| app.editor_blame_result.is_some());
+
+        // Blame turned off: the blame closes and its button is gone.
+        d.app.config.blame_enabled = false;
+        d.settle();
+        assert!(!d.app.editor_blame_active);
+        assert!(d.app.editor_blame_result.is_none());
+        assert!(!d.has("Show Blame"));
+    });
+}
+
+#[test]
+fn e2e_collapse_unchanged_off_shows_the_whole_file() {
+    run_isolated("e2e_collapse_unchanged_off_shows_the_whole_file", |area| {
+        let repo = fixture_repo(area);
+        let body: String = (1..=40).map(|n| format!("line {n}\n")).collect();
+        fs::write(repo.join("long.txt"), &body).expect("write long.txt");
+        git(&repo, &["add", "long.txt"]);
+        git(&repo, &["commit", "-qm", "long"]);
+        fs::write(repo.join("long.txt"), body.replace("line 20\n", "line twenty\n"))
+            .expect("edit long.txt");
+        let mut d = Driver::open(&repo);
+        let file = FileChange {
+            status: "M".into(),
+            path: "long.txt".into(),
+            old_path: None,
+        };
+        d.app.inspector_state.selected_file = Some(file.clone());
+        d.app.inspector_state.is_working_tree = true;
+        d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+        d.run_until("the collapsed diff", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|diff| diff.contains("+line twenty"))
+        });
+        let collapsed = d.app.inspector_state.diff_content.clone().unwrap();
+        assert!(!collapsed.contains(" line 1\n"), "5 lines of context only:\n{collapsed}");
+
+        d.app.config.flow_diff_collapse_unchanged = false;
+        d.run_until("the whole file", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|diff| diff.contains(" line 1\n"))
+        });
+        assert!(d.app.inspector_state.diff_content.as_deref().unwrap().contains(" line 40\n"));
+        d.app.config.flow_diff_collapse_unchanged = true;
+        d.settle();
+    });
+}
+
+#[test]
+fn e2e_cherry_pick_without_prompt_applies_right_away() {
+    run_isolated("e2e_cherry_pick_without_prompt_applies_right_away", |area| {
+        let repo = fixture_repo(area);
+        // The working-tree edit comes along; the cherry-pick runs with --autostash.
+        git(&repo, &["switch", "-q", "-c", "side", "HEAD~1"]);
+        let mut d = Driver::open(&repo);
+        let second = git_stdout(&repo, &["rev-parse", "main"]).trim().to_string();
+
+        d.app.open_cherry_pick_editor(std::slice::from_ref(&second));
+        assert!(d.app.rebase_editor.is_some(), "prompted by default");
+        d.app.rebase_editor = None;
+
+        d.app.config.cherry_pick_prompt_confirmation = false;
+        d.app.open_cherry_pick_editor(std::slice::from_ref(&second));
+        assert!(d.app.rebase_editor.is_none(), "no editor when the prompt is off");
+        d.run_until("the cherry-pick", |app| !app.git_action_running);
+        assert_eq!(
+            fs::read_to_string(repo.join("a.txt")).expect("read a.txt"),
+            "one\ntwo\n"
+        );
+    });
 }
 
 fn git_stdout(dir: &Path, args: &[&str]) -> String {

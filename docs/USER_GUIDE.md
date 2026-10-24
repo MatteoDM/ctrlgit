@@ -112,7 +112,7 @@ Local tags are yellow badges in the graph and rows under **TAGS** in the sidebar
 ## 4. Diff Viewer & Line-Level Partial Staging
 
 ### Split & Unified Diff Modes
-Toggle between **Side-by-Side (Split)** and **Unified** modes using the buttons in the diff header. The diff viewer renders 5 lines of surrounding context (`-U5`) and provides code syntax highlighting.
+Toggle between **Side-by-Side (Split)** and **Unified** modes using the buttons in the diff header; the choice is the *Default Diff Presentation* setting and is kept after a restart. The diff viewer renders 5 lines of surrounding context (`-U5`), or the whole file when *Collapse unchanged regions* is off, and provides code syntax highlighting.
 
 ### Drag-to-Select Line Ranges
 1. Open any uncommitted file from the **WIP** row or stage inspector.
@@ -246,14 +246,14 @@ Press **`Ctrl + \``** or click the **`>_`** button in the top toolbar to toggle 
 ## 11. Preferences & Settings
 
 Press **`Ctrl + ,`** or use *File → Settings* to open **Settings**. A search box filters every category; changes are saved immediately.
-- **General**: Performance (*Built-in fast reader*, on by default: the history, branches, stashes, working-tree status, commit details and diffs are read inside CtrlGit instead of starting `git` for each, which matters where every `git` command is slow, as on Windows machines with antivirus scanning; turn it off to use `git` for everything), pull defaults (rebase / autostash), repository refresh interval (default every 5 seconds; 1 to 60 seconds; at most every 30 seconds while the window is in the background), automatic fetch interval (default every 5 minutes, `0` turns it off), clone and workspace defaults, external code editor, prompts, recent repositories.
+- **General**: Performance (*Built-in fast reader*, on by default: the history, branches, stashes, working-tree status, commit details and diffs are read inside CtrlGit instead of starting `git` for each, which matters where every `git` command is slow, as on Windows machines with antivirus scanning; turn it off to use `git` for everything), pull defaults (rebase / autostash), repository refresh interval (default every 5 seconds; 1 to 60 seconds; at most every 30 seconds while the window is in the background), automatic fetch interval (default every 5 minutes, `0` turns it off), clone and workspace defaults, external code editor, prompts (*Prompt before cherry-pick*: review the commits in the interactive cherry-pick editor, or apply them right away), recent repositories.
 - **Appearance**: Panel sizes, interface zoom (default `1.2x`, equivalent to two `Ctrl +` presses), sidebar (`Ctrl + Shift + B`) and inspector (`Ctrl + B`) visibility, Git action bar, theme.
 - **Git & Identity**: Author name and e-mail attached to your commits.
 - **Graph View**: Number of commits loaded at start, Author / Date / SHA columns, branch and lane colours.
-- **Submodules & Worktrees**: Submodule updates on checkout and in the background, status badges, worktree folder.
-- **Diff & Blame**: Default diff style (unified or split) and blame annotations.
+- **Submodules & Worktrees**: Submodule updates on checkout (always in the background), recursive updates, status badges in the sidebar, worktree folder.
+- **Diff & Blame**: Default diff style (unified or split, also switched from the diff header); *Collapse unchanged regions* (5 lines around each change, or the whole file); *Auto-resolve trivial conflicts* (the conflict editor pre-selects a side when both sides agree or only one changed, written only when you save); blame: show the blame toggle, ignore whitespace and moved lines (`-w -M`), and an age heat-map stripe from recent to old after a number of days.
 - **Editor & Line Endings**: Font size (default 12) and tab size (default 4) of code in the diff viewer, blame view and conflict editor; line endings of files CtrlGit saves, such as resolved conflicts (*Keep the file's*, LF or CRLF); and Git's `core.autocrlf` for this repository or globally (*Not set*, `true`, `input`, `false`). `true` is the usual choice on Windows and `input` on macOS and Linux; changing it affects checkouts and commits from then on, not files already in your folder.
 - **Confirmations**: Choose which destructive actions (discard all, discard files, discard selected lines, hard reset, drop stash, clear stashes) ask before running. All are on by default.
 - **Shortcuts**: Keyboard and mouse cheat sheet.
 
-The external terminal opened by the terminal button is detected automatically (on Linux `xdg-terminal-exec` first, then common emulators). Settings are saved to `~/.config/ctrlgit/config.json` (macOS: `~/Library/Application Support/ctrlgit/`, Windows: `%APPDATA%\ctrlgit\`).
+The external terminal opened by the terminal button is detected automatically (on Linux `xdg-terminal-exec` first, then common emulators). Panel widths you drag are saved when you let go. Settings are saved to `~/.config/ctrlgit/config.json` (macOS: `~/Library/Application Support/ctrlgit/`, Windows: `%APPDATA%\ctrlgit\`).

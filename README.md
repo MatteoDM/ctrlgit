@@ -47,7 +47,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
 - **In-place Merge Conflict Editor**: Working Changes marks conflicted files with a cyan `C`; selecting one opens side-by-side current/incoming panels with line and whole-side selection, a conflict navigator, editable output, protected manual edits, save-and-stage, external-editor actions, and confirmed merge abort.
 
 ### 📝 Diff Viewer & Selective Partial Line Staging
-- **Unified & Side-by-Side (Split) Diff Modes**: Seamless switching with syntax highlighting and 5 lines of surrounding context (`-U5`).
+- **Unified & Side-by-Side (Split) Diff Modes**: Seamless switching (remembered as the default) with syntax highlighting and 5 lines of surrounding context (`-U5`), or the whole file with *Collapse unchanged regions* off.
 - **Drag-to-Select Line Ranges**: Hold the left mouse button and drag across diff lines to select precise contiguous ranges (highlighted in soft blue `rgba(50, 110, 175, 0.45)`).
 - **Stage & Discard Selected Changes**:
   - Context menu on selected lines: **"➕ Stage Selected Lines"** and **"🗑 Discard Selected Lines"**.
@@ -302,7 +302,7 @@ CtrlGit stores user settings in standard operating system directories:
 - **macOS**: `~/Library/Application Support/ctrlgit/config.json`
 - **Windows**: `%APPDATA%\ctrlgit\config.json`
 
-The file is written by the Settings view; every key is optional and falls back to its default. Example snippet:
+The file is written by the Settings view (and saved again on exit); every key is optional and falls back to its default. A value CtrlGit cannot read resets only that setting, and the original file is kept as `config.json.bak`. Example snippet:
 ```json
 {
   "ctrlgit.ui.zoomFactor": 1.2,
@@ -316,6 +316,13 @@ The file is written by the Settings view; every key is optional and falls back t
   "ctrlgit.graph.showSha": true,
   "ctrlgit.graph.branchLabelColors": true,
   "ctrlgit.diff.style": "unified",
+  "ctrlgit.flowDiff.collapseUnchanged": true,
+  "ctrlgit.blame.enabled": true,
+  "ctrlgit.blame.ignoreWhitespaceAndMoves": false,
+  "ctrlgit.fileBlame.age.enabled": true,
+  "ctrlgit.fileBlame.age.oldAfterDays": 730,
+  "ctrlgit.conflicts.autoResolve": false,
+  "ctrlgit.cherryPick.promptConfirmation": true,
   "ctrlgit.pull.rebase": true,
   "ctrlgit.pull.autostash": true,
   "ctrlgit.submodules.updateOnCheckout": true,

@@ -905,12 +905,6 @@ fn render_general_section(
                 }
                 changed |= setting_toggle_row(
                     ui,
-                    "Clone in background thread",
-                    "Execute git clone operations asynchronously without freezing the user interface",
-                    &mut config.clone_in_background,
-                );
-                changed |= setting_toggle_row(
-                    ui,
                     "Recurse submodules on clone (--recurse-submodules)",
                     "Automatically clone and initialize nested git submodules recursively",
                     &mut config.clone_recurse_submodules,
@@ -1061,7 +1055,7 @@ fn render_general_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Prompt before cherry-pick",
-                    "Ask for confirmation before applying cherry-picked commits onto the active branch",
+                    "Review the commits in the interactive cherry-pick editor before applying them; off applies them right away",
                     &mut config.cherry_pick_prompt_confirmation,
                 );
             },
@@ -1771,12 +1765,6 @@ fn render_submodules_worktrees_section(
                 );
                 changed |= setting_toggle_row(
                     ui,
-                    "Run submodule updates in background",
-                    "Execute submodule operations asynchronously so the UI stays responsive",
-                    &mut config.submodules_update_in_background,
-                );
-                changed |= setting_toggle_row(
-                    ui,
                     "Show submodule status badges",
                     "Display dirty / modified status badges next to submodules in the sidebar",
                     &mut config.submodules_show_status_badges,
@@ -1851,13 +1839,13 @@ fn render_diff_blame_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Collapse unchanged regions",
-                    "Fold large unchanged blocks of code to focus on edited hunks",
+                    "Show 5 lines around each change; off shows the whole file with its changes",
                     &mut config.flow_diff_collapse_unchanged,
                 );
                 changed |= setting_toggle_row(
                     ui,
                     "Auto-resolve trivial conflicts",
-                    "Automatically accept unambiguous incoming changes during conflict resolution",
+                    "Pre-select a side in the conflict editor when both sides agree or only one side changed (saved only when you save)",
                     &mut config.conflicts_auto_resolve,
                 );
             },
@@ -1873,7 +1861,7 @@ fn render_diff_blame_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Enable inline file blame",
-                    "Allow toggling interactive git blame inspection in diff and file editor views",
+                    "Show the blame toggle in the diff and file views",
                     &mut config.blame_enabled,
                 );
                 changed |= setting_toggle_row(

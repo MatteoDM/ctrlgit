@@ -1511,6 +1511,7 @@ pub fn render_sidebar(
                         "✓".to_string()
                     };
 
+                    let badge = RowBadge::new(badge_text, badge_compact, badge_color).outlined();
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
                     let tooltip = if sub.conflicted {
                         format!("{} has an unresolved gitlink conflict in the parent repository", sub.path)
@@ -1547,7 +1548,11 @@ pub fn render_sidebar(
                         &sub.name,
                         font_body(),
                         COLOR_TEXT_PRIMARY,
-                        &[RowBadge::new(badge_text, badge_compact, badge_color).outlined()],
+                        if config.submodules_show_status_badges {
+                            std::slice::from_ref(&badge)
+                        } else {
+                            &[]
+                        },
                     );
 
                     let sub_path = sub.path.clone();

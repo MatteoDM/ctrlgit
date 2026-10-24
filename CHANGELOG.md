@@ -40,10 +40,25 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Repositories with submodules no longer start two `git` processes (`.gitmodules` and the
   recorded submodule commits) on every full refresh — opening a repository, after an operation
   or a fetch: both are read inside CtrlGit, with the same result.
+- Settings that had no effect now do: *Default Diff Presentation* (side-by-side) opens diffs in
+  that mode and is also what the diff header's toggle changes, so the choice survives a restart;
+  *Enable inline file blame* shows or hides the blame toggle; *Ignore whitespace and moves* runs
+  blame with `-w -M`; the blame age heat-map draws a stripe from the recent to the old colour;
+  *Prompt before cherry-pick* off applies a cherry-pick without the editor; *Collapse unchanged
+  regions* off shows the whole file in diffs; *Auto-resolve trivial conflicts* pre-selects a side
+  when both sides agree or only one changed; *Show submodule status badges* off hides them; the
+  clone dialog follows *Recurse submodules on clone* without a restart. *Clone in background* and
+  *Run submodule updates in background* are gone from Settings: both always run in the background.
 - One mouse-wheel notch scrolls 100 points, like browsers, GitKraken or VS Code, instead of about
   one graph row.
 
 ### Fixed
+- Dragged widths of the sidebar, the inspector and the graph columns are saved; they were lost
+  on restart. The configuration is also saved on exit, and written to a temporary file then
+  renamed, so a crash mid-write cannot leave a truncated file.
+- One unreadable value in `config.json` (a file edited by hand, or from another version) no longer
+  resets every setting to its default: only that value falls back, and the original file is kept
+  as `config.json.bak`.
 - Long file lists (thousands of changed files) no longer slow down every frame: only the rows in
   view are drawn.
 - With a long repository path, the status bar no longer drops the current branch (or shows only

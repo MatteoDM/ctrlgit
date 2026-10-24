@@ -60,15 +60,6 @@ pub fn render_preferences_modal(
             {
                 changed = true;
             }
-            if ui
-                .checkbox(
-                    &mut config.submodules_update_in_background,
-                    "Run submodule updates in background thread",
-                )
-                .changed()
-            {
-                changed = true;
-            }
 
             ui.add_space(8.0);
             ui.separator();

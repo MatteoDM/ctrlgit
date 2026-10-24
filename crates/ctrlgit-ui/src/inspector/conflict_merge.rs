@@ -263,6 +263,46 @@ impl ConflictEditorState {
         self.rebuild_proposal();
     }
 
+    /// Picks a side for every conflict whose answer is not in doubt (the
+    /// `ctrlgit.conflicts.autoResolve` setting): both sides made the same change, or, where the
+    /// common ancestor is known (diff3 markers), only one side changed it. The picks are only a
+    /// proposal, written when the file is saved. Returns how many conflicts were resolved.
+    pub fn auto_resolve_trivial(&mut self) -> usize {
+        let mut resolved = 0;
+        let conflicts = self.pieces.iter().filter_map(|piece| match piece {
+            ConflictPiece::Conflict {
+                current,
+                base,
+                incoming,
+            } => Some((current, base, incoming)),
+            ConflictPiece::Context(_) => None,
+        });
+        for (index, (current, base, incoming)) in conflicts.enumerate() {
+            if self.is_resolved(index) {
+                continue;
+            }
+            let side = if current == incoming || (!base.is_empty() && incoming == base) {
+                Side::Current
+            } else if !base.is_empty() && current == base {
+                Side::Incoming
+            } else {
+                continue;
+            };
+            let count = match side {
+                Side::Current => current.len(),
+                Side::Incoming => incoming.len(),
+            };
+            self.choices[index] = (0..count).map(|index| LineRef { side, index }).collect();
+            // A side with no lines (a deletion) is still a decision.
+            self.completed[index] = true;
+            resolved += 1;
+        }
+        if resolved > 0 {
+            self.rebuild_proposal();
+        }
+        resolved
+    }
+
     pub fn rebuild_proposal(&mut self) {
         let mut output = String::new();
         let mut conflict_idx = 0;
@@ -1412,6 +1452,26 @@ mod tests {
 
     fn line(side: Side, index: usize) -> LineRef {
         LineRef { side, index }
+    }
+
+    #[test]
+    fn auto_resolve_picks_only_conflicts_without_doubt() {
+        let mut editor = ConflictEditorState::new(
+            "file.txt".into(),
+            versions(concat!(
+                "<<<<<<< ours\nsame\n||||||| base\nold\n=======\nsame\n>>>>>>> theirs\n",
+                "<<<<<<< ours\nkept\n||||||| base\nkept\n=======\ntheirs only\n>>>>>>> theirs\n",
+                "<<<<<<< ours\nours only\n||||||| base\nbase\n=======\nbase\n>>>>>>> theirs\n",
+                "<<<<<<< ours\nmine\n||||||| base\nbase\n=======\nyours\n>>>>>>> theirs\n",
+                "<<<<<<< ours\nleft\n=======\nright\n>>>>>>> theirs\n",
+            )),
+        );
+        assert_eq!(editor.auto_resolve_trivial(), 3);
+        assert!(editor.is_resolved(0) && editor.is_resolved(1) && editor.is_resolved(2));
+        assert!(!editor.is_resolved(3), "both sides changed it: the user decides");
+        assert!(!editor.is_resolved(4), "no common ancestor to compare with");
+        assert_eq!(editor.choices[1], vec![line(Side::Incoming, 0)]);
+        assert_eq!(editor.proposal, "same\ntheirs only\nours only\n");
     }
 
     #[test]

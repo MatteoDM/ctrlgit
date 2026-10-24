@@ -12,6 +12,7 @@ use ctrlgit_ui::icons::{
     ui_codicon,
 };
 use ctrlgit_ui::inspector::blame_view::{
+    BlameHeat,
     render_clean_code, render_file_editor_view, render_interactive_blame,
 };
 use ctrlgit_ui::inspector::conflict_merge::{ConflictEditorState, render_conflict_merge};
@@ -201,7 +202,9 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
         );
         render_diff_content(ui, diff, "src/file.rs", DiffMode::SideBySide);
         render_clean_code(ui, "src/file.rs", "fn main() {}\n");
-        render_interactive_blame(ui, "src/file.rs", &blame, &mut selected_commit);
+        let heat = BlameHeat::from_config(&CtrlGitConfig::default());
+        assert!(heat.is_some(), "the age heat-map is on by default");
+        render_interactive_blame(ui, "src/file.rs", &blame, heat, &mut selected_commit);
         assert!(
             render_file_editor_view(
                 ui,
@@ -210,6 +213,8 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                 "fn main() {}\n",
                 Some(&blame),
                 false,
+                true,
+                heat,
                 &mut toggle_blame,
                 &mut close,
                 &mut selected_commit,
