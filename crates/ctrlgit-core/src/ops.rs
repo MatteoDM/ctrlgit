@@ -1688,39 +1688,6 @@ pub fn search_commits(root: &str, query: &str, mode: &str) -> AppResult<Vec<Stri
     Ok(hashes)
 }
 
-pub fn bisect_start(root: &str, bad: Option<&str>, good: Option<&str>) -> AppResult<()> {
-    let mut args = vec!["bisect", "start"];
-    if let (Some(b), Some(g)) = (bad, good) {
-        args.push(b);
-        args.push(g);
-    }
-    git_exec(root, &args)?;
-    Ok(())
-}
-
-pub fn bisect_good(root: &str, hash: Option<&str>) -> AppResult<()> {
-    let mut args = vec!["bisect", "good"];
-    if let Some(h) = hash {
-        args.push(h);
-    }
-    git_exec(root, &args)?;
-    Ok(())
-}
-
-pub fn bisect_bad(root: &str, hash: Option<&str>) -> AppResult<()> {
-    let mut args = vec!["bisect", "bad"];
-    if let Some(h) = hash {
-        args.push(h);
-    }
-    git_exec(root, &args)?;
-    Ok(())
-}
-
-pub fn bisect_reset(root: &str) -> AppResult<()> {
-    git_exec(root, &["bisect", "reset"])?;
-    Ok(())
-}
-
 pub fn rebase_continue(root: &str) -> AppResult<()> {
     git_exec(root, &["rebase", "--continue"])?;
     Ok(())

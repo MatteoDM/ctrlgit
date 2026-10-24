@@ -1985,6 +1985,12 @@ const SHORTCUTS: &[ShortcutDef] = &[
         description: "Open contextual actions for branches, tags, commits, submodules, or worktrees",
     },
     ShortcutDef {
+        keys: "G / B / S",
+        action: "Bisect: Good / Bad / Skip",
+        context: "Bisect",
+        description: "Answer for the commit being tested while the Bisect view is open",
+    },
+    ShortcutDef {
         keys: "Double-Click",
         action: "Reset Splitter Width",
         context: "Splitters",

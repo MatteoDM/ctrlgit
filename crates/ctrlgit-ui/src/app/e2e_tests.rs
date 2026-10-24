@@ -2344,6 +2344,118 @@ fn e2e_rebase_stop_lets_the_replayed_commit_message_be_edited() {
     });
 }
 
+/// A whole bisect from the graph: start it on a commit that worked, answer Good / Bad on each
+/// commit it checks out, see the first bad commit, finish and land on it in the graph.
+#[test]
+fn e2e_bisect_finds_the_commit_that_broke_it() {
+    run_isolated("e2e_bisect_finds_the_commit_that_broke_it", |area| {
+        use ctrlgit_core::bisect::BisectPhase;
+        let repo = area.join("bisect");
+        fs::create_dir_all(&repo).expect("create repository");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        for i in 1..=8 {
+            let state = if i < 6 { "works" } else { "broken" };
+            fs::write(repo.join("state.txt"), format!("{state}\n{i}\n")).unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", &format!("step {i}")]);
+        }
+        let culprit = git_stdout(&repo, &["rev-parse", "HEAD~2"]).trim().to_string(); // step 6
+        // An untracked file: the app opens on a repository with changes, and it does not stop
+        // git from checking out the commits to test.
+        fs::write(repo.join("notes.txt"), "notes\n").unwrap();
+        let repo = canonical_path(&repo).expect("canonicalize");
+
+        let mut d = Driver::open(&repo);
+        d.context_click_label("step 1");
+        d.click_label("Git Bisect");
+        d.click_label("Start Bisect: It Worked Here");
+        d.run_until("the first commit to test", |app| {
+            app.bisect_view.as_ref().is_some_and(|v| matches!(v.phase, BisectPhase::Testing { .. }))
+        });
+        d.settle();
+        assert!(d.app.bisect_open, "the bisect view replaces the graph");
+        assert!(d.has("TEST THIS COMMIT"), "{:?}", d.visible_labels());
+        assert!(d.layout_problems().is_empty(), "{:?}", d.layout_problems());
+
+        let mut answers = 0;
+        loop {
+            let view = d.app.bisect_view.clone().expect("bisect view");
+            if let BisectPhase::Found { hash } = &view.phase {
+                assert_eq!(hash, &culprit);
+                break;
+            }
+            let tested = view.current.expect("a commit to test").hash;
+            let broken = fs::read_to_string(repo.join("state.txt")).unwrap().starts_with("broken");
+            d.click_label(if broken { "✗ Bad" } else { "✓ Good" });
+            d.run_until("the next answer to be read", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && app.bisect_view.as_ref().is_some_and(|v| {
+                        matches!(v.phase, BisectPhase::Found { .. })
+                            || v.current.as_ref().is_some_and(|c| c.hash != tested)
+                    })
+            });
+            d.settle();
+            answers += 1;
+            assert!(answers <= 4, "8 commits take at most 3-4 answers");
+        }
+        assert!(d.has("FIRST BAD COMMIT"), "{:?}", d.visible_labels());
+        assert!(d.app.selected_hashes.contains(&culprit), "the inspector shows the culprit");
+
+        d.click_label("Finish and Show in Graph");
+        d.run_until("the bisect to end", |app| {
+            app.local_jobs_pending == 0 && !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.bisect.is_none())
+        });
+        d.settle();
+        assert!(!d.app.bisect_open);
+        assert_eq!(git_stdout(&repo, &["branch", "--show-current"]).trim(), "main");
+        assert!(d.app.selected_hashes.contains(&culprit), "the culprit is selected in the graph");
+        assert!(!d.has("Bisect"), "the Bisect tab is gone");
+    });
+}
+
+/// Started on a broken commit, the bisect asks for a good one among its ancestors; Stop ends it
+/// and the graph is back.
+#[test]
+fn e2e_bisect_started_on_a_bad_commit_asks_for_a_good_one() {
+    run_isolated("e2e_bisect_started_on_a_bad_commit_asks_for_a_good_one", |area| {
+        use ctrlgit_core::bisect::BisectPhase;
+        let repo = fixture_repo(area);
+        let base = git_stdout(&repo, &["rev-parse", "--short", "HEAD~1"]).trim().to_string();
+        let mut d = Driver::open(&repo);
+        d.context_click_label("second");
+        d.click_label("Git Bisect");
+        d.click_label("Start Bisect: It's Broken Here");
+        d.run_until("the bisect to ask for a good commit", |app| {
+            app.bisect_view.as_ref().is_some_and(|v| v.phase == BisectPhase::NeedGood)
+        });
+        d.settle();
+        assert!(d.has("Pick a commit where it still worked"), "{:?}", d.visible_labels());
+
+        d.click_label(&format!("Mark {base} good"));
+        d.run_until("the search to begin", |app| {
+            app.local_jobs_pending == 0
+                && !app.is_refreshing
+                && app.bisect_view.as_ref().is_some_and(|v| v.phase != BisectPhase::NeedGood)
+        });
+        d.settle();
+        // One commit between: the bad one is the first bad commit.
+        assert!(d.has("FIRST BAD COMMIT"), "{:?}", d.visible_labels());
+
+        d.click_label("Graph");
+        assert!(!d.app.bisect_open);
+        assert!(d.has("Bisect in progress"), "the graph says a bisect runs");
+        d.click_label("Stop");
+        d.run_until("the bisect to end", |app| {
+            app.local_jobs_pending == 0 && !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.bisect.is_none())
+        });
+        assert_eq!(git_stdout(&repo, &["branch", "--show-current"]).trim(), "main");
+    });
+}
+
 /// Inside a submodule, the top bar's first crumb is the one visible way back to the main
 /// repository, at every window size (on a narrow one it is "↖" alone).
 #[test]

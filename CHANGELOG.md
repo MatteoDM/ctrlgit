@@ -13,6 +13,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- Bisect in a view of its own: right-click a commit → *Git Bisect* → *Start Bisect: It Worked
+  Here* (or *It's Broken Here*, then pick a good commit), answer **Good**, **Bad** or **Skip**
+  (`G` / `B` / `S`) on each commit Git checks out — with its changes in the inspector and the
+  commits and answers left in the header — until the first bad commit is shown, then finish and
+  land on it in the graph. A *Bisect* tab and a bar on the graph keep it reachable.
 - Color themes: Settings > Appearance shows a preview of each preset (Dark+, GitHub Dark,
   One Dark, Dracula, Monokai, Nord, Gruvbox Dark, Catppuccin Mocha, Tokyo Night, Solarized Dark,
   Matrix, Minghie, GitHub Light) with its colors and graph lanes, and a *Custom* theme whose
@@ -80,6 +85,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   one graph row.
 
 ### Fixed
+- Bisect works: *Mark as Good* / *Mark as Bad* ran `git bisect good` / `bad` without
+  `git bisect start`, so Git refused, and the bisect bar ignored errors, never showed how many
+  commits were left nor the first bad commit, and had no Skip.
 - Switching the operating system between light and dark mode (Windows in particular) no longer
   turns buttons, inputs and menus light while the panels stay dark: CtrlGit keeps its theme.
 - The conflict editor no longer crashes when the side picked has no lines — a file deleted on

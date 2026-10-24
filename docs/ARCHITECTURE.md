@@ -26,6 +26,7 @@ ctrlgit-app/
 └── crates/
     ├── ctrlgit-core/             # Headless domain engine
     │   ├── src/
+    │   │   ├── bisect.rs         # git bisect: start, mark, reset, and where the search stands
     │   │   ├── config.rs         # Persistent settings & JSON serialization
     │   │   ├── error.rs          # AppError & AppResult error types
     │   │   ├── git/
@@ -48,6 +49,7 @@ ctrlgit-app/
             │   ├── canvas.rs     # GPU painter, interactive chips, column splitters
             │   ├── lanes.rs      # Topological routing, merge convergence, and Bézier curves
             │   └── mod.rs        # Graph view state
+            ├── bisect_panel.rs   # Bisect view (replaces the graph while a bisect runs)
             ├── buttons.rs        # Solid, tinted and segment buttons
             ├── icons.rs          # Icons (bundled Phosphor icon font) and file status badges
             ├── inspector/

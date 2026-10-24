@@ -275,6 +275,8 @@ enum BlameTarget {
 
 /// (request id, repository root, file path, view, blame or error) from a background blame.
 type BlameMessage = (u64, String, String, BlameTarget, Result<FileBlameResult, String>);
+/// (request id, repository, the bisect view or an error).
+type BisectMessage = (u64, String, Result<Option<ctrlgit_core::bisect::BisectView>, String>);
 
 /// How many recently left repositories keep their last state for instant switching.
 const REPO_CACHE_SIZE: usize = 8;
@@ -406,6 +408,15 @@ pub struct CtrlGitApp {
     pub diff_blame_result: Option<FileBlameResult>,
     blame_tx: crossbeam_channel::Sender<BlameMessage>,
     blame_rx: crossbeam_channel::Receiver<BlameMessage>,
+    /// The bisect view replaces the graph (while a bisect runs; the Graph tab hides it).
+    pub bisect_open: bool,
+    /// What the bisect view shows, read in the background each time the bisect refs or HEAD
+    /// move (`bisect_view_key`).
+    pub bisect_view: Option<ctrlgit_core::bisect::BisectView>,
+    bisect_view_key: Option<String>,
+    bisect_request_id: u64,
+    bisect_tx: crossbeam_channel::Sender<BisectMessage>,
+    bisect_rx: crossbeam_channel::Receiver<BisectMessage>,
     /// The latest blame requested; older answers are ignored.
     blame_request_id: u64,
     /// `(enabled, -w -M)` from Settings when the blames on screen were requested.
@@ -550,6 +561,7 @@ impl CtrlGitApp {
         let (merge_tool_tx, merge_tool_rx) = unbounded();
         let (diff_tx, diff_rx) = unbounded();
         let (blame_tx, blame_rx) = unbounded();
+        let (bisect_tx, bisect_rx) = unbounded();
         let (multi_files_tx, multi_files_rx) = unbounded();
         let (compare_tx, compare_rx) = unbounded();
         let (commit_detail_tx, commit_detail_rx) = unbounded();
@@ -641,6 +653,12 @@ impl CtrlGitApp {
             diff_blame_result: None,
             blame_tx,
             blame_rx,
+            bisect_open: false,
+            bisect_view: None,
+            bisect_view_key: None,
+            bisect_request_id: 0,
+            bisect_tx,
+            bisect_rx,
             blame_request_id: 0,
             blame_options,
             multi_files_tx,
@@ -753,6 +771,9 @@ impl CtrlGitApp {
             tab_item_width(ui, "Compare", false),
         ];
         if self.active_tab != AppTab::Settings {
+            if self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some()) {
+                widths.push(tab_item_width(ui, "Bisect", false));
+            }
             if let Some(ref path) = self.editor_file_path {
                 let base_name = path.rsplit('/').next().unwrap_or(path.as_str());
                 widths.push(tab_item_width(ui, &format!("{} ✕", base_name), false));
@@ -780,15 +801,22 @@ impl CtrlGitApp {
             return;
         }
 
-        let is_graph = self.active_tab == AppTab::Graph && self.editor_file_path.is_none();
+        let bisecting = self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some());
+        let bisect_shown = bisecting && self.bisect_open && self.active_tab == AppTab::Graph;
+        let is_graph = self.active_tab == AppTab::Graph && self.editor_file_path.is_none() && !bisect_shown;
         if render_tab_item(ui, is_graph, Codicon::GitCommit, "Graph", None) {
             self.active_tab = AppTab::Graph;
+            self.bisect_open = false;
             self.inspector_state.selected_file = None;
             self.inspector_state.diff_content = None;
             self.editor_file_path = None;
         }
         if render_compare_tab(ui, self.active_tab == AppTab::Compare) {
             self.active_tab = AppTab::Compare;
+        }
+        if bisecting && render_tab_item(ui, bisect_shown, Codicon::Search, "Bisect", None) {
+            self.active_tab = AppTab::Graph;
+            self.bisect_open = true;
         }
 
         if let Some(ref path) = self.editor_file_path {
@@ -864,6 +892,165 @@ impl CtrlGitApp {
         };
         let label = destructive_question(&action).1;
         self.queue_local_job(label, follow_up, move |root| Ok(run_destructive(&action, root)));
+    }
+
+    /// Starts a bisect from the graph's menu and shows the bisect view.
+    fn start_bisect(&mut self, bad: String, good: Option<String>) {
+        self.bisect_open = true;
+        self.queue_local_job("Starting bisect", None, move |root| {
+            ctrlgit_core::bisect::bisect_start(root, &bad, good.as_deref())
+                .map(|summary| if summary.is_empty() { "Bisect started".to_string() } else { summary })
+                .map_err(|e| format!("Could not start the bisect: {e}"))
+        });
+    }
+
+    /// Marks `hash` (the commit checked out when `None`) good, bad or skipped.
+    fn mark_bisect(&mut self, verdict: ctrlgit_core::bisect::BisectVerdict, hash: Option<String>) {
+        use ctrlgit_core::bisect::BisectVerdict;
+        let label = match verdict {
+            BisectVerdict::Good => "Marking good",
+            BisectVerdict::Bad => "Marking bad",
+            BisectVerdict::Skip => "Skipping",
+        };
+        self.queue_local_job(label, None, move |root| {
+            ctrlgit_core::bisect::bisect_mark(root, verdict, hash.as_deref())
+                .map(|summary| if summary.is_empty() { "Bisect updated".to_string() } else { summary })
+                .map_err(|e| format!("Bisect failed: {e}"))
+        });
+    }
+
+    /// Ends the bisect (git checks out the branch it started from); `show` selects the first bad
+    /// commit in the graph.
+    fn finish_bisect(&mut self, show: Option<String>) {
+        self.bisect_open = false;
+        self.queue_local_job("Finishing bisect", None, |root| {
+            ctrlgit_core::bisect::bisect_reset(root)
+                .map(|_| "Bisect finished".to_string())
+                .map_err(|e| format!("Could not finish the bisect: {e}"))
+        });
+        if let Some(hash) = show {
+            self.select_commit_in_graph(hash);
+        }
+    }
+
+    fn handle_bisect_action(&mut self, action: crate::bisect_panel::BisectAction) {
+        use crate::bisect_panel::BisectAction;
+        match action {
+            BisectAction::Mark(verdict, hash) => self.mark_bisect(verdict, hash),
+            BisectAction::Finish(show) => self.finish_bisect(show),
+            BisectAction::Select(hash) => self.select_commit(hash),
+        }
+    }
+
+    /// Keeps the bisect view in step with the repository: read again when the bisect refs or
+    /// HEAD move, dropped when the bisect ends (here or on the command line).
+    fn sync_bisect_view(&mut self) {
+        while let Ok((id, root, result)) = self.bisect_rx.try_recv() {
+            if id != self.bisect_request_id || root != self.repo_root {
+                continue;
+            }
+            match result {
+                Ok(view) => {
+                    // A new commit to test, or the first bad commit once found: show its
+                    // details and changes in the inspector.
+                    let focus = |view: Option<&ctrlgit_core::bisect::BisectView>| {
+                        use ctrlgit_core::bisect::BisectPhase;
+                        view.and_then(|v| match &v.phase {
+                            BisectPhase::Testing { .. } => v.current.as_ref().map(|c| c.hash.clone()),
+                            BisectPhase::Found { hash } => Some(hash.clone()),
+                            _ => None,
+                        })
+                    };
+                    let next = focus(view.as_ref());
+                    if let Some(hash) = next.clone()
+                        && focus(self.bisect_view.as_ref()) != next
+                    {
+                        self.select_commit(hash);
+                    }
+                    self.bisect_view = view;
+                }
+                Err(error) => self.set_status(format!("Could not read the bisect: {error}")),
+            }
+        }
+        let key = self.repo_state.as_ref().and_then(|repo| {
+            let bisect = repo.bisect.as_ref()?;
+            Some(format!("{}|{:?}|{:?}|{:?}|{:?}", repo.root, bisect.bad, bisect.good, bisect.skipped, repo.head))
+        });
+        if key.is_none() {
+            // Only a bisect that ended closes the view: one just started from the menu is not
+            // in the repository state until the next refresh.
+            if self.bisect_view_key.take().is_some() {
+                self.bisect_open = false;
+            }
+            self.bisect_view = None;
+            return;
+        }
+        if key == self.bisect_view_key {
+            return;
+        }
+        self.bisect_view_key = key;
+        self.bisect_request_id += 1;
+        let id = self.bisect_request_id;
+        let tx = self.bisect_tx.clone();
+        let repaint = self.repaint.clone();
+        let root = self.repo_root.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-bisect".into())
+            .spawn(move || {
+                let view = ctrlgit_core::bisect::bisect_view(&root).map_err(|e| e.to_string());
+                let _ = tx.send((id, root, view));
+                repaint.request_repaint();
+            });
+        if let Err(error) = spawned {
+            self.set_status(format!("Could not read the bisect: {error}"));
+        }
+    }
+
+    /// On the graph while a bisect runs: what it is at, with the way back to the bisect view.
+    fn render_bisect_banner(&mut self, ui: &mut egui::Ui) {
+        if self.bisect_open || !self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some()) {
+            return;
+        }
+        use ctrlgit_core::bisect::BisectPhase;
+        let detail = match self.bisect_view.as_ref().map(|v| &v.phase) {
+            Some(BisectPhase::Testing { remaining, .. }) => format!("{remaining} commits left to check"),
+            Some(BisectPhase::Found { hash }) => format!("first bad commit: {}", &hash[..hash.len().min(7)]),
+            Some(BisectPhase::NeedGood) => "mark a good commit to begin".to_string(),
+            Some(BisectPhase::NeedBad) => "mark a bad commit to begin".to_string(),
+            Some(BisectPhase::OnlySkipped) => "only skipped commits left".to_string(),
+            None => String::new(),
+        };
+        let tone = info();
+        ui.add_space(6.0);
+        egui::Frame::new()
+            .fill(tone.gamma_multiply(0.10))
+            .stroke(Stroke::new(1.0, tone.gamma_multiply(0.45)))
+            .corner_radius(CornerRadius::same(5))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                crate::fit::row_with_trailing(
+                    ui,
+                    "bisect_banner",
+                    200.0,
+                    |ui| {
+                        if ui.add(solid_button("Open Bisect", Tone::Accent)).clicked() {
+                            self.bisect_open = true;
+                        }
+                        if ui.add(tinted_button("Stop", danger())).on_hover_text("End the bisect and check out the branch it started from").clicked() {
+                            self.finish_bisect(None);
+                        }
+                    },
+                    |ui| {
+                        let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                        paint_codicon(ui.painter(), icon_rect, Codicon::Search, tone);
+                        ui.label(egui::RichText::new("Bisect in progress").font(font_body()).strong().color(text_bright()));
+                        let room = ui.available_width();
+                        let galley = crate::fit::elided(ui, &detail, font_small(), text_muted(), room);
+                        ui.label(galley);
+                    },
+                );
+            });
     }
 
     /// While a merge, rebase, cherry-pick or revert is in progress (or files are left in
@@ -2796,6 +2983,7 @@ impl eframe::App for CtrlGitApp {
             self.receive_blame(message);
             ctx.request_repaint();
         }
+        self.sync_bisect_view();
 
         while let Ok((id, root, path, result)) = self.diff_rx.try_recv() {
             let still_selected = self
@@ -3389,91 +3577,6 @@ impl eframe::App for CtrlGitApp {
                             });
                         });
                     });
-            }
-        }
-
-        // Git Bisect Banner
-        enum BisectBannerAction {
-            Good,
-            Bad,
-            Abort,
-        }
-        let mut bisect_action = None;
-
-        if self.active_tab != AppTab::Settings {
-            if let Some(ref repo) = self.repo_state {
-                if let Some(ref bisect) = repo.bisect {
-                    egui::Panel::top("bisect_banner").show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("🔀 Git Bisect Active")
-                                    .strong()
-                                    .color(warning()),
-                            );
-                            if let Some(ref bad) = bisect.bad {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "Bad: {}",
-                                        &bad[..7.min(bad.len())]
-                                    ))
-                                    .font(font_small())
-                                    .color(danger()),
-                                );
-                            }
-                            if !bisect.good.is_empty() {
-                                let good_str = bisect
-                                    .good
-                                    .iter()
-                                    .map(|g| &g[..7.min(g.len())])
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                ui.label(
-                                    egui::RichText::new(format!("Good: {}", good_str))
-                                        .font(font_small())
-                                        .color(success()),
-                                );
-                            }
-                            if let Some(steps) = bisect.suspects {
-                                ui.label(
-                                    egui::RichText::new(format!("(~{} steps left)", steps))
-                                        .font(font_small())
-                                        .color(text_muted()),
-                                );
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.button("⏹ Abort Bisect").clicked() {
-                                        bisect_action = Some(BisectBannerAction::Abort);
-                                    }
-                                    if ui.button("✗ Mark Bad").clicked() {
-                                        bisect_action = Some(BisectBannerAction::Bad);
-                                    }
-                                    if ui.button("✓ Mark Good").clicked() {
-                                        bisect_action = Some(BisectBannerAction::Good);
-                                    }
-                                },
-                            );
-                        });
-                    });
-                }
-            }
-        }
-
-        if let Some(act) = bisect_action {
-            match act {
-                BisectBannerAction::Abort => self.queue_local_job("Aborting bisect", None, |root| {
-                    let _ = bisect_reset(root);
-                    Ok("Bisect aborted".into())
-                }),
-                BisectBannerAction::Bad => self.queue_local_job("Marking bad", None, |root| {
-                    let _ = bisect_bad(root, None);
-                    Ok("Marked commit as bad".into())
-                }),
-                BisectBannerAction::Good => self.queue_local_job("Marking good", None, |root| {
-                    let _ = bisect_good(root, None);
-                    Ok("Marked commit as good".into())
-                }),
             }
         }
 
@@ -4161,7 +4264,23 @@ impl eframe::App for CtrlGitApp {
                     }
                     self.render_git_action_toolbar(ui);
                     self.render_operation_banner(ui);
+                    self.render_bisect_banner(ui);
                     ui.add_space(6.0);
+                    if self.bisect_open && self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some()) {
+                        let busy = self.local_jobs_pending > 0 || self.git_action_running;
+                        let selected = (self.selected_hashes.len() == 1)
+                            .then(|| self.selected_hashes.iter().next().cloned())
+                            .flatten();
+                        if let Some(action) = crate::bisect_panel::render_bisect_view(
+                            ui,
+                            self.bisect_view.as_ref(),
+                            busy,
+                            selected.as_deref(),
+                        ) {
+                            self.handle_bisect_action(action);
+                        }
+                        return;
+                    }
                     if let (Some(file), Some(editor)) = (
                         self.inspector_state.selected_file.clone(),
                         self.inspector_state.conflict_editor.as_mut(),
@@ -4763,20 +4882,10 @@ impl eframe::App for CtrlGitApp {
                                             .map_err(|e| format!("Reset failed: {e}"))
                                     });
                                 }
-                                GraphAction::BisectGood(hash) => {
-                                    self.queue_local_job("Bisecting", None, move |root| {
-                                        bisect_good(root, Some(&hash))
-                                            .map(|_| format!("Marked {} as good", &hash[..7.min(hash.len())]))
-                                            .map_err(|e| format!("Bisect good failed: {e}"))
-                                    });
-                                }
-                                GraphAction::BisectBad(hash) => {
-                                    self.queue_local_job("Bisecting", None, move |root| {
-                                        bisect_bad(root, Some(&hash))
-                                            .map(|_| format!("Marked {} as bad", &hash[..7.min(hash.len())]))
-                                            .map_err(|e| format!("Bisect bad failed: {e}"))
-                                    });
-                                }
+                                GraphAction::BisectStart { bad, good } => self.start_bisect(bad, good),
+                                GraphAction::BisectMark(verdict, hash) => self.mark_bisect(verdict, Some(hash)),
+                                GraphAction::BisectOpen => self.bisect_open = true,
+                                GraphAction::BisectStop => self.finish_bisect(None),
                                 GraphAction::RewordCommit(hash) => {
                                     self.open_reword_prompt(hash);
                                 }

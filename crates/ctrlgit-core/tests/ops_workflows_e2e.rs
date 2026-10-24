@@ -1,6 +1,9 @@
 use ctrlgit_core::config::CtrlGitConfig;
+use ctrlgit_core::bisect::{
+    BisectMark, BisectPhase, BisectVerdict, bisect_mark, bisect_reset, bisect_start, bisect_view,
+};
 use ctrlgit_core::ops::{
-    bisect_bad, bisect_good, bisect_reset, bisect_start, checkout,
+    checkout,
     cherry_pick, cherry_pick_multiple, clone_repository, commit_changes, create_branch, create_tag,
     delete_branch, delete_remote_branch, delete_remote_tag, delete_tag, discard_all, discard_files,
     discard_hunk, discard_selected_patch, extract_repo_name_from_url, fast_forward, fetch,
@@ -747,9 +750,9 @@ fn history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo() {
     let good = commit_file(&bisect_repo, "state.txt", "good\n", "good state");
     commit_file(&bisect_repo, "step.txt", "one\n", "step one");
     let bad = commit_file(&bisect_repo, "state.txt", "bad\n", "bad state");
-    bisect_start(root(&bisect_repo), Some(&bad), Some(&good)).expect("start bisect");
-    bisect_good(root(&bisect_repo), None).expect("mark current bisect revision good");
-    bisect_bad(root(&bisect_repo), Some(&bad)).expect("mark bad revision");
+    bisect_start(root(&bisect_repo), &bad, Some(&good)).expect("start bisect");
+    bisect_mark(root(&bisect_repo), BisectVerdict::Good, None).expect("mark current bisect revision good");
+    bisect_mark(root(&bisect_repo), BisectVerdict::Bad, Some(&bad)).expect("mark bad revision");
     bisect_reset(root(&bisect_repo)).expect("reset bisect state");
     assert!(git(&bisect_repo, &["rev-parse", "HEAD"]).starts_with(&bad[..8]));
 }
@@ -936,9 +939,8 @@ fn bisect_optional_arguments_and_checkout_undo_are_supported() {
     commit_file(&repo, "file.txt", "second\n", "second");
     let second = git(&repo, &["rev-parse", "HEAD"]);
 
-    bisect_start(root(&repo), None, None).expect("start bisect without initial refs");
-    bisect_bad(root(&repo), Some(&second)).expect("mark an explicit bad commit");
-    bisect_good(root(&repo), Some(&first)).expect("mark an explicit good commit");
+    bisect_start(root(&repo), &second, None).expect("start bisect with only a bad commit");
+    bisect_mark(root(&repo), BisectVerdict::Good, Some(&first)).expect("mark an explicit good commit");
     bisect_reset(root(&repo)).expect("finish bisect");
 
     create_branch(root(&repo), "other", "HEAD", true).expect("checkout another branch");
@@ -1291,4 +1293,64 @@ fn interactive_rebase_stops_on_a_conflict_and_finishes_rewording_after_continue(
     git(&repo, &["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
     let error = branch_rebase_plan(root(&repo), &[merge_parent]).expect_err("merges are refused");
     assert!(error.to_string().contains("merge"), "{error}");
+}
+
+/// A whole search: the bad commit alone asks for a good one, then every answer narrows the
+/// candidates until the commit that broke the file is found, and reset goes back to the branch.
+#[test]
+fn bisect_finds_the_first_bad_commit_step_by_step() {
+    let area = TestArea::new("bisect_search");
+    let repo = area.repo("repo");
+    let mut commits = Vec::new();
+    for i in 1..=8 {
+        let content = format!("{}\nstep {i}\n", if i < 6 { "works" } else { "broken" });
+        commits.push(commit_file(&repo, &format!("step{i}.txt"), "x\n", &format!("step {i}")));
+        commit_file(&repo, "state.txt", &content, &format!("state after step {i}"));
+    }
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    // The first commit that writes "broken".
+    let first_bad = git(&repo, &["log", "--format=%H", "--reverse", "-S", "broken", "--", "state.txt"])
+        .lines()
+        .next()
+        .expect("the breaking commit")
+        .to_string();
+    assert!(bisect_view(root(&repo)).expect("read").is_none(), "no bisect yet");
+
+    bisect_start(root(&repo), &head, None).expect("start with HEAD bad");
+    let view = bisect_view(root(&repo)).expect("read").expect("in progress");
+    assert_eq!(view.phase, BisectPhase::NeedGood);
+    assert_eq!(view.rows[0].1, BisectMark::Bad);
+    assert!(view.rows[1..].iter().all(|(_, mark)| *mark == BisectMark::Pickable));
+
+    bisect_mark(root(&repo), BisectVerdict::Good, Some(&commits[0])).expect("mark the first step good");
+    let mut answers = 0;
+    loop {
+        let view = bisect_view(root(&repo)).expect("read").expect("in progress");
+        match view.phase {
+            BisectPhase::Testing { remaining, steps } => {
+                assert!(remaining > 0 && steps > 0);
+                let current = view.current.expect("a commit checked out");
+                assert!(
+                    view.rows.iter().any(|(c, mark)| c.hash == current.hash && *mark == BisectMark::Untested),
+                    "the commit to test is an untested candidate"
+                );
+                let broken = fs::read_to_string(repo.join("state.txt")).unwrap_or_default().starts_with("broken");
+                let verdict = if broken { BisectVerdict::Bad } else { BisectVerdict::Good };
+                bisect_mark(root(&repo), verdict, None).expect("answer");
+                answers += 1;
+                assert!(answers < 10, "the search converges");
+            }
+            BisectPhase::Found { hash } => {
+                assert_eq!(hash, first_bad);
+                assert!(view.rows.iter().any(|(c, mark)| c.hash == first_bad && *mark == BisectMark::Bad));
+                break;
+            }
+            other => panic!("unexpected phase {other:?}"),
+        }
+    }
+    assert!(answers <= 5, "{answers} answers for 16 commits");
+
+    bisect_reset(root(&repo)).expect("reset");
+    assert!(bisect_view(root(&repo)).expect("read").is_none());
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
 }

@@ -317,6 +317,7 @@ fn is_read_only(cmd: &str) -> bool {
             | "diff"
             | "diff-tree"
             | "rev-parse"
+            | "rev-list"
             | "symbolic-ref"
             | "for-each-ref"
             | "show"

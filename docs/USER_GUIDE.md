@@ -10,7 +10,7 @@ This guide provides an exhaustive walkthrough of all features, interactions, and
 3. [Branching, Tracking & Fast-Forward](#3-branching-tracking--fast-forward)
 4. [Diff Viewer & Line-Level Partial Staging](#4-diff-viewer--line-level-partial-staging)
 5. [Stash Operations & Management](#5-stash-operations--management)
-6. [Interactive Cherry-Pick, Rebase & Reword](#6-interactive-cherry-pick-rebase--reword)
+6. [Interactive Cherry-Pick, Rebase & Reword](#6-interactive-cherry-pick-rebase--reword) (and Bisect)
 7. [Safe Force Push with Lease](#7-safe-force-push-with-lease)
 8. [Worktrees & Multi-Directory Development](#8-worktrees--multi-directory-development)
 9. [Submodule Intelligence](#9-submodule-intelligence)
@@ -194,6 +194,14 @@ Right-click a commit of the checked-out branch → **Edit commit message...** (o
 
 ### Messages while a rebase, cherry-pick or revert is stopped
 When one of these stops at a conflict, the conflicts panel shows **Message of commit abc1234** with that commit's own message in the Summary / Description boxes. Edit it before **Continue** to change it; at the next stop the panel loads the next commit's message.
+
+### Finding the commit that broke something (Bisect)
+Bisect finds the first bad commit by halving the commits in between at each answer.
+- **Start** from the graph: right-click a commit → **Git Bisect** → **Start Bisect: It Worked Here** (that commit is good and the checked-out one is bad), or **Start Bisect: It's Broken Here** (that commit is bad; then pick a good one among its ancestors with **Mark Good**).
+- The **Bisect** view replaces the graph and a **Bisect** tab appears next to *Graph* and *Compare*. Git checks out a commit to test: the card **Test this commit** shows it (its changes are in the inspector); build it or run your test (*Terminal* and *Editor* are in the toolbar), then answer **✓ Good**, **✗ Bad** or **Skip** (for a commit that can't be tested), or press `G`, `B` or `S`. The header counts the commits left and about how many answers remain.
+- The list shows the candidates and the good commits: the one being tested, those skipped, the bad one. Click a commit to see its details; right-click it to mark it good, bad or skipped.
+- When it is found, **First bad commit** shows it: **Finish and Show in Graph** ends the bisect (Git checks out the branch you started from) and selects it in the graph; **Finish** only ends it. **Stop Bisect** ends it at any time.
+- On the *Graph* tab a bar says a bisect is in progress, with **Open Bisect** and **Stop**. A bisect started on the command line shows up the same way.
 
 ---
 

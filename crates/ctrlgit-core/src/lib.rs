@@ -1,3 +1,4 @@
+pub mod bisect;
 pub mod config;
 pub mod error;
 pub mod git;
@@ -10,6 +11,7 @@ pub mod repo;
 pub mod types;
 pub mod watcher;
 
+pub use bisect::*;
 pub use config::CtrlGitConfig;
 pub use error::{AppError, AppResult};
 pub use git::exec::{

@@ -239,8 +239,11 @@ pub enum GraphAction {
         hash: String,
         mode: String,
     },
-    BisectGood(String),
-    BisectBad(String),
+    /// Start a bisect with `bad` (a commit or HEAD) and, when known, a good commit.
+    BisectStart { bad: String, good: Option<String> },
+    BisectMark(ctrlgit_core::bisect::BisectVerdict, String),
+    BisectOpen,
+    BisectStop,
     CherryPick(Vec<String>),
     Revert(Vec<String>),
     CompareCommits {
@@ -1393,13 +1396,50 @@ pub fn render_graph_canvas(
                     }
                     ui.separator();
                     ui.menu_button("Git Bisect", |ui| {
-                        if ui.button("Mark as Good").clicked() {
-                            requested_action = Some(GraphAction::BisectGood(row.hash.clone()));
-                            ui.close();
-                        }
-                        if ui.button("Mark as Bad").clicked() {
-                            requested_action = Some(GraphAction::BisectBad(row.hash.clone()));
-                            ui.close();
+                        use ctrlgit_core::bisect::BisectVerdict;
+                        if repo.bisect.is_none() {
+                            // Find the commit that introduced a problem between a good and a bad one.
+                            let is_head = repo.head.as_deref() == Some(row.hash.as_str());
+                            if ui
+                                .add_enabled(!is_head, egui::Button::new("Start Bisect: It Worked Here"))
+                                .on_hover_text("This commit is good and the checked-out one (HEAD) is bad: find the commit in between that broke it")
+                                .on_disabled_hover_text("This is the checked-out commit: start from an older commit that still worked")
+                                .clicked()
+                            {
+                                requested_action = Some(GraphAction::BisectStart {
+                                    bad: "HEAD".to_string(),
+                                    good: Some(row.hash.clone()),
+                                });
+                                ui.close();
+                            }
+                            if ui
+                                .button("Start Bisect: It's Broken Here")
+                                .on_hover_text("This commit is bad: then pick a good one among its ancestors")
+                                .clicked()
+                            {
+                                requested_action = Some(GraphAction::BisectStart { bad: row.hash.clone(), good: None });
+                                ui.close();
+                            }
+                        } else {
+                            for (label, verdict) in [
+                                ("Mark as Good", BisectVerdict::Good),
+                                ("Mark as Bad", BisectVerdict::Bad),
+                                ("Skip", BisectVerdict::Skip),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    requested_action = Some(GraphAction::BisectMark(verdict, row.hash.clone()));
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            if ui.button("Open Bisect").clicked() {
+                                requested_action = Some(GraphAction::BisectOpen);
+                                ui.close();
+                            }
+                            if ui.button("Stop Bisect").clicked() {
+                                requested_action = Some(GraphAction::BisectStop);
+                                ui.close();
+                            }
                         }
                     });
                     ui.separator();

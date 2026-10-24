@@ -1,0 +1,343 @@
+//! `git bisect`: start a search for the commit that introduced a bug, mark the commit git checked
+//! out as good, bad or untestable, and read where the search stands for the bisect view.
+
+use crate::error::AppResult;
+use crate::git::exec::git_exec;
+use crate::git::parse::parse_bisect_refs;
+
+/// The most commits the view lists; larger ranges are counted, not listed in full.
+const LIST_LIMIT: usize = 2000;
+/// Commits offered to pick the missing good (or bad) commit from.
+const PICK_LIMIT: usize = 300;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BisectVerdict {
+    Good,
+    Bad,
+    /// The commit can't be tested (it doesn't build, for example).
+    Skip,
+}
+
+impl BisectVerdict {
+    fn command(self) -> &'static str {
+        match self {
+            BisectVerdict::Good => "good",
+            BisectVerdict::Bad => "bad",
+            BisectVerdict::Skip => "skip",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BisectCommit {
+    pub hash: String,
+    pub short: String,
+    pub subject: String,
+    pub author: String,
+    /// Unix seconds.
+    pub date: i64,
+}
+
+/// What is known about a commit listed in the bisect view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BisectMark {
+    Good,
+    Bad,
+    Skipped,
+    /// Still a candidate for the first bad commit.
+    Untested,
+    /// Offered while picking the missing good or bad commit.
+    Pickable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BisectPhase {
+    /// A bad commit is marked; a good one is needed before git can pick a commit to test.
+    NeedGood,
+    /// Good commits are marked; a bad one is needed.
+    NeedBad,
+    /// Git checked out a commit to test; `remaining` commits are still candidates.
+    Testing { remaining: usize, steps: u32 },
+    /// The first bad commit.
+    Found { hash: String },
+    /// Only skipped commits are left: the first bad commit is one of them or the bad one.
+    OnlySkipped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BisectView {
+    pub phase: BisectPhase,
+    pub bad: Option<String>,
+    pub good: Vec<String>,
+    pub skipped: Vec<String>,
+    /// The commit checked out (HEAD), the one to test.
+    pub current: Option<BisectCommit>,
+    /// Newest first: the candidates, then the good commits; while a good or bad commit is still
+    /// missing, the commits to pick it from.
+    pub rows: Vec<(BisectCommit, BisectMark)>,
+    /// Candidates beyond those listed.
+    pub more: usize,
+}
+
+/// Starts a bisect with `bad` (a commit, or HEAD) and, when known, a `good` one; with both, git
+/// checks out the first commit to test.
+pub fn bisect_start(root: &str, bad: &str, good: Option<&str>) -> AppResult<String> {
+    let mut args = vec!["bisect", "start", bad];
+    if let Some(good) = good {
+        args.push(good);
+    }
+    let out = git_exec(root, &args)?;
+    Ok(summary_line(&out))
+}
+
+/// Marks `hash` (or the commit checked out) as good, bad or skipped; git then checks out the next
+/// commit to test. Returns git's one-line summary ("Bisecting: 3 revisions left...", "abc is the
+/// first bad commit").
+pub fn bisect_mark(root: &str, verdict: BisectVerdict, hash: Option<&str>) -> AppResult<String> {
+    let mut args = vec!["bisect", verdict.command()];
+    if let Some(hash) = hash {
+        args.push(hash);
+    }
+    let out = git_exec(root, &args)?;
+    Ok(summary_line(&out))
+}
+
+/// Ends the bisect and checks out the branch it started from.
+pub fn bisect_reset(root: &str) -> AppResult<()> {
+    git_exec(root, &["bisect", "reset"])?;
+    Ok(())
+}
+
+fn summary_line(out: &str) -> String {
+    out.lines()
+        // "is the first bad commit"; newer git quotes the term: "is the first 'bad' commit".
+        .find(|line| line.contains(" is the first ") || line.starts_with("Bisecting"))
+        .or_else(|| out.lines().find(|line| !line.trim().is_empty()))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+const LOG_FORMAT: &str = "--format=%H%x1f%h%x1f%s%x1f%an%x1f%at";
+
+fn parse_commits(out: &str) -> Vec<BisectCommit> {
+    out.lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\u{1f}');
+            Some(BisectCommit {
+                hash: parts.next()?.to_string(),
+                short: parts.next()?.to_string(),
+                subject: parts.next()?.to_string(),
+                author: parts.next()?.to_string(),
+                date: parts.next()?.trim().parse().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+fn log(root: &str, args: &[&str]) -> AppResult<Vec<BisectCommit>> {
+    let mut full = vec!["log", LOG_FORMAT];
+    full.extend_from_slice(args);
+    Ok(parse_commits(&git_exec(root, &full)?))
+}
+
+/// Where the bisect stands, or `None` when no bisect is in progress.
+pub fn bisect_view(root: &str) -> AppResult<Option<BisectView>> {
+    let refs = git_exec(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/bisect",
+        ],
+    )?;
+    let (good, bad, skipped) = parse_bisect_refs(&refs);
+    if bad.is_none() && good.is_empty() && skipped.is_empty() {
+        return Ok(None);
+    }
+    let current = log(root, &["-1", "HEAD"])?.into_iter().next();
+
+    let (phase, rows, more) = match &bad {
+        None => {
+            let picks = log(root, &[&format!("--max-count={PICK_LIMIT}"), "HEAD"])?;
+            (
+                BisectPhase::NeedBad,
+                mark_all(picks, BisectMark::Pickable),
+                0,
+            )
+        }
+        Some(bad) if good.is_empty() => {
+            let picks = log(root, &[&format!("--max-count={PICK_LIMIT}"), bad.as_str()])?;
+            let rows = picks
+                .into_iter()
+                .map(|c| {
+                    let mark = if &c.hash == bad {
+                        BisectMark::Bad
+                    } else {
+                        BisectMark::Pickable
+                    };
+                    (c, mark)
+                })
+                .collect();
+            (BisectPhase::NeedGood, rows, 0)
+        }
+        Some(bad) => {
+            let mut args = vec![
+                format!("--max-count={}", LIST_LIMIT + 1),
+                bad.clone(),
+                "--not".to_string(),
+            ];
+            args.extend(good.iter().cloned());
+            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let mut candidates = log(root, &arg_refs)?;
+            let mut more = 0;
+            if candidates.len() > LIST_LIMIT {
+                candidates.truncate(LIST_LIMIT);
+                let mut count_args = vec![
+                    "rev-list".to_string(),
+                    "--count".to_string(),
+                    bad.clone(),
+                    "--not".to_string(),
+                ];
+                count_args.extend(good.iter().cloned());
+                let total: usize = git_exec(root, &count_args)?
+                    .trim()
+                    .parse()
+                    .unwrap_or(LIST_LIMIT);
+                more = total.saturating_sub(LIST_LIMIT);
+            }
+            let hashes: Vec<String> = candidates.iter().map(|c| c.hash.clone()).collect();
+            let phase = bisect_phase(&hashes, more, bad, &skipped);
+            let mut rows: Vec<(BisectCommit, BisectMark)> = candidates
+                .into_iter()
+                .map(|c| {
+                    let mark = if &c.hash == bad {
+                        BisectMark::Bad
+                    } else if skipped.contains(&c.hash) {
+                        BisectMark::Skipped
+                    } else {
+                        BisectMark::Untested
+                    };
+                    (c, mark)
+                })
+                .collect();
+            let mut good_args = vec!["--no-walk"];
+            good_args.extend(good.iter().map(String::as_str));
+            rows.extend(mark_all(log(root, &good_args)?, BisectMark::Good));
+            (phase, rows, more)
+        }
+    };
+
+    Ok(Some(BisectView {
+        phase,
+        bad,
+        good,
+        skipped,
+        current,
+        rows,
+        more,
+    }))
+}
+
+fn mark_all(commits: Vec<BisectCommit>, mark: BisectMark) -> Vec<(BisectCommit, BisectMark)> {
+    commits.into_iter().map(|c| (c, mark)).collect()
+}
+
+/// The phase from the candidates (`bad` and the commits it has that no good one has, plus
+/// `more` not listed) and the skipped commits.
+pub fn bisect_phase(
+    candidates: &[String],
+    more: usize,
+    bad: &str,
+    skipped: &[String],
+) -> BisectPhase {
+    let untested = candidates
+        .iter()
+        .filter(|hash| hash.as_str() != bad && !skipped.contains(hash))
+        .count()
+        + more;
+    if untested > 0 {
+        return BisectPhase::Testing {
+            remaining: untested,
+            steps: steps_for(untested),
+        };
+    }
+    if candidates.iter().any(|hash| skipped.contains(hash)) {
+        BisectPhase::OnlySkipped
+    } else {
+        BisectPhase::Found {
+            hash: bad.to_string(),
+        }
+    }
+}
+
+/// About how many more answers it takes to narrow `remaining` candidates (plus the bad commit)
+/// down to one, as git estimates it: each answer halves them.
+pub fn steps_for(remaining: usize) -> u32 {
+    (usize::BITS - (remaining + 1).leading_zeros() - 1).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hashes(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_phase_follows_what_is_left_to_test() {
+        let candidates = hashes(&["bad", "c3", "c2", "c1"]);
+        assert_eq!(
+            bisect_phase(&candidates, 0, "bad", &[]),
+            BisectPhase::Testing {
+                remaining: 3,
+                steps: 2
+            }
+        );
+        assert_eq!(
+            bisect_phase(&hashes(&["bad"]), 0, "bad", &[]),
+            BisectPhase::Found { hash: "bad".into() }
+        );
+        assert_eq!(
+            bisect_phase(&hashes(&["bad", "c1"]), 0, "bad", &hashes(&["c1"])),
+            BisectPhase::OnlySkipped
+        );
+        assert_eq!(
+            bisect_phase(&hashes(&["bad"]), 10, "bad", &[]),
+            BisectPhase::Testing {
+                remaining: 10,
+                steps: 3
+            },
+            "unlisted candidates count"
+        );
+    }
+
+    #[test]
+    fn each_answer_halves_the_candidates() {
+        assert_eq!(steps_for(1), 1);
+        assert_eq!(steps_for(2), 1);
+        assert_eq!(steps_for(3), 2);
+        assert_eq!(steps_for(7), 3);
+        assert_eq!(
+            steps_for(18),
+            4,
+            "git: 9 left after this one, roughly 3 steps"
+        );
+        assert_eq!(steps_for(1000), 9);
+    }
+
+    #[test]
+    fn git_summaries_keep_the_line_that_matters() {
+        let out =
+            "Bisecting: 3 revisions left to test after this (roughly 2 steps)\n[abc] subject\n";
+        assert_eq!(
+            summary_line(out),
+            "Bisecting: 3 revisions left to test after this (roughly 2 steps)"
+        );
+        let found = "abc123 is the first bad commit\ncommit abc123\nAuthor: x\n";
+        assert_eq!(summary_line(found), "abc123 is the first bad commit");
+        let quoted = "abc123 is the first 'bad' commit\ncommit abc123\n";
+        assert_eq!(summary_line(quoted), "abc123 is the first 'bad' commit");
+    }
+}

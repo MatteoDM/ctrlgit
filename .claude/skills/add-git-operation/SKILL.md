@@ -72,8 +72,9 @@ Other conventions:
   enum, emit it from the menu item, and handle it in the matching `match` in `app.rs`. The git
   action bar is `render_git_action_toolbar` in `app.rs`.
 - Status messages are short sentences: `"Created tag 'v1'"`, `"Error: {e}"`, `"Pop stash completed"`.
-- Use the colours/fonts from `theme.rs` (`COLOR_*`, `font_small()`) and icons from `icons.rs`
-  (`Codicon`, `paint_codicon`) — no ad-hoc RGB values.
+- Use the palette functions and fonts from `theme.rs` (`text_muted()`, `danger()`, `font_small()`),
+  the buttons from `buttons.rs` (`solid_button`, `tinted_button`) and icons from `icons.rs`
+  (`Codicon`, `paint_codicon`, `paint_file_status`) — no ad-hoc RGB values.
 - If the action gets a keyboard shortcut, add it to the shortcut handling at the top of
   `CtrlGitApp::ui` and to `SHORTCUTS` in `settings.rs` (the in-app cheat sheet), then update the
   shortcut table in `README.md`.

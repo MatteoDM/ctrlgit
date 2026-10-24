@@ -99,6 +99,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
     - **Submodules**: Ahead/behind indicators, recursive updates, commit alignment.
     - **Worktrees**: Linked worktree manager, add worktree, lock/unlock with reason, prune stale worktrees.
     - **Stashes**: Complete stash inventory with right-click actions.
+- **Bisect**: start from a commit that worked (or one that is broken), then answer Good / Bad / Skip on each commit Git checks out until the first bad commit is found, in a view of its own with the candidates left.
     - **Conflicts**: Per-file cyan status badges; select a conflicted file to open the central three-way editor.
   - **File Explorer Tab**: Complete filesystem tree of the repository with whole-row clicking and double-click to reveal.
 - **Settings & Preferences View**:
@@ -184,6 +185,7 @@ ctrlgit-app/
 | **Toggle Inspector** | `Ctrl + B` | Global |
 | **Close Modal / Exit Settings** | `Esc` | Global |
 | **Back to Parent Repository** | `Alt + Left` / `Alt + Up` | Submodule |
+| **Bisect: Good / Bad / Skip** | `G` / `B` / `S` | Bisect view |
 | **Move Through Commits** | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` | Commit Graph |
 | **Select Multiple Commits** | `Ctrl + Click` | Commit Graph |
 | **Select Commit Range** | `Shift + Click` | Commit Graph |
