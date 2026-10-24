@@ -16,6 +16,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Every frame spent tens of milliseconds on Windows looking for the editor command in `PATH`
   (twice: toolbar and status bar), in every view; the answer is now remembered and rechecked in
   the background.
+- The periodic refresh with thousands of changed files took a fifth of a second on Windows:
+  their sizes and times are read from directory listings instead of one file at a time.
 - Shrinking the Git Console toward its minimum height no longer slides its top edge, with the
   resize handle, under the graph, where it could not be grabbed again until a restart.
 

@@ -5,7 +5,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The directories Git uses for one working tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,17 +71,74 @@ pub fn history_fingerprint(root: &Path) -> Option<u64> {
 }
 
 fn hash_metadata(path: &Path, hasher: &mut DefaultHasher) {
-    match fs::metadata(path) {
-        Ok(meta) => {
-            meta.len().hash(hasher);
-            meta.modified()
-                .ok()
+    hash_stamp(fs::metadata(path).ok().map(|meta| stamp_of(&meta)), hasher);
+}
+
+fn hash_stamp(stamp: Option<FileStamp>, hasher: &mut DefaultHasher) {
+    match stamp {
+        Some((len, modified)) => {
+            len.hash(hasher);
+            modified
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .map(|age| age.as_nanos())
                 .hash(hasher);
         }
-        Err(_) => 0u8.hash(hasher),
+        None => 0u8.hash(hasher),
     }
+}
+
+/// A file's size and modification time.
+pub type FileStamp = (u64, Option<SystemTime>);
+
+fn stamp_of(meta: &fs::Metadata) -> FileStamp {
+    (meta.len(), meta.modified().ok())
+}
+
+/// The size and modification time of each of `paths` under `root`, in order (`None` for one
+/// that can't be read). On Windows each lookup of a single file opens it, and an antivirus
+/// inspects every open: thousands of changed files cost a fifth of a second per refresh. A
+/// directory listing carries the same data for all its files at once, so files sharing a
+/// directory are read from one listing, which stops once it has found them all, and falls
+/// back to single lookups when the directory is much larger than what is wanted from it.
+pub fn file_stamps<'a>(root: &Path, paths: impl IntoIterator<Item = &'a str>) -> Vec<Option<FileStamp>> {
+    let paths: Vec<&str> = paths.into_iter().collect();
+    let single = |path: &str| fs::metadata(root.join(path)).ok().map(|meta| stamp_of(&meta));
+    if !cfg!(windows) {
+        return paths.iter().map(|path| single(path)).collect();
+    }
+
+    let mut stamps = vec![None; paths.len()];
+    let mut by_dir: std::collections::HashMap<&str, Vec<usize>> = Default::default();
+    for (idx, path) in paths.iter().enumerate() {
+        let dir = path.rfind('/').map_or("", |slash| &path[..slash]);
+        by_dir.entry(dir).or_default().push(idx);
+    }
+    for (dir, wanted) in by_dir {
+        let mut missing: std::collections::HashMap<&str, usize> = wanted
+            .iter()
+            .map(|&idx| (paths[idx].rsplit('/').next().unwrap_or(paths[idx]), idx))
+            .collect();
+        // Listing an entry costs a few percent of looking up one file.
+        let budget = wanted.len().saturating_mul(16);
+        if wanted.len() > 1
+            && let Ok(entries) = fs::read_dir(root.join(dir))
+        {
+            for (seen, entry) in entries.flatten().enumerate() {
+                if missing.is_empty() || seen >= budget {
+                    break;
+                }
+                let name = entry.file_name();
+                let Some(idx) = name.to_str().and_then(|name| missing.remove(name)) else {
+                    continue;
+                };
+                stamps[idx] = entry.metadata().ok().map(|meta| stamp_of(&meta));
+            }
+        }
+        for (_, idx) in missing {
+            stamps[idx] = single(paths[idx]);
+        }
+    }
+    stamps
 }
 
 fn hash_tree(dir: &Path, hasher: &mut DefaultHasher) {
@@ -100,7 +157,12 @@ fn hash_tree(dir: &Path, hasher: &mut DefaultHasher) {
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             hash_tree(&path, hasher);
         } else {
-            hash_metadata(&path, hasher);
+            // The listing already holds each ref's size and time on Windows; asking for them
+            // again opens every loose ref, once per refresh tick.
+            match entry.metadata() {
+                Ok(meta) => hash_stamp(Some(stamp_of(&meta)), hasher),
+                Err(_) => hash_metadata(&path, hasher),
+            }
         }
     }
 }

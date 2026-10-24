@@ -127,16 +127,12 @@ fn working_digest(root: &Path, status_out: &str, working: &WorkingState) -> u64 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     status_out.hash(&mut hasher);
     let index = crate::git::gitdir::resolve_git_dirs(root).map(|dirs| dirs.git_dir.join("index"));
+    index
+        .and_then(|index| std::fs::metadata(index).ok())
+        .map(|meta| (meta.len(), meta.modified().ok()))
+        .hash(&mut hasher);
     let changed = working.unstaged.iter().chain(&working.conflicts);
-    for path in index
-        .into_iter()
-        .chain(changed.map(|file| root.join(&file.path)))
-    {
-        std::fs::metadata(path)
-            .ok()
-            .map(|meta| (meta.len(), meta.modified().ok()))
-            .hash(&mut hasher);
-    }
+    crate::git::gitdir::file_stamps(root, changed.map(|file| file.path.as_str())).hash(&mut hasher);
     hasher.finish()
 }
 
