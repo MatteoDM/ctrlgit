@@ -1452,6 +1452,7 @@ pub fn get_file_diff_cli(
                 "diff",
                 &context_arg,
                 "--no-color",
+                "--no-ext-diff",
                 "--no-index",
                 "/dev/null",
                 file_path,
@@ -1827,9 +1828,20 @@ fn read_compare_file_diff(
             Err(e) => log::debug!("in-process compare diff of {path} fell back to git: {e}"),
         }
     }
+    // The same command as the commit view's (`get_file_diff_cli`), so both print the same diff.
     let output = git_exec(
         root,
-        &["diff", &context_arg, "--no-color", base, target, "--", path],
+        &[
+            "diff",
+            &context_arg,
+            "--no-color",
+            "--no-ext-diff",
+            "--submodule=short",
+            base,
+            target,
+            "--",
+            path,
+        ],
     )?;
     Ok(output)
 }

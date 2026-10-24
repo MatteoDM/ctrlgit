@@ -80,17 +80,6 @@ impl Drop for Fixture {
     }
 }
 
-/// The part of a diff the UI reads: everything from the first hunk or binary notice on.
-fn body(diff: &str) -> &str {
-    let start = diff
-        .find("\n@@")
-        .map(|i| i + 1)
-        .or_else(|| diff.find("\nBinary files").map(|i| i + 1))
-        .or_else(|| diff.starts_with("@@").then_some(0))
-        .unwrap_or(diff.len());
-    &diff[start..]
-}
-
 /// The lines around the first one that differs, side by side.
 fn first_difference(actual: &str, expected: &str) -> String {
     let a: Vec<&str> = actual.lines().collect();
@@ -120,23 +109,25 @@ fn first_difference(actual: &str, expected: &str) -> String {
 /// Compares details and per-file diffs of every commit reachable from any ref; every diff must
 /// be identical to git's.
 fn compare_all_commits(fx: &Fixture) -> usize {
-    let tally = compare_commits(fx.root(), &fx.git(&["rev-list", "--all", "--reflog"]), true);
+    let tally = compare_commits(fx.root(), &fx.git(&["rev-list", "--all", "--reflog"]));
+    assert!(tally.different.is_empty(), "{}", tally.different.join("\n"));
     tally.identical
 }
 
 #[derive(Default)]
 struct Tally {
     identical: usize,
-    /// Valid diffs that align a large rewrite differently from git.
-    realigned: Vec<String>,
+    /// Diffs the in-process reader declined, by reason; git prints them.
+    left_to_git: std::collections::BTreeMap<String, usize>,
+    /// Diffs that differ from git's: each one is a bug.
+    different: Vec<String>,
     git_time: std::time::Duration,
     inproc_time: std::time::Duration,
 }
 
-/// Compares details and per-file diffs of each commit listed one per line in `commits`. With
-/// `strict`, any difference fails; otherwise a diff may align lines differently from git as long
-/// as applying it to the old file gives exactly the new one.
-fn compare_commits(root: &str, commits: &str, strict: bool) -> Tally {
+/// Compares details and per-file diffs of each commit listed one per line in `commits`. Every
+/// diff read in process must be byte for byte git's; the ones it declines are counted.
+fn compare_commits(root: &str, commits: &str) -> Tally {
     let mut tally = Tally::default();
     for hash in commits.lines() {
         let started = std::time::Instant::now();
@@ -172,92 +163,19 @@ fn compare_commits(root: &str, commits: &str, strict: bool) -> Tally {
                 let started = std::time::Instant::now();
                 let actual = inproc::tree_file_diff(root, parent.as_deref(), &hash, &file.path);
                 tally.inproc_time += started.elapsed();
-                let actual = match actual {
-                    Ok(actual) => actual,
-                    // Allowed only where git prints no hunk at all (a mode-only change).
-                    Err(e) => {
-                        assert!(
-                            !expected.contains("\n@@"),
-                            "in-process diff of {} in {hash} failed ({e}) where git printed hunks:\n{expected}",
-                            file.path
-                        );
-                        continue;
-                    }
-                };
-                if body(&actual) == body(&expected) {
-                    tally.identical += 1;
-                    continue;
+                match actual {
+                    Ok(actual) if actual == expected => tally.identical += 1,
+                    Ok(actual) => tally.different.push(format!(
+                        "diff of {} in {hash} differs from git:\n{}",
+                        file.path,
+                        first_difference(&actual, &expected)
+                    )),
+                    Err(e) => *tally.left_to_git.entry(e).or_default() += 1,
                 }
-                let difference = first_difference(body(&actual), body(&expected));
-                assert!(
-                    !strict,
-                    "diff of {} in {hash} differs from git:\n{difference}",
-                    file.path
-                );
-                let show = |rev: Option<&str>| {
-                    rev.map(|rev| {
-                        git_exec(root, &["show", &format!("{rev}:{}", file.path)])
-                            .unwrap_or_default()
-                    })
-                    .unwrap_or_default()
-                };
-                let (old, new) = (show(parent.as_deref()), show(Some(&hash)));
-                let applied = apply(&old, body(&actual));
-                assert!(
-                    applied.as_deref() == Some(new.lines().collect::<Vec<_>>().as_slice()),
-                    "diff of {} in {hash} does not turn the old file into the new one:\n{difference}",
-                    file.path
-                );
-                tally.realigned.push(format!(
-                    "{} in {} (+{}/-{} in process, +{}/-{} git)",
-                    file.path,
-                    &hash[..hash.len().min(10)],
-                    count(body(&actual), '+'),
-                    count(body(&actual), '-'),
-                    count(body(&expected), '+'),
-                    count(body(&expected), '-')
-                ));
             }
         }
     }
     tally
-}
-
-fn count(diff: &str, sign: char) -> usize {
-    diff.lines().filter(|l| l.starts_with(sign)).count()
-}
-
-/// Applies the hunks of a unified diff to `old`, checking every context and removed line.
-fn apply<'a>(old: &'a str, diff: &'a str) -> Option<Vec<&'a str>> {
-    let old_lines: Vec<&str> = old.lines().collect();
-    let mut out = Vec::new();
-    let mut pos = 0;
-    for line in diff.lines() {
-        if let Some(header) = line.strip_prefix("@@ -") {
-            let range = header.split(' ').next()?;
-            let (start, len) = match range.split_once(',') {
-                Some((s, l)) => (s.parse::<usize>().ok()?, l.parse::<usize>().ok()?),
-                None => (range.parse::<usize>().ok()?, 1),
-            };
-            let first = if len == 0 { start } else { start - 1 };
-            out.extend_from_slice(old_lines.get(pos..first)?);
-            pos = first;
-        } else if line.starts_with('\\') {
-        } else if let Some(text) = line.strip_prefix('+') {
-            out.push(text);
-        } else {
-            let text = line.get(1..)?;
-            if old_lines.get(pos) != Some(&text) {
-                return None;
-            }
-            if line.starts_with(' ') {
-                out.push(text);
-            }
-            pos += 1;
-        }
-    }
-    out.extend_from_slice(old_lines.get(pos..)?);
-    Some(out)
 }
 
 #[test]
@@ -354,7 +272,7 @@ fn file_kinds_and_edge_cases_match_git() {
         )
         .unwrap();
         let actual = get_compare_file_diff(fx.root(), &first, "main", path).unwrap();
-        assert_eq!(body(&actual), body(&expected), "compare diff of {path}");
+        assert_eq!(actual, expected, "compare diff of {path}");
     }
 }
 
@@ -455,19 +373,23 @@ fn existing_repository_matches_git() {
     let root = root.to_str().expect("UTF-8 path").to_string();
     let limit = std::env::var("CTRLGIT_COMPARE_LIMIT").unwrap_or_else(|_| "200".into());
     let commits = git_exec(&root, &["rev-list", "--max-count", &limit, "HEAD"]).expect("rev-list");
-    let tally = compare_commits(&root, &commits, false);
+    let tally = compare_commits(&root, &commits);
     eprintln!(
-        "{} commits: {} file diffs identical to git, {} valid but aligned differently",
+        "{} commits: {} file diffs identical to git, {} different, {} left to git",
         commits.lines().count(),
         tally.identical,
-        tally.realigned.len()
+        tally.different.len(),
+        tally.left_to_git.values().sum::<usize>()
     );
+    for (reason, count) in &tally.left_to_git {
+        eprintln!("  left to git: {count} x {reason}");
+    }
     eprintln!(
         "time: git {:.0?}, in process {:.0?}",
         tally.git_time, tally.inproc_time
     );
-    for diff in &tally.realigned {
-        eprintln!("  {diff}");
+    for difference in &tally.different {
+        eprintln!("{difference}");
     }
     {
         use ctrlgit_core::git::inproc_state::{LogTip, log};
@@ -534,6 +456,11 @@ fn existing_repository_matches_git() {
         }
         Err(e) => eprintln!("status fell back to git: {e}"),
     }
+    assert!(
+        tally.different.is_empty(),
+        "{} diffs differ from git",
+        tally.different.len()
+    );
 }
 
 /// The in-process status must print exactly what `git status` prints, or decline so the caller
@@ -753,22 +680,6 @@ fn worktree_diffs_match_git(fx: &Fixture, what: &str) -> usize {
         let git = get_file_diff_cli(fx.root(), &source, &path, &status).expect("git diff");
         match inproc::worktree_file_diff(fx.root(), which, &path) {
             Ok(ours) => {
-                // `diff.mnemonicPrefix` changes git's `a/` and `b/`; the UI only reads the
-                // start of that line.
-                let binary = |diff: &str| -> String {
-                    body(diff)
-                        .lines()
-                        .map(|l| {
-                            if l.starts_with("Binary files ") {
-                                "Binary files differ"
-                            } else {
-                                l
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
-                let (ours, git) = (binary(&ours), binary(&git));
                 assert!(
                     ours == git,
                     "{what}: {which:?} diff of {path}\n{}",
@@ -1118,11 +1029,14 @@ fn refresh_reads_match_git(root: &str, what: &str) {
         )),
         "{what}: worktrees"
     );
-    assert_eq!(
-        st::remote_output(root).unwrap(),
-        git(&["remote"]).unwrap(),
-        "{what}: remotes"
-    );
+    match st::remote_output(root) {
+        Ok(remotes) => assert_eq!(remotes, git(&["remote"]).unwrap(), "{what}: remotes"),
+        // Files in `.git/remotes` or `.git/branches`: git answers.
+        Err(e) => assert_eq!(
+            e, "remotes defined outside the configuration",
+            "{what}: remotes"
+        ),
+    }
     assert_eq!(
         json(&parse_identity(&st::identity_output(root).unwrap())),
         json(&parse_identity(
@@ -1239,6 +1153,21 @@ fn refresh_reads_match_git_test() {
     fx.git(&["bisect", "reset"]);
     fx.git(&["checkout", "-q", "--detach", "HEAD~1"]);
     refresh_reads_match_git(fx.root(), "a detached HEAD");
+
+    // An empty `.git/branches`, as old `git init` templates leave it, defines no remote; a file
+    // in `.git/remotes` does (which `git remote` lists or not depending on the git version), so
+    // git answers.
+    std::fs::create_dir_all(fx.path().join(".git").join("branches")).unwrap();
+    assert!(ctrlgit_core::git::inproc_state::remote_output(fx.root()).is_ok());
+    refresh_reads_match_git(fx.root(), "an empty .git/branches");
+    std::fs::create_dir_all(fx.path().join(".git").join("remotes")).unwrap();
+    std::fs::write(
+        fx.path().join(".git").join("remotes").join("legacy"),
+        "URL: https://example.invalid/legacy.git\n",
+    )
+    .unwrap();
+    assert!(ctrlgit_core::git::inproc_state::remote_output(fx.root()).is_err());
+    refresh_reads_match_git(fx.root(), "a remote in .git/remotes");
 }
 
 #[test]
@@ -1381,6 +1310,139 @@ fn compare_files_and_diffs_between_fixed_commits_match_git() {
         let diff = get_compare_file_diff(fx.root(), &from, &to, "a.txt").expect("diff");
         assert!(diff.contains("+two"), "{diff}");
     }
+}
+
+/// Every git option that changes how a diff prints: the in-process diff is the same as git's,
+/// header included, or it declines and git runs.
+#[test]
+fn diff_options_are_reproduced_or_left_to_git() {
+    let fx = Fixture::new("diff_options");
+    let function = |name: &str, body: &str| {
+        format!(
+            "int {name}(void)\n{{\n\tint a = 1;\n\n\tif (a) {{\n\t\t{body};\n\t}}\n\n\treturn a;\n}}\n\n"
+        )
+    };
+    let code = |a: &str, c: &str, e: &str| {
+        let mut text = "#include <stdio.h>\n\n".to_string();
+        for (name, body) in [
+            ("alpha", a),
+            ("beta", "b()"),
+            ("gamma", c),
+            ("delta", "d()"),
+            ("epsilon", e),
+        ] {
+            text.push_str(&function(name, body));
+        }
+        text
+    };
+    fx.write("code.c", code("a()", "c()", "e()"));
+    fx.write("d\u{e9}j\u{e0}.txt", "one\n\ntwo\n");
+    // Function names git cuts: 80 bytes ending inside a character, and a Latin-1 byte.
+    let names = |change: &str| {
+        let mut text = format!("{}\u{e9} long function name\n", "a".repeat(79)).into_bytes();
+        for n in 1..=8 {
+            text.extend_from_slice(format!("{n}\n").as_bytes());
+        }
+        text.extend_from_slice(format!("{change}\n").as_bytes());
+        text.extend_from_slice(b"name \xe9t\xe9 here\n");
+        for n in 1..=8 {
+            text.extend_from_slice(format!("{n}\n").as_bytes());
+        }
+        text.extend_from_slice(format!("{change}\n").as_bytes());
+        text
+    };
+    fx.write("names.txt", names("1"));
+    fx.write("with space.txt", "one\n");
+    fx.commit("first");
+    fx.write("names.txt", names("2"));
+    fx.write("with space.txt", "one\ntwo\n");
+    fx.write("code.c", code("a(); a2()", "c2()", "e(); e2()"));
+    fx.write("d\u{e9}j\u{e0}.txt", "one\n\ntwo\nthree\n");
+    fx.write("empty.txt", "");
+    fx.commit("second");
+    fx.write("code.c", code("a()", "c3()", "e()"));
+    let from = fx.git(&["rev-parse", "HEAD~1"]).trim().to_string();
+    let to = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let source = DiffSource::Commit {
+        hash: to.clone(),
+        parent: Some(from.clone()),
+    };
+    let paths = [
+        "code.c",
+        "d\u{e9}j\u{e0}.txt",
+        "empty.txt",
+        "names.txt",
+        "with space.txt",
+    ];
+
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        ("defaults", &[]),
+        ("core.quotePath off", &[("core.quotePath", "false")]),
+        ("core.abbrev", &[("core.abbrev", "12")]),
+        ("diff.mnemonicPrefix", &[("diff.mnemonicPrefix", "true")]),
+        ("diff.noprefix", &[("diff.noprefix", "true")]),
+        (
+            "diff.srcPrefix",
+            &[("diff.srcPrefix", "old/"), ("diff.dstPrefix", "new/")],
+        ),
+        ("diff.interHunkContext", &[("diff.interHunkContext", "8")]),
+        (
+            "diff.suppressBlankEmpty",
+            &[("diff.suppressBlankEmpty", "true")],
+        ),
+        (
+            "diff.indentHeuristic off",
+            &[("diff.indentHeuristic", "false")],
+        ),
+        ("diff.algorithm minimal", &[("diff.algorithm", "minimal")]),
+        (
+            "diff.algorithm histogram",
+            &[("diff.algorithm", "histogram")],
+        ),
+        ("diff.algorithm patience", &[("diff.algorithm", "patience")]),
+        ("a cpp funcname", &[("diff.cpp.xfuncname", "^int.*")]),
+    ];
+    let mut in_process = 0;
+    for &(what, config) in cases {
+        for (key, value) in config {
+            fx.git(&["config", key, value]);
+        }
+        if what == "a cpp funcname" {
+            fx.write(".git/info/attributes", "*.c diff=cpp\n");
+        }
+        for path in paths {
+            let git = get_file_diff_cli(fx.root(), &source, path, "M").expect("git diff");
+            match inproc::tree_file_diff(fx.root(), Some(&from), &to, path) {
+                Ok(ours) => {
+                    assert!(
+                        ours == git,
+                        "{what}: diff of {path}\n{}",
+                        first_difference(&ours, &git)
+                    );
+                    in_process += 1;
+                }
+                Err(e) => eprintln!("{what}: diff of {path} left to git: {e}"),
+            }
+        }
+        let git = get_file_diff_cli(fx.root(), &DiffSource::Unstaged, "code.c", "M").expect("git");
+        let ours = inproc::worktree_file_diff(fx.root(), inproc::WorktreeDiff::Unstaged, "code.c");
+        match ours {
+            Ok(ours) => {
+                assert!(
+                    ours == git,
+                    "{what}: working-tree diff of code.c\n{}",
+                    first_difference(&ours, &git)
+                );
+                in_process += 1;
+            }
+            Err(e) => eprintln!("{what}: working-tree diff of code.c left to git: {e}"),
+        }
+        for (key, _) in config {
+            fx.git(&["config", "--unset", key]);
+        }
+        let _ = fs::remove_file(fx.path().join(".git/info/attributes"));
+    }
+    assert!(in_process >= 20, "only {in_process} diffs ran in process");
 }
 
 #[test]

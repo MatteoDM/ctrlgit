@@ -6,7 +6,7 @@
 //! function gives exactly what the `git` command it replaces would, or an error so the caller
 //! runs that command.
 
-use super::inproc::{InprocResult, err, lossy, open};
+use super::inproc::{InprocResult, err, lossy, open, require_enabled};
 use crate::types::Commit;
 use gix::bstr::{BStr, ByteSlice};
 use std::cmp::Reverse;
@@ -353,7 +353,12 @@ pub fn worktree_output(root: &str) -> InprocResult<String> {
 pub fn remote_output(root: &str) -> InprocResult<String> {
     let repo = open(root)?;
     let common = repo.common_dir();
-    if common.join("remotes").exists() || common.join("branches").exists() {
+    // git also reads a remote from each file in these; old `git init` templates leave
+    // `branches` there empty.
+    let defines_remotes = |dir: std::path::PathBuf| {
+        dir.exists() && std::fs::read_dir(&dir).map_or(true, |mut entries| entries.next().is_some())
+    };
+    if defines_remotes(common.join("remotes")) || defines_remotes(common.join("branches")) {
         return Err("remotes defined outside the configuration".into());
     }
     let config = repo.config_snapshot();
@@ -410,6 +415,7 @@ pub fn bisect_output(root: &str) -> InprocResult<String> {
 /// `git rev-parse --show-superproject-working-tree` for a repository with no other repository
 /// above it: empty. Inside another one (a submodule), git answers.
 pub fn superproject_output(root: &str) -> InprocResult<String> {
+    require_enabled()?;
     let root = std::path::Path::new(root);
     if !root.join(".git").is_dir()
         || root
@@ -462,6 +468,7 @@ pub fn remote_url(root: &str, name: &str) -> InprocResult<String> {
 /// working tree's `.gitmodules`, in file order, section and key names in lower case.
 /// Entries without a value are left out; [`crate::git::parse`] ignores them anyway.
 pub fn gitmodules_output(root: &str) -> InprocResult<String> {
+    require_enabled()?;
     let path = std::path::Path::new(root).join(".gitmodules");
     let file =
         gix::config::File::from_path_no_includes(path, gix::config::Source::Local).map_err(err)?;

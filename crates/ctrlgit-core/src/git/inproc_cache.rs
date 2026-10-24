@@ -27,8 +27,8 @@ enum Key {
         to: String,
         path: String,
     },
-    /// The Compare tab's diff of `path`, which its `git` fallback prints slightly differently
-    /// from [`Key::Diff`]'s.
+    /// The Compare tab's diff of `path`, kept apart from [`Key::Diff`] so that leaving the tab
+    /// frees it ([`forget_compare_diffs`]).
     CompareDiff {
         from: String,
         to: String,

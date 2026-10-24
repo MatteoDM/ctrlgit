@@ -43,6 +43,16 @@ pub fn enabled() -> bool {
     !env_off && IN_PROCESS.load(Ordering::Relaxed)
 }
 
+/// Declines with in-process reads off. Every read starts with it ([`open`] calls it), so a
+/// caller that forgets to check [`enabled`] still gets an error and runs `git`.
+pub(crate) fn require_enabled() -> InprocResult<()> {
+    if enabled() {
+        Ok(())
+    } else {
+        Err("in-process reads are off".into())
+    }
+}
+
 /// Memory one repository handle may use for delta bases it has already resolved. Without it,
 /// every object read from a pack re-inflates its whole delta chain, which in large, densely
 /// packed repositories is most of the time spent selecting a commit or opening a diff.
@@ -103,6 +113,7 @@ impl Drop for Repo {
 /// its packs when an object is missing. A change to the repository's or the user's
 /// configuration (say `core.autocrlf` from Settings) opens it again.
 pub(crate) fn open(root: &str) -> InprocResult<Repo> {
+    require_enabled()?;
     let key = PathBuf::from(root);
     let stamp = config_stamp(&key);
     let mut repos = REPOS.get_or_init(Default::default).lock().map_err(err)?;
@@ -494,6 +505,7 @@ pub fn tree_file_diff(
     path: &str,
 ) -> InprocResult<String> {
     let repo = open(root)?;
+    reproducible_diff_config(&repo)?;
     let old_tree = tree_of(&repo, from)?;
     let new_tree = tree_of(&repo, Some(to))?;
     let old = old_tree.lookup_entry_by_path(path).map_err(err)?;
@@ -517,12 +529,7 @@ pub fn tree_file_diff(
         if old.is_some() && new.is_some() && is_gitlink(old) != is_gitlink(new) {
             return Err("type change to or from a submodule".into());
         }
-        return Ok(submodule_diff(
-            &repo,
-            path,
-            old.map(|s| s.0),
-            new.map(|s| s.0),
-        ));
+        return submodule_diff(&repo, path, old.map(|s| s.0), new.map(|s| s.0));
     }
     if let (Some((_, old_mode)), Some((_, new_mode))) = (old, new)
         && old_mode.is_link() != new_mode.is_link()
@@ -551,6 +558,7 @@ pub enum WorktreeDiff {
 /// Conflicted, intent-to-add and submodule paths in the working tree are left to git.
 pub fn worktree_file_diff(root: &str, which: WorktreeDiff, path: &str) -> InprocResult<String> {
     let repo = open(root)?;
+    reproducible_diff_config(&repo)?;
     let rela_path: &BStr = path.as_bytes().as_bstr();
     let index = repo.index_or_empty().map_err(err)?;
     let staged = || -> InprocResult<Option<(gix::ObjectId, EntryMode)>> {
@@ -661,12 +669,7 @@ pub fn worktree_file_diff(root: &str, which: WorktreeDiff, path: &str) -> Inproc
         {
             return Err("submodule".into());
         }
-        return Ok(submodule_diff(
-            &repo,
-            path,
-            old.map(|s| s.0),
-            new.map(|s| s.0),
-        ));
+        return submodule_diff(&repo, path, old.map(|s| s.0), new.map(|s| s.0));
     }
     if let (Some((_, a)), Some((_, b))) = (old, new)
         && a.is_link() != b.is_link()
@@ -710,6 +713,20 @@ fn blob_diff(
     let blob_kind =
         |side: Option<(gix::ObjectId, EntryMode)>| side.map_or(EntryKind::Blob, |(_, m)| m.kind());
     let rela_path: &BStr = path.as_bytes().as_bstr();
+    // A named diff driver (`diff=cpp`, `diff=python`, ...) brings git's function-name rules
+    // for that language, built in or configured, which this reader doesn't apply.
+    let mut attributes = cache.attr_stack.selected_attribute_matches(["diff"]);
+    let entry = cache
+        .attr_stack
+        .at_entry(rela_path, None, &repo.objects)
+        .map_err(err)?;
+    if entry.matching_attributes(&mut attributes)
+        && attributes
+            .iter_selected()
+            .any(|m| matches!(m.assignment.state, gix::attrs::StateRef::Value(_)))
+    {
+        return Err("a named diff driver".into());
+    }
     cache
         .set_resource(
             old.map_or(null, |s| s.0),
@@ -758,16 +775,29 @@ fn blob_diff(
         }
     }
 
-    let mut out = file_header(repo, path, old, new);
+    // git names the working-tree side by the id of its content as git would store it.
+    use gix::diff::blob::platform::resource::Data;
+    let new = match (new_in_worktree, new, &prepared.new.data) {
+        (true, Some((_, mode)), Data::Buffer { buf, .. }) => Some((
+            gix::objs::compute_hash(repo.object_hash(), gix::objs::Kind::Blob, buf).map_err(err)?,
+            mode,
+        )),
+        // Without its converted content there is no id to print.
+        (true, Some(_), Data::Binary { .. }) => {
+            return Err("a binary file in the working tree".into());
+        }
+        _ => new,
+    };
+    let mut out = file_header(repo, path, old, new)?;
     match prepared.operation {
         Operation::SourceOrDestinationIsBinary => {
             let a = if old.is_some() {
-                format!("a/{path}")
+                quoted_path(repo, "a/", path)
             } else {
                 "/dev/null".into()
             };
             let b = if new.is_some() {
-                format!("b/{path}")
+                quoted_path(repo, "b/", path)
             } else {
                 "/dev/null".into()
             };
@@ -779,60 +809,172 @@ fn blob_diff(
             if prepared.old_or_new_is_derived {
                 return Err("a textconv filter is configured".into());
             }
-            out.push_str(&if old.is_some() {
-                format!("--- a/{path}\n")
-            } else {
-                "--- /dev/null\n".into()
-            });
-            out.push_str(&if new.is_some() {
-                format!("+++ b/{path}\n")
-            } else {
-                "+++ /dev/null\n".into()
-            });
             let old_data = prepared.old.data.as_slice().unwrap_or_default();
             let new_data = prepared.new.data.as_slice().unwrap_or_default();
-            out.push_str(&unified_hunks(algorithm, old_data, new_data)?);
+            let hunks = unified_hunks(algorithm, HunkOptions::of(repo), old_data, new_data)?;
+            // git prints `---` and `+++` only above hunks: not for an empty file added or
+            // deleted.
+            if !hunks.is_empty() {
+                out.push_str(&side_lines(repo, path, old.is_some(), new.is_some()));
+                out.push_str(&hunks);
+            }
             Ok(out)
         }
     }
 }
 
-/// The `diff --git` header lines. The UI skips them, so they only need to look like git's.
+/// `path` as git prints it in a diff's header lines after `prefix` (`a/`, `b/`): in double
+/// quotes with C escapes when it holds a control character, `"` or `\`, or, with
+/// `core.quotePath` (the default), a byte above ASCII.
+fn quoted_path(repo: &gix::Repository, prefix: &str, path: &str) -> String {
+    let fully = repo
+        .config_snapshot()
+        .boolean("core.quotePath")
+        .unwrap_or(true);
+    let name = format!("{prefix}{path}");
+    let must_quote =
+        |b: u8| b < 0x20 || b == b'"' || b == b'\\' || b == 0x7f || (fully && b >= 0x80);
+    if !name.bytes().any(must_quote) {
+        return name;
+    }
+    let mut out = String::from("\"");
+    for b in name.bytes() {
+        match b {
+            0x07 => out.push_str("\\a"),
+            0x08 => out.push_str("\\b"),
+            b'\t' => out.push_str("\\t"),
+            b'\n' => out.push_str("\\n"),
+            0x0b => out.push_str("\\v"),
+            0x0c => out.push_str("\\f"),
+            b'\r' => out.push_str("\\r"),
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b if must_quote(b) => out.push_str(&format!("\\{b:03o}")),
+            b => out.push(b as char),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The `--- a/path` and `+++ b/path` lines above the hunks; like git, a name with a space ends
+/// with a tab.
+fn side_lines(repo: &gix::Repository, path: &str, old: bool, new: bool) -> String {
+    let side = |present: bool, prefix: &str| {
+        if present {
+            let name = quoted_path(repo, prefix, path);
+            if name.contains(' ') {
+                name + "\t"
+            } else {
+                name
+            }
+        } else {
+            "/dev/null".to_string()
+        }
+    };
+    format!("--- {}\n+++ {}\n", side(old, "a/"), side(new, "b/"))
+}
+
+/// Declines when the configuration asks for a diff this reader doesn't print like git: another
+/// algorithm than Myers, minimal or histogram (gitoxide quietly runs histogram for
+/// `patience`), other `a/` and `b/` prefixes in the header, or hunks joined further apart than
+/// the context (`diff.interHunkContext`).
+fn reproducible_diff_config(repo: &gix::Repository) -> InprocResult<()> {
+    let config = repo.config_snapshot();
+    if let Some(algorithm) = config.string("diff.algorithm") {
+        let known = ["myers", "default", "minimal", "histogram"];
+        if !known
+            .iter()
+            .any(|name| algorithm.eq_ignore_ascii_case(name.as_bytes()))
+        {
+            return Err(format!("diff.algorithm {algorithm}"));
+        }
+    }
+    if config.integer("diff.interHunkContext").unwrap_or(0) != 0 {
+        return Err("diff.interHunkContext is set".into());
+    }
+    for key in ["diff.noprefix", "diff.mnemonicPrefix"] {
+        if config.boolean(key).unwrap_or(false) {
+            return Err(format!("{key} is set"));
+        }
+    }
+    for key in ["diff.srcPrefix", "diff.dstPrefix"] {
+        if config.string(key).is_some() {
+            return Err(format!("{key} is set"));
+        }
+    }
+    Ok(())
+}
+
+/// `id` abbreviated as git abbreviates it in a diff's `index` line: to `core.abbrev` digits,
+/// or by default to a length that grows with the number of packed objects (7 at least), then
+/// longer until no other object shares the prefix. `id` itself need not exist (the working
+/// tree's side, a removed side's null id).
+fn abbreviated(repo: &gix::Repository, id: gix::ObjectId) -> InprocResult<String> {
+    let hex = id.to_hex().to_string();
+    let mut len = match repo.config_snapshot().string("core.abbrev") {
+        None => None,
+        Some(value) if value.eq_ignore_ascii_case(b"auto".as_bstr()) => None,
+        Some(value) => match value.to_str().ok().and_then(|v| v.parse::<usize>().ok()) {
+            Some(len) if len >= 4 => Some(len.min(hex.len())),
+            _ => return Err("core.abbrev is not a length".into()),
+        },
+    }
+    .map_or_else(
+        || {
+            let count = repo.objects.packed_object_count().map_err(err)?;
+            Ok::<_, String>((((64 - count.leading_zeros()) as usize).div_ceil(2)).max(7))
+        },
+        Ok,
+    )?;
+    while len < hex.len() {
+        let prefix = gix::hash::Prefix::new(&id, len).map_err(err)?;
+        match repo.objects.lookup_prefix(prefix, None).map_err(err)? {
+            None => break,
+            Some(Ok(found)) if found == id => break,
+            Some(_) => len += 1,
+        }
+    }
+    Ok(hex[..len].to_string())
+}
+
+/// The `diff --git` header lines, as git prints them.
 fn file_header(
     repo: &gix::Repository,
     path: &str,
     old: Option<(gix::ObjectId, EntryMode)>,
     new: Option<(gix::ObjectId, EntryMode)>,
-) -> String {
-    let short = |id: Option<gix::ObjectId>| {
-        id.unwrap_or_else(|| gix::ObjectId::null(repo.object_hash()))
-            .to_hex_with_len(7)
-            .to_string()
-    };
-    let mut out = format!("diff --git a/{path} b/{path}\n");
+) -> InprocResult<String> {
+    let null = gix::ObjectId::null(repo.object_hash());
+    let short = |id: Option<gix::ObjectId>| abbreviated(repo, id.unwrap_or(null));
+    let mut out = format!(
+        "diff --git {} {}\n",
+        quoted_path(repo, "a/", path),
+        quoted_path(repo, "b/", path)
+    );
     match (old, new) {
         (None, Some((id, mode))) => {
             out.push_str(&format!(
                 "new file mode {}\nindex {}..{}\n",
                 mode.kind().as_octal_str(),
-                short(None),
-                short(Some(id))
+                short(None)?,
+                short(Some(id))?
             ));
         }
         (Some((id, mode)), None) => {
             out.push_str(&format!(
                 "deleted file mode {}\nindex {}..{}\n",
                 mode.kind().as_octal_str(),
-                short(Some(id)),
-                short(None)
+                short(Some(id))?,
+                short(None)?
             ));
         }
         (Some((old_id, old_mode)), Some((new_id, new_mode))) => {
             if old_mode == new_mode {
                 out.push_str(&format!(
                     "index {}..{} {}\n",
-                    short(Some(old_id)),
-                    short(Some(new_id)),
+                    short(Some(old_id))?,
+                    short(Some(new_id))?,
                     new_mode.kind().as_octal_str()
                 ));
             } else {
@@ -840,14 +982,14 @@ fn file_header(
                     "old mode {}\nnew mode {}\nindex {}..{}\n",
                     old_mode.kind().as_octal_str(),
                     new_mode.kind().as_octal_str(),
-                    short(Some(old_id)),
-                    short(Some(new_id))
+                    short(Some(old_id))?,
+                    short(Some(new_id))?
                 ));
             }
         }
         (None, None) => {}
     }
-    out
+    Ok(out)
 }
 
 /// `--submodule=short`: the gitlink's commit as a one-line file.
@@ -856,24 +998,15 @@ fn submodule_diff(
     path: &str,
     old: Option<gix::ObjectId>,
     new: Option<gix::ObjectId>,
-) -> String {
+) -> InprocResult<String> {
     let mode = EntryMode::from(EntryKind::Commit);
     let mut out = file_header(
         repo,
         path,
         old.map(|id| (id, mode)),
         new.map(|id| (id, mode)),
-    );
-    out.push_str(&if old.is_some() {
-        format!("--- a/{path}\n")
-    } else {
-        "--- /dev/null\n".into()
-    });
-    out.push_str(&if new.is_some() {
-        format!("+++ b/{path}\n")
-    } else {
-        "+++ /dev/null\n".into()
-    });
+    )?;
+    out.push_str(&side_lines(repo, path, old.is_some(), new.is_some()));
     let range = |side: Option<gix::ObjectId>| if side.is_some() { "1" } else { "0,0" };
     out.push_str(&format!("@@ -{} +{} @@\n", range(old), range(new)));
     if let Some(id) = old {
@@ -882,7 +1015,7 @@ fn submodule_diff(
     if let Some(id) = new {
         out.push_str(&format!("+Subproject commit {id}\n"));
     }
-    out
+    Ok(out)
 }
 
 /// More entries than this whose stat data is stale (after a checkout by another tool, or a
@@ -1056,6 +1189,7 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
 /// `\ No newline at end of file` after a last line without one.
 pub(crate) fn unified_hunks(
     algorithm: gix::diff::blob::Algorithm,
+    options: HunkOptions,
     old: &[u8],
     new: &[u8],
 ) -> InprocResult<String> {
@@ -1064,11 +1198,16 @@ pub(crate) fn unified_hunks(
         gix::diff::blob::sources::byte_lines(new),
     );
     let mut diff = Diff::compute(algorithm, &input);
-    diff.postprocess_lines(&input);
+    if options.indent_heuristic {
+        diff.postprocess_lines(&input);
+    } else {
+        diff.postprocess_no_heuristic(&input);
+    }
     let old_lines: Vec<&[u8]> = old.lines_with_terminator().collect();
     let sink = GitHunks {
         out: Vec::new(),
         old_lines,
+        suppress_blank_empty: options.suppress_blank_empty,
     };
     let out = UnifiedDiff::new(
         &diff,
@@ -1081,10 +1220,30 @@ pub(crate) fn unified_hunks(
     String::from_utf8(out).or_else(|e| Ok(String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
+/// The settings that change how git computes and prints hunks.
+#[derive(Clone, Copy)]
+pub(crate) struct HunkOptions {
+    /// `diff.indentHeuristic` (on by default).
+    pub indent_heuristic: bool,
+    /// `diff.suppressBlankEmpty`: an empty context line printed without its leading space.
+    pub suppress_blank_empty: bool,
+}
+
+impl HunkOptions {
+    pub(crate) fn of(repo: &gix::Repository) -> Self {
+        let config = repo.config_snapshot();
+        Self {
+            indent_heuristic: config.boolean("diff.indentHeuristic").unwrap_or(true),
+            suppress_blank_empty: config.boolean("diff.suppressBlankEmpty").unwrap_or(false),
+        }
+    }
+}
+
 struct GitHunks<'a> {
     out: Vec<u8>,
     /// Lines of the old side, searched backwards for the hunk's function name.
     old_lines: Vec<&'a [u8]>,
+    suppress_blank_empty: bool,
 }
 
 impl GitHunks<'_> {
@@ -1100,6 +1259,20 @@ impl GitHunks<'_> {
             })
             .map(|line| line[..line.len().min(80)].trim_end())
     }
+}
+
+/// How many bytes of `bytes` git keeps of a hunk header's function name: up to the first
+/// invalid or incomplete UTF-8 sequence (`sane_truncate_line`), a cut 80-byte name losing its
+/// last, partial character. git also counts U+FFFE and U+FFFF as invalid.
+fn git_utf8_prefix(bytes: &[u8]) -> usize {
+    let valid = match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) => std::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or_default(),
+    };
+    valid
+        .char_indices()
+        .find(|&(_, c)| c == '\u{fffe}' || c == '\u{ffff}')
+        .map_or(valid.len(), |(at, _)| at)
 }
 
 impl ConsumeHunk for GitHunks<'_> {
@@ -1126,14 +1299,16 @@ impl ConsumeHunk for GitHunks<'_> {
         if header.before_hunk_len > 0 || header.before_hunk_start > 1 {
             let first_line = (header.before_hunk_start as usize).saturating_sub(1);
             if let Some(name) = self.function_name(first_line) {
-                let name = name.to_vec();
+                let name = name[..git_utf8_prefix(name)].to_vec();
                 self.out.push(b' ');
                 self.out.extend_from_slice(&name);
             }
         }
         self.out.push(b'\n');
         for &(kind, line) in lines {
-            self.out.push(kind.to_prefix() as u8);
+            if !(self.suppress_blank_empty && kind == DiffLineKind::Context && line == b"\n") {
+                self.out.push(kind.to_prefix() as u8);
+            }
             self.out.extend_from_slice(line);
             if !line.ends_with(b"\n") {
                 self.out

@@ -21,6 +21,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   While it is open it keeps only the diffs near the view.
 
 ### Fixed
+- Diffs read by the built-in fast reader are now exactly git's, whatever the configuration:
+  `diff.algorithm=patience` showed a histogram diff, function names in hunk headers could end in
+  a broken character, `diff.suppressBlankEmpty` and `diff.indentHeuristic=false` were ignored,
+  and header lines differed (abbreviated ids, quoted paths, empty files). Options it can't
+  reproduce (`diff.noprefix`, `diff.mnemonicPrefix`, `diff.interHunkContext`, a `diff=<driver>`
+  attribute) are left to git.
+- With an external diff driver configured, Compare ran the external program when it fell back
+  to git, instead of showing the diff the commit view shows.
 - Every frame spent tens of milliseconds on Windows looking for the editor command in `PATH`
   (twice: toolbar and status bar), in every view; the answer is now remembered and rechecked in
   the background.

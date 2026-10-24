@@ -22,7 +22,8 @@ speed-up that trades away responsiveness or a feature is a regression, not an op
   if none does) and the benchmarks of the paths the change also runs through. Put both numbers
   in the commit message. A number that got worse is a blocker, not a footnote.
 - Keep behavior identical: a new in-process read gets a comparison against the `git` command it
-  replaces in `tests/inproc_vs_cli.rs`, a cache gets a test that it follows every change of its
+  replaces in `tests/inproc_vs_cli.rs` and a check in `tests/inproc_setting.rs` that with the
+  setting off it runs that command, a cache gets a test that it follows every change of its
   inputs (typing included, not only the code paths that bump a version), a batched command
   gets a test that one bad file still lets the others through.
 - Assert the gains so they stay: process counts (`git_commands_since`), O(visible) loops, the
@@ -93,8 +94,10 @@ somebody's repository.
 ## Rule 3 — read in process, batch what must be `git`
 
 - Reads go through gix in `git/inproc.rs` / `inproc_state.rs` with a `git` fallback when gix
-  can't reproduce git's output (see `docs/ARCHITECTURE.md` 3.2). A new read should do the same,
-  and get a row in `tests/inproc_vs_cli.rs`.
+  can't reproduce git's output (see `docs/ARCHITECTURE.md` 3.2). This is a hard rule, not a
+  speed trade-off: gix gives exactly what `git` gives or returns `Err`; a read that can't be
+  made identical stays `git`, however much faster gix would be; with the setting off nothing
+  gix produced is shown. Details and the two required tests: `add-git-operation` skill, 1a.
 - Writes use `git`, but **never one process per file**: pass all paths to one command, split by
   `ops::command_line_batches` (Windows cuts a command line at 32 767 characters — staging
   thousands of files in one command used to fail there). `discard_files` went from `2N + 1`

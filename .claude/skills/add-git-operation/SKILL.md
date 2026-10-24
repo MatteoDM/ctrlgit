@@ -1,13 +1,15 @@
 ---
 name: add-git-operation
-description: Add or change a Git operation in CtrlGit end to end — the ctrlgit-core function that shells out to git, any parser/type it needs, the UI entry point (toolbar, context menu, prompt modal, destructive confirmation, background thread) and the tests. Use when asked to support a new git command or flag, add a button/menu action that runs git, or change how an existing operation (push, pull, stash, rebase, worktree, conflict, ...) behaves.
+description: Add or change a Git operation in CtrlGit end to end — the ctrlgit-core function that shells out to git, any parser/type it needs, the UI entry point (toolbar, context menu, prompt modal, destructive confirmation, background thread) and the tests. Use when asked to support a new git command or flag, add a button/menu action that runs git, or change how an existing operation (push, pull, stash, rebase, worktree, conflict, ...) behaves. Also use when replacing a git read with an in-process gix/gitoxide one, or changing one.
 ---
 
 # Add a Git operation
 
 CtrlGit never links libgit2: every operation runs the system `git` binary through
-`ctrlgit_core::git::exec::git_exec` / `git_exec_stdin`. A new feature therefore has up to four
-layers. Do them in this order and keep each layer free of the one above it.
+`ctrlgit_core::git::exec::git_exec` / `git_exec_stdin`. Some reads also run in process with
+gitoxide (`gix`), always as a stand-in for a `git` command that stays in place (section 1a). A
+new feature therefore has up to four layers. Do them in this order and keep each layer free of
+the one above it.
 
 ## 1. Core function (`crates/ctrlgit-core/src/ops.rs`)
 
@@ -46,6 +48,48 @@ If git output must be parsed, add a `pub fn parse_xxx(output: &str) -> ...` to
 `#[derive(Debug, Clone, Serialize, Deserialize)]` like its neighbours. If it is part of the
 repository snapshot, wire it into `assemble_repo_state` in `repo.rs` (runs on a background thread
 on every refresh, so keep it cheap).
+
+## 1a. A read in process with gix instead of `git`
+
+Only reads, never writes. The `git` command is the reference and stays: the two paths must be
+interchangeable, with no difference the user could see.
+
+- **Identical or not at all.** The gix read gives exactly what the `git` command prints (or what
+  its parser makes of it), with the same empty and failing cases (unborn HEAD, missing ref,
+  detached HEAD). Whatever it can't reproduce exactly (a config option, an attribute, a
+  repository layout) it detects and returns `Err`, and the caller runs `git`. "Close enough",
+  "valid but aligned differently" or "the fallback prints it slightly differently" are bugs. If
+  the common case can't be made identical, don't add the gix read: leave `git`.
+- **The setting always wins.** With `ctrlgit.git.inProcessReads` off or `CTRLGIT_NO_INPROC=1`,
+  nothing gix produced reaches the user. The caller checks `inproc::enabled()` first; every gix
+  read starts with `open(root)?`, or `require_enabled()?` when it opens no repository, so a
+  forgotten check still declines; a cached result is filed under `inproc_cache::read_mode()`.
+- The caller, like the existing ones in `ops.rs` / `repo.rs` (or `read_or_git` in `repo.rs`):
+
+```rust
+if crate::git::inproc::enabled() {
+    match crate::git::inproc::unmerged_paths(root) {
+        Ok(paths) => return Ok(paths),
+        Err(e) => log::debug!("in-process ls-files --unmerged fell back to git: {e}"),
+    }
+}
+let output = git_exec(root, &["ls-files", "--unmerged", "-z"])?;
+```
+
+- **Every configuration git reads counts.** gitoxide opens repositories leniently: a value it
+  doesn't support quietly becomes a default (`diff.algorithm=patience` ran histogram). Check the
+  options that change the command's output yourself and decline the ones not reproduced; a diff
+  goes through `reproducible_diff_config`. Compare the whole output, header lines included,
+  never only the part the UI shows.
+- **Two tests, both required.** In `tests/inproc_vs_cli.rs`, the gix result equals the `git`
+  command's on fixtures that cover its edge cases and the config options that change it, and
+  each case it leaves to `git` returns `Err`. In `tests/inproc_setting.rs`, with the setting off
+  the `git` command runs (`get_git_command_log`) and the result equals the in-process one.
+- **Then a real history.** `CTRLGIT_COMPARE_REPO=<repo> cargo test -p ctrlgit-core --test
+  inproc_vs_cli existing_repository_matches_git -- --ignored --nocapture` on a few large
+  repositories: it must print 0 different. A difference there is a bug to fix or a case to leave
+  to `git`, never a tolerance to add to the test.
+- List what falls back in `docs/ARCHITECTURE.md` 3.2.
 
 ## 2. Core test (`crates/ctrlgit-core/tests/`)
 

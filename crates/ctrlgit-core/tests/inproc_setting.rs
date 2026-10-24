@@ -3,12 +3,18 @@
 //! ("Collapse unchanged regions") is checked here too. These settings are global to the
 //! process, so the checks live in their own test binary.
 
-use ctrlgit_core::git::inproc;
 use ctrlgit_core::git::parse::detect_submodules;
-use ctrlgit_core::ops::{cached_file_diff, get_compare_file_diff, get_file_diff};
+use ctrlgit_core::git::{inproc, inproc_state};
+use ctrlgit_core::ops::{
+    cached_file_diff, checkout, discard_files, get_compare_file_diff, get_conflict_versions,
+    get_file_diff, get_merge_side_labels, get_unresolved_conflict_paths, operation_detail,
+    resolve_commit, stash_push_with_options,
+};
 use ctrlgit_core::prefetch::{PrefetchTask, prefetch};
-use ctrlgit_core::repo::{cached_commit_detail, get_commit_detail};
-use ctrlgit_core::{DiffSource, clear_git_command_log, get_git_command_log};
+use ctrlgit_core::repo::{
+    assemble_repo_state, cached_commit_detail, get_commit_detail, working_status,
+};
+use ctrlgit_core::{CtrlGitConfig, DiffSource, clear_git_command_log, get_git_command_log};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -126,6 +132,168 @@ fn turning_in_process_reads_off_sends_every_read_and_cache_through_git() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The reads of a refresh, of a conflict and of the checks around an operation, in both modes:
+/// with in-process reads off they run `git`, and they give the same result as gitoxide.
+#[test]
+fn turning_in_process_reads_off_sends_refresh_conflict_and_ref_reads_through_git() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("ctrlgit_inproc_off_reads_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create repository");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    for (key, value) in [
+        ("user.name", "CtrlGit Test"),
+        ("user.email", "ctrlgit-test@example.invalid"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        git(&dir, &["config", key, value]);
+    }
+    fs::write(dir.join("both.txt"), "a\nbase\nb\n").unwrap();
+    fs::write(dir.join("other.txt"), "one\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "base"]);
+    git(&dir, &["tag", "v1"]);
+    git(
+        &dir,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/repo.git",
+        ],
+    );
+    git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&dir, &["branch", "-q", "--set-upstream-to=origin/main"]);
+    git(&dir, &["checkout", "-qb", "dev"]);
+    fs::write(dir.join("both.txt"), "a\ndev\nb\n").unwrap();
+    git(&dir, &["commit", "-qam", "dev"]);
+    git(&dir, &["checkout", "-q", "main"]);
+    fs::write(dir.join("both.txt"), "a\nmain\nb\n").unwrap();
+    git(&dir, &["commit", "-qam", "main"]);
+    fs::write(dir.join("other.txt"), "one\nstashed\n").unwrap();
+    git(&dir, &["stash", "-q"]);
+    let merge = Command::new("git")
+        .args(["merge", "-q", "dev"])
+        .current_dir(&dir)
+        .output()
+        .expect("run git merge");
+    assert!(!merge.status.success(), "the merge stops on a conflict");
+    fs::write(dir.join("untracked.txt"), "new\n").unwrap();
+    let root = dir.to_str().unwrap();
+
+    let reads = |in_process: bool| {
+        inproc::set_enabled(in_process);
+        clear_git_command_log();
+        let state = assemble_repo_state(root, 100, None, None, &CtrlGitConfig::default()).unwrap();
+        (
+            serde_json::to_value(&state).unwrap(),
+            working_status(root).unwrap(),
+            get_unresolved_conflict_paths(root).unwrap(),
+            get_conflict_versions(root, "both.txt").unwrap(),
+            get_merge_side_labels(root),
+            operation_detail(root, "merge"),
+            resolve_commit(root, "v1").unwrap(),
+        )
+    };
+    let in_process = reads(true);
+    for words in [
+        &["status"][..],
+        &["log"],
+        &["for-each-ref"],
+        &["stash", "list"],
+        &["ls-files", "--unmerged"],
+        &["show", ":2:both.txt"],
+        &["rev-parse", "--short"],
+        &["symbolic-ref"],
+        &["rev-parse", "--verify", "v1^{commit}"],
+    ] {
+        assert!(
+            !ran(words),
+            "{words:?} ran in process: {:?}",
+            get_git_command_log()
+        );
+    }
+    let with_git = reads(false);
+    for words in [
+        &["status"][..],
+        &["log"],
+        &["for-each-ref"],
+        &["stash", "list"],
+        &["ls-files", "--unmerged"],
+        &["show", ":2:both.txt"],
+        &["show", ":3:both.txt"],
+        &["rev-parse", "--short"],
+        &["rev-parse", "--verify", "v1^{commit}"],
+    ] {
+        assert!(
+            ran(words),
+            "{words:?} did not run: {:?}",
+            get_git_command_log()
+        );
+    }
+    assert_eq!(in_process.0, with_git.0, "refresh");
+    assert_eq!(in_process.1, with_git.1, "status");
+    assert_eq!(in_process.2, with_git.2, "conflicted paths");
+    assert_eq!(in_process.3, with_git.3, "conflict versions");
+    assert_eq!(in_process.4, with_git.4, "side labels");
+    assert_eq!(in_process.5, with_git.5, "operation detail");
+    assert_eq!(in_process.6, with_git.6, "resolved commit");
+    // A caller that forgets to check the setting still gets git: the reads decline.
+    assert!(inproc::status_porcelain(root).is_err());
+    assert!(inproc::unmerged_paths(root).is_err());
+    assert!(inproc_state::gitmodules_output(root).is_err());
+    assert!(inproc_state::superproject_output(root).is_err());
+
+    // The checks around an operation: whether a branch exists (checkout), the newest stash
+    // (stash), whether HEAD exists (discard).
+    git(&dir, &["merge", "--abort"]);
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        clear_git_command_log();
+        checkout(root, "dev", false, false).unwrap();
+        checkout(root, "main", false, false).unwrap();
+        // Distinct contents: two equal stashes made within a second are the same commit.
+        fs::write(dir.join("other.txt"), format!("one\nagain {in_process}\n")).unwrap();
+        stash_push_with_options(root, None, false, false, Some("again")).unwrap();
+        fs::write(dir.join("other.txt"), "one\nthrown away\n").unwrap();
+        discard_files(root, &["other.txt".to_string()]).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("other.txt")).unwrap(), "one\n");
+        assert_eq!(
+            ran(&["show-ref", "--verify"]),
+            !in_process,
+            "{:?}",
+            get_git_command_log()
+        );
+        assert_eq!(
+            ran(&["stash", "list", "-1"]),
+            !in_process,
+            "{:?}",
+            get_git_command_log()
+        );
+        assert_eq!(
+            ran(&["ls-files", "--unmerged"]),
+            !in_process,
+            "{:?}",
+            get_git_command_log()
+        );
+        assert_eq!(
+            ran(&["rev-parse", "--verify", "HEAD"]),
+            !in_process,
+            "{:?}",
+            get_git_command_log()
+        );
+    }
+    assert_eq!(
+        git(&dir, &["stash", "list"]).lines().count(),
+        3,
+        "both stashes were made"
+    );
+
+    inproc::set_enabled(true);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn expanded_diffs_show_the_whole_file_in_process_and_with_git() {
     let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
@@ -172,5 +340,59 @@ fn expanded_diffs_show_the_whole_file_in_process_and_with_git() {
         collapsed,
         "cached apart"
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// An external diff driver: in process, and through every `git` fallback (commit view,
+/// Compare, untracked file), the diff is git's own, never the external tool's output.
+#[test]
+fn external_diff_drivers_give_the_same_diff_in_every_view_and_mode() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("ctrlgit_external_driver_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create repository");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    for (key, value) in [
+        ("user.name", "CtrlGit Test"),
+        ("user.email", "ctrlgit-test@example.invalid"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        git(&dir, &["config", key, value]);
+    }
+    fs::write(dir.join(".gitattributes"), "*.txt diff=ext\n").unwrap();
+    fs::write(dir.join("a.txt"), "one\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "first"]);
+    fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+    git(&dir, &["commit", "-qam", "second"]);
+    git(
+        &dir,
+        &["config", "diff.ext.command", "echo EXTERNAL-TOOL-RAN"],
+    );
+    fs::write(dir.join("new.txt"), "new\n").unwrap();
+    let root = dir.to_str().unwrap();
+    let to = git(&dir, &["rev-parse", "HEAD"]);
+    let from = git(&dir, &["rev-parse", "HEAD~1"]);
+    let source = DiffSource::Commit {
+        hash: to.clone(),
+        parent: Some(from.clone()),
+    };
+
+    let mut diffs = Vec::new();
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        let commit_view = get_file_diff(root, &source, "a.txt", "M").unwrap();
+        let compare = get_compare_file_diff(root, &from, &to, "a.txt").unwrap();
+        let untracked = get_file_diff(root, &DiffSource::Unstaged, "new.txt", "?").unwrap();
+        assert!(commit_view.contains("+two"), "{commit_view}");
+        assert_eq!(compare, commit_view, "in process: {in_process}");
+        assert!(untracked.contains("+new"), "{untracked}");
+        assert!(!untracked.contains("EXTERNAL"), "{untracked}");
+        diffs.push((commit_view, untracked));
+    }
+    assert_eq!(diffs[0], diffs[1], "in process and with git");
+
+    inproc::set_enabled(true);
     let _ = fs::remove_dir_all(&dir);
 }
