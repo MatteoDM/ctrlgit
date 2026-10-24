@@ -2142,8 +2142,74 @@ pub fn open_terminal(path: &str) -> Result<(), String> {
     }
 }
 
+/// How old a cached answer of [`is_editor_available`] may get before it is checked again.
+const EDITOR_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether the editor command resolves to a program. The toolbar and the status bar ask on every
+/// frame, and the PATH lookup behind the answer probes every PATH directory: tens of
+/// milliseconds on Windows, where an antivirus inspects each probe. So the first ask for a
+/// command looks it up, and later ones get the remembered answer; once it is older than
+/// [`EDITOR_RECHECK`] it is looked up again on a background thread (an editor installed or
+/// removed meanwhile shows up a moment later).
 pub fn is_editor_available(command: &str) -> bool {
-    get_editor_detected_path(command).is_some()
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Instant;
+
+    struct Known {
+        available: bool,
+        checked: Instant,
+        rechecking: bool,
+    }
+    static KNOWN: OnceLock<Arc<Mutex<HashMap<String, Known>>>> = OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+
+    let Ok(mut map) = known.lock() else {
+        return get_editor_detected_path(command).is_some();
+    };
+    match map.get_mut(command) {
+        Some(entry) => {
+            if !entry.rechecking && entry.checked.elapsed() >= EDITOR_RECHECK {
+                entry.rechecking = true;
+                let (known, command) = (Arc::clone(known), command.to_string());
+                let spawned = std::thread::Builder::new()
+                    .name("ctrlgit-editor-lookup".into())
+                    .spawn(move || {
+                        let available = get_editor_detected_path(&command).is_some();
+                        if let Ok(mut map) = known.lock() {
+                            map.insert(
+                                command,
+                                Known {
+                                    available,
+                                    checked: Instant::now(),
+                                    rechecking: false,
+                                },
+                            );
+                        }
+                    });
+                if spawned.is_err() {
+                    entry.rechecking = false;
+                    entry.checked = Instant::now();
+                }
+            }
+            entry.available
+        }
+        None => {
+            drop(map);
+            let available = get_editor_detected_path(command).is_some();
+            if let Ok(mut map) = known.lock() {
+                map.insert(
+                    command.to_string(),
+                    Known {
+                        available,
+                        checked: Instant::now(),
+                        rechecking: false,
+                    },
+                );
+            }
+            available
+        }
+    }
 }
 
 pub fn get_editor_detected_path(command: &str) -> Option<String> {
