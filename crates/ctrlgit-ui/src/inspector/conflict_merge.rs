@@ -74,6 +74,9 @@ pub struct ConflictEditorState {
     pending_output_lines: Option<(usize, usize, u8)>,
     needs_pane_sync: Option<f32>,
     pane_scroll_y: f32,
+    /// Set until the output editor first draws. Every file shares its id, so the cursor and undo
+    /// history the previous file left are dropped then; undo would bring back that file's text.
+    fresh_output: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +143,7 @@ impl ConflictEditorState {
             pending_output_lines: None,
             needs_pane_sync: None,
             pane_scroll_y: 0.0,
+            fresh_output: true,
         };
         state.rebuild_proposal();
         state
@@ -147,6 +151,21 @@ impl ConflictEditorState {
 
     pub fn conflict_count(&self) -> usize {
         self.choices.len()
+    }
+
+    /// Moves to the next or previous conflict, wrapping around at either end, and centres it.
+    pub fn step_conflict(&mut self, forward: bool) {
+        let total = self.conflict_count();
+        if total == 0 {
+            return;
+        }
+        let active = self.active_conflict.min(total - 1);
+        self.active_conflict = if forward {
+            (active + 1) % total
+        } else {
+            (active + total - 1) % total
+        };
+        self.focus_request = true;
     }
 
     /// Whether the output was typed into, rather than built from A/B selections.
@@ -915,21 +934,19 @@ fn render_output_toolbar(ui: &mut Ui, state: &mut ConflictEditorState, selection
             }
             ui.add_space(24.0);
             if ui
-                .add_enabled(active + 1 < total, egui::Button::new("▼"))
-                .on_hover_text("Next conflict")
+                .add_enabled(total > 1, egui::Button::new("▼"))
+                .on_hover_text("Next conflict (after the last, the first)")
                 .clicked()
             {
-                state.active_conflict = (active + 1).min(total.saturating_sub(1));
-                state.focus_request = true;
+                state.step_conflict(true);
                 ui.ctx().request_repaint();
             }
             if ui
-                .add_enabled(active > 0, egui::Button::new("▲"))
-                .on_hover_text("Previous conflict")
+                .add_enabled(total > 1, egui::Button::new("▲"))
+                .on_hover_text("Previous conflict (before the first, the last)")
                 .clicked()
             {
-                state.active_conflict = active.saturating_sub(1);
-                state.focus_request = true;
+                state.step_conflict(false);
                 ui.ctx().request_repaint();
             }
             ui.label(
@@ -1074,6 +1091,10 @@ fn render_pane(
                 ui.add_space(4.0);
                 let scroll_height =
                     (spec.height - HEADER_HEIGHT - 2.0 * f32::from(FRAME_MARGIN) - 8.0).max(60.0);
+                // Without rubber-banding a jump past the edge the scroll area remembers from the
+                // last file (every file shares these ids) is clamped. With it, egui springs back
+                // from there and coasts on, drifting away from the conflict.
+                ui.spacing_mut().scroll.kinetic.rubber_band = false;
                 let mut scroll = egui::ScrollArea::both()
                     .id_salt(("merge-pane", spec.label))
                     .auto_shrink([false, false])
@@ -1316,9 +1337,13 @@ fn render_output_editor(
                 );
                 ui.fonts_mut(|fonts| fonts.layout_job(job))
             };
+            let text_id = ui.make_persistent_id("merge-output-text");
+            if std::mem::take(&mut state.fresh_output) {
+                ui.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(text_id));
+            }
             let before = state.proposal.clone();
             let output = egui::TextEdit::multiline(&mut state.proposal)
-                .id_salt("merge-output-text")
+                .id(text_id)
                 .code_editor()
                 .frame(Frame::NONE)
                 .desired_width(f32::INFINITY)
@@ -2024,6 +2049,177 @@ mod tests {
         assert!(!state.focus_request);
         assert!(state.needs_pane_sync.is_none());
         assert_eq!(state.last_scrolled_conflict, Some(0));
+    }
+
+    /// `top` lines of context, then `conflicts` one-line conflicts, each after 20 lines of
+    /// context, then 20 more. Every line is named after `name`, so two files never share one.
+    fn long_conflict_file(name: &str, top: usize, conflicts: usize) -> String {
+        let mut text: String = (0..top).map(|line| format!("{name} top {line}\n")).collect();
+        for index in 0..conflicts {
+            for line in 0..20 {
+                text += &format!("{name} context {index}.{line}\n");
+            }
+            text += &format!("<<<<<<< ours\n{name} a{index}\n=======\n{name} b{index}\n>>>>>>> theirs\n");
+        }
+        text + &(0..20).map(|line| format!("{name} bottom {line}\n")).collect::<String>()
+    }
+
+    /// What one frame of the editor showed.
+    struct Drawn {
+        /// How far the active conflict sits from the middle of the A pane, in rows.
+        pane: f32,
+        /// The same in the output.
+        output: f32,
+        /// Where the output's text starts on screen.
+        output_text: egui::Pos2,
+    }
+
+    /// Draws one frame, 1/60 s after the last one, with `events` as its input.
+    fn draw_frame(
+        ctx: &egui::Context,
+        state: &mut ConflictEditorState,
+        time: &mut f64,
+        events: Vec<egui::Event>,
+    ) -> Drawn {
+        *time += 1.0 / 60.0;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))),
+            time: Some(*time),
+            predicted_dt: 1.0 / 60.0,
+            events,
+            ..Default::default()
+        };
+        let mut row_height = 0.0;
+        let mut output = ctx.run_ui(input, |ui| {
+            ui.style_mut()
+                .text_styles
+                .insert(egui::TextStyle::Monospace, crate::theme::font_editor());
+            row_height = monospace_row_height(ui);
+            render_conflict_merge(ui, state);
+        });
+        output.textures_delta.clear();
+        let active = format!("{} a{}", state.path, state.active_conflict);
+        let line = output_layout(state).conflict_lines[state.active_conflict];
+        let mut drawn = Drawn {
+            pane: f32::INFINITY,
+            output: f32::INFINITY,
+            output_text: egui::Pos2::ZERO,
+        };
+        for clipped in &output.shapes {
+            let egui::Shape::Text(shape) = &clipped.shape else { continue };
+            let middle = clipped.clip_rect.center().y;
+            if shape.galley.job.text == active && drawn.pane.is_infinite() {
+                drawn.pane = (shape.pos.y + shape.galley.size().y / 2.0 - middle) / row_height;
+            } else if shape.galley.job.text == state.proposal {
+                drawn.output_text = shape.pos;
+                if let Some(row) = shape.galley.rows.get(line) {
+                    drawn.output = (shape.pos.y + row.rect().center().y - middle) / row_height;
+                }
+            }
+        }
+        drawn
+    }
+
+    /// Every file shares the panes' scroll state. Opening a long file after a short one jumped
+    /// past the end the short one had left, and egui's rubber band bounced the panes from there
+    /// and coasted on, away from the conflict.
+    #[test]
+    fn opening_a_file_centres_its_conflict_in_the_panes_and_the_output() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut short = ConflictEditorState::new("short".into(), versions(&long_conflict_file("short", 0, 1)));
+        for _ in 0..30 {
+            draw_frame(&ctx, &mut short, &mut time, Vec::new());
+        }
+        let mut long = ConflictEditorState::new("long".into(), versions(&long_conflict_file("long", 400, 3)));
+        let frames: Vec<Drawn> =
+            (0..120).map(|_| draw_frame(&ctx, &mut long, &mut time, Vec::new())).collect();
+        let panes: Vec<f32> = frames.iter().map(|frame| frame.pane).collect();
+        assert!(
+            panes.iter().all(|offset| offset.abs() < 0.5),
+            "the panes jump to the conflict and stay there: {panes:?}"
+        );
+        let output = frames.last().map(|frame| frame.output);
+        assert!(output.is_some_and(|offset| offset.abs() < 0.5), "the output scrolls to it: {output:?}");
+
+        // ▲ on the first conflict goes to the last one, centred the same way.
+        long.step_conflict(false);
+        assert_eq!(long.active_conflict, 2);
+        let frames: Vec<Drawn> =
+            (0..120).map(|_| draw_frame(&ctx, &mut long, &mut time, Vec::new())).collect();
+        let last = frames.last().expect("drawn");
+        assert!(
+            last.pane.abs() < 0.5 && last.output.abs() < 0.5,
+            "the last conflict is centred: pane {}, output {}",
+            last.pane,
+            last.output
+        );
+    }
+
+    /// Every file shares the output editor's state, so undo in a newly opened file went back
+    /// into the previous file's text, which saving would then have written.
+    #[test]
+    fn undo_in_the_output_stays_within_the_open_file() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let click = |state: &mut ConflictEditorState, time: &mut f64| {
+            let at = draw_frame(&ctx, state, time, Vec::new()).output_text + vec2(4.0, 4.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+                draw_frame(&ctx, state, time, vec![event]);
+            }
+        };
+        let mut first = ConflictEditorState::new("first".into(), versions(&long_conflict_file("first", 0, 1)));
+        click(&mut first, &mut time);
+        for _ in 0..3 {
+            draw_frame(&ctx, &mut first, &mut time, vec![egui::Event::Text("typed ".into())]);
+            for _ in 0..90 {
+                draw_frame(&ctx, &mut first, &mut time, Vec::new());
+            }
+        }
+        assert!(first.proposal.contains("typed typed typed"), "the click focused the output");
+
+        let mut second = ConflictEditorState::new("second".into(), versions(&long_conflict_file("second", 0, 1)));
+        click(&mut second, &mut time);
+        let undo = egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        for _ in 0..6 {
+            draw_frame(&ctx, &mut second, &mut time, vec![undo.clone()]);
+            for _ in 0..90 {
+                draw_frame(&ctx, &mut second, &mut time, Vec::new());
+            }
+            assert!(!second.proposal.contains("first"), "undo brought back the other file: {}", second.proposal);
+        }
+    }
+
+    #[test]
+    fn conflict_arrows_wrap_around() {
+        let mut state = ConflictEditorState::new("file.txt".into(), versions(&long_conflict_file("file", 0, 3)));
+        state.step_conflict(false);
+        assert_eq!(state.active_conflict, 2, "▲ on the first goes to the last");
+        assert!(state.focus_request);
+        state.step_conflict(true);
+        assert_eq!(state.active_conflict, 0, "▼ on the last goes to the first");
+        state.step_conflict(true);
+        assert_eq!(state.active_conflict, 1);
+
+        let mut single = ConflictEditorState::new("file.txt".into(), versions(&long_conflict_file("file", 0, 1)));
+        single.step_conflict(true);
+        single.step_conflict(false);
+        assert_eq!(single.active_conflict, 0);
+        let mut none = ConflictEditorState::new("file.txt".into(), versions("no conflict\n"));
+        none.step_conflict(false);
+        assert_eq!(none.active_conflict, 0);
     }
 
     #[test]

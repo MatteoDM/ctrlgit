@@ -19,8 +19,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   even thousands of files down, and the changed files tree draws only its visible rows.
 - Leaving the Compare tab frees the diffs it read; coming back reads the ones in view again.
   While it is open it keeps only the diffs near the view.
+- The merge tool's ▲/▼ wrap around: ▲ on the first conflict goes to the last, ▼ on the last to
+  the first.
 
 ### Fixed
+- Opening a conflicted file after a shorter one could leave the merge tool's A/B panes away from
+  the conflict: they bounced off the end of the previous file and drifted on.
+- Undo in the merge tool's output could bring back the previous file's output, which *Save and
+  mark resolved* would then have written into this file.
 - Every frame spent tens of milliseconds on Windows looking for the editor command in `PATH`
   (twice: toolbar and status bar), in every view; the answer is now remembered and rechecked in
   the background.
