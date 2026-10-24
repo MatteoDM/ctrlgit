@@ -1203,7 +1203,14 @@ fn e2e_graph_creates_a_tag_at_a_commit() {
         d.click_label("🏷 Create Tag Here...");
         d.type_text("v0.1-e2e");
         d.click_label("Create Tag");
-        d.run_until("the tag to be created", |app| app.prompt_modal.is_none());
+        // The dialog closes at once and `git tag` runs in the background: wait for its result.
+        d.run_until("the tag to be created", |app| {
+            app.prompt_modal.is_none()
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.tags.iter().any(|t| t.name == "v0.1-e2e"))
+        });
         let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
             .trim()
             .to_string();
@@ -1346,7 +1353,11 @@ fn e2e_sidebar_drop_stash_is_confirmed_before_it_runs() {
             d.context_click_label("Stash stash@{0}");
             d.click_label("🗑 Drop Stash");
             d.click_label("Drop stash");
-            d.run_until("the stash to be dropped", |app| app.prompt_modal.is_none());
+            // The drop runs in the background after the dialog closes: wait for its result.
+            d.run_until("the stash to be dropped", |app| {
+                app.prompt_modal.is_none()
+                    && app.repo_state.as_ref().is_some_and(|r| r.stashes.is_empty())
+            });
             assert_eq!(git_stdout(&repo, &["stash", "list"]).trim(), "");
         },
     );
