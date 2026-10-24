@@ -1354,3 +1354,86 @@ fn bisect_finds_the_first_bad_commit_step_by_step() {
     assert!(bisect_view(root(&repo)).expect("read").is_none());
     assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
 }
+
+/// The git commands run in `repo` since log entry `after`.
+fn commands_since(repo: &Path, after: u64) -> Vec<String> {
+    ctrlgit_core::get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.id > after && Path::new(&entry.repo_path) == repo)
+        .map(|entry| entry.command)
+        .collect()
+}
+
+fn last_command_id() -> u64 {
+    ctrlgit_core::get_git_command_log().last().map_or(0, |entry| entry.id)
+}
+
+#[test]
+fn discarding_many_files_runs_a_few_git_commands() {
+    // On Windows a git process can cost a second: discarding a selection must not start two
+    // per file.
+    let area = TestArea::new("discard_many");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    for i in 0..40 {
+        fs::create_dir_all(repo.join("src")).expect("create src");
+        fs::write(repo.join(format!("src/tracked_{i}.txt")), "committed\n").expect("write tracked");
+    }
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+
+    let mut selection = Vec::new();
+    for i in 0..40 {
+        fs::write(repo.join(format!("src/tracked_{i}.txt")), "edited\n").expect("edit tracked");
+        selection.push(format!("src/tracked_{i}.txt"));
+    }
+    for i in 0..20 {
+        fs::write(repo.join(format!("new_{i}.txt")), "new\n").expect("write untracked");
+        selection.push(format!("new_{i}.txt"));
+    }
+    fs::create_dir_all(repo.join("new_dir/inner")).expect("create untracked dir");
+    fs::write(repo.join("new_dir/inner/file.txt"), "new\n").expect("write untracked dir file");
+    selection.push("new_dir/".to_string());
+    fs::write(repo.join("staged new [x].txt"), "staged\n").expect("write staged new");
+    git(&repo, &["add", "--", "staged new [x].txt"]);
+    selection.push("staged new [x].txt".to_string());
+    fs::write(repo.join("kept.txt"), "not selected\n").expect("write kept file");
+
+    let before = last_command_id();
+    discard_files(root, &selection).expect("discard the selection");
+    let commands = commands_since(&repo, before);
+    assert!(commands.len() <= 4, "{} git commands: {commands:?}", commands.len());
+
+    assert_eq!(status(&repo), "?? kept.txt", "only the unselected file is left");
+    assert_eq!(
+        fs::read_to_string(repo.join("src/tracked_7.txt")).expect("read restored file"),
+        "committed\n"
+    );
+    assert!(!repo.join("new_3.txt").exists());
+    assert!(!repo.join("new_dir").exists());
+    assert!(!repo.join("staged new [x].txt").exists());
+}
+
+#[test]
+fn staging_thousands_of_long_paths_fits_the_command_line() {
+    // Windows stops a command line at 32767 characters; these paths add up to about 100 000.
+    let area = TestArea::new("stage_many");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    commit_file(&repo, "base.txt", "base\n", "base");
+    let dir = "a_rather_long_directory_name/with_a_nested_folder";
+    fs::create_dir_all(repo.join(dir)).expect("create nested folder");
+    let paths: Vec<String> = (0..1500)
+        .map(|i| format!("{dir}/file_with_a_long_name_{i:05}.txt"))
+        .collect();
+    for path in &paths {
+        fs::write(repo.join(path), "x\n").expect("write file");
+    }
+
+    stage_files(root, &paths).expect("stage every file");
+    let staged = git(&repo, &["diff", "--cached", "--name-only"]);
+    assert_eq!(staged.lines().count(), paths.len());
+
+    unstage_files(root, &paths).expect("unstage every file");
+    assert!(git(&repo, &["diff", "--cached", "--name-only"]).is_empty());
+}

@@ -18,6 +18,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the background.
 - The periodic refresh with thousands of changed files took a fifth of a second on Windows:
   their sizes and times are read from directory listings instead of one file at a time.
+- Discarding a selection of files starts a few git commands instead of two per file.
+- Staging or unstaging thousands of files at once failed on Windows when their paths did not fit
+  on one command line; they are split over several commands.
+- Checking out a branch, stashing and checking for unresolved conflicts read refs and the index
+  in process instead of starting extra git commands.
 - Shrinking the Git Console toward its minimum height no longer slides its top edge, with the
   resize handle, under the graph, where it could not be grabbed again until a restart.
 

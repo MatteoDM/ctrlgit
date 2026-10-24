@@ -27,6 +27,10 @@ Rules:
   one string. Put `--` before user-supplied paths, and use `:(literal){path}` pathspecs when the
   path must not be glob-expanded (see `discard_files`).
 - Patches go through `git_exec_stdin(root, &["apply", "--cached", ...], patch)`.
+- A git process costs up to a second on Windows: an operation on a selection runs one command
+  for all its paths (`git_exec_paths`, split to fit the command line), never one per path, and
+  the checks around it (ref exists, latest stash, conflicts) read in process. See the
+  `performance` skill.
 - `git_exec` already: sets `GIT_TERMINAL_PROMPT=0`, logs every call to the diagnostic console ring
   buffer, prints `[git] <root> $ git ...` to stdout, and treats `git diff` exit 1 with output as
   success. If the command is read-only, add its subcommand to `is_read_only` in

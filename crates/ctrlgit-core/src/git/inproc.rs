@@ -221,6 +221,35 @@ pub fn commit_detail(root: &str, hash: &str) -> InprocResult<Option<CommitDetail
     }))
 }
 
+/// Whether the reference `name` (`refs/heads/main`) exists: `git show-ref --verify <name>`.
+pub fn reference_exists(root: &str, name: &str) -> InprocResult<bool> {
+    let repo = open(root)?;
+    Ok(repo.try_find_reference(name).map_err(err)?.is_some())
+}
+
+/// The object the reference `name` points to, peeled; `None` when there is no such reference.
+pub fn reference_target(root: &str, name: &str) -> InprocResult<Option<String>> {
+    let repo = open(root)?;
+    let Some(mut reference) = repo.try_find_reference(name).map_err(err)? else {
+        return Ok(None);
+    };
+    Ok(Some(reference.peel_to_id().map_err(err)?.to_string()))
+}
+
+/// The paths with conflict stages in the index, sorted: `git ls-files --unmerged`.
+pub fn unmerged_paths(root: &str) -> InprocResult<Vec<String>> {
+    let repo = open(root)?;
+    let index = repo.index_or_empty().map_err(err)?;
+    let mut paths: Vec<String> = index
+        .entries()
+        .iter()
+        .filter(|entry| entry.stage() != gix::index::entry::Stage::Unconflicted)
+        .map(|entry| lossy(entry.path(&index)))
+        .collect();
+    paths.dedup();
+    Ok(paths)
+}
+
 fn tree_of<'r>(repo: &'r gix::Repository, spec: Option<&str>) -> InprocResult<gix::Tree<'r>> {
     match spec {
         None => Ok(repo.empty_tree()),

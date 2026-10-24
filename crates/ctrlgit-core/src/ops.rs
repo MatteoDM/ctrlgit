@@ -108,6 +108,18 @@ pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
     Ok(())
 }
 
+/// Whether the reference `name` exists, read in process when possible:
+/// `git show-ref --verify <name>`.
+fn reference_exists(root: &str, name: &str) -> bool {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::reference_exists(root, name) {
+            Ok(exists) => return exists,
+            Err(e) => log::debug!("in-process show-ref of {name} fell back to git: {e}"),
+        }
+    }
+    git_exec(root, &["show-ref", "--verify", name]).is_ok()
+}
+
 pub fn checkout(
     root: &str,
     ref_name: &str,
@@ -115,15 +127,7 @@ pub fn checkout(
     recurse_submodules: bool,
 ) -> AppResult<()> {
     // Check if ref is a remote tracking branch (e.g. origin/main, upstream/dev, or verified via git show-ref)
-    let is_remote_ref = git_exec(
-        root,
-        &[
-            "show-ref",
-            "--verify",
-            &format!("refs/remotes/{}", ref_name),
-        ],
-    )
-    .is_ok()
+    let is_remote_ref = reference_exists(root, &format!("refs/remotes/{}", ref_name))
         || ref_name.starts_with("origin/")
         || ref_name.starts_with("upstream/");
 
@@ -135,15 +139,7 @@ pub fn checkout(
         };
 
         // Check if local branch exists
-        let local_exists = git_exec(
-            root,
-            &[
-                "show-ref",
-                "--verify",
-                &format!("refs/heads/{}", branch_name),
-            ],
-        )
-        .is_ok();
+        let local_exists = reference_exists(root, &format!("refs/heads/{}", branch_name));
         if !local_exists {
             // Create local tracking branch, fallback to standard create if --track fails
             if git_exec(root, &["checkout", "-b", branch_name, "--track", ref_name]).is_err() {
@@ -426,9 +422,9 @@ pub fn stash_push_with_options(
         }
     }
 
-    let previous_stash = git_exec(root, &["stash", "list", "-1", "--format=%H"])?;
+    let previous_stash = latest_stash(root)?;
     git_exec(root, &args)?;
-    let current_stash = git_exec(root, &["stash", "list", "-1", "--format=%H"])?;
+    let current_stash = latest_stash(root)?;
     if current_stash.trim() == previous_stash.trim() {
         return Err(AppError::GitError(
             "Git reported success but did not create a stash; there may be no stashable changes."
@@ -655,6 +651,12 @@ pub fn abort_operation(root: &str, kind: &str) -> AppResult<()> {
 }
 
 pub fn get_unresolved_conflict_paths(root: &str) -> AppResult<Vec<String>> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::unmerged_paths(root) {
+            Ok(paths) => return Ok(paths),
+            Err(e) => log::debug!("in-process ls-files --unmerged fell back to git: {e}"),
+        }
+    }
     let output = git_exec(root, &["ls-files", "--unmerged", "-z"])?;
     let mut paths = std::collections::BTreeSet::new();
     for entry in output.split('\0').filter(|entry| !entry.is_empty()) {
@@ -997,6 +999,17 @@ pub fn stash_pop(root: &str, ref_name: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// The newest stash's commit, empty when there is none: `git stash list -1 --format=%H`.
+fn latest_stash(root: &str) -> AppResult<String> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::reference_target(root, "refs/stash") {
+            Ok(id) => return Ok(id.unwrap_or_default()),
+            Err(e) => log::debug!("in-process stash lookup fell back to git: {e}"),
+        }
+    }
+    git_exec(root, &["stash", "list", "-1", "--format=%H"])
+}
+
 pub fn stash_drop(root: &str, ref_name: &str) -> AppResult<()> {
     git_exec(root, &["stash", "drop", ref_name])?;
     Ok(())
@@ -1012,15 +1025,42 @@ pub fn stash_clear(root: &str) -> AppResult<()> {
     Ok(())
 }
 
-pub fn stage_files(root: &str, paths: &[String]) -> AppResult<()> {
-    if !paths.is_empty() {
-        let mut args = vec!["add", "--"];
-        for p in paths {
-            args.push(p.as_str());
+/// Characters of paths one git command line may carry. Windows cuts a command line at 32767
+/// characters, so a selection of thousands of files is split over a few commands.
+const COMMAND_LINE_BUDGET: usize = 24_000;
+
+/// `paths` in runs that each fit on one command line, next to a few other arguments.
+fn command_line_batches(paths: &[String]) -> Vec<&[String]> {
+    let mut batches = Vec::new();
+    let (mut start, mut length) = (0, 0);
+    for (idx, path) in paths.iter().enumerate() {
+        // Quotes, a separator and a `:(literal)` prefix.
+        let cost = path.len() + 16;
+        if idx > start && length + cost > COMMAND_LINE_BUDGET {
+            batches.push(&paths[start..idx]);
+            (start, length) = (idx, 0);
         }
+        length += cost;
+    }
+    if start < paths.len() {
+        batches.push(&paths[start..]);
+    }
+    batches
+}
+
+/// Runs `git <command> -- <paths>` once per batch of paths that fits on a command line.
+fn git_exec_paths(root: &str, command: &[&str], paths: &[String]) -> AppResult<()> {
+    for batch in command_line_batches(paths) {
+        let mut args: Vec<&str> = command.to_vec();
+        args.push("--");
+        args.extend(batch.iter().map(String::as_str));
         git_exec(root, &args)?;
     }
     Ok(())
+}
+
+pub fn stage_files(root: &str, paths: &[String]) -> AppResult<()> {
+    git_exec_paths(root, &["add"], paths)
 }
 
 pub fn stage_all(root: &str) -> AppResult<()> {
@@ -1029,14 +1069,7 @@ pub fn stage_all(root: &str) -> AppResult<()> {
 }
 
 pub fn unstage_files(root: &str, paths: &[String]) -> AppResult<()> {
-    if !paths.is_empty() {
-        let mut args = vec!["reset", "HEAD", "--"];
-        for p in paths {
-            args.push(p.as_str());
-        }
-        git_exec(root, &args)?;
-    }
-    Ok(())
+    git_exec_paths(root, &["reset", "HEAD"], paths)
 }
 
 pub fn unstage_all(root: &str) -> AppResult<()> {
@@ -1044,39 +1077,75 @@ pub fn unstage_all(root: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Throws away the changes to `paths`: tracked ones go back to `HEAD` (or out of the index
+/// before the first commit), untracked ones are deleted. A handful of git commands for any
+/// number of paths, not two per path: on Windows each one can take a second.
 pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
-    let has_head = git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok();
-    for path in paths {
-        let literal_path = format!(":(literal){path}");
-        let tracked = git_exec(root, &["ls-files", "--", literal_path.as_str()])?;
-        if tracked.is_empty() {
-            git_exec(root, &["clean", "-fd", "--", literal_path.as_str()])?;
-        } else if !has_head {
-            git_exec(
-                root,
-                &[
-                    "rm",
-                    "--cached",
-                    "--force",
-                    "--ignore-unmatch",
-                    "-r",
-                    "--",
-                    literal_path.as_str(),
-                ],
-            )?;
-            git_exec(root, &["clean", "-fd", "--", literal_path.as_str()])?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let has_head = match crate::git::inproc::enabled()
+        .then(|| crate::git::inproc_state::head_commit(root))
+    {
+        Some(Ok(head)) => head.is_some(),
+        _ => git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok(),
+    };
+    let literal: Vec<String> = paths.iter().map(|path| format!(":(literal){path}")).collect();
+
+    // Which paths git tracks (a directory counts when it holds a tracked file).
+    let mut tracked_files = std::collections::BTreeSet::new();
+    for batch in command_line_batches(&literal) {
+        let mut args = vec!["ls-files", "-z", "--"];
+        args.extend(batch.iter().map(String::as_str));
+        let output = git_exec(root, &args)?;
+        tracked_files.extend(output.split('\0').filter(|f| !f.is_empty()).map(str::to_string));
+    }
+    let is_tracked = |path: &str| {
+        let dir = if path.ends_with('/') {
+            path.to_string()
         } else {
-            git_exec(
-                root,
-                &[
-                    "restore",
-                    "--source=HEAD",
-                    "--staged",
-                    "--worktree",
-                    "--",
-                    literal_path.as_str(),
-                ],
-            )?;
+            format!("{path}/")
+        };
+        tracked_files.contains(path)
+            || tracked_files
+                .range(dir.clone()..)
+                .next()
+                .is_some_and(|file| file.starts_with(&dir))
+    };
+    let (mut tracked, mut untracked) = (Vec::new(), Vec::new());
+    for (path, literal) in paths.iter().zip(literal) {
+        if is_tracked(path) {
+            tracked.push(literal);
+        } else {
+            untracked.push(literal);
+        }
+    }
+
+    if !tracked.is_empty() {
+        if has_head {
+            let restore = ["restore", "--source=HEAD", "--staged", "--worktree"];
+            run_or_one_by_one(root, &restore, &tracked)?;
+        } else {
+            let unstage = ["rm", "--cached", "--force", "--ignore-unmatch", "-r"];
+            run_or_one_by_one(root, &unstage, &tracked)?;
+            run_or_one_by_one(root, &["clean", "-fd"], &tracked)?;
+        }
+    }
+    if !untracked.is_empty() {
+        run_or_one_by_one(root, &["clean", "-fd"], &untracked)?;
+    }
+    Ok(())
+}
+
+/// Runs `git <command> -- <paths>` in as few commands as fit; when one fails (a path vanished
+/// meanwhile, say) its paths are tried one at a time, so the others are still handled and
+/// the error is the failing path's.
+fn run_or_one_by_one(root: &str, command: &[&str], paths: &[String]) -> AppResult<()> {
+    for batch in command_line_batches(paths) {
+        if git_exec_paths(root, command, batch).is_err() {
+            for path in batch {
+                git_exec_paths(root, command, std::slice::from_ref(path))?;
+            }
         }
     }
     Ok(())
