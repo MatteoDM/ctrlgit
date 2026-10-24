@@ -111,6 +111,19 @@ is built unless it passes on all three. Tests run on the debug profile.
 
 Writing new tests is covered by the [`write-tests`](../.claude/skills/write-tests/SKILL.md) skill.
 
+**Benchmarks** run on large throwaway repositories built by `scripts/bench_repos.py` (Python 3
+and git), in release mode, and are skipped by the normal test run:
+
+```bash
+python scripts/bench_repos.py compare /tmp/big-compare     # 5 000 files changed between two commits
+python scripts/bench_repos.py history /tmp/big-history     # 30 000 commits, 5 000 changes, a 100k-line diff
+CTRLGIT_BENCH_REPO=/tmp/big-compare cargo test --release -p ctrlgit-ui --lib bench_compare -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=/tmp/big-history cargo test --release -p ctrlgit-ui --lib bench_ -- --ignored --nocapture
+```
+
+They print frame times and heap use; the [`performance`](../.claude/skills/performance/SKILL.md)
+skill explains the budgets, the rules that keep large repositories fast, and reference numbers.
+
 ### Quality
 
 | Task | Command | Notes |
