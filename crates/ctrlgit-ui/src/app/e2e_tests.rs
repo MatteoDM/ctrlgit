@@ -2341,6 +2341,66 @@ fn e2e_rebase_stop_lets_the_replayed_commit_message_be_edited() {
 }
 
 #[test]
+fn e2e_rebase_in_progress_shows_a_bar_to_resolve_or_abort_it() {
+    run_isolated("e2e_rebase_in_progress_shows_a_bar_to_resolve_or_abort_it", |area| {
+        let repo = area.join("rebase");
+        fs::create_dir_all(&repo).expect("create repository");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        fs::write(repo.join("f.txt"), "base\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "base"]);
+        git(&repo, &["checkout", "-q", "-b", LONG_BRANCH]);
+        fs::write(repo.join("f.txt"), "feature\n").unwrap();
+        git(&repo, &["commit", "-qam", "feature change"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        fs::write(repo.join("f.txt"), "main\n").unwrap();
+        git(&repo, &["commit", "-qam", "main change"]);
+        git(&repo, &["checkout", "-q", LONG_BRANCH]);
+        let rebase = Command::new("git").args(["rebase", "main"]).current_dir(&repo).output().unwrap();
+        assert!(!rebase.status.success(), "the rebase stops at a conflict");
+        let repo = canonical_path(&repo).expect("canonicalize");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("the rebase to be detected", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.operation.as_deref() == Some("rebase") && r.operation_detail.is_some()
+            })
+        });
+        d.settle();
+        assert!(d.has("Rebase in progress"), "{:?}", d.visible_labels());
+        // HEAD is detached while rebasing: the top bar names the branch being rebased.
+        assert!(
+            d.texts.iter().any(|t| t.rect.bottom() < 30.0 && t.text.starts_with("fix/GEN-5908")),
+            "the rebased branch, shortened, in the top bar"
+        );
+        assert!(d.layout_problems().is_empty(), "{:?}", d.layout_problems());
+
+        d.click_label("Abort");
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::AbortOperationConfirm { ref operation }) if operation == "rebase"
+        ));
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(d.app.prompt_modal.is_none());
+
+        d.click_label("Resolve Conflicts (1)");
+        assert!(d.app.inspector_state.conflict_editor.is_some(), "the next conflict opens");
+        d.click_label("B only");
+        d.click_label("Save and mark resolved");
+        d.run_until("the conflict to be resolved", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.working.conflicts.is_empty()) && !app.is_refreshing
+        });
+        d.settle();
+        assert!(!d.has("Resolve Conflicts (1)"));
+        d.click_label("Continue Rebase…");
+        assert!(d.has("Continue Rebase"), "the panel with the message and the button that finishes");
+    });
+}
+
+#[test]
 fn e2e_tools_live_in_the_action_bar_and_the_commit_header_does_not_overlap() {
     run_isolated(
         "e2e_tools_live_in_the_action_bar_and_the_commit_header_does_not_overlap",
@@ -2721,6 +2781,18 @@ fn e2e_layout_survives_very_long_names() {
             d.settle();
             for problem in d.layout_problems() {
                 problems.push(format!("[{}x{} conflicts panel] {problem}", size.x, size.y));
+            }
+            // The branch stays readable in the top bar, shortened; the merge is in its own bar.
+            let branch_in_top_bar = d.texts.iter().any(|t| {
+                t.rect.bottom() < 30.0 && t.text.starts_with("release/") && t.rect.intersect(t.clip).width() > 60.0
+            });
+            if !branch_in_top_bar {
+                problems.push(format!("[{}x{}] the top bar has no room for the branch", size.x, size.y));
+            }
+            for label in ["Merge in progress", "Resolve Conflicts (1)", "Abort"] {
+                if !d.has(label) {
+                    problems.push(format!("[{}x{}] `{label}` not visible in the operation bar", size.x, size.y));
+                }
             }
             d.click_label(&format!("C {LONG_PATH}"));
             d.settle();

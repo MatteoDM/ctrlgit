@@ -22,6 +22,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   page and `Home` / `End` go to the first or last row; the view scrolls only as far as needed.
 
 ### Changed
+- A merge, rebase, cherry-pick or revert in progress is shown in a bar of its own under the action
+  bar — what is happening, how many files are left in conflict, **Resolve Conflicts (N)** or
+  **Continue…**, and **Abort** — instead of a badge and a button at the start of the action bar,
+  which a long branch name pushed out of line. The action bar holds only actions.
+- The current branch is in the top bar next to the menus, shortened with "…" when long instead
+  of disappearing (it never showed when the window was not very wide); during a rebase it names
+  the branch being rebased.
 - Buttons look the same everywhere: one corner radius and padding, and the same filled style for
   a dialog's or panel's main action (commit, delete, force push, compare, clone) and the same
   outlined style for actions on a list (stage all, discard selected lines).

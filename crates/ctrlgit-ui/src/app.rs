@@ -866,29 +866,101 @@ impl CtrlGitApp {
         self.queue_local_job(label, follow_up, move |root| Ok(run_destructive(&action, root)));
     }
 
+    /// While a merge, rebase, cherry-pick or revert is in progress (or files are left in
+    /// conflict), a full-width bar under the toolbar says so and offers the way out: resolve the
+    /// conflicts or continue, and abort.
+    fn render_operation_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        let conflict_count = repo.conflict_files.len();
+        let operation = repo.operation.clone();
+        if conflict_count == 0 && operation.is_none() {
+            return;
+        }
+        let texts = operation
+            .as_deref()
+            .map(|kind| crate::inspector::operation_panel::operation_texts(repo, kind));
+        let title = match operation.as_deref() {
+            Some("merge") => "Merge in progress",
+            Some("rebase") => "Rebase in progress",
+            Some("revert") => "Revert in progress",
+            Some(_) => "Cherry-pick in progress",
+            None => "Conflicts in the working tree",
+        };
+        let status = match conflict_count {
+            0 => "all conflicts resolved".to_string(),
+            1 => "1 conflicted file".to_string(),
+            n => format!("{n} conflicted files"),
+        };
+        let detail = match &texts {
+            Some((_, subtitle, _)) => format!("{subtitle} · {status}"),
+            None => status,
+        };
+        let tone = if conflict_count > 0 { warning() } else { success() };
+
+        ui.add_space(6.0);
+        egui::Frame::new()
+            .fill(tone.gamma_multiply(0.10))
+            .stroke(Stroke::new(1.0, tone.gamma_multiply(0.45)))
+            .corner_radius(CornerRadius::same(5))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                crate::fit::row_with_trailing(
+                    ui,
+                    "operation_banner",
+                    220.0,
+                    |ui| {
+                        // Right to left: the main action ends the row.
+                        let button = if conflict_count > 0 {
+                            solid_button(format!("Resolve Conflicts ({conflict_count})"), Tone::Warning)
+                        } else {
+                            let label = texts
+                                .as_ref()
+                                .map_or("Commit".to_string(), |(_, _, finish)| format!("{finish}…"));
+                            solid_button(label, Tone::Success)
+                        };
+                        let hint = if conflict_count > 0 {
+                            "Show the conflicts panel and open the next conflicted file"
+                        } else {
+                            "Show the panel to review the message and finish"
+                        };
+                        if ui.add(button).on_hover_text(hint).clicked() {
+                            self.show_operation_panel();
+                        }
+                        if let Some(kind) = operation.clone()
+                            && ui
+                                .add(tinted_button("Abort", danger()))
+                                .on_hover_text(format!("Stop the {kind} and go back to where it started"))
+                                .clicked()
+                        {
+                            self.prompt_modal = Some(PromptModal::AbortOperationConfirm { operation: kind });
+                        }
+                    },
+                    |ui| {
+                        let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                        let icon = if conflict_count > 0 { Codicon::Warning } else { Codicon::Check };
+                        paint_codicon(ui.painter(), icon_rect, icon, tone);
+                        ui.label(egui::RichText::new(title).font(font_body()).strong().color(text_bright()));
+                        let room = ui.available_width();
+                        let galley = crate::fit::elided(ui, &detail, font_small(), text_muted(), room);
+                        let shortened = galley.size().x + 0.5 < crate::fit::text_width(ui, &detail, font_small());
+                        let response = ui.label(galley);
+                        if shortened {
+                            response.on_hover_text(&detail);
+                        }
+                    },
+                );
+            });
+    }
+
     fn render_git_action_toolbar(&mut self, ui: &mut egui::Ui) {
         if self.active_tab == AppTab::Settings {
             return;
         }
 
         let compact = ui.available_width() < 620.0;
-        let branch_name = self
-            .repo_state
-            .as_ref()
-            .and_then(|repo| repo.branch.as_deref())
-            .unwrap_or("HEAD")
-            .to_string();
-        let conflict_count = self
-            .repo_state
-            .as_ref()
-            .map(|repo| repo.conflict_files.len())
-            .unwrap_or(0);
-        let operation = self.repo_state.as_ref().and_then(|repo| repo.operation.clone());
-        let operation_hint = self
-            .repo_state
-            .as_ref()
-            .zip(operation.as_deref())
-            .map(|(repo, kind)| crate::inspector::operation_panel::operation_texts(repo, kind).1);
 
         egui::Frame::new()
             .fill(bg_secondary())
@@ -899,56 +971,6 @@ impl CtrlGitApp {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-
-                    let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                    paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, info());
-                    if !compact {
-                        ui.label(
-                            egui::RichText::new("GIT")
-                                .font(font_small())
-                                .strong()
-                                .color(text_muted()),
-                        );
-                        // During a merge or rebase the badge says so: HEAD alone means little.
-                        let (badge_text, badge_color) = match operation.as_deref() {
-                            Some(kind) => (operation_badge(kind).to_string(), warning()),
-                            None => (branch_name.clone(), success()),
-                        };
-                        let branch_badge = egui::Frame::new()
-                            .fill(badge_color.linear_multiply(0.12))
-                            .corner_radius(CornerRadius::same(3))
-                            .inner_margin(egui::Margin::symmetric(6, 2));
-                        let badge = branch_badge.show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(&badge_text)
-                                    .font(font_small())
-                                    .color(badge_color),
-                            );
-                        });
-                        if let Some(hint) = &operation_hint {
-                            badge.response.on_hover_text(hint);
-                        }
-                    }
-                    ui.separator();
-
-                    if conflict_count > 0 || operation.is_some() {
-                        // One role: take the user to the conflicts panel and the next conflict.
-                        let label = if conflict_count > 0 {
-                            format!("Resolve ({conflict_count})")
-                        } else {
-                            "Finish".to_string()
-                        };
-                        let response = if compact {
-                            codicon_icon_button(ui, Codicon::Warning, 14.0, &label)
-                        } else {
-                            ui.button(egui::RichText::new(label).strong().color(warning()))
-                        }
-                        .on_hover_text("Show the conflicts panel and open the next conflicted file");
-                        if response.clicked() {
-                            self.show_operation_panel();
-                        }
-                        ui.separator();
-                    }
 
                     let undo_button = toolbar_button(ui, Codicon::Undo, "Undo", true, compact)
                         .on_hover_text("Undo the last commit, reset or checkout (Ctrl+Z)");
@@ -3121,7 +3143,9 @@ impl eframe::App for CtrlGitApp {
             let tabs_w = self.primary_tabs_width(ui);
             let gap = ui.spacing().item_spacing.x;
             let max_left_w = (avail_w - tabs_w - gap * 2.0 - right_need_w).max(0.0);
-            let min_left_w = 160.0_f32.min(max_left_w); // keep File / Repository reachable
+            // Keep File / Repository and the current branch visible: on a narrow window the tabs
+            // move right of the graph's centre rather than push the branch out of view.
+            let min_left_w = 300.0_f32.min(max_left_w);
             let left_w = (graph_center_x - gap - tabs_w * 0.5)
                 .max(min_left_w)
                 .min(max_left_w);
@@ -3212,34 +3236,36 @@ impl eframe::App for CtrlGitApp {
                                 ui.close();
                             }
                         });
-                    });
 
-                    ui.separator();
+                        ui.separator();
 
-                    if left_w >= 300.0 {
-                        // Hide breadcrumbs first on narrow toolbars so the primary tabs stay reachable.
+                        // Repository › branch, inside the menu bar: egui's MenuBar takes the zone's
+                        // whole width, so anything after it was out of view. Both names shorten
+                        // with "…" to the room left before the tabs (the full names on hover).
                         let repo_name = self
                             .repo_state
                             .as_ref()
-                            .map(|r| r.name.as_str())
-                            .unwrap_or("CtrlGit");
+                            .map(|r| r.name.clone())
+                            .unwrap_or_else(|| "CtrlGit".to_string());
+                        // A rebase leaves HEAD detached: name the branch being rebased.
                         let current_branch = self
                             .repo_state
                             .as_ref()
-                            .and_then(|r| r.branch.as_deref())
-                            .unwrap_or("HEAD");
+                            .and_then(|r| {
+                                r.branch.clone().or_else(|| {
+                                    (r.operation.as_deref() == Some("rebase"))
+                                        .then(|| r.operation_detail.as_ref().map(|d| d.source.clone()))
+                                        .flatten()
+                                })
+                            })
+                            .unwrap_or_else(|| "HEAD".to_string());
+                        let in_operation = self.repo_state.as_ref().is_some_and(|r| r.operation.is_some());
 
-                        if let Some(parent) =
-                            self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref())
+                        if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref())
+                            && ui.available_width() >= 260.0
                         {
                             let parent_root = parent.root.clone();
-                            let parent_btn = ui.add(
-                                tinted_button(format!("↖ {}", parent.name), warning())
-                                .stroke(egui::Stroke::new(
-                                    1.0,
-                                    warning().linear_multiply(0.4),
-                                )),
-                            );
+                            let parent_btn = ui.add(tinted_button(format!("↖ {}", parent.name), warning()));
                             if parent_btn
                                 .on_hover_text(format!(
                                     "Return to main repository: {}\nPath: {} (Alt+Up or Alt+Left)",
@@ -3249,74 +3275,39 @@ impl eframe::App for CtrlGitApp {
                             {
                                 next_open_repo = Some(parent_root);
                             }
-                            ui.label(
-                                egui::RichText::new("›")
-                                    .font(font_small())
-                                    .color(text_muted()),
-                            );
                         }
 
-                        if left_w >= 260.0 {
-                            let (r_ic, _) =
-                                ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                            paint_codicon(ui.painter(), r_ic, Codicon::Folder, info());
-                            if left_w >= 390.0 {
-                                ui.label(
-                                    egui::RichText::new("repository:")
-                                        .font(font_small())
-                                        .color(text_dim()),
-                                );
+                        let room = ui.available_width() - 8.0;
+                        if room >= 180.0 {
+                            let (r_ic, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                            paint_codicon(ui.painter(), r_ic, Codicon::Repo, text_muted());
+                            let repo_room = (room * 0.4).min(220.0);
+                            let galley = crate::fit::elided(ui, &repo_name, font_small(), text_bright(), repo_room);
+                            let repo_btn = ui.add(egui::Label::new(galley).sense(Sense::click()));
+                            if repo_btn.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
-                            let repo_btn = ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(repo_name)
-                                        .font(font_small())
-                                        .strong()
-                                        .color(text_bright()),
-                                )
-                                .sense(Sense::click()),
-                            );
                             if repo_btn
-                                .on_hover_text("Open repository manager / switcher")
+                                .on_hover_text(format!("{repo_name}\nOpen the repository manager"))
                                 .clicked()
                             {
-                                self.sidebar_state.show_repo_manager =
-                                    !self.sidebar_state.show_repo_manager;
+                                self.sidebar_state.show_repo_manager = !self.sidebar_state.show_repo_manager;
                             }
-
-                            if left_w >= 340.0 {
-                                ui.label(
-                                    egui::RichText::new("›")
-                                        .font(font_small())
-                                        .color(text_muted()),
-                                );
-                                let (b_ic, _) =
-                                    ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                                paint_codicon(
-                                    ui.painter(),
-                                    b_ic,
-                                    Codicon::Check,
-                                    success(),
-                                );
-                                if left_w >= 440.0 {
-                                    ui.label(
-                                        egui::RichText::new("branch:")
-                                            .font(font_small())
-                                            .color(text_dim()),
-                                    );
-                                }
-                                ui.label(
-                                    egui::RichText::new(current_branch)
-                                        .font(font_small())
-                                        .strong()
-                                        .color(success()),
-                                );
-                            }
-
-                            ui.separator();
+                            ui.label(egui::RichText::new("›").font(font_small()).color(text_dim()));
                         }
-                    }
-
+                        let branch_color = if in_operation { warning() } else { success() };
+                        let branch_room = ui.available_width() - 8.0;
+                        if let Some(chip) = crate::fit::chip_within(
+                            ui,
+                            Some(Codicon::GitBranch),
+                            &current_branch,
+                            branch_color,
+                            font_small(),
+                            branch_room.min(320.0),
+                        ) {
+                            chip.on_hover_text(format!("Current branch: {current_branch}"));
+                        }
+                    });
                 });
 
                 // Centre Zone: Primary tabs (Graph, Compare, Changes), centred on the graph area
@@ -4182,6 +4173,7 @@ impl eframe::App for CtrlGitApp {
                         return;
                     }
                     self.render_git_action_toolbar(ui);
+                    self.render_operation_banner(ui);
                     ui.add_space(6.0);
                     if let (Some(file), Some(editor)) = (
                         self.inspector_state.selected_file.clone(),
@@ -6983,16 +6975,6 @@ mod action_tests {
         assert!(!is_push_rejection(
             "Could not resolve host: example.invalid"
         ));
-    }
-}
-
-/// The toolbar badge shown instead of the branch name while an operation is in progress.
-fn operation_badge(kind: &str) -> &'static str {
-    match kind {
-        "merge" => "MERGING",
-        "rebase" => "REBASING",
-        "revert" => "REVERTING",
-        _ => "CHERRY-PICKING",
     }
 }
 
