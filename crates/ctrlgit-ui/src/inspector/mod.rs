@@ -54,9 +54,13 @@ pub struct InspectorState {
     pub cached_commit_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
     pub cached_multi_key: Option<(String, String, usize)>,
     pub cached_multi_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
-    pub cached_unstaged_len: usize,
+    /// The files `cached_unstaged_tree` was built from. The whole list, not its length: the
+    /// same number of different files (another repository, or one change replacing another)
+    /// must rebuild the tree.
+    pub cached_unstaged_files: Vec<FileChange>,
     pub cached_unstaged_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
-    pub cached_staged_len: usize,
+    /// The files `cached_staged_tree` was built from.
+    pub cached_staged_files: Vec<FileChange>,
     pub cached_staged_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
     /// The merge commit message edited in the conflicts panel.
     pub operation_summary: String,
@@ -89,9 +93,9 @@ impl Default for InspectorState {
             cached_commit_tree: None,
             cached_multi_key: None,
             cached_multi_tree: None,
-            cached_unstaged_len: usize::MAX,
+            cached_unstaged_files: Vec::new(),
             cached_unstaged_tree: None,
-            cached_staged_len: usize::MAX,
+            cached_staged_files: Vec::new(),
             cached_staged_tree: None,
             operation_summary: String::new(),
             operation_description: String::new(),
@@ -916,12 +920,12 @@ pub fn render_inspector(
                                 .color(text_dim()),
                         );
                     } else if state.tree_mode {
-                        if state.cached_unstaged_len != repo.working.unstaged.len()
+                        if state.cached_unstaged_files != repo.working.unstaged
                             || state.cached_unstaged_tree.is_none()
                         {
                             state.cached_unstaged_tree =
                                 Some(TreeNode::build_tree(&repo.working.unstaged));
-                            state.cached_unstaged_len = repo.working.unstaged.len();
+                            state.cached_unstaged_files = repo.working.unstaged.clone();
                         }
                         if let Some(ref tree) = state.cached_unstaged_tree {
                             for node in tree.values() {
@@ -1263,12 +1267,12 @@ pub fn render_inspector(
                                 .color(text_dim()),
                         );
                     } else if state.tree_mode {
-                        if state.cached_staged_len != repo.working.staged.len()
+                        if state.cached_staged_files != repo.working.staged
                             || state.cached_staged_tree.is_none()
                         {
                             state.cached_staged_tree =
                                 Some(TreeNode::build_tree(&repo.working.staged));
-                            state.cached_staged_len = repo.working.staged.len();
+                            state.cached_staged_files = repo.working.staged.clone();
                         }
                         if let Some(ref tree) = state.cached_staged_tree {
                             for node in tree.values() {

@@ -23,6 +23,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the first.
 
 ### Fixed
+- The Changes tree could keep showing the files of the previously opened repository, or files
+  no longer changed, when as many files as before were listed (a submodule of another
+  repository shown as changed, say).
 - Opening a conflicted file after a shorter one could leave the merge tool's A/B panes away from
   the conflict: they bounced off the end of the previous file and drifted on.
 - Undo in the merge tool's output could bring back the previous file's output, which *Save and

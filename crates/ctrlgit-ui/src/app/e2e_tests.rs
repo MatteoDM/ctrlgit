@@ -966,6 +966,54 @@ fn e2e_changes_stage_all_then_unstage_all() {
     });
 }
 
+/// The Changes tree is rebuilt when other files take the place of the listed ones in equal
+/// number: in another repository, or in the same one.
+#[test]
+fn e2e_changes_tree_follows_the_files_not_their_count() {
+    run_isolated("e2e_changes_tree_follows_the_files_not_their_count", |area| {
+        let repo = fixture_repo(area);
+        let other = area.join("other");
+        fs::create_dir_all(&other).expect("create second repository");
+        git(&other, &["init", "-q", "-b", "main"]);
+        git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+        fs::write(other.join("o.txt"), "other\n").expect("write o.txt");
+        git(&other, &["add", "-A"]);
+        git(&other, &["commit", "-qm", "other base"]);
+        fs::write(other.join("o.txt"), "other changed\n").expect("edit o.txt");
+        let other = canonical_path(&other).expect("canonicalize second repository");
+
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.run_until("the first repository to load", |app| !app.is_refreshing);
+        d.settle();
+        assert!(d.app.inspector_state.tree_mode);
+        assert!(d.has("b.txt"), "{:?}", d.visible_labels());
+
+        d.app.open_repository(other.to_string_lossy().into_owned());
+        d.run_until("the second repository's change", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.unstaged.iter().map(|f| f.path.as_str()).eq(["o.txt"]))
+        });
+        d.settle();
+        assert!(d.has("o.txt"), "{:?}", d.visible_labels());
+        assert!(!d.has("b.txt"), "{:?}", d.visible_labels());
+
+        fs::write(other.join("o.txt"), "other\n").expect("revert o.txt");
+        fs::write(other.join("p.txt"), "pee\n").expect("write p.txt");
+        d.app.refresh_incremental();
+        d.run_until("the new change to replace the old one", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.unstaged.iter().map(|f| f.path.as_str()).eq(["p.txt"]))
+        });
+        d.settle();
+        assert!(d.has("p.txt"), "{:?}", d.visible_labels());
+        assert!(!d.has("o.txt"), "{:?}", d.visible_labels());
+    });
+}
+
 #[test]
 fn e2e_changes_commit_staged_file() {
     run_isolated("e2e_changes_commit_staged_file", |area| {

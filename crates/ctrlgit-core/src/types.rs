@@ -120,7 +120,7 @@ pub struct Submodule {
     pub conflicted: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
     pub status: String,
     pub path: String,

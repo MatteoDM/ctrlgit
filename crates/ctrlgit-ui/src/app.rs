@@ -2386,6 +2386,11 @@ impl CtrlGitApp {
         self.commit_detail = None;
         self.multi_commit_detail = None;
         self.inspector_state.selected_file = None;
+        self.inspector_state.selected_files.clear();
+        self.inspector_state.last_clicked_file = None;
+        self.inspector_state.cached_multi_tree = None;
+        self.inspector_state.cached_unstaged_tree = None;
+        self.inspector_state.cached_staged_tree = None;
         self.inspector_state.diff_content = None;
         self.inspector_state.conflict_editor = None;
         self.inspector_state.diff_selection.clear();
