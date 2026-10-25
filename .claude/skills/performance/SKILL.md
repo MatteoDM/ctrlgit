@@ -95,9 +95,10 @@ somebody's repository.
 
 - Reads go through gix in `git/inproc.rs` / `inproc_state.rs` with a `git` fallback when gix
   can't reproduce git's output (see `docs/ARCHITECTURE.md` 3.2). This is a hard rule, not a
-  speed trade-off: gix gives exactly what `git` gives or returns `Err`; a read that can't be
-  made identical stays `git`, however much faster gix would be; with the setting off nothing
-  gix produced is shown. Details and the two required tests: `add-git-operation` skill, 1a.
+  speed trade-off: no difference in what the app shows or uses, or `Err`; a read that can't be
+  made so stays `git`, however much faster gix would be; with the setting off nothing gix
+  produced is shown. The other side of the rule: don't pay to copy output the app drops (a
+  diff's header lines). Details and the required tests: `add-git-operation` skill, 1a.
 - Writes use `git`, but **never one process per file**: pass all paths to one command, split by
   `ops::command_line_batches` (Windows cuts a command line at 32 767 characters — staging
   thousands of files in one command used to fail there). `discard_files` went from `2N + 1`

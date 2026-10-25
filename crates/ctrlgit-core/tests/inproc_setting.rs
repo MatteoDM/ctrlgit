@@ -389,7 +389,10 @@ fn external_diff_drivers_give_the_same_diff_in_every_view_and_mode() {
         assert_eq!(compare, commit_view, "in process: {in_process}");
         assert!(untracked.contains("+new"), "{untracked}");
         assert!(!untracked.contains("EXTERNAL"), "{untracked}");
-        diffs.push((commit_view, untracked));
+        // From the first hunk on: the app skips the header lines (ids, modes) before it.
+        let hunks =
+            |diff: &str| diff[diff.find("\n@@").map_or(diff.len(), |i| i + 1)..].to_string();
+        diffs.push((hunks(&commit_view), hunks(&untracked)));
     }
     assert_eq!(diffs[0], diffs[1], "in process and with git");
 

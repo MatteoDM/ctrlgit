@@ -775,29 +775,16 @@ fn blob_diff(
         }
     }
 
-    // git names the working-tree side by the id of its content as git would store it.
-    use gix::diff::blob::platform::resource::Data;
-    let new = match (new_in_worktree, new, &prepared.new.data) {
-        (true, Some((_, mode)), Data::Buffer { buf, .. }) => Some((
-            gix::objs::compute_hash(repo.object_hash(), gix::objs::Kind::Blob, buf).map_err(err)?,
-            mode,
-        )),
-        // Without its converted content there is no id to print.
-        (true, Some(_), Data::Binary { .. }) => {
-            return Err("a binary file in the working tree".into());
-        }
-        _ => new,
-    };
-    let mut out = file_header(repo, path, old, new)?;
+    let mut out = file_header(repo, path, old, new);
     match prepared.operation {
         Operation::SourceOrDestinationIsBinary => {
             let a = if old.is_some() {
-                quoted_path(repo, "a/", path)
+                format!("a/{path}")
             } else {
                 "/dev/null".into()
             };
             let b = if new.is_some() {
-                quoted_path(repo, "b/", path)
+                format!("b/{path}")
             } else {
                 "/dev/null".into()
             };
@@ -812,10 +799,10 @@ fn blob_diff(
             let old_data = prepared.old.data.as_slice().unwrap_or_default();
             let new_data = prepared.new.data.as_slice().unwrap_or_default();
             let hunks = unified_hunks(algorithm, HunkOptions::of(repo), old_data, new_data)?;
-            // git prints `---` and `+++` only above hunks: not for an empty file added or
-            // deleted.
+            // git prints `---` and `+++` only above hunks: an empty file added or deleted has
+            // no `--- /dev/null`, which is how a patch of selected lines tells a new file.
             if !hunks.is_empty() {
-                out.push_str(&side_lines(repo, path, old.is_some(), new.is_some()));
+                out.push_str(&side_lines(path, old.is_some(), new.is_some()));
                 out.push_str(&hunks);
             }
             Ok(out)
@@ -823,51 +810,11 @@ fn blob_diff(
     }
 }
 
-/// `path` as git prints it in a diff's header lines after `prefix` (`a/`, `b/`): in double
-/// quotes with C escapes when it holds a control character, `"` or `\`, or, with
-/// `core.quotePath` (the default), a byte above ASCII.
-fn quoted_path(repo: &gix::Repository, prefix: &str, path: &str) -> String {
-    let fully = repo
-        .config_snapshot()
-        .boolean("core.quotePath")
-        .unwrap_or(true);
-    let name = format!("{prefix}{path}");
-    let must_quote =
-        |b: u8| b < 0x20 || b == b'"' || b == b'\\' || b == 0x7f || (fully && b >= 0x80);
-    if !name.bytes().any(must_quote) {
-        return name;
-    }
-    let mut out = String::from("\"");
-    for b in name.bytes() {
-        match b {
-            0x07 => out.push_str("\\a"),
-            0x08 => out.push_str("\\b"),
-            b'\t' => out.push_str("\\t"),
-            b'\n' => out.push_str("\\n"),
-            0x0b => out.push_str("\\v"),
-            0x0c => out.push_str("\\f"),
-            b'\r' => out.push_str("\\r"),
-            b'"' => out.push_str("\\\""),
-            b'\\' => out.push_str("\\\\"),
-            b if must_quote(b) => out.push_str(&format!("\\{b:03o}")),
-            b => out.push(b as char),
-        }
-    }
-    out.push('"');
-    out
-}
-
-/// The `--- a/path` and `+++ b/path` lines above the hunks; like git, a name with a space ends
-/// with a tab.
-fn side_lines(repo: &gix::Repository, path: &str, old: bool, new: bool) -> String {
+/// The `--- a/path` and `+++ b/path` lines above the hunks.
+fn side_lines(path: &str, old: bool, new: bool) -> String {
     let side = |present: bool, prefix: &str| {
         if present {
-            let name = quoted_path(repo, prefix, path);
-            if name.contains(' ') {
-                name + "\t"
-            } else {
-                name
-            }
+            format!("{prefix}{path}")
         } else {
             "/dev/null".to_string()
         }
@@ -875,10 +822,11 @@ fn side_lines(repo: &gix::Repository, path: &str, old: bool, new: bool) -> Strin
     format!("--- {}\n+++ {}\n", side(old, "a/"), side(new, "b/"))
 }
 
-/// Declines when the configuration asks for a diff this reader doesn't print like git: another
-/// algorithm than Myers, minimal or histogram (gitoxide quietly runs histogram for
-/// `patience`), other `a/` and `b/` prefixes in the header, or hunks joined further apart than
-/// the context (`diff.interHunkContext`).
+/// Declines when the configuration asks for hunks this reader doesn't compute like git:
+/// another algorithm than Myers, minimal or histogram (gitoxide quietly runs histogram for
+/// `patience`), or hunks joined further apart than the context (`diff.interHunkContext`).
+/// Options that only change the header lines (`diff.noprefix`, `core.abbrev`, ...) don't
+/// matter: the diff view and the patch of selected lines skip those lines.
 fn reproducible_diff_config(repo: &gix::Repository) -> InprocResult<()> {
     let config = repo.config_snapshot();
     if let Some(algorithm) = config.string("diff.algorithm") {
@@ -893,88 +841,47 @@ fn reproducible_diff_config(repo: &gix::Repository) -> InprocResult<()> {
     if config.integer("diff.interHunkContext").unwrap_or(0) != 0 {
         return Err("diff.interHunkContext is set".into());
     }
-    for key in ["diff.noprefix", "diff.mnemonicPrefix"] {
-        if config.boolean(key).unwrap_or(false) {
-            return Err(format!("{key} is set"));
-        }
-    }
-    for key in ["diff.srcPrefix", "diff.dstPrefix"] {
-        if config.string(key).is_some() {
-            return Err(format!("{key} is set"));
-        }
-    }
     Ok(())
 }
 
-/// `id` abbreviated as git abbreviates it in a diff's `index` line: to `core.abbrev` digits,
-/// or by default to a length that grows with the number of packed objects (7 at least), then
-/// longer until no other object shares the prefix. `id` itself need not exist (the working
-/// tree's side, a removed side's null id).
-fn abbreviated(repo: &gix::Repository, id: gix::ObjectId) -> InprocResult<String> {
-    let hex = id.to_hex().to_string();
-    let mut len = match repo.config_snapshot().string("core.abbrev") {
-        None => None,
-        Some(value) if value.eq_ignore_ascii_case(b"auto".as_bstr()) => None,
-        Some(value) => match value.to_str().ok().and_then(|v| v.parse::<usize>().ok()) {
-            Some(len) if len >= 4 => Some(len.min(hex.len())),
-            _ => return Err("core.abbrev is not a length".into()),
-        },
-    }
-    .map_or_else(
-        || {
-            let count = repo.objects.packed_object_count().map_err(err)?;
-            Ok::<_, String>((((64 - count.leading_zeros()) as usize).div_ceil(2)).max(7))
-        },
-        Ok,
-    )?;
-    while len < hex.len() {
-        let prefix = gix::hash::Prefix::new(&id, len).map_err(err)?;
-        match repo.objects.lookup_prefix(prefix, None).map_err(err)? {
-            None => break,
-            Some(Ok(found)) if found == id => break,
-            Some(_) => len += 1,
-        }
-    }
-    Ok(hex[..len].to_string())
-}
-
-/// The `diff --git` header lines, as git prints them.
+/// The `diff --git` header lines. The diff view and the patch of selected lines skip them (a
+/// patch only looks for `--- /dev/null`), so they only need to look like git's: ids are cut to
+/// 7 digits and paths are not quoted.
 fn file_header(
     repo: &gix::Repository,
     path: &str,
     old: Option<(gix::ObjectId, EntryMode)>,
     new: Option<(gix::ObjectId, EntryMode)>,
-) -> InprocResult<String> {
-    let null = gix::ObjectId::null(repo.object_hash());
-    let short = |id: Option<gix::ObjectId>| abbreviated(repo, id.unwrap_or(null));
-    let mut out = format!(
-        "diff --git {} {}\n",
-        quoted_path(repo, "a/", path),
-        quoted_path(repo, "b/", path)
-    );
+) -> String {
+    let short = |id: Option<gix::ObjectId>| {
+        id.unwrap_or_else(|| gix::ObjectId::null(repo.object_hash()))
+            .to_hex_with_len(7)
+            .to_string()
+    };
+    let mut out = format!("diff --git a/{path} b/{path}\n");
     match (old, new) {
         (None, Some((id, mode))) => {
             out.push_str(&format!(
                 "new file mode {}\nindex {}..{}\n",
                 mode.kind().as_octal_str(),
-                short(None)?,
-                short(Some(id))?
+                short(None),
+                short(Some(id))
             ));
         }
         (Some((id, mode)), None) => {
             out.push_str(&format!(
                 "deleted file mode {}\nindex {}..{}\n",
                 mode.kind().as_octal_str(),
-                short(Some(id))?,
-                short(None)?
+                short(Some(id)),
+                short(None)
             ));
         }
         (Some((old_id, old_mode)), Some((new_id, new_mode))) => {
             if old_mode == new_mode {
                 out.push_str(&format!(
                     "index {}..{} {}\n",
-                    short(Some(old_id))?,
-                    short(Some(new_id))?,
+                    short(Some(old_id)),
+                    short(Some(new_id)),
                     new_mode.kind().as_octal_str()
                 ));
             } else {
@@ -982,14 +889,14 @@ fn file_header(
                     "old mode {}\nnew mode {}\nindex {}..{}\n",
                     old_mode.kind().as_octal_str(),
                     new_mode.kind().as_octal_str(),
-                    short(Some(old_id))?,
-                    short(Some(new_id))?
+                    short(Some(old_id)),
+                    short(Some(new_id))
                 ));
             }
         }
         (None, None) => {}
     }
-    Ok(out)
+    out
 }
 
 /// `--submodule=short`: the gitlink's commit as a one-line file.
@@ -1005,8 +912,8 @@ fn submodule_diff(
         path,
         old.map(|id| (id, mode)),
         new.map(|id| (id, mode)),
-    )?;
-    out.push_str(&side_lines(repo, path, old.is_some(), new.is_some()));
+    );
+    out.push_str(&side_lines(path, old.is_some(), new.is_some()));
     let range = |side: Option<gix::ObjectId>| if side.is_some() { "1" } else { "0,0" };
     out.push_str(&format!("@@ -{} +{} @@\n", range(old), range(new)));
     if let Some(id) = old {

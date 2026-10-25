@@ -111,18 +111,20 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   repository starts no `git` process (`refresh_ops.rs` checks it).
 
 Their output matches the `git` commands they replace (`show -s`, `diff-tree -r --name-status`,
-`diff -U5 --no-ext-diff --submodule=short`) byte for byte, header lines included, so parsers and
-the UI don't change. Diffs use git's algorithm from `diff.algorithm` (Myers, minimal or
-histogram) with its indent heuristic (`diff.indentHeuristic`), git's hunk headers and function
-names (cut at 80 bytes and at the first invalid UTF-8 byte, like git), `diff.suppressBlankEmpty`,
-binary detection and `-diff` attributes; the `index` line abbreviates ids like git (`core.abbrev`,
-or a length that grows with the number of packed objects) and paths are quoted like git
-(`core.quotePath`). Whatever is not reproduced faithfully (`patience`, which gitoxide would
-quietly replace with histogram, a named diff driver such as `diff=cpp`, external diff drivers,
-textconv, other `a/` `b/` prefixes, `diff.interHunkContext`, non-UTF-8 commit encodings, type
-changes, mode-only changes, staged renames, binary files in the working tree, conflicts' combined
-diffs, sparse checkouts, shallow clones, replace refs, CRLF already in the index under
-`autocrlf`) returns an error and the caller runs `git` as before. `CTRLGIT_NO_INPROC=1` or
+`diff -U5 --no-ext-diff --submodule=short`) in everything the app shows or uses, so parsers and
+the UI don't change. For a diff that is everything from the first hunk on, and whether a
+`--- /dev/null` line marks a new file; the header lines before it (`diff --git`, modes, `index`,
+the `---`/`+++` paths) are skipped by the diff view (`parse_diff`) and by the patch of selected
+lines (`build_selected_patch`), so they only look like git's (ids cut to 7 digits, paths not
+quoted) and options that change only them (`diff.noprefix`, `core.abbrev`, ...) are ignored.
+Diffs use git's algorithm from `diff.algorithm` (Myers, minimal or histogram) with its indent
+heuristic (`diff.indentHeuristic`), git's hunk headers and function names (cut at 80 bytes and at
+the first invalid UTF-8 byte, like git), `diff.suppressBlankEmpty`, binary detection and `-diff`
+attributes. Whatever is not reproduced faithfully (`patience`, which gitoxide would quietly
+replace with histogram, a named diff driver such as `diff=cpp`, external diff drivers, textconv,
+`diff.interHunkContext`, non-UTF-8 commit encodings, type changes, mode-only changes, staged
+renames, conflicts' combined diffs, sparse checkouts, shallow clones, replace refs, CRLF already
+in the index under `autocrlf`) returns an error and the caller runs `git` as before. `CTRLGIT_NO_INPROC=1` or
 turning off the `ctrlgit.git.inProcessReads` setting forces `git` everywhere: callers check
 `inproc::enabled()`, and every read declines on its own when it is off (`open` /
 `require_enabled`), so a forgotten check still runs `git`. The repository is opened once and
@@ -130,7 +132,8 @@ opened again when its or the user's configuration file changes. Writes still use
 the local Git worker thread, never on the UI thread.
 
 `tests/inproc_vs_cli.rs` checks both paths give the same result on every commit and changed file
-of fixture repositories, under every diff option above, and the same status, working-tree diffs,
+of fixture repositories, under every diff option above (diffs compared on what the app uses,
+`observable`), and the same status, working-tree diffs,
 log order and refresh reads. Run with `--ignored` and `CTRLGIT_COMPARE_REPO=<path>` it compares a
 real history (`CTRLGIT_COMPARE_LIMIT` commits): any diff that differs from git's fails it, and the
 diffs left to git are counted by reason. `tests/inproc_setting.rs` checks that with the setting

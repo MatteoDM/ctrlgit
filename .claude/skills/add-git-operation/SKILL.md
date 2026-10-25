@@ -54,12 +54,20 @@ on every refresh, so keep it cheap).
 Only reads, never writes. The `git` command is the reference and stays: the two paths must be
 interchangeable, with no difference the user could see.
 
-- **Identical or not at all.** The gix read gives exactly what the `git` command prints (or what
-  its parser makes of it), with the same empty and failing cases (unborn HEAD, missing ref,
-  detached HEAD). Whatever it can't reproduce exactly (a config option, an attribute, a
+- **No observable difference.** The gix read gives the same as the `git` command in
+  everything the app shows or uses: what its parser keeps, the text the UI draws, what an
+  operation builds from it, and the same empty and failing cases (unborn HEAD, missing ref,
+  detached HEAD). Whatever it can't reproduce there (a config option, an attribute, a
   repository layout) it detects and returns `Err`, and the caller runs `git`. "Close enough",
   "valid but aligned differently" or "the fallback prints it slightly differently" are bugs. If
   the common case can't be made identical, don't add the gix read: leave `git`.
+- **Name what is not observable, and why.** Output the app provably drops needs no exact copy,
+  and reproducing it is a cost (code, time, extra fallbacks to `git`) with no benefit. Say which
+  part and where it is dropped. For a diff: the lines before the first hunk (`diff --git`,
+  modes, `index`, `---`/`+++` paths), skipped by `parse_diff` in `inspector/diff_view.rs` and by
+  `build_selected_patch` in `ops.rs`, which only checks for `--- /dev/null`; everything from the
+  first `@@` on, and that marker, must be git's. If a new use starts reading a dropped part, it
+  becomes observable: reproduce it or decline.
 - **The setting always wins.** With `ctrlgit.git.inProcessReads` off or `CTRLGIT_NO_INPROC=1`,
   nothing gix produced reaches the user. The caller checks `inproc::enabled()` first; every gix
   read starts with `open(root)?`, or `require_enabled()?` when it opens no repository, so a
@@ -78,9 +86,9 @@ let output = git_exec(root, &["ls-files", "--unmerged", "-z"])?;
 
 - **Every configuration git reads counts.** gitoxide opens repositories leniently: a value it
   doesn't support quietly becomes a default (`diff.algorithm=patience` ran histogram). Check the
-  options that change the command's output yourself and decline the ones not reproduced; a diff
-  goes through `reproducible_diff_config`. Compare the whole output, header lines included,
-  never only the part the UI shows.
+  options that change the observable output yourself and decline the ones not reproduced; a
+  diff goes through `reproducible_diff_config`. Tests compare the observable part (`observable`
+  in `tests/inproc_vs_cli.rs`), all of it, not a looser "close enough".
 - **Two tests, both required.** In `tests/inproc_vs_cli.rs`, the gix result equals the `git`
   command's on fixtures that cover its edge cases and the config options that change it, and
   each case it leaves to `git` returns `Err`. In `tests/inproc_setting.rs`, with the setting off

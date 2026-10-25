@@ -80,6 +80,20 @@ impl Drop for Fixture {
     }
 }
 
+/// What the app shows or uses of a diff: everything from the first hunk on (the diff view and
+/// the patch of selected lines skip the header lines), and whether it marks a new file with
+/// `--- /dev/null` (a patch of selected lines checks it). The header's ids, modes, prefixes and
+/// path quoting are not part of it.
+fn observable(diff: &str) -> String {
+    let new_file = diff.lines().any(|l| l.starts_with("--- /dev/null"));
+    let hunks = diff
+        .find("\n@@")
+        .map(|i| &diff[i + 1..])
+        .or_else(|| diff.starts_with("@@").then_some(diff))
+        .unwrap_or("");
+    format!("new file: {new_file}\n{hunks}")
+}
+
 /// The lines around the first one that differs, side by side.
 fn first_difference(actual: &str, expected: &str) -> String {
     let a: Vec<&str> = actual.lines().collect();
@@ -164,11 +178,13 @@ fn compare_commits(root: &str, commits: &str) -> Tally {
                 let actual = inproc::tree_file_diff(root, parent.as_deref(), &hash, &file.path);
                 tally.inproc_time += started.elapsed();
                 match actual {
-                    Ok(actual) if actual == expected => tally.identical += 1,
+                    Ok(actual) if observable(&actual) == observable(&expected) => {
+                        tally.identical += 1
+                    }
                     Ok(actual) => tally.different.push(format!(
                         "diff of {} in {hash} differs from git:\n{}",
                         file.path,
-                        first_difference(&actual, &expected)
+                        first_difference(&observable(&actual), &observable(&expected))
                     )),
                     Err(e) => *tally.left_to_git.entry(e).or_default() += 1,
                 }
@@ -272,7 +288,11 @@ fn file_kinds_and_edge_cases_match_git() {
         )
         .unwrap();
         let actual = get_compare_file_diff(fx.root(), &first, "main", path).unwrap();
-        assert_eq!(actual, expected, "compare diff of {path}");
+        assert_eq!(
+            observable(&actual),
+            observable(&expected),
+            "compare diff of {path}"
+        );
     }
 }
 
@@ -680,6 +700,7 @@ fn worktree_diffs_match_git(fx: &Fixture, what: &str) -> usize {
         let git = get_file_diff_cli(fx.root(), &source, &path, &status).expect("git diff");
         match inproc::worktree_file_diff(fx.root(), which, &path) {
             Ok(ours) => {
+                let (ours, git) = (observable(&ours), observable(&git));
                 assert!(
                     ours == git,
                     "{what}: {which:?} diff of {path}\n{}",
@@ -1414,6 +1435,7 @@ fn diff_options_are_reproduced_or_left_to_git() {
             let git = get_file_diff_cli(fx.root(), &source, path, "M").expect("git diff");
             match inproc::tree_file_diff(fx.root(), Some(&from), &to, path) {
                 Ok(ours) => {
+                    let (ours, git) = (observable(&ours), observable(&git));
                     assert!(
                         ours == git,
                         "{what}: diff of {path}\n{}",
@@ -1428,6 +1450,7 @@ fn diff_options_are_reproduced_or_left_to_git() {
         let ours = inproc::worktree_file_diff(fx.root(), inproc::WorktreeDiff::Unstaged, "code.c");
         match ours {
             Ok(ours) => {
+                let (ours, git) = (observable(&ours), observable(&git));
                 assert!(
                     ours == git,
                     "{what}: working-tree diff of code.c\n{}",
