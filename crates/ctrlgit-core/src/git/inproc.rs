@@ -289,6 +289,51 @@ pub fn unmerged_paths(root: &str) -> InprocResult<Vec<String>> {
     Ok(paths)
 }
 
+/// All conflict stage entries in the index grouped by path (`(mode, object_id, stage)`),
+/// as `git ls-files --unmerged -z` lists them.
+pub fn unmerged_stage_records(
+    root: &str,
+) -> InprocResult<std::collections::BTreeMap<String, Vec<(String, String, u8)>>> {
+    let repo = open(root)?;
+    let index = repo.index_or_empty().map_err(err)?;
+    let mut by_path: std::collections::BTreeMap<String, Vec<(String, String, u8)>> =
+        std::collections::BTreeMap::new();
+    for entry in index
+        .entries()
+        .iter()
+        .filter(|entry| entry.stage() != gix::index::entry::Stage::Unconflicted)
+    {
+        by_path.entry(lossy(entry.path(&index))).or_default().push((
+            format!("{:06o}", entry.mode.bits()),
+            entry.id.to_string(),
+            entry.stage_raw() as u8,
+        ));
+    }
+    Ok(by_path)
+}
+
+/// Counts first-parent commits from `HEAD` back to `base_hex`
+/// (`git rev-list --count --first-parent <base>..HEAD`).
+pub fn first_parent_count_since(root: &str, base_hex: &str) -> InprocResult<usize> {
+    let repo = open(root)?;
+    let base = gix::ObjectId::from_hex(base_hex.as_bytes()).map_err(err)?;
+    let mut cur = repo.head_id().map_err(err)?.detach();
+    let mut count = 0usize;
+    for _ in 0..10_000 {
+        if cur == base {
+            return Ok(count);
+        }
+        let commit = repo.find_commit(cur).map_err(err)?;
+        let decoded = commit.decode().map_err(err)?;
+        let Some(parent) = decoded.parents().next() else {
+            return Err("reached root before base".into());
+        };
+        cur = parent;
+        count += 1;
+    }
+    Err("exceeded walk limit".into())
+}
+
 /// The conflict stages of the file `path` in the index, `(stage, mode, object id)` in stage
 /// order, as `git ls-files --unmerged -- :(literal)<path>` lists them. A path without conflict
 /// stages is an error, so git answers it (a directory's pathspec also matches what is inside).

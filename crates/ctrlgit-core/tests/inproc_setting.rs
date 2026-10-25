@@ -242,6 +242,8 @@ fn turning_in_process_reads_off_sends_refresh_conflict_and_ref_reads_through_git
     // A caller that forgets to check the setting still gets git: the reads decline.
     assert!(inproc::status_porcelain(root).is_err());
     assert!(inproc::unmerged_paths(root).is_err());
+    assert!(inproc::unmerged_stage_records(root).is_err());
+    assert!(inproc::first_parent_count_since(root, "HEAD").is_err());
     assert!(inproc_state::gitmodules_output(root).is_err());
     assert!(inproc_state::superproject_output(root).is_err());
 

@@ -249,6 +249,12 @@ pub struct OperationDetail {
     /// The commit a rebase, cherry-pick or revert stopped at (short hash).
     #[serde(default)]
     pub commit: Option<String>,
+    /// Current commit step (1-based) in a multi-step operation (rebase, cherry-pick, revert).
+    #[serde(default, rename = "currentStep", skip_serializing_if = "Option::is_none")]
+    pub current_step: Option<usize>,
+    /// Total number of commit steps in the operation.
+    #[serde(default, rename = "totalSteps", skip_serializing_if = "Option::is_none")]
+    pub total_steps: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

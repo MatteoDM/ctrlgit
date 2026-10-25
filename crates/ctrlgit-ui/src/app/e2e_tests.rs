@@ -3130,8 +3130,13 @@ fn e2e_rebase_in_progress_shows_a_bar_to_resolve_or_abort_it() {
         });
         d.settle();
         assert!(!d.has("Resolve Conflicts (1)"));
-        d.click_label("Continue Rebase…");
         assert!(d.has("Continue Rebase"), "the panel with the message and the button that finishes");
+        d.click_label("Continue Rebase…");
+        d.run_until("the rebase to finish from the banner button", |app| {
+            !app.git_action_running
+                && !app.is_refreshing
+                && app.repo_state.as_ref().is_some_and(|r| r.operation.is_none())
+        });
     });
 }
 
@@ -4277,7 +4282,14 @@ fn e2e_leaving_a_repository_with_unsaved_merge_tool_picks_asks_first() {
         d.run_until("the second repository", |app| {
             app.repo_root == second.to_string_lossy() && in_merge_with_conflicts(app)
         });
-        assert!(d.app.inspector_state.conflict_editor.is_none());
+        assert!(
+            d.app
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .is_some_and(|e| !e.has_unsaved_work()),
+            "the second repository auto-opens its conflict editor with no unsaved edits"
+        );
         assert!(has_unmerged_files(&first), "nothing was written to the first repository");
 
         // Without unsaved work there is nothing to ask.
@@ -4555,4 +4567,145 @@ fn e2e_top_bar_zoom_controls_adjust_and_persist_zoom() {
         let reset_saved = ctrlgit_core::config::load_config();
         assert!((reset_saved.ui_zoom_factor - 1.2).abs() < 0.005);
     });
+}
+
+#[test]
+fn e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts() {
+    run_isolated(
+        "e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts",
+        |area| {
+            let repo = area.join("rebase-multi");
+            fs::create_dir_all(&repo).expect("create repository");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            fs::write(repo.join("f1.txt"), "base 1\n").unwrap();
+            fs::write(repo.join("f2.txt"), "base 2\n").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "base"]);
+
+            git(&repo, &["checkout", "-q", "-b", "feature"]);
+            fs::write(repo.join("f1.txt"), "feature 1\n").unwrap();
+            git(&repo, &["commit", "-qam", "feature commit 1"]);
+            fs::write(repo.join("f2.txt"), "feature 2\n").unwrap();
+            git(&repo, &["commit", "-qam", "feature commit 2"]);
+
+            git(&repo, &["checkout", "-q", "main"]);
+            fs::write(repo.join("f1.txt"), "main 1\n").unwrap();
+            fs::write(repo.join("f2.txt"), "main 2\n").unwrap();
+            git(&repo, &["commit", "-qam", "main change"]);
+            git(&repo, &["checkout", "-q", "feature"]);
+
+            let rebase = Command::new("git")
+                .args(["rebase", "main"])
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(!rebase.status.success(), "the rebase stops at commit 1");
+            let repo = canonical_path(&repo).expect("canonicalize");
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the rebase to be detected", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.operation.as_deref() == Some("rebase") && r.operation_detail.is_some()
+                })
+            });
+            d.settle();
+
+            // 1. Conflict editor opens immediately without clicking "Resolve Conflicts (1)".
+            assert!(
+                d.app.inspector_state.conflict_editor.is_some(),
+                "conflict editor auto-opened immediately"
+            );
+            // 2. Left sidebar is hidden while in conflict editor by default.
+            assert!(
+                !d.app.is_sidebar_visible(),
+                "left sidebar is hidden during conflict resolution"
+            );
+            // 3. Step counter shows "Commit 1 of 2".
+            assert!(
+                d.has("Commit 1 of 2"),
+                "missing Commit 1 of 2 in {:?}",
+                d.visible_labels()
+            );
+
+            // Resolve commit 1, then test "Restart Conflicts" before continuing.
+            d.click_label("B only");
+            d.click_label("Save and mark resolved");
+            d.run_until("commit 1 conflict resolved", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            d.settle();
+            assert!(
+                d.app.is_sidebar_visible(),
+                "left sidebar returns when conflict editor closes"
+            );
+            assert!(
+                d.has("Restart Conflicts") && d.has("Restart conflicts"),
+                "restart buttons shown in banner and Resolved Files: {:?}",
+                d.visible_labels()
+            );
+
+            // Restart conflicts on commit 1: restores conflict markers and reopens conflict editor.
+            d.click_label("Restart Conflicts");
+            d.run_until("conflict restored on commit 1", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            d.settle();
+            assert!(
+                d.app.inspector_state.conflict_editor.is_some(),
+                "conflict editor reopened after Restart Conflicts"
+            );
+            assert!(!d.app.is_sidebar_visible());
+
+            // Resolve commit 1 again and continue to commit 2 using the top banner button.
+            d.click_label("B only");
+            d.click_label("Save and mark resolved");
+            d.run_until("commit 1 conflict resolved again", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            d.settle();
+            d.click_label("Continue Rebase…");
+            d.run_until("rebase advances to commit 2", |app| {
+                !app.git_action_running
+                    && !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .and_then(|r| r.operation_detail.as_ref())
+                        .and_then(|det| det.current_step)
+                        == Some(2)
+            });
+            d.settle();
+
+            // Commit 2 auto-opens its conflict editor and shows "Commit 2 of 2".
+            assert!(d.has("Commit 2 of 2"), "{:?}", d.visible_labels());
+            assert!(d.app.inspector_state.conflict_editor.is_some());
+
+            // Simulate closing and reopening the application mid-rebase on commit 2.
+            let mut reopened = Driver::open(&repo);
+            reopened.run_until("reopened repo detects rebase step 2", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .and_then(|r| r.operation_detail.as_ref())
+                        .and_then(|det| det.current_step)
+                        == Some(2)
+            });
+            reopened.settle();
+            assert!(reopened.has("Commit 2 of 2"));
+            assert!(reopened.app.inspector_state.conflict_editor.is_some());
+        },
+    );
 }

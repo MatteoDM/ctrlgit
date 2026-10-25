@@ -36,6 +36,8 @@ pub enum InspectorAction {
     AbortOperation(String),
     /// Stage these conflicted files as they are on disk.
     MarkResolved(Vec<String>),
+    /// Restart conflict resolution (`None` = all conflicts of the current commit, `Some` = specific files).
+    RestartConflicts(Option<Vec<String>>),
 }
 
 pub struct InspectorState {

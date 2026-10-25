@@ -1524,6 +1524,12 @@ fn render_appearance_section(
                     "Display the left sidebar for branches, remotes, tags, and stashes (Ctrl+Shift+B)",
                     &mut config.show_sidebar,
                 );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Hide Left Sidebar in Conflict View",
+                    "Automatically hide the left sidebar while resolving conflicts in the merge editor to maximize horizontal space",
+                    &mut config.conflicts_hide_sidebar,
+                );
                 changed |= setting_slider_row(
                     ui,
                     "Left Sidebar Default Width",
@@ -2048,6 +2054,12 @@ fn render_diff_blame_section(
                     "Auto-resolve trivial conflicts",
                     "Pre-select a side in the conflict editor when both sides agree or only one side changed (saved only when you save)",
                     &mut config.conflicts_auto_resolve,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Hide left sidebar during conflict resolution",
+                    "Automatically collapse the left navigation sidebar while the conflict merge editor is open",
+                    &mut config.conflicts_hide_sidebar,
                 );
             },
         );

@@ -568,6 +568,11 @@ pub struct CtrlGitApp {
     /// The commit message edited in the operation panel of a repository left meanwhile, by root:
     /// the operation's key, summary and description, given back on return.
     operation_messages: HashMap<String, (String, String, String)>,
+    /// Key of the conflict step that was already auto-opened, so background refreshes do not
+    /// reopen the conflict editor after the user closes it on the same commit.
+    last_auto_opened_conflict_key: Option<String>,
+    /// Manual sidebar visibility override while the conflict merge editor is open.
+    conflict_sidebar_override: Option<bool>,
     /// Set after an Undo; Redo restores it until another Git action runs.
     pub redo_available: bool,
     /// The theme colors last applied, so a theme picked in Settings repaints on the next frame.
@@ -802,6 +807,8 @@ impl CtrlGitApp {
             quit_confirmed: false,
             quit_when_idle: false,
             operation_messages: HashMap::new(),
+            last_auto_opened_conflict_key: None,
+            conflict_sidebar_override: None,
             redo_available: false,
             applied_theme: None,
             applied_zoom: initial_zoom,
@@ -1245,7 +1252,7 @@ impl CtrlGitApp {
 
     /// While a merge, rebase, cherry-pick or revert is in progress (or files are left in
     /// conflict), a full-width bar under the toolbar says so and offers the way out: resolve the
-    /// conflicts or continue, and abort.
+    /// conflicts or continue, restart conflict resolution of the current commit, and abort.
     fn render_operation_banner(&mut self, ui: &mut egui::Ui) {
         let Some(repo) = self.repo_state.as_ref() else {
             return;
@@ -1255,9 +1262,30 @@ impl CtrlGitApp {
         if conflict_count == 0 && operation.is_none() {
             return;
         }
+        if let Some(kind) = operation.as_deref() {
+            let key = crate::inspector::operation_panel::operation_message_key(repo, kind);
+            if self.inspector_state.operation_message_key.as_deref() != Some(key.as_str()) {
+                let raw = repo
+                    .operation_detail
+                    .as_ref()
+                    .and_then(|d| d.message.clone())
+                    .unwrap_or_default();
+                let (summary, description) = crate::inspector::panel_kit::split_message(&raw);
+                self.inspector_state.operation_summary = summary;
+                self.inspector_state.operation_description = description;
+                self.inspector_state.operation_message_key = Some(key);
+            }
+        }
         let texts = operation
             .as_deref()
             .map(|kind| crate::inspector::operation_panel::operation_texts(repo, kind));
+        let step_label = crate::inspector::operation_panel::operation_step_label(repo);
+        let can_restart = !repo.working.staged.is_empty()
+            || self
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .is_some_and(|editor| editor.has_unsaved_work());
         let title = match operation.as_deref() {
             Some("merge") => "Merge in progress",
             Some("rebase") => "Rebase in progress",
@@ -1270,9 +1298,10 @@ impl CtrlGitApp {
             1 => "1 conflicted file".to_string(),
             n => format!("{n} conflicted files"),
         };
-        let detail = match &texts {
-            Some((_, subtitle, _)) => format!("{subtitle} · {status}"),
-            None => status,
+        let detail = match (&texts, &step_label) {
+            (Some((_, subtitle, _)), Some(step)) => format!("{subtitle} · {step} · {status}"),
+            (Some((_, subtitle, _)), None) => format!("{subtitle} · {status}"),
+            (None, _) => status,
         };
         let tone = if conflict_count > 0 { warning() } else { success() };
 
@@ -1301,10 +1330,49 @@ impl CtrlGitApp {
                         let hint = if conflict_count > 0 {
                             "Show the conflicts panel and open the next conflicted file"
                         } else {
-                            "Show the panel to review the message and finish"
+                            "Finish this step of the operation with the commit message in the panel"
                         };
                         if ui.add(button).on_hover_text(hint).clicked() {
-                            self.show_operation_panel();
+                            if conflict_count > 0 {
+                                let next_conflict = self
+                                    .inspector_state
+                                    .conflict_editor
+                                    .as_ref()
+                                    .filter(|editor| !editor.has_unsaved_work() && conflict_count > 1)
+                                    .and_then(|editor| {
+                                        let conflicts = &self.repo_state.as_ref()?.working.conflicts;
+                                        let idx = conflicts.iter().position(|f| f.path == editor.path)?;
+                                        conflicts.get((idx + 1) % conflicts.len()).cloned()
+                                    });
+                                self.show_operation_panel();
+                                if let Some(next_file) = next_conflict {
+                                    self.open_conflict_file(next_file);
+                                }
+                            } else if let Some(kind) = operation.clone() {
+                                let summary = self.inspector_state.operation_summary.trim();
+                                if !summary.is_empty() {
+                                    let desc = self.inspector_state.operation_description.trim();
+                                    let message = if desc.is_empty() {
+                                        summary.to_string()
+                                    } else {
+                                        format!("{summary}\n\n{desc}")
+                                    };
+                                    self.continue_operation(kind, Some(message));
+                                } else {
+                                    self.show_operation_panel();
+                                    self.set_status("Enter a commit summary in the panel to continue");
+                                }
+                            } else {
+                                self.show_operation_panel();
+                            }
+                        }
+                        if can_restart
+                            && ui
+                                .add(tinted_button("Restart Conflicts", warning()))
+                                .on_hover_text("Reset all conflicts of this commit back to their initial conflicted state")
+                                .clicked()
+                        {
+                            self.restart_conflicts(None);
                         }
                         if let Some(kind) = operation.clone()
                             && ui
@@ -1634,11 +1702,62 @@ impl CtrlGitApp {
             .as_ref()
             .is_some_and(|editor| paths.contains(&editor.path));
         if open_resolved && failures.is_empty() {
-            self.inspector_state.conflict_editor = None;
-            self.inspector_state.selected_file = None;
-            self.inspector_state.diff_content = None;
+            match get_unresolved_conflict_paths(&self.repo_root) {
+                Ok(remaining) => {
+                    if let Some(next_path) = remaining.first() {
+                        self.open_conflict_file(FileChange {
+                            status: "C".to_string(),
+                            path: next_path.clone(),
+                            old_path: None,
+                        });
+                    } else {
+                        self.inspector_state.conflict_editor = None;
+                        self.inspector_state.selected_file = None;
+                        self.inspector_state.diff_content = None;
+                    }
+                }
+                Err(_) => {
+                    self.inspector_state.conflict_editor = None;
+                    self.inspector_state.selected_file = None;
+                    self.inspector_state.diff_content = None;
+                }
+            }
         }
         self.refresh_state();
+    }
+
+    /// Resets resolved or edited conflicts of the current commit back to their initial conflicted
+    /// state and reopens the conflict merge editor.
+    fn restart_conflicts(&mut self, paths: Option<Vec<String>>) {
+        let restart_all = paths.is_none();
+        match restart_conflict_resolution(&self.repo_root, paths.as_deref()) {
+            Ok(count) => {
+                if restart_all {
+                    self.inspector_state.operation_message_key = None;
+                }
+                self.inspector_state.conflict_editor = None;
+                self.inspector_state.selected_file = None;
+                self.inspector_state.diff_content = None;
+                self.last_auto_opened_conflict_key = None;
+                if let Ok(unresolved) = get_unresolved_conflict_paths(&self.repo_root)
+                    && let Some(first) = unresolved.first()
+                {
+                    self.open_conflict_file(FileChange {
+                        status: "C".to_string(),
+                        path: first.clone(),
+                        old_path: None,
+                    });
+                }
+                self.set_status(format!(
+                    "Restarted conflict resolution for {} file(s)",
+                    count.max(1)
+                ));
+                self.refresh_state();
+            }
+            Err(error) => {
+                self.set_status(format!("Could not restart conflict resolution: {error}"));
+            }
+        }
     }
 
     /// Runs what the toolbar's Fetch button is set to.
@@ -1880,12 +1999,73 @@ impl CtrlGitApp {
         self.selected_hashes.insert("WORKTREE".to_string());
         self.commit_detail = None;
         self.multi_commit_detail = None;
-        if let Some(file) = self
-            .repo_state
+        let already_open_valid = self
+            .inspector_state
+            .conflict_editor
             .as_ref()
-            .and_then(|repo| repo.working.conflicts.first().cloned())
+            .is_some_and(|editor| {
+                self.repo_state
+                    .as_ref()
+                    .is_some_and(|repo| repo.working.conflicts.iter().any(|f| f.path == editor.path))
+            });
+        if !already_open_valid
+            && let Some(file) = self
+                .repo_state
+                .as_ref()
+                .and_then(|repo| repo.working.conflicts.first().cloned())
         {
             self.open_conflict_file(file);
+        }
+    }
+
+    /// Automatically opens the conflict resolution view as soon as a conflict is detected on a
+    /// commit or working tree, without reopening it on periodic refreshes if the user closed it.
+    fn maybe_auto_open_conflict_view(&mut self) {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        if repo.working.conflicts.is_empty() {
+            self.last_auto_opened_conflict_key = None;
+            return;
+        }
+        let key = format!(
+            "{}:{}:{}:{:?}",
+            self.repo_root,
+            repo.operation.as_deref().unwrap_or("worktree"),
+            repo.operation_detail
+                .as_ref()
+                .and_then(|d| d.commit.as_deref())
+                .unwrap_or(""),
+            repo.operation_detail.as_ref().and_then(|d| d.current_step),
+        );
+        if self.last_auto_opened_conflict_key.as_deref() != Some(key.as_str()) {
+            self.last_auto_opened_conflict_key = Some(key);
+            self.show_operation_panel();
+        }
+    }
+
+    /// Whether the left sidebar should be shown in the current view. During conflict resolution in
+    /// the merge editor, it is hidden by default (`ctrlgit.conflicts.hideSidebar`) to give the
+    /// side-by-side panes maximum horizontal space, unless manually toggled on.
+    pub fn is_sidebar_visible(&self) -> bool {
+        if self.active_tab == AppTab::Settings {
+            return true;
+        }
+        if self.active_tab == AppTab::Graph && self.inspector_state.conflict_editor.is_some() {
+            return self
+                .conflict_sidebar_override
+                .unwrap_or(!self.config.conflicts_hide_sidebar);
+        }
+        self.config.show_sidebar
+    }
+
+    fn toggle_sidebar(&mut self) {
+        if self.active_tab == AppTab::Graph && self.inspector_state.conflict_editor.is_some() {
+            let visible = self.is_sidebar_visible();
+            self.conflict_sidebar_override = Some(!visible);
+        } else {
+            self.config.show_sidebar = !self.config.show_sidebar;
+            let _ = ctrlgit_core::config::save_config(&self.config);
         }
     }
 
@@ -2746,6 +2926,8 @@ impl CtrlGitApp {
         self.inspector_state.diff_content = None;
         self.inspector_state.conflict_editor = None;
         self.inspector_state.diff_selection.clear();
+        self.last_auto_opened_conflict_key = None;
+        self.conflict_sidebar_override = None;
         self.compare_files.clear();
         self.compare_index.clear();
         self.compare_revs = None;
@@ -2786,6 +2968,7 @@ impl CtrlGitApp {
             self.repo_state = Some(cached.state);
             self.refresh_cursor = Some(cached.cursor);
             self.is_refreshing = false;
+            self.maybe_auto_open_conflict_view();
             self.refresh_incremental();
         } else {
             let root = path.clone();
@@ -3346,6 +3529,7 @@ impl eframe::App for CtrlGitApp {
                         self.refresh_cursor = Some(cursor);
                         let selected_diff_error = self.refresh_selected_working_diff(&repo);
                         self.repo_state = Some(repo);
+                        self.maybe_auto_open_conflict_view();
                         if let Some(status) = self.status_after_refresh.take() {
                             self.set_status(status);
                         } else if let Some(error) = selected_diff_error {
@@ -3394,6 +3578,7 @@ impl eframe::App for CtrlGitApp {
                 };
                 let selected_diff_error = self.refresh_selected_working_diff(&new_state);
                 self.repo_state = Some(new_state);
+                self.maybe_auto_open_conflict_view();
                 if let Some(status) = self.status_after_refresh.take() {
                     self.set_status(status);
                 } else if let Some(error) = selected_diff_error {
@@ -3569,6 +3754,9 @@ impl eframe::App for CtrlGitApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let mut next_open_repo = None;
+        if self.inspector_state.conflict_editor.is_none() {
+            self.conflict_sidebar_override = None;
+        }
 
         // Keyboard Shortcuts
         if ui.input(|i| {
@@ -3610,8 +3798,7 @@ impl eframe::App for CtrlGitApp {
                 && i.modifiers.shift
                 && i.key_pressed(egui::Key::B)
         }) {
-            self.config.show_sidebar = !self.config.show_sidebar;
-            let _ = ctrlgit_core::config::save_config(&self.config);
+            self.toggle_sidebar();
         } else if ui
             .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::B))
         {
@@ -3683,6 +3870,7 @@ impl eframe::App for CtrlGitApp {
                     self.refresh_state();
                 }
             } else if self.inspector_state.selected_file.is_some() {
+                self.inspector_state.conflict_editor = None;
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
                 self.diff_blame_active = false;
@@ -3710,7 +3898,7 @@ impl eframe::App for CtrlGitApp {
             let right_need_w = needed_right_w.min((avail_w * 0.88).max(180.0));
 
             // Primary tabs are centred on the graph area, i.e. between the sidebar and the inspector.
-            let sidebar_w = if self.active_tab == AppTab::Settings || self.config.show_sidebar {
+            let sidebar_w = if self.is_sidebar_visible() {
                 self.config.sidebar_width.clamp(140.0, 600.0)
             } else {
                 0.0
@@ -3947,11 +4135,10 @@ impl eframe::App for CtrlGitApp {
                             let _ = ctrlgit_core::config::save_config(&self.config);
                         }
 
-                        let is_sb = self.config.show_sidebar;
+                        let is_sb = self.is_sidebar_visible();
                         let sb_tt = if is_sb { "Hide Left Sidebar (Ctrl+Shift+B)" } else { "Show Left Sidebar (Ctrl+Shift+B)" };
                         if codicon_icon_toggle_button(ui, Codicon::LayoutSidebarLeft, 14.0, is_sb, sb_tt).clicked() {
-                            self.config.show_sidebar = !self.config.show_sidebar;
-                            let _ = ctrlgit_core::config::save_config(&self.config);
+                            self.toggle_sidebar();
                         }
                     }
                     if ui.available_width() >= 92.0 {
@@ -4231,7 +4418,7 @@ impl eframe::App for CtrlGitApp {
         }
 
         // Left Sidebar (Branches, Remotes, Submodules, Tags, Stashes, or Settings Navigation)
-        if self.active_tab == AppTab::Settings || self.config.show_sidebar {
+        if self.is_sidebar_visible() {
             let sb_width = self.config.sidebar_width.clamp(140.0, 600.0);
             let sidebar_response = egui::Panel::left("sidebar_panel")
                 .exact_size(sb_width)
@@ -4621,6 +4808,9 @@ impl eframe::App for CtrlGitApp {
                                         InspectorAction::MarkResolved(paths) => {
                                             self.mark_conflicts_resolved(paths);
                                         }
+                                        InspectorAction::RestartConflicts(paths) => {
+                                            self.restart_conflicts(paths);
+                                        }
                                         InspectorAction::StageFiles(paths) => {
                                             self.queue_local_job("Staging", None, move |root| {
                                                 stage_files(root, &paths)
@@ -4740,9 +4930,6 @@ impl eframe::App for CtrlGitApp {
                         let mut close_conflict = false;
                         let conflict_action = render_conflict_merge(ui, editor);
 
-                        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-                            close_conflict = true;
-                        }
                         match conflict_action {
                             Some(ConflictMergeAction::OpenExternal) => {
                                 self.launch_merge_tool(ui.ctx(), file.path.clone());

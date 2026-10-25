@@ -421,6 +421,7 @@ fn rebase_conflict_is_described_labelled_and_can_be_continued_or_aborted() {
     git(path, &["config", "user.name", "CtrlGit Test"]);
     git(path, &["config", "user.email", "ctrlgit@example.invalid"]);
     git(path, &["config", "core.autocrlf", "false"]);
+    git(path, &["config", "rerere.enabled", "false"]);
     std::fs::write(path.join("f.txt"), "base\n").unwrap();
     git(path, &["add", "f.txt"]);
     git(path, &["commit", "-qm", "base"]);
@@ -505,6 +506,7 @@ fn the_message_can_be_edited_at_each_rebase_and_cherry_pick_stop() {
     git(path, &["config", "user.name", "CtrlGit Test"]);
     git(path, &["config", "user.email", "ctrlgit@example.invalid"]);
     git(path, &["config", "core.autocrlf", "false"]);
+    git(path, &["config", "rerere.enabled", "false"]);
     std::fs::write(path.join("f.txt"), "base\n").unwrap();
     git(path, &["add", "f.txt"]);
     git(path, &["commit", "-qm", "base"]);
@@ -543,4 +545,128 @@ fn the_message_can_be_edited_at_each_rebase_and_cherry_pick_stop() {
     ctrlgit_core::ops::continue_operation(root, "cherry-pick", Some("picked with a new message"))
         .expect("continue the cherry-pick");
     assert_eq!(git(path, &["log", "-1", "--format=%s"]).trim(), "picked with a new message");
+}
+
+#[test]
+fn restart_conflict_resolution_restores_staged_three_way_and_delete_modify_conflicts() {
+    let repo = repo_with_merge_conflict();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+    save_conflict_resolution(root, "conflict.txt", "resolved too early\n")
+        .expect("save and stage resolution");
+    assert!(
+        get_unresolved_conflict_paths(root)
+            .expect("list unresolved after save")
+            .is_empty()
+    );
+
+    let count = ctrlgit_core::ops::restart_conflict_resolution(root, None)
+        .expect("restart conflict resolution");
+    assert_eq!(count, 1);
+    assert_eq!(
+        get_unresolved_conflict_paths(root).expect("list unresolved after restart"),
+        vec!["conflict.txt".to_string()]
+    );
+    let working = std::fs::read_to_string(repo.path().join("conflict.txt"))
+        .expect("read recreated conflict file");
+    assert!(working.contains("<<<<<<<"), "conflict markers restored: {working}");
+
+    // Delete/modify conflict resolved by deleting the file can also be restarted from REUC.
+    let dm_repo = repo_with_delete_modify_conflict();
+    let dm_root = dm_repo.path().to_str().expect("UTF-8 temp path");
+    resolve_conflict_with_side(dm_root, "conflict.txt", true)
+        .expect("resolve delete/modify conflict with deletion");
+    assert!(
+        get_unresolved_conflict_paths(dm_root)
+            .expect("no unresolved conflicts")
+            .is_empty()
+    );
+    let dm_count = ctrlgit_core::ops::restart_conflict_resolution(dm_root, None)
+        .expect("restart delete/modify conflict");
+    assert_eq!(dm_count, 1);
+    assert_eq!(
+        get_unresolved_conflict_paths(dm_root).expect("unresolved after restart"),
+        vec!["conflict.txt".to_string()]
+    );
+    let versions =
+        get_conflict_versions(dm_root, "conflict.txt").expect("versions after restart");
+    assert!(versions.current.is_none());
+    assert_eq!(versions.incoming.as_deref(), Some("incoming\n"));
+}
+
+#[test]
+fn operation_detail_tracks_commit_step_counter_across_rebase_and_cherry_pick() {
+    let repo = TestRepo::new();
+    let path = repo.path();
+    git(path, &["init", "-q", "-b", "main"]);
+    git(path, &["config", "user.name", "CtrlGit Test"]);
+    git(path, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(path, &["config", "core.autocrlf", "false"]);
+    git(path, &["config", "rerere.enabled", "false"]);
+    std::fs::write(path.join("f.txt"), "base\n").unwrap();
+    git(path, &["add", "f.txt"]);
+    git(path, &["commit", "-qm", "base"]);
+
+    git(path, &["checkout", "-qb", "feature"]);
+    std::fs::write(path.join("f.txt"), "feature 1\n").unwrap();
+    git(path, &["commit", "-qam", "feature commit 1"]);
+    let c1 = git(path, &["rev-parse", "HEAD"]).trim().to_string();
+    std::fs::write(path.join("f.txt"), "feature 2\n").unwrap();
+    git(path, &["commit", "-qam", "feature commit 2"]);
+    let c2 = git(path, &["rev-parse", "HEAD"]).trim().to_string();
+    std::fs::write(path.join("g.txt"), "clean 3\n").unwrap();
+    git(path, &["add", "g.txt"]);
+    git(path, &["commit", "-qm", "feature commit 3"]);
+
+    git(path, &["checkout", "-q", "main"]);
+    std::fs::write(path.join("f.txt"), "main\n").unwrap();
+    git(path, &["commit", "-qam", "main change"]);
+    git(path, &["checkout", "-q", "feature"]);
+
+    let rebase = Command::new("git")
+        .args(["rebase", "main"])
+        .current_dir(path)
+        .output()
+        .unwrap();
+    assert!(!rebase.status.success());
+    let root = path.to_str().unwrap();
+
+    let step1 = ctrlgit_core::ops::operation_detail(root, "rebase").expect("rebase step 1");
+    assert_eq!((step1.current_step, step1.total_steps), (Some(1), Some(3)));
+
+    save_conflict_resolution(root, "f.txt", "resolved 1\n").unwrap();
+    let cont = ctrlgit_core::ops::continue_operation(root, "rebase", None);
+    assert!(cont.is_err(), "stops at second conflicting commit");
+
+    let step2 = ctrlgit_core::ops::operation_detail(root, "rebase").expect("rebase step 2");
+    assert_eq!((step2.current_step, step2.total_steps), (Some(2), Some(3)));
+
+    save_conflict_resolution(root, "f.txt", "resolved 2\n").unwrap();
+    ctrlgit_core::ops::continue_operation(root, "rebase", None).expect("finishes commit 2 and 3");
+    assert!(!path.join(".git/rebase-merge").exists());
+    let done = ctrlgit_core::ops::operation_detail(root, "rebase").expect("post-rebase detail");
+    assert_eq!((done.current_step, done.total_steps), (None, None));
+
+    // Multi-commit cherry-pick counter matches both with in-process reads enabled and with git CLI fallback.
+    git(path, &["checkout", "-qb", "pick-target", "main"]);
+    let pick = Command::new("git")
+        .args(["cherry-pick", &c1, &c2])
+        .current_dir(path)
+        .output()
+        .unwrap();
+    assert!(!pick.status.success());
+    for enabled in [true, false] {
+        ctrlgit_core::git::inproc::set_enabled(enabled);
+        let d = ctrlgit_core::ops::operation_detail(root, "cherry-pick").expect("cherry-pick step 1");
+        assert_eq!((d.current_step, d.total_steps), (Some(1), Some(2)));
+    }
+    ctrlgit_core::git::inproc::set_enabled(true);
+    save_conflict_resolution(root, "f.txt", "picked 1\n").unwrap();
+    let cont_pick = ctrlgit_core::ops::continue_operation(root, "cherry-pick", None);
+    assert!(cont_pick.is_err(), "stops at second cherry-picked commit");
+    for enabled in [true, false] {
+        ctrlgit_core::git::inproc::set_enabled(enabled);
+        let d = ctrlgit_core::ops::operation_detail(root, "cherry-pick").expect("cherry-pick step 2");
+        assert_eq!((d.current_step, d.total_steps), (Some(2), Some(2)));
+    }
+    ctrlgit_core::git::inproc::set_enabled(true);
 }

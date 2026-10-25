@@ -567,13 +567,105 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
         "cherry-pick" => "CHERRY_PICK_HEAD",
         _ => "MERGE_HEAD",
     };
+    let (current_step, total_steps) = operation_steps(root, &git_dir, kind);
     Some(OperationDetail {
         kind: kind.to_string(),
         source,
         target,
         message,
         commit: short_hash(root, stopped_at),
+        current_step,
+        total_steps,
     })
+}
+
+/// Reads the current (1-based) commit step and total commit count of an in-progress operation
+/// from `.git/` state files and in-process commit walk (falling back to `git rev-list` when
+/// `ctrlgit.git.inProcessReads` is off), so it survives interrupting or closing the application.
+fn operation_steps(root: &str, git_dir: &Path, kind: &str) -> (Option<usize>, Option<usize>) {
+    let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    let is_commit_cmd = |line: &str| {
+        let cmd = line.split_whitespace().next().unwrap_or("");
+        matches!(
+            cmd,
+            "pick" | "p" | "reword" | "r" | "edit" | "e" | "squash" | "s" | "fixup" | "f" | "merge" | "m" | "revert"
+        )
+    };
+    match kind {
+        "rebase" => {
+            let done_commits = read("rebase-merge/done")
+                .map(|text| text.lines().filter(|l| is_commit_cmd(l.trim())).count())
+                .unwrap_or(0);
+            let todo_commits = read("rebase-merge/git-rebase-todo")
+                .map(|text| text.lines().filter(|l| is_commit_cmd(l.trim())).count())
+                .unwrap_or(0);
+            if done_commits + todo_commits > 0 {
+                let total = done_commits + todo_commits;
+                let current = done_commits.clamp(1, total);
+                return (Some(current), Some(total));
+            }
+            let cur = read("rebase-merge/msgnum")
+                .or_else(|| read("rebase-apply/next"))
+                .and_then(|s| s.trim().parse::<usize>().ok());
+            let tot = read("rebase-merge/end")
+                .or_else(|| read("rebase-apply/last"))
+                .and_then(|s| s.trim().parse::<usize>().ok());
+            if let (Some(c), Some(t)) = (cur, tot)
+                && t > 0
+            {
+                return (Some(c.clamp(1, t)), Some(t));
+            }
+            (None, None)
+        }
+        "cherry-pick" | "revert" => {
+            if let Some(todo) = read("sequencer/todo") {
+                let todo_commits = todo
+                    .lines()
+                    .filter(|l| {
+                        let t = l.trim();
+                        !t.is_empty() && !t.starts_with('#')
+                    })
+                    .count();
+                let seq_head = read("sequencer/head")
+                    .or_else(|| read("sequencer/abort-safety"))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                let applied = if !seq_head.is_empty() {
+                    let in_process = crate::git::inproc::enabled()
+                        .then(|| crate::git::inproc::first_parent_count_since(root, &seq_head))
+                        .and_then(|res| {
+                            res.map_err(|e| {
+                                log::debug!("in-process rev-list --count fell back to git: {e}")
+                            })
+                            .ok()
+                        });
+                    match in_process {
+                        Some(count) => count,
+                        None => git_exec(
+                            root,
+                            &[
+                                "rev-list",
+                                "--count",
+                                "--first-parent",
+                                &format!("{seq_head}..HEAD"),
+                            ],
+                        )
+                        .ok()
+                        .and_then(|out| out.trim().parse::<usize>().ok())
+                        .unwrap_or(0),
+                    }
+                } else {
+                    0
+                };
+                let total = applied + todo_commits.max(1);
+                let current = (applied + 1).min(total);
+                (Some(current), Some(total))
+            } else {
+                (Some(1), Some(1))
+            }
+        }
+        _ => (None, None),
+    }
 }
 
 /// Labels for the two sides of a conflict: "Commit <hash> on <branch>" for what is checked out
@@ -744,6 +836,115 @@ pub fn get_unresolved_conflict_paths(root: &str) -> AppResult<Vec<String>> {
         }
     }
     Ok(paths.into_iter().collect())
+}
+
+/// Parses `git ls-files` stage records (`<mode> <hash> <stage>\t<path>\0`) into a map by path.
+fn parse_stage_records(output: &str) -> std::collections::BTreeMap<String, Vec<(String, String, u8)>> {
+    let mut by_path: std::collections::BTreeMap<String, Vec<(String, String, u8)>> =
+        std::collections::BTreeMap::new();
+    for entry in output.split('\0').filter(|entry| !entry.is_empty()) {
+        let Some((meta, path)) = entry.split_once('\t') else { continue };
+        let mut parts = meta.split_whitespace();
+        let (Some(mode), Some(hash), Some(stage_str)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let Ok(stage) = stage_str.parse::<u8>() else { continue };
+        by_path
+            .entry(path.to_string())
+            .or_default()
+            .push((mode.to_string(), hash.to_string(), stage));
+    }
+    by_path
+}
+
+/// Restores conflicted files of the current commit/operation back to their initial unmerged state
+/// (including files already staged/marked resolved, via Git's `REUC` resolve-undo index records).
+/// When `paths` is `None`, resets every conflict of the current commit; otherwise resets only the
+/// requested `paths`. Returns how many files were reset.
+pub fn restart_conflict_resolution(root: &str, paths: Option<&[String]>) -> AppResult<usize> {
+    let unmerged = if crate::git::inproc::enabled() {
+        match crate::git::inproc::unmerged_stage_records(root) {
+            Ok(records) => records,
+            Err(e) => {
+                log::debug!("in-process ls-files --unmerged fell back to git: {e}");
+                let out = git_exec(root, &["ls-files", "--unmerged", "-z"]).unwrap_or_default();
+                parse_stage_records(&out)
+            }
+        }
+    } else {
+        let out = git_exec(root, &["ls-files", "--unmerged", "-z"]).unwrap_or_default();
+        parse_stage_records(&out)
+    };
+    let need_resolve_undo = match paths {
+        None => true,
+        Some(filter) => filter.iter().any(|p| !unmerged.contains_key(p)),
+    };
+    let resolve_undo = if need_resolve_undo {
+        let resolve_undo_out =
+            git_exec(root, &["ls-files", "--resolve-undo", "-z"]).unwrap_or_default();
+        parse_stage_records(&resolve_undo_out)
+    } else {
+        std::collections::BTreeMap::new()
+    };
+
+    let mut targets: std::collections::BTreeSet<String> = resolve_undo
+        .keys()
+        .chain(unmerged.keys())
+        .cloned()
+        .collect();
+    if let Some(filter) = paths {
+        let wanted: std::collections::HashSet<&str> = filter.iter().map(String::as_str).collect();
+        targets.retain(|p| wanted.contains(p.as_str()));
+    }
+    if targets.is_empty() {
+        return Ok(0);
+    }
+
+    let target_list: Vec<String> = targets.iter().cloned().collect();
+    for batch in command_line_batches(&target_list) {
+        let batch_paths: Vec<String> = batch.iter().map(|p| format!(":(literal){p}")).collect();
+        if git_exec_paths(root, &["checkout", "--conflict=merge"], &batch_paths).is_ok() {
+            continue;
+        }
+        for (path, literal_path) in batch.iter().zip(&batch_paths) {
+            if git_exec_paths(
+                root,
+                &["checkout", "--conflict=merge"],
+                std::slice::from_ref(literal_path),
+            )
+            .is_ok()
+            {
+                continue;
+            }
+            // Modify/delete or add/add conflict where a stage is missing: restore stages from
+            // resolve-undo if the file was already staged/removed, then restore the working file.
+            if let Some(entries) = resolve_undo.get(path) {
+                let mut info = format!("0 0000000000000000000000000000000000000000\t{path}\n");
+                for (mode, hash, stage) in entries {
+                    info.push_str(&format!("{mode} {hash} {stage}\t{path}\n"));
+                }
+                git_exec_stdin(root, &["update-index", "--index-info"], &info)?;
+            }
+            let stages = resolve_undo.get(path).or_else(|| unmerged.get(path));
+            if let Some(entries) = stages {
+                let has_stage = |s: u8| entries.iter().any(|(_, _, stage)| *stage == s);
+                if has_stage(2) {
+                    let _ = git_exec_paths(
+                        root,
+                        &["checkout", "--stage=2"],
+                        std::slice::from_ref(literal_path),
+                    );
+                } else if has_stage(3) {
+                    let _ = git_exec_paths(
+                        root,
+                        &["checkout", "--stage=3"],
+                        std::slice::from_ref(literal_path),
+                    );
+                }
+            }
+        }
+    }
+    Ok(targets.len())
 }
 
 pub fn get_conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {

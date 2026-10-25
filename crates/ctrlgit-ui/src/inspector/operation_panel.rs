@@ -38,12 +38,31 @@ pub fn operation_texts(repo: &RepoState, kind: &str) -> (String, String, String)
     }
 }
 
+/// Step counter label ("Commit 1 of 34") when a multi-step operation reports its progress.
+pub fn operation_step_label(repo: &RepoState) -> Option<String> {
+    let detail = repo.operation_detail.as_ref()?;
+    let (current, total) = detail.current_step.zip(detail.total_steps)?;
+    if total == 0 {
+        return None;
+    }
+    Some(format!("Commit {current} of {total}"))
+}
+
 /// Names the operation in progress and the commit it stopped at: the commit message edited in
 /// the panel belongs to it, and is replaced by git's once another one is shown.
 pub fn operation_message_key(repo: &RepoState, kind: &str) -> String {
     repo.operation_detail
         .as_ref()
-        .map(|d| format!("{}:{}:{}:{}", d.kind, d.source, d.target, d.commit.as_deref().unwrap_or("")))
+        .map(|d| {
+            format!(
+                "{}:{}:{}:{}:{:?}",
+                d.kind,
+                d.source,
+                d.target,
+                d.commit.as_deref().unwrap_or(""),
+                d.current_step
+            )
+        })
         .unwrap_or_else(|| kind.to_string())
 }
 
@@ -114,6 +133,43 @@ pub fn render_operation_panel(
         .frame(egui::Frame::NONE.inner_margin(egui::Margin { top: 6, bottom: 4, ..Default::default() }))
         .show_separator_line(true)
         .show(ui, |ui| {
+            if let Some(step_text) = operation_step_label(repo) {
+                ui.horizontal(|ui| {
+                    let (current, total) = repo
+                        .operation_detail
+                        .as_ref()
+                        .and_then(|d| d.current_step.zip(d.total_steps))
+                        .unwrap_or((1, 1));
+                    let badge_color = info();
+                    egui::Frame::new()
+                        .fill(badge_color.gamma_multiply(0.16))
+                        .stroke(egui::Stroke::new(1.0, badge_color.gamma_multiply(0.55)))
+                        .corner_radius(CornerRadius::same(3))
+                        .inner_margin(egui::Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(&step_text)
+                                    .font(font_small())
+                                    .strong()
+                                    .color(badge_color),
+                            );
+                        });
+                    if total > 1 {
+                        let avail = ui.available_width().max(24.0);
+                        let (bar_rect, _) = ui.allocate_exact_size(vec2(avail, 6.0), Sense::hover());
+                        ui.painter()
+                            .rect_filled(bar_rect, CornerRadius::same(3), bg_hover());
+                        let frac = (current as f32 / total as f32).clamp(0.0, 1.0);
+                        let fill_rect = Rect::from_min_size(
+                            bar_rect.min,
+                            vec2(bar_rect.width() * frac, bar_rect.height()),
+                        );
+                        ui.painter()
+                            .rect_filled(fill_rect, CornerRadius::same(3), badge_color);
+                    }
+                });
+                ui.add_space(4.0);
+            }
             // Merges get a new commit; a rebase, cherry-pick or revert stop replays a commit whose
             // message can be edited here before continuing.
             let replayed = repo.operation_detail.as_ref().and_then(|d| d.commit.clone());
@@ -224,18 +280,37 @@ pub fn render_operation_panel(
                     }
 
                     ui.add_space(8.0);
-                    section_header(ui, "Resolved Files", repo.working.staged.len(), success(), |_| {});
+                    let can_restart = !repo.working.staged.is_empty()
+                        || state.conflict_editor.as_ref().is_some_and(|e| e.has_unsaved_work());
+                    section_header(ui, "Resolved Files", repo.working.staged.len(), success(), |ui| {
+                        let restart = section_button(ui, "Restart conflicts", warning(), can_restart)
+                            .on_hover_text("Reset conflict resolutions for this commit and start over from scratch");
+                        if restart.clicked() {
+                            action = Some(InspectorAction::RestartConflicts(None));
+                        }
+                    });
                     if repo.working.staged.is_empty() {
                         ui.label(egui::RichText::new("(none yet)").font(font_small()).color(text_dim()));
                     }
                     for file in &repo.working.staged {
                         let selected = selected_path.as_deref() == Some(file.path.as_str()) && state.is_staged;
-                        if file_row(ui, file, &file.status, selected).clicked() {
+                        let response = file_row(ui, file, &file.status, selected);
+                        if response.clicked() {
                             action = Some(InspectorAction::SelectWorkingFile {
                                 file: file.clone(),
                                 is_staged: true,
                             });
                         }
+                        response.context_menu(|ui| {
+                            if ui
+                                .button("Reopen conflict in merge tool")
+                                .on_hover_text("Restore this file's conflict markers and reopen it in the merge tool")
+                                .clicked()
+                            {
+                                action = Some(InspectorAction::RestartConflicts(Some(vec![file.path.clone()])));
+                                ui.close();
+                            }
+                        });
                     }
 
                     if !repo.working.unstaged.is_empty() {

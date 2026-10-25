@@ -224,6 +224,9 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.conflicts.autoResolve", default = "default_false")]
     pub conflicts_auto_resolve: bool,
 
+    #[serde(rename = "ctrlgit.conflicts.hideSidebar", default = "default_true")]
+    pub conflicts_hide_sidebar: bool,
+
     #[serde(
         rename = "ctrlgit.flowDiff.collapseUnchanged",
         default = "default_true"
@@ -729,6 +732,7 @@ impl Default for AppConfig {
             worktrees_link_folders: Vec::new(),
             worktrees_copy_files: Vec::new(),
             conflicts_auto_resolve: default_false(),
+            conflicts_hide_sidebar: default_true(),
             flow_diff_collapse_unchanged: default_true(),
             diff_style: default_diff_style(),
             cherry_pick_prompt_confirmation: default_true(),
@@ -1008,6 +1012,7 @@ mod tests {
         assert_eq!(config.editor_tab_size, 4);
         assert_eq!(config.editor_line_ending, "auto");
         assert!(config.git_in_process_reads);
+        assert!(config.conflicts_hide_sidebar);
         assert_eq!(config.ui_theme, "dark-plus");
         assert!(config.custom_theme_colors.is_empty());
         assert!(config.custom_theme_2.is_empty());
