@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-10-25
+
 ### Fixed
 - A stash's untracked files (saved with *Include untracked files* or `git stash -u`) are listed
   in the stash details under *Untracked Files*, and clicking one shows its content. A stash of
@@ -418,7 +420,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.4.0...v0.5.0
