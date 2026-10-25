@@ -24,8 +24,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   change with *File exists*: CtrlGit now offers to remove it once it is older than 30 seconds.
 - Submodules and worktrees with a merge, rebase, cherry-pick or revert in progress show it in
   the sidebar, and committing a staged submodule that is in the middle of one is refused.
+- Cloning a repository shows git's live progress and percentage, and **Cancel clone** stops it
+  and removes the partially cloned folder. **File › Open Recent** lists recently opened
+  repositories, **Repository › Reveal in File Manager** and **Open in Terminal** act on the
+  open repository, and **Browse…** in *Settings › Default clone directory* and *Add Worktree*
+  chooses the folder with the system file dialog.
 
 ### Changed
+- **Open Repository** (`Ctrl+O`) now opens the system file dialog directly instead of an in-app
+  folder browser, and **File** and **Repository** in the top bar no longer duplicate *Open
+  Repository* and *Clone Repository*.
 - Compare shows every changed file in one scrolling stream, without *Load Next 25 Files*: only
   the files in view are drawn and their diffs are read as they come into view (the files on
   screen first, then a few ahead). Clicking a file in the list brings it to the top at once,
@@ -36,6 +44,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the first.
 
 ### Fixed
+- The *Clone Repository* window and prompt dialogs no longer widen on each frame when typing a
+  long URL, path or branch name, or while a clone is running.
 - A Git action finishing after switching repository acted on the one on screen: a push rejected
   in the first repository offered to force push the second one's branch, and a merge tool closed
   after switching marked the file resolved in the second repository. Results now go to the

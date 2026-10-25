@@ -116,6 +116,7 @@ pub struct SettingsState {
     /// `core.autocrlf` of the repository and the global config, read once per repository (git
     /// runs a process per read) as `(repo_root, local, global)`.
     pub autocrlf: Option<(String, Option<String>, Option<String>)>,
+    pub request_clone_folder_picker: bool,
     pub initialized: bool,
 }
 
@@ -134,6 +135,7 @@ impl Default for SettingsState {
             merge_tools_installed: Vec::new(),
             merge_tool_detected: None,
             autocrlf: None,
+            request_clone_folder_picker: false,
             initialized: false,
         }
     }
@@ -887,16 +889,46 @@ fn render_general_section(
             "Clone & Workspace Defaults",
             "Default repository locations and clone operation behavior",
             |ui| {
-                if setting_text_row(
-                    ui,
-                    "Default clone directory",
-                    "Base parent folder used when cloning new repositories",
-                    &mut state.clone_folder_input,
-                    "/home/user/Work",
-                ) {
-                    config.clone_default_folder = state.clone_folder_input.clone();
-                    changed = true;
-                }
+                let total_w = ui.available_width();
+                let left_w = (total_w - 350.0).max(120.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(left_w, 24.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Default clone directory")
+                                        .font(font_body())
+                                        .strong()
+                                        .color(text_primary()),
+                                );
+                                ui.label(
+                                    egui::RichText::new("Base parent folder used when cloning new repositories")
+                                        .font(font_small())
+                                        .color(text_muted()),
+                                );
+                            });
+                        },
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .button("Browse…")
+                            .on_hover_text("Choose the default clone folder with the system file dialog")
+                            .clicked()
+                        {
+                            state.request_clone_folder_picker = true;
+                        }
+                        let edit = egui::TextEdit::singleline(&mut state.clone_folder_input)
+                            .hint_text("/home/user/Work")
+                            .desired_width(240.0);
+                        if ui.add(edit).changed() {
+                            config.clone_default_folder = state.clone_folder_input.clone();
+                            changed = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
                 changed |= setting_toggle_row(
                     ui,
                     "Recurse submodules on clone (--recurse-submodules)",
@@ -1904,13 +1936,13 @@ const SHORTCUTS: &[ShortcutDef] = &[
         keys: "Ctrl + O",
         action: "Open Repository",
         context: "Global",
-        description: "Open folder picker or recent repository quick modal",
+        description: "Choose a repository folder with the system file dialog",
     },
     ShortcutDef {
         keys: "Ctrl + Shift + O",
         action: "Clone Repository",
         context: "Global",
-        description: "Clone remote repository from URL with native folder picker and submodule support",
+        description: "Clone a remote repository from its URL, with progress and cancel",
     },
     ShortcutDef {
         keys: "F5",

@@ -28,7 +28,6 @@ use ctrlgit_ui::rebase_editor::{
     RebaseEditorKind, RebaseEditorState, render_rebase_editor,
 };
 use ctrlgit_ui::modals::clone_repo::CloneRepoModal;
-use ctrlgit_ui::modals::open_repo::OpenRepoModal;
 use ctrlgit_ui::modals::preferences::{PreferencesModalState, render_preferences_modal};
 use ctrlgit_ui::settings::{
     SettingsCategory, SettingsState, render_settings_content, render_settings_sidebar,
@@ -263,10 +262,6 @@ fn app_panels_settings_and_modals_render_headlessly() {
         ..Default::default()
     };
     let area = test_directory();
-    let mut open_repo = OpenRepoModal::new(Some(area.clone()));
-    open_repo.open(Some(area.clone()));
-    open_repo.set_directory(area.clone());
-    open_repo.refresh_entries();
     let mut clone_repo = CloneRepoModal::new(Some(area.clone()), true);
     clone_repo.open(Some(area.clone()));
     clone_repo.set_destination_dir(area.clone());
@@ -316,7 +311,6 @@ fn app_panels_settings_and_modals_render_headlessly() {
             let _ =
                 render_settings_content(ui, &mut config, &mut settings, Some(&repo), &repo.root);
         }
-        assert!(open_repo.render(&ctx, &[]).is_none());
         assert!(clone_repo.render(&ctx).is_none());
         assert!(!render_preferences_modal(
             &ctx,
@@ -326,9 +320,7 @@ fn app_panels_settings_and_modals_render_headlessly() {
         assert!(render_rebase_editor(ui, &mut rebase_editor).is_none());
     });
 
-    open_repo.close();
     clone_repo.close();
-    assert!(open_repo.render(&ctx, &[]).is_none());
     assert!(clone_repo.render(&ctx).is_none());
     fs::remove_dir_all(area).expect("remove UI test directory");
 }

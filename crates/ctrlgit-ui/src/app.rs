@@ -31,7 +31,7 @@ use crate::inspector::diff_view::{DiffAction, DiffMode, render_diff_content, ren
 use crate::inspector::file_tree::TreeNode;
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
 use crate::modals::{
-    CloneRepoModal, OpenRepoModal, PreferencesModalState, render_preferences_modal,
+    CloneRepoModal, PreferencesModalState, render_preferences_modal,
 };
 use crate::rebase_editor::{
     RebaseEditorAction, RebaseEditorKind, RebaseEditorState, render_rebase_editor,
@@ -476,7 +476,6 @@ pub struct CtrlGitApp {
     pub rebase_editor: Option<RebaseEditorState>,
     pub preferences_modal: PreferencesModalState,
     pub settings_state: SettingsState,
-    pub open_repo_modal: OpenRepoModal,
     pub clone_repo_modal: CloneRepoModal,
     pub console_state: ConsoleDrawerState,
 
@@ -729,7 +728,6 @@ impl CtrlGitApp {
             rebase_editor: None,
             preferences_modal: PreferencesModalState::default(),
             settings_state: SettingsState::default(),
-            open_repo_modal: OpenRepoModal::new(initial_repo),
             clone_repo_modal,
             console_state: ConsoleDrawerState::default(),
 
@@ -795,6 +793,37 @@ impl CtrlGitApp {
         }
 
         app
+    }
+
+    /// File > Open Repository (Ctrl+O): the system's folder dialog, from the folder that holds
+    /// the open repository, where its neighbours are. The pick arrives on `folder_pick_rx`.
+    pub fn open_repository_dialog(&mut self) {
+        let start = std::path::Path::new(&self.repo_root)
+            .parent()
+            .filter(|parent| parent.is_dir())
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| self.default_clone_dir());
+        spawn_safe_folder_dialog(self.folder_pick_tx.clone(), start);
+    }
+
+    /// File > Clone Repository (Ctrl+Shift+O).
+    pub fn open_clone_dialog(&mut self) {
+        let was_cloning = self.clone_repo_modal.is_cloning;
+        let default_dir = self.default_clone_dir();
+        self.clone_repo_modal.open(default_dir);
+        if !was_cloning {
+            // The Settings default, as it is now (the modal outlives a change to it).
+            self.clone_repo_modal.recurse_submodules = self.config.clone_recurse_submodules;
+        }
+    }
+
+    /// A folder picked in the system dialog to open: the repository it is in (a subfolder of
+    /// a repository opens that repository), or a message when it is in none.
+    fn open_picked_folder(&mut self, path: &std::path::Path) {
+        match ctrlgit_core::git::discover::find_repo_root(path) {
+            Some(root) => self.open_repository(root.to_string_lossy().to_string()),
+            None => self.set_status(format!("{} is not a Git repository", path.display())),
+        }
     }
 
     pub fn default_clone_dir(&self) -> Option<PathBuf> {
@@ -2428,6 +2457,12 @@ impl CtrlGitApp {
         if quitting && self.operation_message_edited() {
             reasons.push("The commit message you edited for the operation in progress is not used yet.".to_string());
         }
+        if quitting && self.clone_repo_modal.is_cloning {
+            reasons.push(format!(
+                "A repository is still being cloned into {}; quitting cancels the clone.",
+                self.clone_repo_modal.target_directory().display()
+            ));
+        }
         reasons
     }
 
@@ -3322,7 +3357,7 @@ impl eframe::App for CtrlGitApp {
 
         while let Ok(path) = self.folder_pick_rx.try_recv() {
             if path.is_dir() {
-                self.open_repository(path.to_string_lossy().to_string());
+                self.open_picked_folder(&path);
             } else if path.is_file() {
                 if let Ok(rel) = path.strip_prefix(&self.repo_root) {
                     self.open_editor_file(rel.to_string_lossy().to_string());
@@ -3334,24 +3369,45 @@ impl eframe::App for CtrlGitApp {
         }
 
         while let Ok(path) = self.clone_dest_pick_rx.try_recv() {
-            self.clone_repo_modal.set_destination_dir(path);
+            if let Some(PromptModal::AddWorktree { path: wt_path, .. }) = self.prompt_modal.as_mut() {
+                if path.is_dir() {
+                    *wt_path = path.to_string_lossy().to_string();
+                }
+            } else if !self.clone_repo_modal.is_open && self.active_tab == AppTab::Settings {
+                if path.is_dir() {
+                    let chosen = path.to_string_lossy().to_string();
+                    self.settings_state.clone_folder_input = chosen.clone();
+                    self.config.clone_default_folder = chosen;
+                    let _ = ctrlgit_core::config::save_config(&self.config);
+                }
+            } else {
+                self.clone_repo_modal.set_destination_dir(path);
+            }
             ctx.request_repaint();
         }
 
         while let Ok((res, target_path)) = self.clone_res_rx.try_recv() {
-            self.clone_repo_modal.is_cloning = false;
             match res {
-                Ok(msg) => {
-                    self.clone_repo_modal.is_open = false;
-                    self.set_status(msg);
+                Ok(_) => {
+                    self.clone_repo_modal.finish_success();
+                    self.set_status(format!("Cloned into {target_path}"));
                     self.open_repository(target_path);
                 }
+                Err(err) if err == ctrlgit_core::CLONE_CANCELLED => {
+                    self.clone_repo_modal.finish_error(None);
+                    self.set_status("Clone cancelled".to_string());
+                }
                 Err(err) => {
-                    self.clone_repo_modal.error_msg = Some(err.clone());
+                    self.clone_repo_modal.finish_error(Some(err.clone()));
                     self.set_status(format!("Clone failed: {}", err));
                 }
             }
             ctx.request_repaint();
+        }
+
+        // The system dialogs run in another process: look for their answer until they close.
+        if crate::dialog::picker_open() {
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
 
         if self.pending_full_refresh && !self.is_refreshing {
@@ -3379,15 +3435,11 @@ impl eframe::App for CtrlGitApp {
                 && i.modifiers.shift
                 && i.key_pressed(egui::Key::O)
         }) {
-            let default_dir = self.default_clone_dir();
-            self.clone_repo_modal.open(default_dir);
-            // The Settings default, as it is now (the modal outlives a change to it).
-            self.clone_repo_modal.recurse_submodules = self.config.clone_recurse_submodules;
+            self.open_clone_dialog();
         } else if ui
             .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::O))
         {
-            self.open_repo_modal
-                .open(Some(PathBuf::from(&self.repo_root)));
+            self.open_repository_dialog();
         }
         if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::F)) {
             self.graph_search_open = true;
@@ -3479,8 +3531,6 @@ impl eframe::App for CtrlGitApp {
                 self.active_tab = AppTab::Graph;
             } else if self.clone_repo_modal.is_open && !self.clone_repo_modal.is_cloning {
                 self.clone_repo_modal.close();
-            } else if self.open_repo_modal.is_open {
-                self.open_repo_modal.close();
             } else if self.prompt_modal.is_some() {
                 self.prompt_modal = None;
             } else if self.console_state.is_open {
@@ -3559,28 +3609,45 @@ impl eframe::App for CtrlGitApp {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
 
                     egui::MenuBar::new().ui(ui, |ui| {
+                        // File: where repositories come from and the application itself.
+                        // Repository: what to do with the one that is open. Nothing in both.
                         ui.menu_button("File", |ui| {
-                            if ui.button("Open Repository... (Ctrl+O)").clicked() {
-                                self.open_repo_modal.open(Some(PathBuf::from(&self.repo_root)));
+                            if ui.add(egui::Button::new("Open Repository…").shortcut_text("Ctrl+O")).clicked() {
+                                self.open_repository_dialog();
                                 ui.close();
                             }
-                            if ui.button("Clone Repository... (Ctrl+Shift+O)").clicked() {
-                                let default_dir = self.default_clone_dir();
-                                self.clone_repo_modal.open(default_dir);
-                                // The Settings default, as it is now (the modal outlives a change to it).
-                                self.clone_repo_modal.recurse_submodules = self.config.clone_recurse_submodules;
+                            if ui.add(egui::Button::new("Clone Repository…").shortcut_text("Ctrl+Shift+O")).clicked() {
+                                self.open_clone_dialog();
                                 ui.close();
                             }
+                            let recent: Vec<String> = self
+                                .config
+                                .recent_repos
+                                .iter()
+                                .filter(|path| **path != self.repo_root)
+                                .take(10)
+                                .cloned()
+                                .collect();
+                            ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                                ui.menu_button("Open Recent", |ui| {
+                                    for path in &recent {
+                                        let name = repo_display_name(path);
+                                        if ui.button(&name).on_hover_text(path).clicked() {
+                                            next_open_repo = Some(path.clone());
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            });
+                            ui.separator();
                             if self.active_tab == AppTab::Settings {
-                                if ui.button("Exit Settings (Esc)").clicked() {
+                                if ui.add(egui::Button::new("Exit Settings").shortcut_text("Esc")).clicked() {
                                     self.active_tab = AppTab::Graph;
                                     ui.close();
                                 }
-                            } else {
-                                if ui.button("Settings (Ctrl+,)").clicked() {
-                                    self.active_tab = AppTab::Settings;
-                                    ui.close();
-                                }
+                            } else if ui.add(egui::Button::new("Settings").shortcut_text("Ctrl+,")).clicked() {
+                                self.active_tab = AppTab::Settings;
+                                ui.close();
                             }
                             ui.separator();
                             if ui.button("Quit").clicked() {
@@ -3591,42 +3658,51 @@ impl eframe::App for CtrlGitApp {
                         ui.menu_button("Repository", |ui| {
                             if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref()) {
                                 let parent_root = parent.root.clone();
-                                if ui.button(format!("↖ Return to Main Repo ({}) (Alt+Up)", parent.name)).clicked() {
+                                if ui
+                                    .add(egui::Button::new(format!("↖ Return to {}", parent.name)).shortcut_text("Alt+Up"))
+                                    .clicked()
+                                {
                                     next_open_repo = Some(parent_root);
                                     ui.close();
                                 }
                                 ui.separator();
                             }
-                            if ui.button("Open Repository... (Ctrl+O)").clicked() {
-                                self.open_repo_modal.open(Some(PathBuf::from(&self.repo_root)));
-                                ui.close();
-                            }
-                            if ui.button("Clone Repository... (Ctrl+Shift+O)").clicked() {
-                                let default_dir = self.default_clone_dir();
-                                self.clone_repo_modal.open(default_dir);
-                                // The Settings default, as it is now (the modal outlives a change to it).
-                                self.clone_repo_modal.recurse_submodules = self.config.clone_recurse_submodules;
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Fetch All Remotes").clicked() {
-                                self.run_git_action_async("Fetch all remotes", |root| fetch(&root).map_err(|e| e.to_string()));
-                                ui.close();
-                            }
-                            if ui.button("Pull").clicked() {
-                                let action = self.configured_pull_action();
-                                self.run_git_action_async("Pull", move |root| pull(&root, Some(&action)).map_err(|e| e.to_string()));
-                                ui.close();
-                            }
-                            if ui.button("Push").clicked() {
-                                self.run_git_action_async("Push", |root| push(&root, None).map_err(|e| e.to_string()));
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Refresh (F5)").clicked() {
-                                self.refresh_state();
-                                ui.close();
-                            }
+                            let has_repo = self.repo_state.is_some();
+                            ui.add_enabled_ui(has_repo, |ui| {
+                                if ui.button("Fetch All Remotes").clicked() {
+                                    self.run_git_action_async("Fetch all remotes", |root| fetch(&root).map_err(|e| e.to_string()));
+                                    ui.close();
+                                }
+                                if ui.button("Pull").clicked() {
+                                    let action = self.configured_pull_action();
+                                    self.run_git_action_async("Pull", move |root| pull(&root, Some(&action)).map_err(|e| e.to_string()));
+                                    ui.close();
+                                }
+                                if ui.button("Push").clicked() {
+                                    self.run_git_action_async("Push", |root| push(&root, None).map_err(|e| e.to_string()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("Reveal in File Manager").clicked() {
+                                    let root = self.repo_root.clone();
+                                    match open::that_detached(&root) {
+                                        Ok(()) => self.set_status(format!("Opened '{root}' in file manager")),
+                                        Err(e) => self.set_status(format!("Could not reveal '{root}' in file manager: {e}")),
+                                    }
+                                    ui.close();
+                                }
+                                if ui.button("Open in Terminal").clicked() {
+                                    if let Err(e) = open_terminal(&self.repo_root) {
+                                        self.set_status(format!("Could not open a terminal: {e}"));
+                                    }
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.add(egui::Button::new("Refresh").shortcut_text("F5")).clicked() {
+                                    self.refresh_state();
+                                    ui.close();
+                                }
+                            });
                         });
 
                         ui.separator();
@@ -4168,10 +4244,7 @@ impl eframe::App for CtrlGitApp {
                                 spawn_safe_folder_dialog(self.folder_pick_tx.clone(), Some(PathBuf::from(&self.repo_root)));
                             }
                             SidebarAction::CloneRepoPrompt => {
-                                let default_dir = self.default_clone_dir();
-                                self.clone_repo_modal.open(default_dir);
-                                // The Settings default, as it is now (the modal outlives a change to it).
-                                self.clone_repo_modal.recurse_submodules = self.config.clone_recurse_submodules;
+                                self.open_clone_dialog();
                             }
                             SidebarAction::OpenWorktree(path) => {
                                 next_open_repo = Some(path);
@@ -4227,14 +4300,11 @@ impl eframe::App for CtrlGitApp {
                         ui.add_space(30.0);
                         ui.label(egui::RichText::new("No repository opened").color(text_dim()));
                         ui.horizontal(|ui| {
-                            if ui.button("Open Folder...").clicked() {
-                                self.open_repo_modal.open(Some(PathBuf::from(&self.repo_root)));
+                            if ui.button("Open Repository…").clicked() {
+                                self.open_repository_dialog();
                             }
-                            if ui.button("Clone Repository...").clicked() {
-                                let default_dir = self.default_clone_dir();
-                                self.clone_repo_modal.open(default_dir);
-                                // The Settings default, as it is now (the modal outlives a change to it).
-                                self.clone_repo_modal.recurse_submodules = self.config.clone_recurse_submodules;
+                            if ui.button("Clone Repository…").clicked() {
+                                self.open_clone_dialog();
                             }
                         });
                     });
@@ -4893,7 +4963,6 @@ impl eframe::App for CtrlGitApp {
                         let branch_colors = self.config.graph_branch_label_colors;
 
                         let keyboard = self.prompt_modal.is_none()
-                            && !self.open_repo_modal.is_open
                             && !self.clone_repo_modal.is_open;
                         if let Some(action) = render_graph_canvas(
                             ui,
@@ -5207,6 +5276,7 @@ impl eframe::App for CtrlGitApp {
             &editor_command,
             line_ending,
             active_operation.as_deref(),
+            &self.clone_dest_pick_tx,
             &mut run,
         );
         match run {
@@ -5248,39 +5318,25 @@ impl eframe::App for CtrlGitApp {
 
         render_preferences_modal(&ctx, &mut self.preferences_modal, &mut self.config);
 
-        if let Some(folder) = self.open_repo_modal.render(&ctx, &self.config.recent_repos) {
-            self.open_repository(folder.to_string_lossy().to_string());
-        }
-        if self.open_repo_modal.request_system_picker {
-            self.open_repo_modal.request_system_picker = false;
-            let current = self.open_repo_modal.current_dir.clone();
-            spawn_safe_folder_dialog(self.folder_pick_tx.clone(), Some(current));
-        }
-        if self.open_repo_modal.request_clone_modal {
-            self.open_repo_modal.request_clone_modal = false;
-            self.open_repo_modal.close();
-            let default_dir = self.default_clone_dir();
-            self.clone_repo_modal.open(default_dir);
-            // The Settings default, as it is now (the modal outlives a change to it).
-            self.clone_repo_modal.recurse_submodules = self.config.clone_recurse_submodules;
-        }
-
         if let Some((url, target_path, recurse)) = self.clone_repo_modal.render(&ctx) {
-            self.clone_repo_modal.is_cloning = true;
-            self.clone_repo_modal.error_msg = None;
+            let (cancel, progress) = self.clone_repo_modal.begin_clone();
             self.set_status(format!("Cloning {}...", url));
 
             let tx = self.clone_res_tx.clone();
-            let target_str = target_path.to_string_lossy().to_string();
-            let url_clone = url.clone();
-            let target_clone = target_str.clone();
+            let target = target_path.to_string_lossy().to_string();
+            let repaint = ctx.clone();
 
             std::thread::Builder::new()
                 .name("ctrlgit-bg-clone".into())
                 .spawn(move || {
-                    let res = ctrlgit_core::clone_repository(&url_clone, &target_clone, recurse)
-                        .map_err(|e| e.to_string());
-                    let _ = tx.send((res, target_clone));
+                    let res = ctrlgit_core::clone_repository_with_progress(&url, &target, recurse, &cancel, |line| {
+                        if let Ok(mut last) = progress.lock() {
+                            *last = line.to_string();
+                        }
+                    })
+                    .map_err(|e| e.to_string());
+                    let _ = tx.send((res, target));
+                    repaint.request_repaint();
                 })
                 .ok();
         }
@@ -5291,6 +5347,15 @@ impl eframe::App for CtrlGitApp {
                 self.clone_dest_pick_tx.clone(),
                 Some(current),
                 "Select Clone Destination Directory",
+            );
+        }
+        if self.settings_state.request_clone_folder_picker {
+            self.settings_state.request_clone_folder_picker = false;
+            let current = self.default_clone_dir();
+            spawn_safe_folder_dialog_with_title(
+                self.clone_dest_pick_tx.clone(),
+                current,
+                "Select Default Clone Directory",
             );
         }
 
@@ -5331,6 +5396,12 @@ impl eframe::App for CtrlGitApp {
     /// save (a width still being dragged, say).
     fn on_exit(&mut self) {
         let _ = ctrlgit_core::config::save_config(&self.config);
+        // A clone left running would go on without CtrlGit: stop it, and give it a moment
+        // to remove what it downloaded.
+        if self.clone_repo_modal.is_cloning {
+            self.clone_repo_modal.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = self.clone_res_rx.recv_timeout(Duration::from_secs(2));
+        }
     }
 }
 
@@ -5482,6 +5553,7 @@ fn render_prompt_modal(
     editor_command: &str,
     line_ending: LineEnding,
     active_operation: Option<&str>,
+    folder_pick_tx: &crossbeam_channel::Sender<PathBuf>,
     run: &mut Option<DialogRun>,
 ) -> Option<String> {
     let mut status_update = None;
@@ -5540,27 +5612,26 @@ fn render_prompt_modal(
             ctx.data_mut(|d| d.insert_temp(focus_key, title));
         }
 
+        let is_resolver = matches!(m, PromptModal::ConflictResolver { .. });
+        let prompt_w = 440.0;
         egui::Window::new(title)
             .collapsible(false)
-            .resizable(matches!(m, PromptModal::ConflictResolver { .. }))
-            .default_size(if matches!(m, PromptModal::ConflictResolver { .. }) {
+            .resizable(is_resolver)
+            .default_size(if is_resolver {
                 vec2(1000.0, 760.0)
             } else {
-                vec2(420.0, 320.0)
+                vec2(prompt_w, 320.0)
             })
+            .min_width(if is_resolver { 820.0 } else { prompt_w })
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
             // Long branch or path names wrap instead of widening the dialog past its buttons.
-            .max_width(if matches!(m, PromptModal::ConflictResolver { .. }) {
-                f32::INFINITY
-            } else {
-                480.0
-            })
+            .max_width(if is_resolver { f32::INFINITY } else { prompt_w })
             .show(ctx, |ui| {
-                ui.set_min_width(if matches!(m, PromptModal::ConflictResolver { .. }) {
-                    820.0
+                if is_resolver {
+                    ui.set_min_width(820.0);
                 } else {
-                    320.0
-                });
+                    ui.set_width(prompt_w - 2.0 * ui.spacing().window_margin.leftf());
+                }
                 match m {
                     PromptModal::DestructiveConfirm { action } => {
                         let (question, confirm_label) = destructive_question(action);
@@ -5684,7 +5755,7 @@ fn render_prompt_modal(
                         ui.label(egui::RichText::new(format!("Create new branch starting at {}", short_at)).color(text_dim()));
                         ui.add_space(6.0);
                         ui.label("Branch name:");
-                        let text_resp = ui.text_edit_singleline(name);
+                        let text_resp = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
                         if focus_now {
                             text_resp.request_focus();
                         }
@@ -5711,7 +5782,7 @@ fn render_prompt_modal(
                         ui.label(egui::RichText::new(format!("Create tag at {}", short_at)).color(text_dim()));
                         ui.add_space(6.0);
                         ui.label("Tag name:");
-                        let text_resp = ui.text_edit_singleline(name);
+                        let text_resp = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
                         if focus_now {
                             text_resp.request_focus();
                         }
@@ -5744,10 +5815,10 @@ fn render_prompt_modal(
                         });
                     }
                     PromptModal::RenameBranch { old, new } => {
-                        ui.label(egui::RichText::new(format!("Rename branch '{}'", old)).color(text_dim()));
+                        ui.add(egui::Label::new(egui::RichText::new(format!("Rename branch '{}'", old)).color(text_dim())).wrap());
                         ui.add_space(6.0);
                         ui.label("New name:");
-                        let text_resp = ui.text_edit_singleline(new);
+                        let text_resp = ui.add(egui::TextEdit::singleline(new).desired_width(f32::INFINITY));
                         if focus_now {
                             text_resp.request_focus();
                         }
@@ -5847,20 +5918,51 @@ fn render_prompt_modal(
                         ui.label(egui::RichText::new("Add a new linked worktree").color(text_dim()));
                         ui.add_space(6.0);
                         ui.label("Worktree Directory Path:");
-                        ui.text_edit_singleline(path);
+                        ui.horizontal(|ui| {
+                            let browse_w = 88.0;
+                            let path_resp = ui.add(
+                                egui::TextEdit::singleline(path)
+                                    .desired_width((ui.available_width() - browse_w - ui.spacing().item_spacing.x).max(80.0)),
+                            );
+                            if focus_now {
+                                path_resp.request_focus();
+                            }
+                            if ui
+                                .add_sized(vec2(browse_w, ui.spacing().interact_size.y), egui::Button::new("Browse…"))
+                                .on_hover_text("Choose the worktree folder with the system file dialog")
+                                .clicked()
+                            {
+                                let start = std::path::Path::new(path.trim())
+                                    .parent()
+                                    .filter(|p| p.is_dir())
+                                    .map(std::path::Path::to_path_buf)
+                                    .or_else(|| {
+                                        std::path::Path::new(repo_root)
+                                            .parent()
+                                            .filter(|p| p.is_dir())
+                                            .map(std::path::Path::to_path_buf)
+                                    });
+                                spawn_safe_folder_dialog_with_title(
+                                    folder_pick_tx.clone(),
+                                    start,
+                                    "Select Worktree Directory",
+                                );
+                            }
+                        });
                         ui.add_space(6.0);
                         ui.label("Branch (optional):");
-                        ui.text_edit_singleline(branch);
+                        ui.add(egui::TextEdit::singleline(branch).desired_width(f32::INFINITY));
                         ui.add_space(4.0);
                         ui.checkbox(create_branch, "Create new branch (-b)");
+                        let valid = !path.trim().is_empty();
+                        let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid;
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             if ui.button("Cancel").clicked() {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let valid = !path.trim().is_empty();
-                                if ui.add_enabled(valid, egui::Button::new("Add Worktree")).clicked() {
+                                if ui.add_enabled(valid, egui::Button::new("Add Worktree")).clicked() || enter_pressed {
                                     let branch = Some(branch.trim().to_string()).filter(|b| !b.is_empty());
                                     let (path, create) = (path.trim().to_string(), *create_branch);
                                     *run = DialogRun::job(queue("Adding worktree", None, move |root| {
@@ -5874,10 +5976,10 @@ fn render_prompt_modal(
                         });
                     }
                     PromptModal::LockWorktree { path, reason } => {
-                        ui.label(egui::RichText::new(format!("Lock worktree '{}'", path)).color(text_dim()));
+                        ui.add(egui::Label::new(egui::RichText::new(format!("Lock worktree '{}'", path)).color(text_dim())).wrap());
                         ui.add_space(6.0);
                         ui.label("Reason (optional):");
-                        let text_resp = ui.text_edit_singleline(reason);
+                        let text_resp = ui.add(egui::TextEdit::singleline(reason).desired_width(f32::INFINITY));
                         if focus_now {
                             text_resp.request_focus();
                         }
@@ -5982,7 +6084,7 @@ fn render_prompt_modal(
                         ui.label(egui::RichText::new("Save working directory changes into Git stash").color(text_dim()));
                         ui.add_space(6.0);
                         ui.label("Stash Message (optional):");
-                        let text_resp = ui.text_edit_singleline(message);
+                        let text_resp = ui.add(egui::TextEdit::singleline(message).desired_width(f32::INFINITY));
                         if focus_now {
                             text_resp.request_focus();
                         }
@@ -6017,10 +6119,10 @@ fn render_prompt_modal(
                         });
                     }
                     PromptModal::BranchFromStash { stash_ref, branch_name } => {
-                        ui.label(egui::RichText::new(format!("Create and checkout a new branch starting from {}", stash_ref)).color(text_dim()));
+                        ui.add(egui::Label::new(egui::RichText::new(format!("Create and checkout a new branch starting from {}", stash_ref)).color(text_dim())).wrap());
                         ui.add_space(6.0);
                         ui.label("New Branch Name:");
-                        let text_resp = ui.text_edit_singleline(branch_name);
+                        let text_resp = ui.add(egui::TextEdit::singleline(branch_name).desired_width(f32::INFINITY));
                         if focus_now {
                             text_resp.request_focus();
                         }
@@ -7460,7 +7562,6 @@ mod tests {
         app.console_state.is_open = true;
         app.editor_file_path = Some("file.txt".into());
         app.editor_file_content = Some("changed contents\n".into());
-        app.open_repo_modal.is_open = true;
         app.clone_repo_modal.is_open = true;
         app.preferences_modal.is_open = true;
         app.prompt_modal = Some(PromptModal::ForcePushConfirm {

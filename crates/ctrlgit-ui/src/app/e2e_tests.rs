@@ -1115,19 +1115,36 @@ fn e2e_graph_selects_a_commit_row() {
 }
 
 #[test]
-fn e2e_open_repository_modal_opens_and_closes_with_escape() {
-    run_isolated(
-        "e2e_open_repository_modal_opens_and_closes_with_escape",
-        |area| {
-            let mut d = Driver::open(&fixture_repo(area));
+fn e2e_open_repository_uses_the_system_folder_dialog() {
+    run_isolated("e2e_open_repository_uses_the_system_folder_dialog", |area| {
+        let mut d = Driver::open(&fixture_repo(area));
+        let before = crate::dialog::DIALOGS_REQUESTED.with(|count| count.get());
 
-            d.key(Key::O, Modifiers::CTRL);
-            assert!(d.app.open_repo_modal.is_open);
+        d.key(Key::O, Modifiers::CTRL);
+        assert_eq!(
+            crate::dialog::DIALOGS_REQUESTED.with(|count| count.get()),
+            before + 1,
+            "Ctrl+O opens the system folder dialog, not a browser of CtrlGit's own"
+        );
+        assert!(!d.app.clone_repo_modal.is_open);
+    });
+}
 
-            d.key(Key::Escape, Modifiers::NONE);
-            assert!(!d.app.open_repo_modal.is_open);
-        },
-    );
+#[test]
+fn e2e_a_picked_folder_outside_any_repository_is_reported() {
+    run_isolated("e2e_a_picked_folder_outside_any_repository_is_reported", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let plain = area.join("not-a-repository");
+        std::fs::create_dir_all(&plain).expect("create plain folder");
+
+        d.app.folder_pick_tx.send(plain.clone()).expect("send picked folder");
+        d.run_until("the status about the plain folder", |app| {
+            app.status_message
+                .as_ref()
+                .is_some_and(|(status, _)| status.ends_with("is not a Git repository"))
+        });
+    });
 }
 
 #[test]

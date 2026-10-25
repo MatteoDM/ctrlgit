@@ -1,5 +1,40 @@
 use crossbeam_channel::Sender;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether a system file dialog is open. One at a time: a second click on "Open" or "Browse"
+/// while the first dialog is still up (perhaps behind the window) does not stack another.
+static PICKER_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Whether a system file dialog opened by CtrlGit is still open.
+pub fn picker_open() -> bool {
+    PICKER_OPEN.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The dialogs asked for on this thread. Tests never open real ones: they would wait for
+    /// someone to close them.
+    pub static DIALOGS_REQUESTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Clears [`PICKER_OPEN`] when the picker thread ends, whichever way it ends.
+struct PickerOpen;
+
+impl PickerOpen {
+    fn claim() -> Option<Self> {
+        PICKER_OPEN
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+            .then_some(PickerOpen)
+    }
+}
+
+impl Drop for PickerOpen {
+    fn drop(&mut self) {
+        PICKER_OPEN.store(false, Ordering::Release);
+    }
+}
 
 enum FolderPickerResult {
     Selected(PathBuf),
@@ -40,10 +75,21 @@ pub fn spawn_safe_folder_dialog_with_title(
     starting_dir: Option<PathBuf>,
     title: &str,
 ) {
+    #[cfg(test)]
+    {
+        let _ = (&tx, &starting_dir, title);
+        DIALOGS_REQUESTED.with(|count| count.set(count.get() + 1));
+        return;
+    }
+    #[allow(unreachable_code)]
+    let Some(guard) = PickerOpen::claim() else {
+        return;
+    };
     let title_string = title.to_string();
     std::thread::Builder::new()
         .name("safe-folder-picker".into())
         .spawn(move || {
+            let _guard = guard;
             let mut result = FolderPickerResult::Unavailable;
 
             #[cfg(target_os = "linux")]
@@ -119,10 +165,21 @@ pub fn spawn_safe_folder_dialog_with_title(
 
 /// Safely spawns a file picker.
 pub fn spawn_safe_file_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>, title: &str) {
+    #[cfg(test)]
+    {
+        let _ = (&tx, &starting_dir, title);
+        DIALOGS_REQUESTED.with(|count| count.set(count.get() + 1));
+        return;
+    }
+    #[allow(unreachable_code)]
+    let Some(guard) = PickerOpen::claim() else {
+        return;
+    };
     let title_string = title.to_string();
     std::thread::Builder::new()
         .name("safe-file-picker".into())
         .spawn(move || {
+            let _guard = guard;
             let mut picked = None;
 
             #[cfg(target_os = "linux")]

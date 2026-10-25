@@ -3,8 +3,8 @@ use ctrlgit_core::bisect::{
     BisectMark, BisectPhase, BisectVerdict, bisect_mark, bisect_reset, bisect_start, bisect_view,
 };
 use ctrlgit_core::ops::{
-    checkout,
-    cherry_pick, cherry_pick_multiple, clone_repository, commit_changes, create_branch, create_tag,
+    CLONE_CANCELLED, checkout, cherry_pick, cherry_pick_multiple, clone_progress_percent,
+    clone_repository, clone_repository_with_progress, commit_changes, create_branch, create_tag,
     delete_branch, delete_remote_branch, delete_remote_tag, delete_tag, discard_all, discard_files,
     discard_hunk, discard_selected_patch, extract_repo_name_from_url, fast_forward, fetch,
     get_blame, get_commit_diff, get_compare_diff, get_compare_file_diff, get_compare_files,
@@ -442,6 +442,24 @@ fn clone_and_selected_submodule_updates_use_local_repositories() {
             .replace("\r\n", "\n"),
         "source\n"
     );
+
+    assert_eq!(
+        clone_progress_percent("Receiving objects:  45% (450/1000), 1.20 MiB | 2.00 MiB/s"),
+        Some(45)
+    );
+    assert_eq!(clone_progress_percent("Cloning into 'repo'..."), None);
+    let cancelled_path = area.path().join("cancelled-clone");
+    let cancel = std::sync::atomic::AtomicBool::new(true);
+    let err = clone_repository_with_progress(
+        root(&source),
+        cancelled_path.to_str().expect("UTF-8 cancelled path"),
+        false,
+        &cancel,
+        |_| {},
+    )
+    .expect_err("cancelled clone returns an error");
+    assert_eq!(err.to_string(), CLONE_CANCELLED);
+    assert!(!cancelled_path.exists(), "cancelled clone cleans up its folder");
 
     let superproject = area.repo("superproject");
     commit_file(&superproject, "root.txt", "root\n", "superproject base");
