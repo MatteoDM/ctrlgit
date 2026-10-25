@@ -12,8 +12,7 @@ const CARD_SIZE: egui::Vec2 = vec2(172.0, 104.0);
 /// Returns whether the theme changed.
 pub fn render_theme_picker(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
     let mut changed = false;
-    let is_custom = config.ui_theme == CUSTOM_THEME_ID;
-    let custom = resolve_theme(CUSTOM_THEME_ID, &config.custom_theme_colors);
+    let active_custom_slot = custom_slot_index(&config.ui_theme);
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
@@ -24,31 +23,54 @@ pub fn render_theme_picker(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
                 changed = true;
             }
         }
-        if theme_card(ui, "Custom", &custom, is_custom).clicked() && !is_custom {
-            if config.custom_theme_colors.is_empty() {
-                // Start from the theme in use, so the first edit changes one color only.
-                let current = resolve_theme(&config.ui_theme, &config.custom_theme_colors);
-                config.custom_theme_colors = custom_theme_map(&current);
+        for slot in 0..CUSTOM_THEME_SLOT_COUNT {
+            let slot_id = custom_slot_id(slot);
+            let selected = active_custom_slot == Some(slot);
+            let slot_map = config.custom_theme_slot(slot);
+            let slot_colors = resolve_theme(slot_id, slot_map);
+            let display_name = custom_slot_display_name(slot, slot_map);
+            if theme_card(ui, &display_name, &slot_colors, selected).clicked() && !selected {
+                if config.custom_theme_slot(slot).is_empty() {
+                    // Start from the theme in use, so the first edit changes one color only.
+                    let current = resolve_config_theme(config);
+                    *config.custom_theme_slot_mut(slot) = custom_theme_map(&current);
+                }
+                config.ui_theme = slot_id.to_string();
+                changed = true;
             }
-            config.ui_theme = CUSTOM_THEME_ID.to_string();
-            changed = true;
         }
     });
 
     ui.add_space(8.0);
-    if is_custom {
-        changed |= custom_theme_editor(ui, config);
+    if let Some(slot) = custom_slot_index(&config.ui_theme) {
+        changed |= custom_theme_editor(ui, config, slot);
     } else if let Some(preset) = preset(&config.ui_theme) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(
                 egui::RichText::new("Want to tweak a color?")
                     .font(font_small())
                     .color(text_muted()),
             );
             if ui.button(format!("Customize {}", preset.name)).clicked() {
-                config.custom_theme_colors = custom_theme_map(&preset.colors);
+                update_custom_slot_colors(config.custom_theme_slot_mut(0), &preset.colors);
                 config.ui_theme = CUSTOM_THEME_ID.to_string();
                 changed = true;
+            }
+            for slot in 1..CUSTOM_THEME_SLOT_COUNT {
+                let slot_label = custom_slot_display_name(slot, config.custom_theme_slot(slot));
+                if ui
+                    .button(format!("Save to {slot_label}"))
+                    .on_hover_text(format!(
+                        "Copy {} into slot {} and open the color editor",
+                        preset.name,
+                        custom_slot_default_name(slot)
+                    ))
+                    .clicked()
+                {
+                    update_custom_slot_colors(config.custom_theme_slot_mut(slot), &preset.colors);
+                    config.ui_theme = custom_slot_id(slot).to_string();
+                    changed = true;
+                }
             }
         });
     }
@@ -229,9 +251,92 @@ fn bar(p: &egui::Painter, left_center: egui::Pos2, width: f32, color: Color32) {
     );
 }
 
-fn custom_theme_editor(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
-    let mut colors = resolve_theme(CUSTOM_THEME_ID, &config.custom_theme_colors);
+fn custom_theme_editor(ui: &mut Ui, config: &mut CtrlGitConfig, slot: usize) -> bool {
+    let slot_id = custom_slot_id(slot);
+    let mut colors = resolve_theme(slot_id, config.custom_theme_slot(slot));
     let mut changed = false;
+    let mut colors_changed = false;
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new("Slot:")
+                .font(font_body())
+                .color(text_primary()),
+        );
+        for target_slot in 0..CUSTOM_THEME_SLOT_COUNT {
+            let selected = target_slot == slot;
+            let btn_label = custom_slot_default_name(target_slot);
+            if ui
+                .add(segment_button(btn_label, selected))
+                .on_hover_text(format!("Switch to {btn_label}"))
+                .clicked()
+                && !selected
+            {
+                if config.custom_theme_slot(target_slot).is_empty() {
+                    *config.custom_theme_slot_mut(target_slot) = custom_theme_map(&colors);
+                }
+                config.ui_theme = custom_slot_id(target_slot).to_string();
+                changed = true;
+            }
+        }
+
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("Slot name:")
+                .font(font_small())
+                .color(text_muted()),
+        );
+        let mut custom_name = config
+            .custom_theme_slot(slot)
+            .get(CUSTOM_THEME_NAME_KEY)
+            .cloned()
+            .unwrap_or_default();
+        let name_resp = ui.add(
+            egui::TextEdit::singleline(&mut custom_name)
+                .id(ui.make_persistent_id(("custom_theme_slot_name", slot)))
+                .hint_text(custom_slot_default_name(slot))
+                .desired_width(120.0),
+        );
+        let name_resp = accessible(
+            name_resp,
+            egui::Role::TextInput,
+            None,
+            "Custom theme slot name",
+        );
+        if name_resp.changed() {
+            let trimmed = custom_name.trim().to_string();
+            let slot_map = config.custom_theme_slot_mut(slot);
+            if slot_map.is_empty() {
+                *slot_map = custom_theme_map(&colors);
+            }
+            if trimmed.is_empty() {
+                slot_map.remove(CUSTOM_THEME_NAME_KEY);
+            } else {
+                slot_map.insert(CUSTOM_THEME_NAME_KEY.to_string(), trimmed);
+            }
+            changed = true;
+        }
+
+        ui.add_space(8.0);
+        for other_slot in 0..CUSTOM_THEME_SLOT_COUNT {
+            if other_slot == slot {
+                continue;
+            }
+            let other_label = custom_slot_display_name(other_slot, config.custom_theme_slot(other_slot));
+            if ui
+                .small_button(format!("Copy → {other_label}"))
+                .on_hover_text(format!(
+                    "Save a copy of the current colors into {}",
+                    custom_slot_default_name(other_slot)
+                ))
+                .clicked()
+            {
+                update_custom_slot_colors(config.custom_theme_slot_mut(other_slot), &colors);
+                changed = true;
+            }
+        }
+    });
+    ui.add_space(4.0);
 
     ui.horizontal(|ui| {
         ui.label(
@@ -239,13 +344,13 @@ fn custom_theme_editor(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
                 .font(font_body())
                 .color(text_primary()),
         );
-        egui::ComboBox::from_id_salt("custom_theme_base")
+        egui::ComboBox::from_id_salt(("custom_theme_base", slot))
             .selected_text("Choose a preset…")
             .show_ui(ui, |ui| {
                 for preset in PRESETS {
                     if ui.selectable_label(false, preset.name).clicked() {
                         colors = preset.colors;
-                        changed = true;
+                        colors_changed = true;
                     }
                 }
             });
@@ -269,7 +374,7 @@ fn custom_theme_editor(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
             ui.add_space(2.0);
             for (key, _, label) in ThemeColors::FIELDS.iter().filter(|(_, g, _)| *g == group) {
                 if let Some(color) = colors.get_mut(key) {
-                    changed |= color_row(ui, key, label, color);
+                    colors_changed |= color_row(ui, slot, key, label, color);
                 }
             }
         }
@@ -286,19 +391,20 @@ fn custom_theme_editor(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
             let selected = colors.lanes == set;
             if ui.add(segment_button(set.name(), selected)).clicked() && !selected {
                 colors.lanes = set;
-                changed = true;
+                colors_changed = true;
             }
         }
     });
 
-    if changed {
-        config.custom_theme_colors = custom_theme_map(&colors);
+    if colors_changed {
+        update_custom_slot_colors(config.custom_theme_slot_mut(slot), &colors);
+        changed = true;
     }
     changed
 }
 
 /// One custom color: the swatch opens egui's color picker, the field takes a typed hex value.
-fn color_row(ui: &mut Ui, key: &str, label: &str, color: &mut Color32) -> bool {
+fn color_row(ui: &mut Ui, slot: usize, key: &str, label: &str, color: &mut Color32) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         let swatch = egui::color_picker::color_edit_button_srgba(
@@ -315,7 +421,7 @@ fn color_row(ui: &mut Ui, key: &str, label: &str, color: &mut Color32) -> bool {
         );
         changed |= accessible(swatch, egui::Role::Button, None, label).changed();
 
-        let id = ui.make_persistent_id(("custom_theme_hex", key));
+        let id = ui.make_persistent_id(("custom_theme_hex", slot, key));
         let draft_id = id.with("draft");
         let mut text = ui
             .data(|d| d.get_temp::<String>(draft_id))

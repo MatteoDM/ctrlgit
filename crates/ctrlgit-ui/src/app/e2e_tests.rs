@@ -1572,6 +1572,103 @@ fn e2e_settings_pick_a_theme_and_customize_its_colors() {
 }
 
 #[test]
+fn e2e_settings_three_theme_slots_and_export_import_portability() {
+    run_isolated(
+        "e2e_settings_three_theme_slots_and_export_import_portability",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let nord = crate::theme::preset("nord").expect("preset").colors;
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Appearance");
+
+            // Select Nord and save it into Custom 2
+            d.click_label("Nord");
+            d.settle();
+            d.click_label("Save to Custom 2");
+            d.settle();
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_2_ID);
+            assert_eq!(crate::theme::bg_primary(), nord.bg_primary);
+
+            // Customize Accent in Custom 2, give the slot a custom name, and copy to Custom 3
+            d.click_label("Custom theme slot name");
+            d.type_text("Aurora Nord");
+            assert_eq!(d.app.config.custom_theme_2["name"], "Aurora Nord");
+
+            d.click_label("Accent hex");
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text("#12ab34");
+            assert_eq!(d.app.config.custom_theme_2["accent"], "#12ab34");
+            assert_eq!(
+                d.app.config.custom_theme_2["name"], "Aurora Nord",
+                "editing colors keeps the slot's custom name"
+            );
+            assert_eq!(crate::theme::accent(), egui::Color32::from_rgb(0x12, 0xab, 0x34));
+
+            d.click_label("Copy → Custom 3");
+            d.settle();
+            assert_eq!(d.app.config.custom_theme_3["accent"], "#12ab34");
+
+            // Switch to Custom 3 via the slot switcher and tweak its accent
+            d.click_label("Custom 3");
+            d.settle();
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_3_ID);
+            d.click_label("Accent hex");
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text("#ee5522");
+            assert_eq!(d.app.config.custom_theme_3["accent"], "#ee5522");
+            assert_eq!(crate::theme::accent(), egui::Color32::from_rgb(0xee, 0x55, 0x22));
+
+            // Switch back to Custom 2 ("Aurora Nord")
+            d.click_label("Aurora Nord");
+            d.settle();
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_2_ID);
+            assert_eq!(crate::theme::accent(), egui::Color32::from_rgb(0x12, 0xab, 0x34));
+
+            // Verify clicking the Export / Import buttons requests the OS file dialogs
+            let dialogs_before = crate::dialog::DIALOGS_REQUESTED.with(|c| c.get());
+            d.click_label("📤 Export Settings…");
+            assert_eq!(
+                crate::dialog::DIALOGS_REQUESTED.with(|c| c.get()),
+                dialogs_before + 1
+            );
+            d.click_label("📥 Import Settings…");
+            assert_eq!(
+                crate::dialog::DIALOGS_REQUESTED.with(|c| c.get()),
+                dialogs_before + 2
+            );
+
+            // Export full settings to a file
+            let export_path = area.join("exported-settings.json");
+            d.app
+                .export_settings_pick_tx
+                .send(export_path.clone())
+                .unwrap();
+            d.settle();
+            assert!(export_path.exists(), "settings file exported");
+
+            // Reset to defaults, then import the exported settings file
+            d.click_label("↺ Reset Defaults");
+            d.settle();
+            assert_eq!(d.app.config.ui_theme, "dark-plus");
+            assert!(d.app.config.custom_theme_2.is_empty());
+
+            d.app
+                .import_settings_pick_tx
+                .send(export_path.clone())
+                .unwrap();
+            d.settle();
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_2_ID);
+            assert_eq!(d.app.config.custom_theme_2["name"], "Aurora Nord");
+            assert_eq!(d.app.config.custom_theme_2["accent"], "#12ab34");
+            assert_eq!(d.app.config.custom_theme_3["accent"], "#ee5522");
+            assert_eq!(crate::theme::accent(), egui::Color32::from_rgb(0x12, 0xab, 0x34));
+        },
+    );
+}
+
+#[test]
 fn e2e_settings_turn_off_the_built_in_reader() {
     run_isolated("e2e_settings_turn_off_the_built_in_reader", |area| {
         let repo = fixture_repo(area);

@@ -20,7 +20,10 @@ use crate::branch_menu::{
     render_drop_menu,
 };
 use crate::console::{ConsoleDrawerState, render_console_drawer};
-use crate::dialog::{spawn_safe_folder_dialog, spawn_safe_folder_dialog_with_title};
+use crate::dialog::{
+    spawn_safe_file_dialog, spawn_safe_folder_dialog, spawn_safe_folder_dialog_with_title,
+    spawn_safe_save_file_dialog,
+};
 use crate::graph::{GraphAction, GraphCanvasState, render_graph_canvas};
 use crate::icons::*;
 use crate::inspector::blame_view::{BlameHeat, render_file_editor_view, render_interactive_blame};
@@ -580,6 +583,10 @@ pub struct CtrlGitApp {
     pub clone_dest_pick_rx: crossbeam_channel::Receiver<PathBuf>,
     pub clone_res_tx: crossbeam_channel::Sender<(Result<String, String>, String)>,
     pub clone_res_rx: crossbeam_channel::Receiver<(Result<String, String>, String)>,
+    pub export_settings_pick_tx: crossbeam_channel::Sender<PathBuf>,
+    pub export_settings_pick_rx: crossbeam_channel::Receiver<PathBuf>,
+    pub import_settings_pick_tx: crossbeam_channel::Sender<PathBuf>,
+    pub import_settings_pick_rx: crossbeam_channel::Receiver<PathBuf>,
 }
 
 impl CtrlGitApp {
@@ -652,6 +659,8 @@ impl CtrlGitApp {
         let (folder_pick_tx, folder_pick_rx) = unbounded();
         let (clone_dest_pick_tx, clone_dest_pick_rx) = unbounded();
         let (clone_res_tx, clone_res_rx) = unbounded();
+        let (export_settings_pick_tx, export_settings_pick_rx) = unbounded();
+        let (import_settings_pick_tx, import_settings_pick_rx) = unbounded();
 
         let clone_dir = if !config.clone_default_folder.trim().is_empty() {
             Some(PathBuf::from(config.clone_default_folder.trim()))
@@ -804,6 +813,10 @@ impl CtrlGitApp {
             clone_dest_pick_rx,
             clone_res_tx,
             clone_res_rx,
+            export_settings_pick_tx,
+            export_settings_pick_rx,
+            import_settings_pick_tx,
+            import_settings_pick_rx,
         };
 
         if !root_str.is_empty() {
@@ -3106,7 +3119,7 @@ impl eframe::App for CtrlGitApp {
         self.apply_blame_settings();
         self.apply_diff_context_setting();
         crate::theme::set_editor_settings(self.config.editor_font_size, self.config.editor_tab_size);
-        let theme = resolve_theme(&self.config.ui_theme, &self.config.custom_theme_colors);
+        let theme = resolve_config_theme(&self.config);
         if self.applied_theme != Some(theme) {
             apply_theme(ctx, &theme);
             self.applied_theme = Some(theme);
@@ -3501,6 +3514,33 @@ impl eframe::App for CtrlGitApp {
                 Err(err) => {
                     self.clone_repo_modal.finish_error(Some(err.clone()));
                     self.set_status(format!("Clone failed: {}", err));
+                }
+            }
+            ctx.request_repaint();
+        }
+
+        while let Ok(path) = self.export_settings_pick_rx.try_recv() {
+            if let Err(err) = self.settings_state.export_settings_to_path(&self.config, &path) {
+                self.set_status(err);
+            } else {
+                self.set_status(format!("Exported settings to {}", path.display()));
+            }
+            ctx.request_repaint();
+        }
+
+        while let Ok(path) = self.import_settings_pick_rx.try_recv() {
+            match self
+                .settings_state
+                .import_settings_from_path(ctx, &mut self.config, &path)
+            {
+                Ok(()) => {
+                    self.applied_theme = Some(resolve_config_theme(&self.config));
+                    self.applied_zoom = normalize_zoom_factor(self.config.ui_zoom_factor);
+                    self.sidebar_state = SidebarState::with_saved_sections(&self.config);
+                    self.set_status(format!("Imported settings from {}", path.display()));
+                }
+                Err(err) => {
+                    self.set_status(err);
                 }
             }
             ctx.request_repaint();
@@ -5471,6 +5511,31 @@ impl eframe::App for CtrlGitApp {
                 self.clone_dest_pick_tx.clone(),
                 current,
                 "Select Default Clone Directory",
+            );
+        }
+        if self.settings_state.request_export_settings_picker {
+            self.settings_state.request_export_settings_picker = false;
+            let start = ctrlgit_core::config::get_config_path()
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| self.default_clone_dir());
+            spawn_safe_save_file_dialog(
+                self.export_settings_pick_tx.clone(),
+                start,
+                "ctrlgit-settings.json",
+                "Export CtrlGit Settings",
+            );
+        }
+        if self.settings_state.request_import_settings_picker {
+            self.settings_state.request_import_settings_picker = false;
+            let start = ctrlgit_core::config::get_config_path()
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| self.default_clone_dir());
+            spawn_safe_file_dialog(
+                self.import_settings_pick_tx.clone(),
+                start,
+                "Import CtrlGit Settings",
             );
         }
 

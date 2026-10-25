@@ -1,8 +1,21 @@
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Current configuration schema version.
+/// - `1`: Legacy unversioned `config.json` (single `ctrlgit.ui.customTheme` slot, no schema version key).
+/// - `2`: Versioned config with 3 custom theme slots (`customTheme`, `customTheme2`, `customTheme3`),
+///   `ctrlgit.configVersion`, `ctrlgit.appVersion`, forward-compatible `unknown_settings`, and value clamping.
+pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+
+/// Application version recorded alongside exported/saved settings.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Number of user-savable custom theme slots.
+pub const CUSTOM_THEME_SLOT_COUNT: usize = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RepoGroup {
@@ -11,7 +24,7 @@ pub struct RepoGroup {
     pub repos: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConfigIdentity {
     pub name: String,
     pub email: String,
@@ -21,6 +34,14 @@ pub struct ConfigIdentity {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
+    /// Schema version of this configuration file for forward/backward migrations.
+    #[serde(rename = "ctrlgit.configVersion", default = "default_config_version")]
+    pub config_version: u32,
+
+    /// Application version that last saved or exported this configuration file.
+    #[serde(rename = "ctrlgit.appVersion", default = "default_app_version")]
+    pub app_version: String,
+
     #[serde(rename = "ctrlgit.commandPreview", default = "default_command_preview")]
     pub command_preview: String,
 
@@ -236,15 +257,23 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.ui.zoomFactor", default = "default_ui_zoom_factor")]
     pub ui_zoom_factor: f32,
 
-    /// Color theme: a preset id (`dark-plus`, `one-dark`, ...) or `custom` for
-    /// `custom_theme_colors`. Unknown ids fall back to the default.
+    /// Color theme: a preset id (`dark-plus`, `one-dark`, ...) or a user custom slot id
+    /// (`custom`, `custom-2`, `custom-3`). Unknown ids fall back to the default.
     #[serde(rename = "ctrlgit.ui.theme", default = "default_ui_theme")]
     pub ui_theme: String,
 
-    /// The custom theme's colors as `#rrggbb` by color key (`background`, `accent`, ...).
+    /// Custom theme slot 1 (`custom`) colors as `#rrggbb` by color key (`background`, `accent`, ...).
     /// Missing keys keep the default theme's color.
     #[serde(rename = "ctrlgit.ui.customTheme", default)]
-    pub custom_theme_colors: std::collections::BTreeMap<String, String>,
+    pub custom_theme_colors: BTreeMap<String, String>,
+
+    /// Custom theme slot 2 (`custom-2`) colors as `#rrggbb` by color key.
+    #[serde(rename = "ctrlgit.ui.customTheme2", default)]
+    pub custom_theme_2: BTreeMap<String, String>,
+
+    /// Custom theme slot 3 (`custom-3`) colors as `#rrggbb` by color key.
+    #[serde(rename = "ctrlgit.ui.customTheme3", default)]
+    pub custom_theme_3: BTreeMap<String, String>,
 
     #[serde(rename = "ctrlgit.showSidebar", default = "default_true")]
     pub show_sidebar: bool,
@@ -252,7 +281,7 @@ pub struct AppConfig {
     /// Expanded (`true`) or collapsed sidebar sections by key (`local`, `remote`, `submodules`,
     /// `tags`, `worktrees`, `stashes`). Missing keys use each section's default.
     #[serde(rename = "ctrlgit.sidebar.openSections", default)]
-    pub sidebar_open_sections: std::collections::BTreeMap<String, bool>,
+    pub sidebar_open_sections: BTreeMap<String, bool>,
 
     #[serde(rename = "ctrlgit.inspectorWidth", default = "default_inspector_width")]
     pub inspector_width: f32,
@@ -295,9 +324,167 @@ pub struct AppConfig {
     /// no path is given on the command line.
     #[serde(rename = "ctrlgit.lastOpenedRepo", default)]
     pub last_opened_repo: Option<String>,
+
+    /// Unknown settings written by newer versions of CtrlGit, preserved across saves so
+    /// downgrading or sharing config files never strips future keys.
+    #[serde(
+        flatten,
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub unknown_settings: BTreeMap<String, serde_json::Value>,
+}
+
+/// Summary returned when importing a configuration file or JSON payload.
+#[derive(Debug, Clone)]
+pub struct ConfigImportReport {
+    pub config: AppConfig,
+    /// True if any unreadable/out-of-range keys had to be reset or clamped.
+    pub had_warnings: bool,
+    /// Schema version found in the imported file (`1` for legacy unversioned files).
+    pub source_schema_version: u32,
+    /// Application version recorded in the imported file, if present.
+    pub source_app_version: Option<String>,
 }
 
 impl AppConfig {
+    /// Returns the custom theme map for slot `0..3` (`0` = `custom`, `1` = `custom-2`, `2` = `custom-3`).
+    pub fn custom_theme_slot(&self, slot: usize) -> &BTreeMap<String, String> {
+        match slot {
+            1 => &self.custom_theme_2,
+            2 => &self.custom_theme_3,
+            _ => &self.custom_theme_colors,
+        }
+    }
+
+    /// Returns a mutable reference to the custom theme map for slot `0..3`.
+    pub fn custom_theme_slot_mut(&mut self, slot: usize) -> &mut BTreeMap<String, String> {
+        match slot {
+            1 => &mut self.custom_theme_2,
+            2 => &mut self.custom_theme_3,
+            _ => &mut self.custom_theme_colors,
+        }
+    }
+
+    /// Returns the custom theme map matching `theme_id` (`custom` / `custom-1`, `custom-2`, `custom-3`).
+    pub fn custom_theme_for_id(&self, theme_id: &str) -> &BTreeMap<String, String> {
+        match theme_id {
+            "custom-2" => &self.custom_theme_2,
+            "custom-3" => &self.custom_theme_3,
+            _ => &self.custom_theme_colors,
+        }
+    }
+
+    /// Clamps numeric settings to safe bounds, normalizes enum strings and repository paths,
+    /// and stamps the current schema version. Returns `true` if any out-of-bounds or invalid
+    /// setting value had to be repaired.
+    pub fn sanitize(&mut self) -> bool {
+        let mut repaired = false;
+
+        self.config_version = CONFIG_SCHEMA_VERSION;
+        if self.app_version.trim().is_empty() {
+            self.app_version = default_app_version();
+        }
+
+        if self.ui_theme == "custom-1" {
+            self.ui_theme = "custom".to_string();
+        }
+
+        let mut clamp_f32 = |val: &mut f32, min: f32, max: f32, fallback: f32| {
+            if !val.is_finite() {
+                *val = fallback;
+                repaired = true;
+            } else if *val < min || *val > max {
+                *val = val.clamp(min, max);
+                repaired = true;
+            }
+        };
+
+        clamp_f32(&mut self.ui_zoom_factor, 0.8, 2.0, default_ui_zoom_factor());
+        clamp_f32(&mut self.editor_font_size, 9.0, 20.0, default_editor_font_size());
+        clamp_f32(&mut self.sidebar_width, 140.0, 600.0, default_sidebar_width());
+        clamp_f32(&mut self.inspector_width, 200.0, 750.0, default_inspector_width());
+        clamp_f32(
+            &mut self.commit_message_height,
+            60.0,
+            600.0,
+            default_commit_message_height(),
+        );
+        clamp_f32(&mut self.author_width, 80.0, 300.0, default_author_width());
+        clamp_f32(&mut self.date_width, 60.0, 220.0, default_date_width());
+        clamp_f32(&mut self.sha_width, 50.0, 160.0, default_sha_width());
+
+        if let Some(w) = self.graph_width {
+            if !w.is_finite() {
+                self.graph_width = None;
+                repaired = true;
+            } else if !(40.0..=1200.0).contains(&w) {
+                self.graph_width = Some(w.clamp(40.0, 1200.0));
+                repaired = true;
+            }
+        }
+
+        if !(1..=8).contains(&self.editor_tab_size) {
+            self.editor_tab_size = self.editor_tab_size.clamp(1, 8);
+            repaired = true;
+        }
+        if !(1..=3600).contains(&self.repository_refresh_interval_seconds) {
+            self.repository_refresh_interval_seconds =
+                self.repository_refresh_interval_seconds.clamp(1, 3600);
+            repaired = true;
+        }
+        if self.auto_fetch_interval_minutes > 1440 {
+            self.auto_fetch_interval_minutes = 1440;
+            repaired = true;
+        }
+        if !(50..=50_000).contains(&self.initial_load_commits) {
+            self.initial_load_commits = self.initial_load_commits.clamp(50, 50_000);
+            repaired = true;
+        }
+        if !(1..=36_500).contains(&self.file_blame_age_old_after_days) {
+            self.file_blame_age_old_after_days =
+                self.file_blame_age_old_after_days.clamp(1, 36_500);
+            repaired = true;
+        }
+
+        let normalized_eol = self.editor_line_ending.trim().to_ascii_lowercase();
+        if matches!(normalized_eol.as_str(), "auto" | "lf" | "crlf") {
+            if self.editor_line_ending != normalized_eol {
+                self.editor_line_ending = normalized_eol;
+            }
+        } else {
+            self.editor_line_ending = default_editor_line_ending();
+            repaired = true;
+        }
+
+        if !matches!(self.diff_style.as_str(), "unified" | "side-by-side") {
+            self.diff_style = default_diff_style();
+            repaired = true;
+        }
+
+        if !matches!(
+            self.toolbar_fetch_action.as_str(),
+            "fetchAll" | "pull" | "pullFfOnly" | "pullRebase"
+        ) {
+            self.toolbar_fetch_action = default_toolbar_fetch_action();
+            repaired = true;
+        }
+
+        if !matches!(self.command_preview.as_str(), "off" | "on" | "always") {
+            self.command_preview = default_command_preview();
+            repaired = true;
+        }
+
+        self.normalize_repo_paths();
+        if self.repo_groups.is_empty() && !self.recent_repos.is_empty() {
+            self.repo_groups.push(RepoGroup {
+                name: "Repositories".to_string(),
+                repos: self.recent_repos.clone(),
+            });
+        }
+
+        repaired
+    }
     /// Rewrites stored repository paths saved in Windows verbatim form (`\\?\C:\...`) by
     /// older versions, dropping the duplicates that creates.
     fn normalize_repo_paths(&mut self) {
@@ -403,6 +590,12 @@ impl AppConfig {
     }
 }
 
+fn default_config_version() -> u32 {
+    CONFIG_SCHEMA_VERSION
+}
+fn default_app_version() -> String {
+    APP_VERSION.to_string()
+}
 fn default_load_commits() -> u32 {
     1000
 }
@@ -489,6 +682,8 @@ fn default_worktrees_folder() -> String {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            config_version: default_config_version(),
+            app_version: default_app_version(),
             command_preview: default_command_preview(),
             identities: Vec::new(),
             blame_enabled: default_true(),
@@ -543,8 +738,10 @@ impl Default for AppConfig {
             ui_zoom_factor: default_ui_zoom_factor(),
             ui_theme: default_ui_theme(),
             custom_theme_colors: Default::default(),
+            custom_theme_2: Default::default(),
+            custom_theme_3: Default::default(),
             show_sidebar: default_true(),
-            sidebar_open_sections: std::collections::BTreeMap::new(),
+            sidebar_open_sections: BTreeMap::new(),
             inspector_width: default_inspector_width(),
             commit_message_height: default_commit_message_height(),
             show_inspector: default_true(),
@@ -558,6 +755,7 @@ impl Default for AppConfig {
             recent_repos: Vec::new(),
             repo_groups: Vec::new(),
             last_opened_repo: None,
+            unknown_settings: BTreeMap::new(),
         }
     }
 }
@@ -583,41 +781,115 @@ pub fn get_config_path() -> PathBuf {
     }
 }
 
+/// Applies version migrations and legacy key aliases on a raw JSON config map before
+/// deserialization.
+fn migrate_config_object(file: &mut serde_json::Map<String, serde_json::Value>) {
+    // Legacy aliases
+    let legacy_renames = [
+        ("ctrlgit.theme", "ctrlgit.ui.theme"),
+        ("ctrlgit.zoomFactor", "ctrlgit.ui.zoomFactor"),
+        ("ctrlgit.customTheme", "ctrlgit.ui.customTheme"),
+        ("ctrlgit.ui.customTheme1", "ctrlgit.ui.customTheme"),
+    ];
+    for (old_key, new_key) in legacy_renames {
+        if let Some(val) = file.remove(old_key) {
+            file.entry(new_key.to_string()).or_insert(val);
+        }
+    }
+
+    // Support `ctrlgit.ui.customThemeSlots` array format if provided by external tools or hand-edits
+    if let Some(serde_json::Value::Array(slots)) = file.remove("ctrlgit.ui.customThemeSlots") {
+        let slot_keys = [
+            "ctrlgit.ui.customTheme",
+            "ctrlgit.ui.customTheme2",
+            "ctrlgit.ui.customTheme3",
+        ];
+        for (slot_val, target_key) in slots.into_iter().zip(slot_keys) {
+            if slot_val.is_object() {
+                file.entry(target_key.to_string()).or_insert(slot_val);
+            }
+        }
+    }
+
+    // Normalize `custom-1` theme ID alias to `custom`
+    if file.get("ctrlgit.ui.theme").and_then(|v| v.as_str()) == Some("custom-1") {
+        file.insert(
+            "ctrlgit.ui.theme".to_string(),
+            serde_json::Value::String("custom".to_string()),
+        );
+    }
+}
+
 /// Reads a config file, keeping every value it can: one value of the wrong type (a file edited
 /// by hand, or written by another version) resets only that setting, not all of them. The
-/// second value says whether anything was dropped.
+/// second value says whether anything was dropped or clamped.
 pub fn parse_config(content: &str) -> (AppConfig, bool) {
-    if let Ok(config) = serde_json::from_str::<AppConfig>(content) {
-        return (config, false);
-    }
-    let Ok(serde_json::Value::Object(file)) = serde_json::from_str::<serde_json::Value>(content)
+    let Ok(serde_json::Value::Object(mut file)) =
+        serde_json::from_str::<serde_json::Value>(content)
     else {
         return (AppConfig::default(), true);
     };
+
+    migrate_config_object(&mut file);
+
+    if let Ok(mut config) =
+        serde_json::from_value::<AppConfig>(serde_json::Value::Object(file.clone()))
+    {
+        let repaired = config.sanitize();
+        return (config, repaired);
+    }
+
     let Ok(mut merged) = serde_json::to_value(AppConfig::default()) else {
         return (AppConfig::default(), true);
     };
+    let mut dropped = false;
     for (key, value) in file {
         let mut candidate = merged.clone();
         candidate[key.as_str()] = value;
         if serde_json::from_value::<AppConfig>(candidate.clone()).is_ok() {
             merged = candidate;
         } else {
+            dropped = true;
             log::warn!("ignoring unreadable setting `{key}` in config.json");
         }
     }
-    let config = serde_json::from_value(merged).unwrap_or_default();
-    (config, true)
+    let mut config: AppConfig = serde_json::from_value(merged).unwrap_or_default();
+    let repaired = config.sanitize();
+    (config, dropped || repaired)
+}
+
+/// Extracts the `(schema_version, app_version)` recorded in a raw JSON config string.
+/// Legacy files without `ctrlgit.configVersion` return schema version `1`.
+fn inspect_raw_versions(content: &str) -> Option<(u32, Option<String>)> {
+    let serde_json::Value::Object(map) = serde_json::from_str::<serde_json::Value>(content).ok()?
+    else {
+        return None;
+    };
+    let schema = map
+        .get("ctrlgit.configVersion")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32)
+        .unwrap_or(1);
+    let app = map
+        .get("ctrlgit.appVersion")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    Some((schema, app))
 }
 
 pub fn load_config() -> AppConfig {
     let path = get_config_path();
     let mut config = if path.exists() {
         if let Ok(content) = fs::read_to_string(&path) {
+            let raw_schema = inspect_raw_versions(&content).map(|(v, _)| v).unwrap_or(1);
             let (config, dropped) = parse_config(&content);
             if dropped {
                 // The next save rewrites the file: keep the original for the values lost.
                 let _ = fs::write(path.with_extension("json.bak"), &content);
+            } else if raw_schema != CONFIG_SCHEMA_VERSION {
+                // Keep a versioned backup when migrating across schema versions.
+                let backup_ext = format!("v{raw_schema}.json.bak");
+                let _ = fs::write(path.with_extension(backup_ext), &content);
             }
             config
         } else {
@@ -629,36 +901,99 @@ pub fn load_config() -> AppConfig {
         default
     };
 
-    config.normalize_repo_paths();
-
-    if config.repo_groups.is_empty() && !config.recent_repos.is_empty() {
-        config.repo_groups.push(RepoGroup {
-            name: "Repositories".to_string(),
-            repos: config.recent_repos.clone(),
-        });
-    }
-
+    config.sanitize();
     config
+}
+
+fn write_atomic_json(path: &Path, json: &str) -> AppResult<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json)?;
+    if fs::rename(&tmp, path).is_err() {
+        fs::write(path, json)?;
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(())
 }
 
 pub fn save_config(config: &AppConfig) -> AppResult<()> {
     let path = get_config_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let json = serde_json::to_string_pretty(config)?;
-    // Write a sibling file and rename it over the config, so a crash or a full disk mid-write
-    // never leaves a truncated file that would load as defaults.
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json)?;
-    fs::rename(&tmp, &path)?;
-    Ok(())
+    let json = export_config_to_string(config)?;
+    write_atomic_json(&path, &json)
 }
+
+/// Serializes `config` into a versioned, sanitized pretty-printed JSON string ready for export.
+pub fn export_config_to_string(config: &AppConfig) -> AppResult<String> {
+    let mut exported = config.clone();
+    exported.sanitize();
+    exported.config_version = CONFIG_SCHEMA_VERSION;
+    exported.app_version = APP_VERSION.to_string();
+    Ok(serde_json::to_string_pretty(&exported)?)
+}
+
+/// Exports `config` to an arbitrary file path atomically.
+pub fn export_config_to_path(config: &AppConfig, path: &Path) -> AppResult<()> {
+    let json = export_config_to_string(config)?;
+    write_atomic_json(path, &json)
+}
+
+/// Imports and validates a configuration from a JSON string.
+///
+/// - Rejects non-object payloads with an error instead of silently resetting settings.
+/// - Migrates older schema versions (`v1` -> `v2`), preserves unknown future keys, and clamps
+///   out-of-range values.
+/// - When `current` is provided and the imported JSON omits or leaves repository lists empty,
+///   preserves `current`'s open/recent repositories so importing a shared theme/settings profile
+///   does not wipe local workspace history.
+pub fn import_config_from_str(
+    content: &str,
+    current: Option<&AppConfig>,
+) -> AppResult<ConfigImportReport> {
+    let Some((source_schema_version, source_app_version)) = inspect_raw_versions(content) else {
+        return Err(AppError::General(
+            "The selected file is not a valid CtrlGit JSON settings object".to_string(),
+        ));
+    };
+
+    let (mut config, had_warnings) = parse_config(content);
+
+    if let Some(curr) = current {
+        if config.recent_repos.is_empty() && !curr.recent_repos.is_empty() {
+            config.recent_repos = curr.recent_repos.clone();
+        }
+        if config.repo_groups.is_empty() && !curr.repo_groups.is_empty() {
+            config.repo_groups = curr.repo_groups.clone();
+        }
+        if config.last_opened_repo.is_none() && curr.last_opened_repo.is_some() {
+            config.last_opened_repo = curr.last_opened_repo.clone();
+        }
+        config.sanitize();
+    }
+
+    Ok(ConfigImportReport {
+        config,
+        had_warnings,
+        source_schema_version,
+        source_app_version,
+    })
+}
+
+/// Imports and validates a configuration file from `path`.
+pub fn import_config_from_path(
+    path: &Path,
+    current: Option<&AppConfig>,
+) -> AppResult<ConfigImportReport> {
+    let content = fs::read_to_string(path)?;
+    import_config_from_str(&content, current)
+}
+
 pub type CtrlGitConfig = AppConfig;
 
 #[cfg(test)]
 mod tests {
-    use super::AppConfig;
+    use super::*;
 
     #[test]
     fn older_config_files_get_the_readable_default_zoom() {
@@ -675,6 +1010,8 @@ mod tests {
         assert!(config.git_in_process_reads);
         assert_eq!(config.ui_theme, "dark-plus");
         assert!(config.custom_theme_colors.is_empty());
+        assert!(config.custom_theme_2.is_empty());
+        assert!(config.custom_theme_3.is_empty());
     }
 
     #[test]
@@ -715,5 +1052,184 @@ mod tests {
 
         config.ensure_repo_in_group(r"\\?\C:\other", None);
         assert_eq!(config.recent_repos, [r"C:\work\app", r"C:\other"]);
+    }
+
+    #[test]
+    fn three_custom_theme_slots_round_trip_and_resolve_by_id() {
+        let mut config = AppConfig::default();
+        config
+            .custom_theme_slot_mut(0)
+            .insert("accent".to_string(), "#112233".to_string());
+        config
+            .custom_theme_slot_mut(1)
+            .insert("accent".to_string(), "#445566".to_string());
+        config
+            .custom_theme_slot_mut(2)
+            .insert("accent".to_string(), "#778899".to_string());
+
+        assert_eq!(config.custom_theme_for_id("custom")["accent"], "#112233");
+        assert_eq!(config.custom_theme_for_id("custom-1")["accent"], "#112233");
+        assert_eq!(config.custom_theme_for_id("custom-2")["accent"], "#445566");
+        assert_eq!(config.custom_theme_for_id("custom-3")["accent"], "#778899");
+
+        let exported = export_config_to_string(&config).unwrap();
+        let (reloaded, dropped) = parse_config(&exported);
+        assert!(!dropped);
+        assert_eq!(reloaded.config_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(reloaded.custom_theme_slot(0)["accent"], "#112233");
+        assert_eq!(reloaded.custom_theme_slot(1)["accent"], "#445566");
+        assert_eq!(reloaded.custom_theme_slot(2)["accent"], "#778899");
+    }
+
+    #[test]
+    fn version_hardening_clamps_bounds_migrates_legacy_keys_and_preserves_future_keys() {
+        let raw = r##"{
+            "ctrlgit.theme": "custom-1",
+            "ctrlgit.zoomFactor": 99.0,
+            "ctrlgit.editor.fontSize": 2.0,
+            "ctrlgit.editor.tabSize": 99,
+            "ctrlgit.editor.lineEnding": " strange ",
+            "ctrlgit.diff.style": "diagonal",
+            "ctrlgit.ui.customThemeSlots": [
+                {"accent": "#aa0000"},
+                {"accent": "#00bb00"},
+                {"accent": "#0000cc"}
+            ],
+            "ctrlgit.futureVersion.experimentalFlag": true
+        }"##;
+
+        let (config, repaired) = parse_config(raw);
+        assert!(repaired, "out-of-bounds values should report repair");
+        assert_eq!(config.config_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(config.ui_theme, "custom");
+        assert_eq!(config.ui_zoom_factor, 2.0);
+        assert_eq!(config.editor_font_size, 9.0);
+        assert_eq!(config.editor_tab_size, 8);
+        assert_eq!(config.editor_line_ending, "auto");
+        assert_eq!(config.diff_style, "unified");
+        assert_eq!(config.custom_theme_slot(0)["accent"], "#aa0000");
+        assert_eq!(config.custom_theme_slot(1)["accent"], "#00bb00");
+        assert_eq!(config.custom_theme_slot(2)["accent"], "#0000cc");
+        assert_eq!(
+            config.unknown_settings.get("ctrlgit.futureVersion.experimentalFlag"),
+            Some(&serde_json::Value::Bool(true))
+        );
+
+        // Re-exporting preserves the unknown future key
+        let re_exported = export_config_to_string(&config).unwrap();
+        assert!(re_exported.contains("ctrlgit.futureVersion.experimentalFlag"));
+    }
+
+    #[test]
+    fn export_and_import_preserve_local_repos_when_profile_omits_them() {
+        let mut local = AppConfig::default();
+        local.ensure_repo_in_group("/tmp/my-repo", Some("Work"));
+        local.last_opened_repo = Some("/tmp/my-repo".to_string());
+
+        let shared_profile = r##"{
+            "ctrlgit.configVersion": 2,
+            "ctrlgit.appVersion": "0.4.0",
+            "ctrlgit.ui.theme": "custom-2",
+            "ctrlgit.ui.customTheme2": {
+                "name": "Cyberpunk",
+                "accent": "#ff007f"
+            }
+        }"##;
+
+        let report = import_config_from_str(shared_profile, Some(&local)).unwrap();
+        assert!(!report.had_warnings);
+        assert_eq!(report.source_schema_version, 2);
+        assert_eq!(report.source_app_version.as_deref(), Some("0.4.0"));
+        assert_eq!(report.config.ui_theme, "custom-2");
+        assert_eq!(report.config.custom_theme_2["name"], "Cyberpunk");
+        assert_eq!(report.config.custom_theme_2["accent"], "#ff007f");
+        assert_eq!(report.config.recent_repos, vec!["/tmp/my-repo"]);
+        assert_eq!(report.config.last_opened_repo.as_deref(), Some("/tmp/my-repo"));
+
+        // Non-JSON or array input is rejected cleanly on import
+        assert!(import_config_from_str("not json", None).is_err());
+        assert!(import_config_from_str("[1, 2, 3]", None).is_err());
+    }
+
+    #[test]
+    fn corrupt_single_theme_slot_or_non_finite_numbers_recover_without_losing_other_slots() {
+        let raw = r##"{
+            "ctrlgit.ui.theme": "custom-3",
+            "ctrlgit.ui.customTheme": {"accent": "#111111"},
+            "ctrlgit.ui.customTheme2": "not-an-object",
+            "ctrlgit.ui.customTheme3": {"accent": "#333333"},
+            "ctrlgit.sidebarWidth": 99999.0,
+            "ctrlgit.inspectorWidth": 10.0,
+            "ctrlgit.inspector.commitMessageHeight": 5.0,
+            "ctrlgit.graph.authorWidth": 9999.0,
+            "ctrlgit.graph.dateWidth": 1.0,
+            "ctrlgit.graph.shaWidth": 1.0,
+            "ctrlgit.graph.graphWidth": 5.0,
+            "ctrlgit.repository.refreshIntervalSeconds": 0,
+            "ctrlgit.fetch.autoIntervalMinutes": 99999,
+            "ctrlgit.graph.initialLoadCommits": 1,
+            "ctrlgit.fileBlame.age.oldAfterDays": 0,
+            "ctrlgit.toolbar.fetchAction": "unknownAction",
+            "ctrlgit.commandPreview": "invalidMode"
+        }"##;
+
+        let (mut config, dropped) = parse_config(raw);
+        assert!(dropped);
+        assert_eq!(config.ui_theme, "custom-3");
+        assert_eq!(config.custom_theme_colors["accent"], "#111111");
+        assert!(config.custom_theme_2.is_empty(), "corrupt slot 2 reset");
+        assert_eq!(config.custom_theme_3["accent"], "#333333");
+        assert_eq!(config.sidebar_width, 600.0);
+        assert_eq!(config.inspector_width, 200.0);
+        assert_eq!(config.commit_message_height, 60.0);
+        assert_eq!(config.author_width, 300.0);
+        assert_eq!(config.date_width, 60.0);
+        assert_eq!(config.sha_width, 50.0);
+        assert_eq!(config.graph_width, Some(40.0));
+        assert_eq!(config.repository_refresh_interval_seconds, 1);
+        assert_eq!(config.auto_fetch_interval_minutes, 1440);
+        assert_eq!(config.initial_load_commits, 50);
+        assert_eq!(config.file_blame_age_old_after_days, 1);
+        assert_eq!(config.toolbar_fetch_action, "fetchAll");
+        assert_eq!(config.command_preview, "off");
+
+        // Non-finite floats are also repaired by sanitize()
+        config.ui_zoom_factor = f32::NAN;
+        config.graph_width = Some(f32::INFINITY);
+        assert!(config.sanitize());
+        assert_eq!(config.ui_zoom_factor, default_ui_zoom_factor());
+        assert_eq!(config.graph_width, None);
+    }
+
+    #[test]
+    fn disk_export_and_import_round_trip_with_file_paths() {
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_config_export_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("my-settings.json");
+
+        let mut cfg = AppConfig::default();
+        cfg.ui_theme = "custom-3".to_string();
+        cfg.custom_theme_3
+            .insert("name".to_string(), "Solar Custom".to_string());
+        cfg.custom_theme_3
+            .insert("accent".to_string(), "#abcdef".to_string());
+        cfg.pull_rebase = false;
+
+        export_config_to_path(&cfg, &file_path).unwrap();
+        assert!(file_path.exists());
+
+        let report = import_config_from_path(&file_path, None).unwrap();
+        assert!(!report.had_warnings);
+        assert_eq!(report.source_schema_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(report.config.ui_theme, "custom-3");
+        assert_eq!(report.config.custom_theme_3["name"], "Solar Custom");
+        assert_eq!(report.config.custom_theme_3["accent"], "#abcdef");
+        assert!(!report.config.pull_rebase);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

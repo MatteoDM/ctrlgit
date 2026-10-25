@@ -222,11 +222,110 @@ pub fn spawn_safe_file_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>
 
             if picked.is_none() {
                 let res = std::panic::catch_unwind(|| {
-                    let mut dialog = rfd::FileDialog::new();
+                    let mut dialog = rfd::FileDialog::new().set_title(&title_string);
                     if let Some(ref d) = starting_dir {
                         dialog = dialog.set_directory(d);
                     }
                     dialog.pick_file()
+                });
+                if let Ok(opt) = res {
+                    picked = opt;
+                }
+            }
+
+            if let Some(path) = picked {
+                let _ = tx.send(path);
+            }
+        })
+        .ok();
+}
+
+/// Safely spawns a save-file dialog with a default file name.
+pub fn spawn_safe_save_file_dialog(
+    tx: Sender<PathBuf>,
+    starting_dir: Option<PathBuf>,
+    default_name: &str,
+    title: &str,
+) {
+    #[cfg(test)]
+    {
+        let _ = (&tx, &starting_dir, default_name, title);
+        DIALOGS_REQUESTED.with(|count| count.set(count.get() + 1));
+        return;
+    }
+    #[allow(unreachable_code)]
+    let Some(guard) = PickerOpen::claim() else {
+        return;
+    };
+    let title_string = title.to_string();
+    let default_file_name = default_name.to_string();
+    std::thread::Builder::new()
+        .name("safe-save-file-picker".into())
+        .spawn(move || {
+            let _guard = guard;
+            let mut picked = None;
+
+            #[cfg(target_os = "linux")]
+            {
+                if which::which("zenity").is_ok() {
+                    let mut cmd = std::process::Command::new("zenity");
+                    cmd.args([
+                        "--file-selection",
+                        "--save",
+                        "--confirm-overwrite",
+                        "--title",
+                        &title_string,
+                    ]);
+                    let initial = match &starting_dir {
+                        Some(d) => d.join(&default_file_name).to_string_lossy().into_owned(),
+                        None => default_file_name.clone(),
+                    };
+                    cmd.arg(format!("--filename={initial}"));
+                    if let Ok(output) = cmd.output() {
+                        if output.status.success() {
+                            let path_str =
+                                String::from_utf8_lossy(&output.stdout).trim().to_string();
+                            if !path_str.is_empty() {
+                                picked = Some(PathBuf::from(path_str));
+                            }
+                        } else if output.status.code() == Some(1) {
+                            return;
+                        }
+                    }
+                }
+
+                if picked.is_none() && which::which("kdialog").is_ok() {
+                    let mut cmd = std::process::Command::new("kdialog");
+                    cmd.arg("--getsavefilename");
+                    let initial = match &starting_dir {
+                        Some(d) => d.join(&default_file_name).to_string_lossy().into_owned(),
+                        None => default_file_name.clone(),
+                    };
+                    cmd.arg(initial);
+                    cmd.args(["--title", &title_string]);
+                    if let Ok(output) = cmd.output() {
+                        if output.status.success() {
+                            let path_str =
+                                String::from_utf8_lossy(&output.stdout).trim().to_string();
+                            if !path_str.is_empty() {
+                                picked = Some(PathBuf::from(path_str));
+                            }
+                        } else if output.status.code() == Some(1) {
+                            return;
+                        }
+                    }
+                }
+            }
+
+            if picked.is_none() {
+                let res = std::panic::catch_unwind(|| {
+                    let mut dialog = rfd::FileDialog::new()
+                        .set_title(&title_string)
+                        .set_file_name(&default_file_name);
+                    if let Some(ref d) = starting_dir {
+                        dialog = dialog.set_directory(d);
+                    }
+                    dialog.save_file()
                 });
                 if let Ok(opt) = res {
                     picked = opt;

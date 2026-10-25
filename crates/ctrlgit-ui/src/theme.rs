@@ -172,9 +172,56 @@ pub struct ThemePreset {
     pub colors: ThemeColors,
 }
 
-/// The theme id that selects the colors in `ctrlgit.ui.customTheme`.
+/// The theme id that selects the colors in `ctrlgit.ui.customTheme` (Slot 1).
 pub const CUSTOM_THEME_ID: &str = "custom";
+pub const CUSTOM_THEME_2_ID: &str = "custom-2";
+pub const CUSTOM_THEME_3_ID: &str = "custom-3";
+pub const CUSTOM_THEME_SLOT_COUNT: usize = 3;
+pub const CUSTOM_THEME_NAME_KEY: &str = "name";
+pub const CUSTOM_THEME_SLOTS: [(&str, &str); CUSTOM_THEME_SLOT_COUNT] = [
+    (CUSTOM_THEME_ID, "Custom 1"),
+    (CUSTOM_THEME_2_ID, "Custom 2"),
+    (CUSTOM_THEME_3_ID, "Custom 3"),
+];
 pub const DEFAULT_THEME_ID: &str = "dark-plus";
+
+/// Returns the slot index (`0..3`) if `theme_id` refers to one of the user-savable custom slots.
+pub fn custom_slot_index(theme_id: &str) -> Option<usize> {
+    match theme_id {
+        "custom" | "custom-1" => Some(0),
+        "custom-2" => Some(1),
+        "custom-3" => Some(2),
+        _ => None,
+    }
+}
+
+pub fn is_custom_theme_id(theme_id: &str) -> bool {
+    custom_slot_index(theme_id).is_some()
+}
+
+pub fn custom_slot_id(slot: usize) -> &'static str {
+    CUSTOM_THEME_SLOTS
+        .get(slot)
+        .map_or(CUSTOM_THEME_ID, |(id, _)| *id)
+}
+
+pub fn custom_slot_default_name(slot: usize) -> &'static str {
+    CUSTOM_THEME_SLOTS
+        .get(slot)
+        .map_or("Custom 1", |(_, name)| *name)
+}
+
+pub fn custom_slot_display_name(slot: usize, custom: &BTreeMap<String, String>) -> String {
+    if let Some(name) = custom
+        .get(CUSTOM_THEME_NAME_KEY)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        name.to_string()
+    } else {
+        custom_slot_default_name(slot).to_string()
+    }
+}
 
 pub const DARK_PLUS: ThemeColors = ThemeColors {
     bg_primary: hex(0x1e1e1e),
@@ -522,7 +569,7 @@ pub fn preset(id: &str) -> Option<&'static ThemePreset> {
 /// The colors of the theme saved as `theme_id`: a preset, or the custom colors (a custom color
 /// missing or unreadable in the config keeps Dark+'s). An unknown id falls back to Dark+.
 pub fn resolve_theme(theme_id: &str, custom: &BTreeMap<String, String>) -> ThemeColors {
-    if theme_id == CUSTOM_THEME_ID {
+    if is_custom_theme_id(theme_id) {
         let mut colors = DARK_PLUS;
         for (key, value) in custom {
             if let (Some(slot), Some(color)) = (colors.get_mut(key), color_from_hex(value)) {
@@ -537,7 +584,13 @@ pub fn resolve_theme(theme_id: &str, custom: &BTreeMap<String, String>) -> Theme
     preset(theme_id).map_or(DARK_PLUS, |preset| preset.colors)
 }
 
-/// `colors` as saved in `ctrlgit.ui.customTheme`.
+/// Resolves the active theme configured in `config`, reading from the appropriate custom slot
+/// (`custom`, `custom-2`, or `custom-3`) when a custom slot is selected.
+pub fn resolve_config_theme(config: &ctrlgit_core::config::CtrlGitConfig) -> ThemeColors {
+    resolve_theme(&config.ui_theme, config.custom_theme_for_id(&config.ui_theme))
+}
+
+/// `colors` as saved in `ctrlgit.ui.customTheme` (or `customTheme2` / `customTheme3`).
 pub fn custom_theme_map(colors: &ThemeColors) -> BTreeMap<String, String> {
     let mut map: BTreeMap<String, String> = ThemeColors::FIELDS
         .iter()
@@ -545,6 +598,15 @@ pub fn custom_theme_map(colors: &ThemeColors) -> BTreeMap<String, String> {
         .collect();
     map.insert(LaneSet::KEY.to_string(), colors.lanes.id().to_string());
     map
+}
+
+/// Updates a slot's map with `colors` while preserving any user-assigned `"name"` in that slot.
+pub fn update_custom_slot_colors(slot_map: &mut BTreeMap<String, String>, colors: &ThemeColors) {
+    let existing_name = slot_map.get(CUSTOM_THEME_NAME_KEY).cloned();
+    *slot_map = custom_theme_map(colors);
+    if let Some(name) = existing_name.filter(|s| !s.trim().is_empty()) {
+        slot_map.insert(CUSTOM_THEME_NAME_KEY.to_string(), name);
+    }
 }
 
 pub const fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -1050,6 +1112,39 @@ mod tests {
 
         assert_eq!(resolve_theme("no-such-theme", &edited), DARK_PLUS);
         assert_eq!(resolve_theme("nord", &edited), preset("nord").unwrap().colors);
+    }
+
+    #[test]
+    fn three_custom_slots_resolve_and_preserve_custom_slot_names() {
+        let mut config = ctrlgit_core::config::CtrlGitConfig::default();
+        for (slot, (id, default_name)) in CUSTOM_THEME_SLOTS.iter().enumerate() {
+            assert!(preset(id).is_none());
+            assert_eq!(custom_slot_index(id), Some(slot));
+            assert!(is_custom_theme_id(id));
+            assert_eq!(custom_slot_id(slot), *id);
+            assert_eq!(custom_slot_default_name(slot), *default_name);
+            assert_eq!(
+                custom_slot_display_name(slot, config.custom_theme_slot(slot)),
+                *default_name
+            );
+        }
+        assert_eq!(custom_slot_index("custom-1"), Some(0));
+        assert!(!is_custom_theme_id("dracula"));
+
+        config
+            .custom_theme_slot_mut(1)
+            .insert(CUSTOM_THEME_NAME_KEY.to_string(), "My Synthwave".to_string());
+        let mut colors = preset("minghie").unwrap().colors;
+        colors.accent = hex(0xff00aa);
+        update_custom_slot_colors(config.custom_theme_slot_mut(1), &colors);
+
+        assert_eq!(
+            custom_slot_display_name(1, config.custom_theme_slot(1)),
+            "My Synthwave",
+            "updating slot colors preserves custom slot name"
+        );
+        config.ui_theme = CUSTOM_THEME_2_ID.to_string();
+        assert_eq!(resolve_config_theme(&config), colors);
     }
 
     #[test]

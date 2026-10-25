@@ -2,7 +2,10 @@ use crate::buttons::*;
 use crate::icons::*;
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
-use ctrlgit_core::config::{CtrlGitConfig, get_config_path, save_config};
+use ctrlgit_core::config::{
+    APP_VERSION, CONFIG_SCHEMA_VERSION, CtrlGitConfig, export_config_to_path, get_config_path,
+    import_config_from_path, save_config,
+};
 use ctrlgit_core::git_exec;
 use ctrlgit_core::mergetool::{
     MERGE_TOOL_PRESETS, effective_merge_tool, merge_tool_name, merge_tool_program,
@@ -117,6 +120,8 @@ pub struct SettingsState {
     /// runs a process per read) as `(repo_root, local, global)`.
     pub autocrlf: Option<(String, Option<String>, Option<String>)>,
     pub request_clone_folder_picker: bool,
+    pub request_export_settings_picker: bool,
+    pub request_import_settings_picker: bool,
     pub initialized: bool,
 }
 
@@ -136,7 +141,77 @@ impl Default for SettingsState {
             merge_tool_detected: None,
             autocrlf: None,
             request_clone_folder_picker: false,
+            request_export_settings_picker: false,
+            request_import_settings_picker: false,
             initialized: false,
+        }
+    }
+}
+
+impl SettingsState {
+    pub fn sync_inputs_from_config(&mut self, config: &CtrlGitConfig) {
+        self.clone_folder_input = config.clone_default_folder.clone();
+        self.editor_command_input = config.editor_command.clone();
+        self.merge_tool_input = config.merge_tool_command.clone();
+        self.merge_tool_detected = None;
+    }
+
+    pub fn export_settings_to_path(
+        &mut self,
+        config: &CtrlGitConfig,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        match export_config_to_path(config, path) {
+            Ok(()) => {
+                let msg = format!("Exported settings to {}", path.display());
+                self.feedback_message = Some((msg, Instant::now()));
+                Ok(())
+            }
+            Err(err) => {
+                let msg = format!("Failed to export settings: {err}");
+                self.feedback_message = Some((msg.clone(), Instant::now()));
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn import_settings_from_path(
+        &mut self,
+        ctx: &egui::Context,
+        config: &mut CtrlGitConfig,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        match import_config_from_path(path, Some(config)) {
+            Ok(report) => {
+                *config = report.config;
+                self.sync_inputs_from_config(config);
+                ctx.set_zoom_factor(config.ui_zoom_factor.clamp(0.8, 2.0));
+                apply_theme(ctx, &resolve_config_theme(config));
+                set_editor_settings(config.editor_font_size, config.editor_tab_size);
+                let _ = save_config(config);
+                self.last_saved_time = Some(Instant::now());
+                let msg = if report.had_warnings {
+                    format!(
+                        "Imported settings (schema v{}, invalid values repaired)",
+                        report.source_schema_version
+                    )
+                } else {
+                    format!(
+                        "Imported settings from {} (schema v{})",
+                        path.file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("file"),
+                        report.source_schema_version
+                    )
+                };
+                self.feedback_message = Some((msg, Instant::now()));
+                Ok(())
+            }
+            Err(err) => {
+                let msg = format!("Failed to import settings: {err}");
+                self.feedback_message = Some((msg.clone(), Instant::now()));
+                Err(msg)
+            }
         }
     }
 }
@@ -266,9 +341,12 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
                     ui.label(
-                        egui::RichText::new(concat!("CtrlGit v", env!("CARGO_PKG_VERSION")))
-                            .font(font_small())
-                            .color(text_muted()),
+                        egui::RichText::new(format!(
+                            "CtrlGit v{} · Schema v{}",
+                            APP_VERSION, CONFIG_SCHEMA_VERSION
+                        ))
+                        .font(font_small())
+                        .color(text_muted()),
                     );
                 });
                 ui.add_space(4.0);
@@ -291,12 +369,42 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
                     if ui
+                        .button("📤 Export Settings…")
+                        .on_hover_text(
+                            "Export all settings and custom themes to a versioned JSON file",
+                        )
+                        .clicked()
+                    {
+                        state.request_export_settings_picker = true;
+                    }
+                });
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    if ui
+                        .button("📥 Import Settings…")
+                        .on_hover_text(
+                            "Import settings and custom themes from a JSON file",
+                        )
+                        .clicked()
+                    {
+                        state.request_import_settings_picker = true;
+                    }
+                });
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    if ui
                         .button("↺ Reset Defaults")
                         .on_hover_text("Reset all application settings to factory defaults")
                         .clicked()
                     {
                         *config = CtrlGitConfig::default();
+                        state.sync_inputs_from_config(config);
                         ui.ctx().set_zoom_factor(config.ui_zoom_factor.clamp(0.8, 2.0));
+                        apply_theme(ui.ctx(), &resolve_config_theme(config));
                         let _ = save_config(config);
                         state.last_saved_time = Some(Instant::now());
                         state.feedback_message =
@@ -1151,6 +1259,76 @@ fn render_general_section(
                         changed = true;
                     }
                 }
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &[
+            "export",
+            "import",
+            "backup",
+            "restore",
+            "version",
+            "schema",
+            "portability",
+            "settings",
+            "config",
+            "json",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Settings Backup & Portability",
+            "Export or import your full configuration, including all 3 custom theme slots, with automatic schema migration and version hardening",
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Schema v{} · CtrlGit v{}",
+                            CONFIG_SCHEMA_VERSION, APP_VERSION
+                        ))
+                        .font(font_small())
+                        .strong()
+                        .color(info()),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "({})",
+                            get_config_path().display()
+                        ))
+                        .font(font_small())
+                        .color(text_muted()),
+                    );
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Exported settings files are version-stamped and forward/backward compatible: \
+                         unknown keys from newer releases are preserved, legacy keys are migrated automatically, \
+                         and out-of-range values are safely clamped on load.",
+                    )
+                    .font(font_small())
+                    .color(text_muted()),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("📤 Export Settings to File…")
+                        .on_hover_text("Save all settings and custom themes to a JSON file")
+                        .clicked()
+                    {
+                        state.request_export_settings_picker = true;
+                    }
+                    if ui
+                        .button("📥 Import Settings from File…")
+                        .on_hover_text("Load settings and custom themes from a JSON file")
+                        .clicked()
+                    {
+                        state.request_import_settings_picker = true;
+                    }
+                });
             },
         );
     }
