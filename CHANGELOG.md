@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-10-25
+
 ### Added
 - **Skip commit** in the conflicts panel of a rebase, cherry-pick or revert drops the commit it
   stopped at and goes on with the next one. A cherry-pick or revert whose resolution left nothing
@@ -29,6 +31,19 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repositories, **Repository › Reveal in File Manager** and **Open in Terminal** act on the
   open repository, and **Browse…** in *Settings › Default clone directory* and *Add Worktree*
   chooses the folder with the system file dialog.
+
+- When a merge, rebase, cherry-pick or revert stops on conflicts, the merge tool opens on the
+  first conflicted file and the left sidebar hides while it is open (*Settings › Diff & Blame ›
+  Hide Left Sidebar in Conflict View*). The conflicts panel shows *Commit N of M* for multi-step
+  operations, even after closing and reopening CtrlGit; **Restart conflicts** puts every file of
+  the current commit back to its conflicted state, and **Reopen conflict in merge tool** does it
+  for one resolved file.
+- Three custom theme slots, each with its own name: save the current colors into a slot, copy
+  one slot into another and switch between them in *Settings › Appearance*. **Export** and
+  **Import** in *Settings* save and load every setting and custom theme as a versioned JSON
+  file; an import from an older or newer version is migrated and invalid values are repaired.
+- Zoom controls (`-` / percentage / `+`) next to the panel toggles in the top bar: the percentage
+  resets the zoom to the default.
 
 ### Changed
 - **Open Repository** (`Ctrl+O`) now opens the system file dialog directly instead of an in-app
@@ -396,7 +411,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.3.0...v0.4.0

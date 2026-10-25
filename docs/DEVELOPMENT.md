@@ -140,7 +140,7 @@ that were already clean. **Format current file** is the safe way to do that.
 
 | Task | What it produces in `dist/` |
 | :--- | :--- |
-| **Package for this platform** | Linux: `.AppImage`, `.deb`, `.rpm`, `.pkg.tar.zst`. macOS: `.dmg`. Windows: the setup `.exe`. |
+| **Package for this platform** | Linux: `.AppImage`, `.deb`, `.rpm`, `.pkg.tar.zst`. macOS: `.dmg`. Windows: the setup `.exe` and the portable `.zip`. |
 | **Clean** | Deletes `target/` (every build, several GB) and `dist/`. |
 
 On Linux and macOS the task runs [`scripts/package.sh`](../scripts/package.sh) with no arguments:
@@ -152,8 +152,9 @@ platform (`ctrlgit-v0.3.0-linux-x86_64.AppImage`, …). It needs:
   in `.github/workflows/release.yml`; download the same ones.
 - **macOS**: nothing extra (`codesign` and `hdiutil` ship with the system). The app is ad-hoc
   signed, not notarized.
-- **Windows**: [Inno Setup 6](https://jrsoftware.org/isinfo.php) in its default folder. The task
-  runs it from PowerShell, the way CI does.
+- **Windows**: [Inno Setup 6](https://jrsoftware.org/isinfo.php), installed for all users or per
+  user. The task runs [`scripts/package.ps1`](../scripts/package.ps1), which builds the same setup
+  and portable zip as CI (`ctrlgit-v0.7.0-windows-x86_64-setup.exe`, `…-portable.zip`).
 
 A machine builds only its own platform's packages. Packages for every platform come from the
 release workflow (next section).
@@ -181,9 +182,9 @@ release workflow (next section).
   dependency. Run `cargo build` once without `--locked` to update `Cargo.lock`, and commit it.
 - **Run tasks fail on Linux with Wayland/X11 or GPU errors**: the system libraries from the setup
   section are missing, or the task was started without a graphical session.
-- **`bash: scripts/…: No such file`, or `bash` not found on Windows**: the demo and packaging tasks
-  use `bash`. On Windows that is Git Bash's `bash`, which must come first on `PATH` (the one in
-  `System32` belongs to WSL). The other tasks only need `cargo`.
+- **`bash` not found, or the demo task fails, on Windows**: the demo task runs Git Bash from its
+  default folder (`C:\Program Files\Gitinash.exe`), not the `bash` on `PATH`, which may be
+  WSL's. The other tasks work from any default terminal, Command Prompt included.
 - **`nfpm` or `appimagetool` not found**: install them as described in the Package section, or
   point the `NFPM` and `APPIMAGETOOL` environment variables at them.
 - **The app crashed**: read the terminal output, or `ctrlgit_crash.log` in the temporary folder.

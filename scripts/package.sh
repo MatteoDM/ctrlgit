@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packages a release build into dist/ for Linux or macOS (Windows: packaging/windows/ctrlgit.iss).
+# Packages a release build into dist/ for Linux or macOS (Windows: scripts/package.ps1).
 # Usage: scripts/package.sh
 #        scripts/package.sh <rust-target|""> <platform-label> <version>
 #

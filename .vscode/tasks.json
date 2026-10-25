@@ -37,9 +37,11 @@
     {
       "label": "CtrlGit: Create demo repository",
       "detail": "Recreates target/demo-repo: a throwaway repository with branches, an uncommitted change and a ready-made merge conflict.",
-      "type": "shell",
+      "type": "process",
       "command": "bash",
       "args": ["scripts/demo-repo.sh"],
+      // Git Bash: the bash on PATH may be WSL's (System32) or missing, whatever the default terminal.
+      "windows": { "command": "${env:ProgramFiles}\\Git\\bin\\bash.exe" },
       "problemMatcher": []
     },
     {
@@ -135,14 +137,13 @@
     // ── Package ──────────────────────────────────────────────────────────────────────────────
     {
       "label": "CtrlGit: Package for this platform",
-      "detail": "Release build plus installers in dist/: AppImage, deb, rpm and pacman on Linux, dmg on macOS, the setup on Windows (needs Inno Setup 6).",
-      "type": "shell",
+      "detail": "Release build plus installers in dist/: AppImage, deb, rpm and pacman on Linux, dmg on macOS, the setup and portable zip on Windows (needs Inno Setup 6).",
+      "type": "process",
       "command": "bash",
       "args": ["scripts/package.sh"],
       "windows": {
-        "command": "$v = (cargo pkgid -p ctrlgit) -replace '.*[#@]', ''; cargo build --release --locked -p ctrlgit; if ($LASTEXITCODE -eq 0) { & \"${env:ProgramFiles(x86)}\\Inno Setup 6\\ISCC.exe\" /Qp \"/DAppVersion=$v\" \"/DSourceExe=${workspaceFolder}\\target\\release\\ctrlgit.exe\" \"/DOutputDir=${workspaceFolder}\\dist\" packaging\\windows\\ctrlgit.iss }",
-        "args": [],
-        "options": { "shell": { "executable": "powershell.exe", "args": ["-NoProfile", "-Command"] } }
+        "command": "powershell.exe",
+        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/package.ps1"]
       },
       "problemMatcher": ["$rustc"]
     },
@@ -151,7 +152,11 @@
       "detail": "Deletes target/ (all builds, several GB) and dist/ (packages). The next build starts from scratch.",
       "type": "shell",
       "command": "cargo clean && rm -rf dist",
-      "windows": { "command": "cargo clean; if (Test-Path dist) { Remove-Item -Recurse -Force dist }" },
+      "windows": {
+        "command": "cargo clean; if (Test-Path dist) { Remove-Item -Recurse -Force dist }",
+        // PowerShell syntax: the default terminal may be Command Prompt.
+        "options": { "shell": { "executable": "powershell.exe", "args": ["-NoProfile", "-Command"] } }
+      },
       "problemMatcher": []
     }
   ],

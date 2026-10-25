@@ -82,6 +82,7 @@ the host build in `target/release`). On
 macOS the script builds `CtrlGit.app` (Info.plist, icon, ad-hoc signature, not notarized) inside a
 `.dmg`. On Linux it builds the `.deb`, `.rpm`, `.pkg.tar.zst` and `.AppImage`; it needs `nfpm` and
 `appimagetool` on `PATH` or in the `NFPM` / `APPIMAGETOOL` variables (download the versions pinned
-in the workflow). Output goes to `dist/` (not tracked; don't commit it). The Windows installer is
-built by the workflow's PowerShell step with Inno Setup 6
-(`iscc /DAppVersion=X.Y.Z /DSourceExe=<path>\ctrlgit.exe packaging\windows\ctrlgit.iss`).
+in the workflow). Output goes to `dist/` (not tracked; don't commit it). On Windows,
+`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1` builds the release binary
+and writes the same setup and portable zip as the workflow's PowerShell step (Inno Setup 6, per
+user or for all users); keep the two in step when changing either.

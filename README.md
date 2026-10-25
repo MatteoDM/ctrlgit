@@ -116,6 +116,7 @@ ctrlgit-app/
 ├── .claude/skills/               # Claude Code skills for working on this repository
 ├── .github/workflows/release.yml # CI (tests on Linux/Windows/macOS) and release pipeline
 ├── scripts/package.sh            # Packages release binaries (CtrlGit.app on macOS)
+├── scripts/package.ps1           # Windows setup and portable zip (Inno Setup)
 ├── scripts/demo-repo.sh          # Throwaway repository to try the app on
 ├── .vscode/tasks.json            # VS Code tasks: build, run, test, lint, package
 ├── apps/
@@ -284,8 +285,9 @@ AppImage contents are inspected, and the `.dmg` is mounted. On Windows the relea
 GUI application with the CtrlGit icon embedded (`apps/ctrlgit/build.rs`): it opens no console window
 (debug builds keep it for logs).
 
-To package locally, run `scripts/package.sh` with no arguments: it builds the release binary and
-writes this platform's packages to `dist/`, named with the version from `Cargo.toml` (Linux needs
+To package locally, run `scripts/package.sh` with no arguments (on Windows,
+`powershell -File scripts/package.ps1`): it builds the release binary and writes this platform's
+packages to `dist/`, named with the version from `Cargo.toml` (Linux needs
 [nFPM](https://nfpm.goreleaser.com) and [appimagetool](https://github.com/AppImage/appimagetool);
 Windows needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)).
 

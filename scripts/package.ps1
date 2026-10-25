@@ -1,0 +1,35 @@
+# Packages a release build into dist/ on Windows, like the CI "Package (Windows)" step: the
+# portable zip and the Inno Setup installer (packaging/windows/ctrlgit.iss). Linux and macOS use
+# scripts/package.sh.
+#
+# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1
+# Needs Inno Setup 6 (https://jrsoftware.org/isinfo.php), installed for all users or per user.
+
+$ErrorActionPreference = 'Stop'
+Set-Location (Split-Path -Parent $PSScriptRoot)
+
+cargo build --release --locked -p ctrlgit
+if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+
+# "path+file:///.../apps/ctrlgit#0.7.0" or "...#ctrlgit@0.7.0": the version is after the last # or @.
+$version = (cargo pkgid -p ctrlgit) -replace '.*[#@]', ''
+if ($LASTEXITCODE -ne 0 -or -not $version) { throw "Could not read the ctrlgit version" }
+
+$iscc = @(
+    (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+    (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+    (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) { throw "Inno Setup 6 not found: install it from https://jrsoftware.org/isinfo.php" }
+
+New-Item -ItemType Directory -Force dist | Out-Null
+$name = "ctrlgit-v$version-windows-x86_64"
+$exe = (Resolve-Path 'target\release\ctrlgit.exe').Path
+
+# Portable build: unzip anywhere and run, nothing installed.
+Compress-Archive -Path $exe, README.md, LICENSE -DestinationPath "dist\$name-portable.zip" -Force
+
+& $iscc /Qp "/DAppVersion=$version" "/DSourceExe=$exe" "/DOutputDir=$((Resolve-Path dist).Path)" packaging\windows\ctrlgit.iss
+if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+Get-ChildItem "dist\$name*" | ForEach-Object { Write-Host "Wrote $($_.FullName)" }
