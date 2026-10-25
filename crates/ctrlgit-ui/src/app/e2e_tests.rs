@@ -1722,8 +1722,7 @@ fn e2e_stash_of_only_untracked_files_lists_shows_and_applies_them() {
             let repo = fixture_repo(area);
             // Only an untracked file: `git stash -u` keeps it in the stash's third parent, so the
             // stash itself changes no file. The fixture's edit of dir/b.txt stays in the tree.
-            fs::write(repo.join("notes.txt"), "hello untracked
-").expect("write untracked file");
+            fs::write(repo.join("notes.txt"), "hello untracked\n").expect("write untracked file");
             git(&repo, &["stash", "push", "-u", "-q", "-m", "only untracked", "--", "notes.txt"]);
             assert!(!repo.join("notes.txt").exists());
             let stash = git_stdout(&repo, &["rev-parse", "stash@{0}"]).trim().to_string();
@@ -1750,9 +1749,20 @@ fn e2e_stash_of_only_untracked_files_lists_shows_and_applies_them() {
             d.run_until("the stash to be applied", |app| !app.git_action_running);
             assert_eq!(
                 fs::read_to_string(repo.join("notes.txt")).expect("restored untracked file"),
-                "hello untracked
-"
+                "hello untracked\n"
             );
+            // The restored file is a change like any other, and the inspector switches from the
+            // stash details to the Changes panel, which lists it.
+            d.run_until("the restored file to be listed as a change", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "notes.txt"))
+            });
+            d.settle();
+            assert!(d.app.commit_detail.is_none(), "the Changes panel should replace the stash details");
+            assert!(d.app.selected_hashes.contains("WORKTREE"));
+            assert!(!d.has("Untracked Files (1)"), "labels: {:?}", d.visible_labels());
+            assert!(d.has("notes.txt"), "labels: {:?}", d.visible_labels());
         },
     );
 }

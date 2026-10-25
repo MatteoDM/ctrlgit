@@ -16,6 +16,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - A stash's untracked files (saved with *Include untracked files* or `git stash -u`) are listed
   in the stash details under *Untracked Files*, and clicking one shows its content. A stash of
   only untracked files looked empty before, although applying it restores them.
+- After **Apply Stash** or **Pop Stash** the right panel shows the changes, where the restored
+  files are listed, instead of the details of the stash that stayed selected.
 
 ## [0.7.0] - 2026-10-25
 

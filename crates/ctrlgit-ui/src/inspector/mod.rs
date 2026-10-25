@@ -1525,6 +1525,51 @@ pub fn render_inspector(
     requested_action
 }
 
+/// One file of the commit details' flat list; returns whether it was clicked.
+fn commit_file_row(ui: &mut Ui, file: &FileChange, selected_path: Option<&str>) -> bool {
+    if panel_kit::skip_offscreen_row(ui, 20.0) {
+        return false;
+    }
+    let is_selected = selected_path == Some(&file.path);
+    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+    if is_selected {
+        paint_azzurrino_selection(ui.painter(), row_rect);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(row_rect, CornerRadius::same(2), bg_hover());
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let s_rect = egui::Rect::from_min_size(
+        egui::pos2(row_rect.left() + 2.0, row_rect.center().y - 8.0),
+        vec2(16.0, 16.0),
+    );
+    paint_file_status(ui.painter(), s_rect, &file.status);
+
+    let text_clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
+        egui::pos2(row_rect.left() + 24.0, row_rect.top()),
+        row_rect.max,
+    ));
+    let text_color = if is_selected { text_bright() } else { text_primary() };
+    text_clip.text(
+        egui::pos2(row_rect.left() + 24.0, row_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        &file.path,
+        font_small(),
+        text_color,
+    );
+    resp.clicked()
+}
+
+/// Heading above a stash's untracked files (saved by `git stash -u` in its third parent), which
+/// `git stash apply` restores as untracked files.
+fn untracked_files_heading(ui: &mut Ui, d: &CommitDetail) {
+    let count = d.untracked.as_ref().map_or(0, |u| u.files.len());
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(format!("Untracked Files ({count})")).font(font_small()).strong())
+        .on_hover_text("Files that were not tracked by Git when the stash was saved; applying the stash restores them");
+    ui.add_space(2.0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1580,49 +1625,4 @@ mod tests {
         });
         output.textures_delta.clear();
     }
-}
-
-/// One file of the commit details' flat list; returns whether it was clicked.
-fn commit_file_row(ui: &mut Ui, file: &FileChange, selected_path: Option<&str>) -> bool {
-    if panel_kit::skip_offscreen_row(ui, 20.0) {
-        return false;
-    }
-    let is_selected = selected_path == Some(&file.path);
-    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
-    if is_selected {
-        paint_azzurrino_selection(ui.painter(), row_rect);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(row_rect, CornerRadius::same(2), bg_hover());
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-
-    let s_rect = egui::Rect::from_min_size(
-        egui::pos2(row_rect.left() + 2.0, row_rect.center().y - 8.0),
-        vec2(16.0, 16.0),
-    );
-    paint_file_status(ui.painter(), s_rect, &file.status);
-
-    let text_clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
-        egui::pos2(row_rect.left() + 24.0, row_rect.top()),
-        row_rect.max,
-    ));
-    let text_color = if is_selected { text_bright() } else { text_primary() };
-    text_clip.text(
-        egui::pos2(row_rect.left() + 24.0, row_rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        &file.path,
-        font_small(),
-        text_color,
-    );
-    resp.clicked()
-}
-
-/// Heading above a stash's untracked files (saved by `git stash -u` in its third parent), which
-/// `git stash apply` restores as untracked files.
-fn untracked_files_heading(ui: &mut Ui, d: &CommitDetail) {
-    let count = d.untracked.as_ref().map_or(0, |u| u.files.len());
-    ui.add_space(6.0);
-    ui.label(egui::RichText::new(format!("Untracked Files ({count})")).font(font_small()).strong())
-        .on_hover_text("Files that were not tracked by Git when the stash was saved; applying the stash restores them");
-    ui.add_space(2.0);
 }

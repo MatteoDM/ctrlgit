@@ -973,15 +973,21 @@ impl CtrlGitApp {
                 "Changes",
                 Some(changes_count),
             ) {
-                self.active_tab = AppTab::Graph;
-                self.selected_hashes.clear();
-                self.selected_hashes.insert("WORKTREE".to_string());
-                self.commit_detail = None;
-                self.inspector_state.selected_file = None;
-                self.inspector_state.diff_content = None;
-                self.graph_state.scroll_to_hash = Some("WORKTREE".to_string());
+                self.show_working_changes();
             }
         }
+    }
+
+    /// Selects the working tree, so the inspector lists the uncommitted changes.
+    fn show_working_changes(&mut self) {
+        self.active_tab = AppTab::Graph;
+        self.selected_hashes.clear();
+        self.selected_hashes.insert("WORKTREE".to_string());
+        self.commit_detail = None;
+        self.multi_commit_detail = None;
+        self.inspector_state.selected_file = None;
+        self.inspector_state.diff_content = None;
+        self.graph_state.scroll_to_hash = Some("WORKTREE".to_string());
     }
 
     fn set_zoom_factor(&mut self, ctx: &egui::Context, zoom: f32) {
@@ -3609,6 +3615,11 @@ impl eframe::App for CtrlGitApp {
                 self.repo_cache.retain(|cached| cached.root != root);
                 ctx.request_repaint();
                 continue;
+            }
+            // What a stash brought back is a working-tree change: show the changes, not the
+            // stash details still selected (its untracked files would otherwise seem missing).
+            if result.is_ok() && matches!(label.as_str(), "Apply stash" | "Pop stash") {
+                self.show_working_changes();
             }
             // Discard any repository snapshot started while the Git action was
             // in progress, then start a fresh one from the completed state.
