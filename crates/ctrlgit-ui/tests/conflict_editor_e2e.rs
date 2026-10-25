@@ -497,6 +497,53 @@ fn save_stays_disabled_until_every_conflict_section_is_resolved() {
     assert!(editor.can_save());
 }
 
+/// Typing in one conflict's output used to pause the line checkboxes of every conflict in the
+/// file, and enabled "Save" with the conflicts not picked yet missing from the output.
+#[test]
+fn typing_in_one_conflict_keeps_the_others_pickable_and_unsavable() {
+    let repo = TestRepo::conflicting_four_sections_merge();
+    let root = repo.root().to_str().expect("UTF-8 temp path");
+    let versions = get_conflict_versions(root, "conflict.txt").expect("read conflict stages");
+    let mut editor = ConflictEditorState::new("conflict.txt".into(), versions);
+    let ctx = egui::Context::default();
+
+    let (_, frame) = render(&ctx, &mut editor, Vec::new());
+    let current_line = check_center_for_line(&frame, Side::Current, "current-1-one");
+    assert_eq!(click_at(&ctx, &mut editor, current_line), None);
+    let (_, frame) = render(&ctx, &mut editor, Vec::new());
+    let typed_at = output_line_center(&frame, "current-1-one") + egui::vec2(200.0, 0.0);
+    assert_eq!(click_at(&ctx, &mut editor, typed_at), None);
+    render(&ctx, &mut editor, vec![Event::Text(" edited".into())]);
+    assert!(editor.proposal.contains("current-1-one edited\n"), "{:?}", editor.proposal);
+    assert!(editor.is_locked(0));
+    assert!(!editor.can_save(), "three conflicts are still unresolved");
+    assert_eq!(click(&ctx, &mut editor, "Save and mark resolved"), None);
+
+    // The second conflict's checkboxes still work.
+    assert_eq!(click(&ctx, &mut editor, "▼"), None);
+    let (_, frame) = render(&ctx, &mut editor, Vec::new());
+    let incoming_line = check_center_for_line(&frame, Side::Incoming, "incoming-2-one");
+    assert_eq!(click_at(&ctx, &mut editor, incoming_line), None);
+    assert_eq!(editor.choices[1].len(), 1, "the line was picked");
+    assert!(editor.proposal.contains("current-1-one edited\n"), "the typed text stays");
+    assert!(editor.proposal.contains("context-1-5\nincoming-2-one\ncontext-2-1\n"));
+    assert_eq!(editor.resolved_count(), 2);
+    assert!(!editor.can_save());
+
+    // "Take all" resolves the rest and leaves the edited conflict alone.
+    assert_eq!(click(&ctx, &mut editor, "Take all"), None);
+    assert!(editor.can_save());
+    assert_eq!(
+        click(&ctx, &mut editor, "Save and mark resolved"),
+        Some(ConflictMergeAction::Save)
+    );
+    save_conflict_resolution(root, "conflict.txt", &editor.proposal).expect("save resolution");
+    let saved = std::fs::read_to_string(repo.root().join("conflict.txt")).expect("read resolved file");
+    assert!(saved.contains("before\ncurrent-1-one edited\ncontext-1-1\n"), "{saved}");
+    assert!(saved.contains("current-4-one\ncurrent-4-two\nafter\n"), "{saved}");
+    assert!(!saved.contains("<<<<<<<") && !saved.contains(">>>>>>>"), "{saved}");
+}
+
 #[test]
 fn conflict_editor_selects_side_and_stages_resolution_from_real_git_conflict() {
     let repo = TestRepo::conflicting_merge();
@@ -557,9 +604,10 @@ fn conflict_editor_selects_side_and_stages_resolution_from_real_git_conflict() {
     );
     let selected_line = checks[0];
     assert_eq!(click_at(&ctx, &mut editor, selected_line), None);
+    let unresolved = "before\n<<<<<<< A\ncurrent\n=======\nincoming\n>>>>>>> B\nafter\n";
     assert_eq!(
-        editor.proposal, "before\nafter\n",
-        "clicking the selected line again should remove it from the output"
+        editor.proposal, unresolved,
+        "clicking the selected line again should remove it from the output, back to both sides between markers"
     );
     assert!(!editor.can_save());
 
@@ -567,7 +615,7 @@ fn conflict_editor_selects_side_and_stages_resolution_from_real_git_conflict() {
     assert_eq!(click(&ctx, &mut editor, "A only"), None);
     assert_eq!(editor.proposal, "before\ncurrent\nafter\n");
     assert_eq!(click(&ctx, &mut editor, "Clear Selections"), None);
-    assert_eq!(editor.proposal, "before\nafter\n");
+    assert_eq!(editor.proposal, unresolved);
     assert_eq!(click(&ctx, &mut editor, "B only"), None);
     assert_eq!(editor.proposal, "before\nincoming\nafter\n");
 
@@ -614,8 +662,12 @@ fn the_output_can_be_edited_by_hand_and_saved() {
     assert!(editor.has_manual_edits());
     let (_, frame) = render(&ctx, &mut editor, Vec::new());
     assert!(
-        !text_centers(&frame, "Output edited by hand").is_empty(),
-        "the editor says that A/B selections are paused"
+        !text_centers(
+            &frame,
+            "✎ This conflict was edited by hand: its A/B lines are locked so they do not overwrite your text."
+        )
+        .is_empty(),
+        "the editor says that the edited conflict's A/B selections are locked"
     );
     assert!(editor.can_save(), "a hand-written resolution without markers can be saved");
 
@@ -650,7 +702,7 @@ fn the_output_can_be_edited_by_hand_and_saved() {
     fresh.proposal = "typed\n".into();
     assert_eq!(click(&ctx, &mut fresh, "Discard edits"), None);
     assert!(!fresh.has_manual_edits());
-    assert_eq!(fresh.proposal, "a\nb\n");
+    assert_eq!(fresh.proposal, "a\n<<<<<<< A\nx\n=======\ny\n>>>>>>> B\nb\n");
 }
 
 /// Where `line` sits in the output editor, and the visible area it is clipped to.

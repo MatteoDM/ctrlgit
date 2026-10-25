@@ -1,6 +1,9 @@
 use crate::theme::*;
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Stroke, Ui, Vec2, vec2};
 use ctrlgit_core::ops::ConflictVersions;
+use ctrlgit_core::text_diff::{LineHunk, line_hunks};
+use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::Arc;
 
 /// The two sides of a conflict and the lines still to resolve.
@@ -58,6 +61,8 @@ pub struct ConflictEditorState {
     focus_request: bool,
     pub proposal: String,
     pub generated_proposal: String,
+    /// The lines of each conflict in `generated_proposal`.
+    generated_ranges: Vec<Range<usize>>,
     pub versions: ConflictVersions,
     pub confirm_abort: bool,
     pub synthetic_conflict: bool,
@@ -145,6 +150,7 @@ impl ConflictEditorState {
             focus_request: false,
             proposal: String::new(),
             generated_proposal: String::new(),
+            generated_ranges: Vec::new(),
             versions,
             confirm_abort: false,
             synthetic_conflict,
@@ -210,26 +216,62 @@ impl ConflictEditorState {
         self.proposal != self.generated_proposal
     }
 
-    /// A conflict is resolved once lines were picked for it (an empty side counts as a pick) or
-    /// it was marked as reviewed.
-    pub fn is_resolved(&self, conflict: usize) -> bool {
+    /// Whether lines were picked for a conflict (an empty side counts as a pick) or it was marked
+    /// as reviewed.
+    fn is_picked(&self, conflict: usize) -> bool {
         self.completed.get(conflict).copied().unwrap_or(false)
             || self.choices.get(conflict).is_some_and(|choices| !choices.is_empty())
     }
 
-    pub fn resolved_count(&self) -> usize {
-        (0..self.conflict_count()).filter(|conflict| self.is_resolved(*conflict)).count()
+    /// The layout of the output as it is now: the cached one, or a fresh one if the text or the
+    /// selections changed since it was built.
+    fn current_layout(&self) -> Cow<'_, OutputLayout> {
+        if self.layout_is_current() {
+            Cow::Borrowed(&self.layout)
+        } else {
+            Cow::Owned(output_layout(self))
+        }
     }
 
-    /// Saving needs every conflict resolved, or a hand-edited output with no conflict markers left.
+    fn layout_is_current(&self) -> bool {
+        self.layout_key.as_ref().is_some_and(|(version, text)| {
+            *version == self.selections_version && *text == self.proposal
+        })
+    }
+
+    /// A conflict is resolved once lines were picked for it, or once its lines were edited by
+    /// hand and no conflict marker is left in them.
+    pub fn is_resolved(&self, conflict: usize) -> bool {
+        self.resolved_in(&self.current_layout(), conflict)
+    }
+
+    fn resolved_in(&self, layout: &OutputLayout, conflict: usize) -> bool {
+        match layout.edited.get(conflict) {
+            Some(true) => layout.resolved_by_hand[conflict],
+            _ => self.is_picked(conflict),
+        }
+    }
+
+    pub fn resolved_count(&self) -> usize {
+        let layout = self.current_layout();
+        (0..self.conflict_count())
+            .filter(|conflict| self.resolved_in(&layout, *conflict))
+            .count()
+    }
+
+    /// Whether text typed in the output changed this conflict's lines. Its A/B selections are
+    /// then locked, so they do not overwrite what was typed; the other conflicts stay pickable.
+    pub fn is_locked(&self, conflict: usize) -> bool {
+        self.current_layout().edited.get(conflict).copied().unwrap_or(false)
+    }
+
+    /// Saving needs every conflict resolved and no conflict marker typed by hand. An unresolved
+    /// conflict keeps its markers in the output, so typing elsewhere never drops its lines from
+    /// the saved file.
     pub fn can_save(&self) -> bool {
-        if self.conflict_count() == 0 {
-            return false;
-        }
-        if self.has_manual_edits() {
-            return !has_conflict_markers(&self.proposal);
-        }
-        self.resolved_count() == self.conflict_count()
+        self.conflict_count() > 0
+            && self.resolved_count() == self.conflict_count()
+            && !self.current_layout().typed_markers
     }
 
     fn conflict_sides(&self, conflict: usize) -> Option<(&[String], &[String])> {
@@ -276,8 +318,11 @@ impl ConflictEditorState {
     }
 
     fn choose_side(&mut self, active: usize, side: Side) {
+        if self.is_locked(active) {
+            return;
+        }
         self.pick_side(active, side);
-        self.rebuild_proposal();
+        self.apply_selections();
     }
 
     /// [`Self::choose_side`] without rebuilding the output, for picks made many at a time.
@@ -299,15 +344,19 @@ impl ConflictEditorState {
         };
     }
 
+    /// Picks `side` for every conflict, except those whose lines were edited by hand.
     fn choose_side_everywhere(&mut self, side: Side) {
+        let locked = self.current_layout().edited.clone();
         for conflict in 0..self.conflict_count() {
-            self.pick_side(conflict, side);
+            if !locked.get(conflict).copied().unwrap_or(false) {
+                self.pick_side(conflict, side);
+            }
         }
-        self.rebuild_proposal();
+        self.apply_selections();
     }
 
     fn toggle_line(&mut self, conflict: usize, line: LineRef) {
-        if conflict >= self.conflict_count() {
+        if conflict >= self.conflict_count() || self.is_locked(conflict) {
             return;
         }
         let choices = &mut self.choices[conflict];
@@ -318,17 +367,17 @@ impl ConflictEditorState {
         }
         self.completed[conflict] = false;
         self.delete_on_resolution = None;
-        self.rebuild_proposal();
+        self.apply_selections();
     }
 
     fn clear_conflict(&mut self, conflict: usize) {
-        if conflict >= self.conflict_count() {
+        if conflict >= self.conflict_count() || self.is_locked(conflict) {
             return;
         }
         self.choices[conflict].clear();
         self.completed[conflict] = false;
         self.delete_on_resolution = None;
-        self.rebuild_proposal();
+        self.apply_selections();
     }
 
     /// Picks a side for every conflict whose answer is not in doubt (the
@@ -362,31 +411,22 @@ impl ConflictEditorState {
             self.pick_side(index, side);
         }
         if !picks.is_empty() {
-            self.rebuild_proposal();
+            self.apply_selections();
         }
         picks.len()
     }
 
+    /// Rebuilds the output from the A/B selections, dropping anything typed by hand.
     pub fn rebuild_proposal(&mut self) {
-        let mut output = String::new();
-        let mut conflict_idx = 0;
-        for piece in &self.pieces {
-            match piece {
-                ConflictPiece::Context(text) => output.push_str(text),
-                ConflictPiece::Conflict { .. } => {
-                    if let Some(choices) = self.choices.get(conflict_idx) {
-                        for choice in choices {
-                            if let Some(line) = self.line_text(conflict_idx, *choice) {
-                                output.push_str(line);
-                            }
-                        }
-                    }
-                    conflict_idx += 1;
-                }
-            }
-        }
-        self.proposal = output;
-        self.generated_proposal.clone_from(&self.proposal);
+        self.regenerate();
+        self.proposal.clone_from(&self.generated_proposal);
+    }
+
+    /// Builds `generated_proposal` from the selections.
+    fn regenerate(&mut self) {
+        let (rows, ranges) = output_rows(self);
+        self.generated_proposal = rows.iter().map(|row| row.text.as_str()).collect();
+        self.generated_ranges = ranges;
         self.chosen = (0..self.conflict_count())
             .map(|conflict| {
                 let mut sides = [Side::Current, Side::Incoming]
@@ -402,12 +442,48 @@ impl ConflictEditorState {
         self.selections_version += 1;
     }
 
+    /// Brings the output up to date after the selections changed. Text typed by hand stays: the
+    /// conflicts it did not touch take their new lines around it.
+    fn apply_selections(&mut self) {
+        if !self.has_manual_edits() {
+            self.rebuild_proposal();
+            return;
+        }
+        let old_ranges = std::mem::take(&mut self.generated_ranges);
+        let old_text = std::mem::take(&mut self.generated_proposal);
+        let hunks = line_hunks(&old_text, &self.proposal);
+        let edited = edited_conflicts(&old_ranges, &hunks);
+        self.regenerate();
+        let old_lines = split_lines(Some(&old_text));
+        let typed = split_lines(Some(&self.proposal));
+        let new_lines = split_lines(Some(&self.generated_proposal));
+        // Replacements of lines of the old generated output: each typed change, and the new
+        // lines of every conflict that changed and was not typed in. None of them overlap.
+        let mut edits: Vec<(Range<usize>, &[String])> = hunks
+            .iter()
+            .map(|hunk| (hunk.before.clone(), &typed[hunk.after.clone()]))
+            .collect();
+        for (conflict, (old, new)) in old_ranges.iter().zip(&self.generated_ranges).enumerate() {
+            if !edited[conflict] && old_lines[old.clone()] != new_lines[new.clone()] {
+                edits.push((old.clone(), &new_lines[new.clone()]));
+            }
+        }
+        // Stable, so text typed right where an empty conflict sits stays before its new lines.
+        edits.sort_by_key(|(range, _)| (range.start, range.end));
+        let mut output = String::with_capacity(self.proposal.len());
+        let mut cursor = 0;
+        for (range, lines) in edits {
+            old_lines[cursor..range.start].iter().for_each(|line| output.push_str(line));
+            lines.iter().for_each(|line| output.push_str(line));
+            cursor = range.end;
+        }
+        old_lines[cursor..].iter().for_each(|line| output.push_str(line));
+        self.proposal = output;
+    }
+
     /// Brings `layout` up to date with the selections and the output text, which typing changes.
     fn refresh_layout(&mut self) {
-        let current = self.layout_key.as_ref().is_some_and(|(version, text)| {
-            *version == self.selections_version && *text == self.proposal
-        });
-        if current {
+        if self.layout_is_current() {
             return;
         }
         self.layout = output_layout(self);
@@ -630,11 +706,17 @@ struct OutputRow {
     text: String,
 }
 
-/// Output rows built from the A/B selections, plus the first output row of every conflict.
-/// An unresolved conflict is one `Unresolved` row without text.
-fn output_rows(state: &ConflictEditorState) -> (Vec<OutputRow>, Vec<usize>) {
+/// Marker lines around an unresolved conflict in the output, as git writes them.
+const MARKER_CURRENT: &str = "<<<<<<< A\n";
+const MARKER_SEPARATOR: &str = "=======\n";
+const MARKER_INCOMING: &str = ">>>>>>> B\n";
+
+/// Output rows built from the A/B selections, plus the rows of every conflict. A conflict with
+/// nothing picked keeps both sides between conflict markers: until it is resolved it is in the
+/// text, so the file cannot be saved with it silently left out.
+fn output_rows(state: &ConflictEditorState) -> (Vec<OutputRow>, Vec<Range<usize>>) {
     let mut rows = Vec::new();
-    let mut starts = Vec::new();
+    let mut ranges = Vec::new();
     let mut conflict_index = 0;
     for piece in &state.pieces {
         match piece {
@@ -646,32 +728,60 @@ fn output_rows(state: &ConflictEditorState) -> (Vec<OutputRow>, Vec<usize>) {
                     });
                 }
             }
-            ConflictPiece::Conflict { .. } => {
-                starts.push(rows.len());
-                let choices = state
-                    .choices
-                    .get(conflict_index)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                if choices.is_empty() {
-                    rows.push(OutputRow {
-                        origin: Origin::Unresolved(conflict_index),
-                        text: String::new(),
-                    });
-                }
-                for choice in choices {
-                    if let Some(text) = state.line_text(conflict_index, *choice) {
-                        rows.push(OutputRow {
-                            origin: Origin::Side(choice.side),
-                            text: text.to_string(),
-                        });
+            ConflictPiece::Conflict {
+                current, incoming, ..
+            } => {
+                let start = rows.len();
+                if state.is_picked(conflict_index) {
+                    for choice in state.choices.get(conflict_index).map(Vec::as_slice).unwrap_or_default() {
+                        if let Some(text) = state.line_text(conflict_index, *choice) {
+                            rows.push(OutputRow {
+                                origin: Origin::Side(choice.side),
+                                text: text.to_string(),
+                            });
+                        }
                     }
+                } else {
+                    let origin = Origin::Unresolved(conflict_index);
+                    let mut push = |text: &str| {
+                        let mut text = text.to_string();
+                        if !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        rows.push(OutputRow { origin, text });
+                    };
+                    push(MARKER_CURRENT);
+                    current.iter().for_each(|line| push(line));
+                    push(MARKER_SEPARATOR);
+                    incoming.iter().for_each(|line| push(line));
+                    push(MARKER_INCOMING);
                 }
+                ranges.push(start..rows.len());
                 conflict_index += 1;
             }
         }
     }
-    (rows, starts)
+    (rows, ranges)
+}
+
+/// Whether a change to the lines `changed` reaches into the lines `range`. A change right before
+/// or right after it does not.
+fn touches(range: &Range<usize>, changed: &Range<usize>) -> bool {
+    if changed.is_empty() {
+        range.start < changed.start && changed.start < range.end
+    } else if range.is_empty() {
+        changed.start < range.start && range.start < changed.end
+    } else {
+        changed.start < range.end && range.start < changed.end
+    }
+}
+
+/// Per conflict (by its lines in the generated output), whether a typed change reaches into it.
+fn edited_conflicts(ranges: &[Range<usize>], hunks: &[LineHunk]) -> Vec<bool> {
+    ranges
+        .iter()
+        .map(|range| hunks.iter().any(|hunk| touches(range, &hunk.before)))
+        .collect()
 }
 
 /// How the editable output lines map back to A, B or the common text.
@@ -679,71 +789,88 @@ fn output_rows(state: &ConflictEditorState) -> (Vec<OutputRow>, Vec<usize>) {
 struct OutputLayout {
     /// The origin of every line of `proposal`.
     origins: Vec<Origin>,
-    /// `(line, conflict)`: an unresolved conflict sits right before `line`.
+    /// `(line, conflict)`: the first line of each conflict still waiting for a resolution.
     unresolved: Vec<(usize, usize)>,
-    /// The line each conflict starts at, for navigation.
-    conflict_lines: Vec<usize>,
+    /// The lines of each conflict in the output, for navigation.
+    conflict_lines: Vec<Range<usize>>,
+    /// Per conflict, whether text typed by hand changed its lines.
+    edited: Vec<bool>,
+    /// Per conflict, whether it was edited by hand and has no conflict marker left.
+    resolved_by_hand: Vec<bool>,
+    /// Whether a conflict marker was typed by hand, anywhere in the output.
+    typed_markers: bool,
 }
 
-/// Matches the edited output against the one built from the selections: lines kept at the start
-/// and the end keep their origin, the changed middle is marked as typed by hand.
+/// Matches the edited output against the one built from the selections, line by line: lines
+/// kept keep their origin, the changed ones are marked as typed by hand, and each conflict is
+/// found again around them.
 fn output_layout(state: &ConflictEditorState) -> OutputLayout {
-    let (rows, starts) = output_rows(state);
-    let mut generated = Vec::new();
-    let mut unresolved = Vec::new();
-    let mut real_index = Vec::with_capacity(rows.len());
-    for row in &rows {
-        real_index.push(generated.len());
-        match row.origin {
-            Origin::Unresolved(conflict) => unresolved.push((generated.len(), conflict)),
-            origin => generated.push((origin, row.text.as_str())),
-        }
-    }
-    // A conflict whose picks give no line (an empty side) starts after the last row, possibly
-    // in an output with no row at all.
-    real_index.push(generated.len());
-    let conflict_lines: Vec<usize> = starts.iter().map(|row| real_index[*row]).collect();
+    let (rows, ranges) = output_rows(state);
     let lines = split_lines(Some(&state.proposal));
-    let prefix = generated
-        .iter()
-        .zip(&lines)
-        .take_while(|((_, generated), line)| *generated == line.as_str())
-        .count();
-    let max_suffix = generated.len().min(lines.len()) - prefix;
-    let suffix = generated
-        .iter()
-        .rev()
-        .zip(lines.iter().rev())
-        .take(max_suffix)
-        .take_while(|((_, generated), line)| *generated == line.as_str())
-        .count();
-    let mut origins = vec![Origin::Manual; lines.len()];
-    for index in 0..prefix {
-        origins[index] = generated[index].0;
-    }
-    for offset in 1..=suffix {
-        origins[lines.len() - offset] = generated[generated.len() - offset].0;
-    }
-    // Positions after the edited middle move by the number of lines added or removed.
-    let shift = |line: usize| -> Option<usize> {
-        if line <= prefix {
-            Some(line)
-        } else if line >= generated.len() - suffix {
-            Some(line + lines.len() - generated.len())
-        } else {
-            None
-        }
+    let hunks = if state.has_manual_edits() {
+        line_hunks(&state.generated_proposal, &state.proposal)
+    } else {
+        Vec::new()
     };
+    let origin_of = |row: usize| rows.get(row).map_or(Origin::Manual, |row| row.origin);
+    let mut origins = Vec::with_capacity(lines.len());
+    let mut kept = 0;
+    for hunk in &hunks {
+        let unchanged = hunk.after.start - origins.len();
+        origins.extend((0..unchanged).map(|offset| origin_of(kept + offset)));
+        origins.extend(hunk.after.clone().map(|_| Origin::Manual));
+        kept = hunk.before.end;
+    }
+    let unchanged = lines.len().saturating_sub(origins.len());
+    origins.extend((0..unchanged).map(|offset| origin_of(kept + offset)));
+
+    // Where a generated line position lands in the output. A conflict's first line skips text
+    // typed right before it, its end stops before text typed right after it.
+    let position = |line: usize, end: bool| -> usize {
+        let mut moved = line as isize;
+        for hunk in &hunks {
+            if hunk.before.start < line && line < hunk.before.end {
+                return if end { hunk.after.end } else { hunk.after.start };
+            }
+            let before = if end {
+                hunk.before.end < line || (hunk.before.end == line && !hunk.before.is_empty())
+            } else {
+                hunk.before.end <= line
+            };
+            if !before {
+                break;
+            }
+            moved += hunk.after.len() as isize - hunk.before.len() as isize;
+        }
+        moved.max(0) as usize
+    };
+    let edited = edited_conflicts(&ranges, &hunks);
+    let conflict_lines: Vec<Range<usize>> = ranges
+        .iter()
+        .map(|range| {
+            let start = position(range.start, false).min(lines.len());
+            start..position(range.end, true).clamp(start, lines.len())
+        })
+        .collect();
+    let resolved_by_hand = conflict_lines
+        .iter()
+        .zip(&edited)
+        .map(|(range, edited)| *edited && !has_conflict_markers(&lines[range.clone()].concat()))
+        .collect();
+    let typed_markers = hunks
+        .iter()
+        .any(|hunk| has_conflict_markers(&lines[hunk.after.clone()].concat()));
+    let unresolved = (0..ranges.len())
+        .filter(|conflict| !edited[*conflict] && !state.is_picked(*conflict))
+        .map(|conflict| (conflict_lines[conflict].start, conflict))
+        .collect();
     OutputLayout {
         origins,
-        unresolved: unresolved
-            .into_iter()
-            .filter_map(|(line, conflict)| shift(line).map(|line| (line, conflict)))
-            .collect(),
-        conflict_lines: conflict_lines
-            .into_iter()
-            .map(|line| shift(line).unwrap_or(prefix))
-            .collect(),
+        unresolved,
+        conflict_lines,
+        edited,
+        resolved_by_hand,
+        typed_markers,
     }
 }
 
@@ -761,7 +888,8 @@ struct PaneSpec<'a> {
     height: f32,
     row_height: f32,
     content_width: f32,
-    enabled: bool,
+    /// Per conflict, whether its lines cannot be picked.
+    locked: &'a [bool],
     active: usize,
     apply_y: Option<f32>,
 }
@@ -805,6 +933,7 @@ pub fn render_conflict_merge(
         ui.style_mut()
             .text_styles
             .insert(egui::TextStyle::Monospace, crate::theme::font_editor());
+        state.refresh_layout();
         render_header(ui, state, &mut action);
         ui.separator();
         if state.conflict_count() == 0 {
@@ -831,14 +960,11 @@ pub fn render_conflict_merge(
             return;
         }
 
-        let manual_override = state.has_manual_edits();
-        if manual_override {
+        if state.has_manual_edits() {
             state.delete_on_resolution = None;
         }
-        let selections_enabled = !manual_override;
 
         let rows = Arc::clone(&state.rows);
-        state.refresh_layout();
         let pane_pitch = pane_row_height(ui);
         let panes_height = ((ui.available_height() - 40.0) * 0.5).clamp(160.0, 560.0);
         let active = state.active_conflict;
@@ -853,16 +979,17 @@ pub fn render_conflict_merge(
                 .position(|row| row.conflict == Some(active))
                 .map(|row| (row as f32 * pane_pitch - ((visible - block_rows * pane_pitch) / 2.0).max(0.0)).max(0.0));
             // The output is centred on its real rows once the editor has laid them out.
-            let picked = state.choices.get(active).map(Vec::len).unwrap_or(0);
             state.pending_output_lines = state
                 .layout
                 .conflict_lines
                 .get(active)
-                .map(|line| (*line, if state.has_manual_edits() { 1 } else { picked.max(1) }, 3));
+                .map(|lines| (lines.start, lines.len().max(1), 3));
         }
 
         let mut events = PaneEvents::default();
-        render_panes(ui, state, &rows, panes_height, selections_enabled, &mut events);
+        // Conflicts typed in by hand keep that text: their lines cannot be picked.
+        let locked = state.layout.edited.clone();
+        render_panes(ui, state, &rows, panes_height, &locked, &mut events);
         if let Some((conflict, line)) = events.toggle_line {
             state.active_conflict = conflict;
             state.last_scrolled_conflict = Some(conflict);
@@ -873,12 +1000,18 @@ pub fn render_conflict_merge(
         }
 
         ui.add_space(6.0);
-        render_output_toolbar(ui, state, selections_enabled);
+        state.refresh_layout();
+        let active_locked = state.layout.edited.get(state.active_conflict).copied().unwrap_or(false);
+        render_output_toolbar(ui, state, !active_locked);
         if state.has_manual_edits() {
             ui.horizontal(|ui| {
                 ui.colored_label(
                     incoming_color(),
-                    "✎ Output edited by hand: A/B selections are paused so they do not overwrite your edits.",
+                    if active_locked {
+                        "✎ This conflict was edited by hand: its A/B lines are locked so they do not overwrite your text."
+                    } else {
+                        "✎ Output edited by hand: the conflicts you typed in keep your text, the others can still be picked."
+                    },
                 );
                 if ui.small_button("Discard edits").clicked() {
                     state.rebuild_proposal();
@@ -928,11 +1061,9 @@ fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<C
             if count > 0 {
                 let save = tool_button(ui, "Save and mark resolved", diff_add(), state.can_save())
                     .on_hover_text("Write the output to the file and stage it as resolved")
-                    .on_disabled_hover_text(if state.has_manual_edits() {
-                        "Remove the remaining conflict markers from the output first"
-                    } else {
-                        "Pick lines from A or B (or edit the output) for every conflict first"
-                    });
+                    .on_disabled_hover_text(
+                        "Resolve every conflict first: pick lines from A or B, or edit its lines in the output and remove its conflict markers",
+                    );
                 if save.clicked() {
                     *action = Some(ConflictMergeAction::Save);
                 }
@@ -1087,7 +1218,7 @@ fn render_panes(
     state: &mut ConflictEditorState,
     rows: &[AlignedRow],
     height: f32,
-    selections_enabled: bool,
+    locked: &[bool],
     events: &mut PaneEvents,
 ) {
     let row_height = pane_row_height(ui);
@@ -1118,7 +1249,7 @@ fn render_panes(
             height,
             row_height,
             content_width,
-            enabled: selections_enabled,
+            locked,
             active,
             apply_y,
         };
@@ -1226,7 +1357,7 @@ fn render_pane_header(
                 ui,
                 if taken { "✓ Taken" } else { "Take all" },
                 diff_add(),
-                spec.enabled && !taken,
+                !taken && spec.locked.iter().any(|locked| !locked),
             )
             .on_hover_text(format!("Resolve every conflict with {name}'s lines"));
             if button.clicked() {
@@ -1313,9 +1444,10 @@ fn pane_cell(
     );
 
     // The line's checkbox: an outline, filled green with a tick once picked.
+    let locked = conflict.is_some_and(|conflict| spec.locked.get(conflict).copied().unwrap_or(false));
     let (cell, response) = ui.allocate_exact_size(
         vec2(SELECT_WIDTH, spec.row_height),
-        if conflict.is_some() && spec.enabled {
+        if conflict.is_some() && !locked {
             egui::Sense::click()
         } else {
             egui::Sense::hover()
@@ -1355,7 +1487,9 @@ fn pane_cell(
                 if line.placeholder { "(empty)".to_string() } else { line.number.to_string() }
             ),
         )
-        .on_hover_text(if selected {
+        .on_hover_text(if locked {
+            "This conflict was edited by hand in the output; discard the edits to pick its lines again"
+        } else if selected {
             "Remove this line from the output"
         } else {
             "Add this line to the output"
@@ -1461,7 +1595,8 @@ fn render_output_editor(
                     Origin::Side(Side::Current) => (Some(current_color()), "A", current_color()),
                     Origin::Side(Side::Incoming) => (Some(incoming_color()), "B", incoming_color()),
                     Origin::Manual => (None, "✎", Color32::GRAY),
-                    _ => (None, "", Color32::GRAY),
+                    Origin::Unresolved(_) => (Some(unresolved_color()), "", Color32::GRAY),
+                    Origin::Common => (None, "", Color32::GRAY),
                 };
                 if let Some(fill) = fill {
                     shapes.push(egui::Shape::rect_filled(
@@ -1489,29 +1624,24 @@ fn render_output_editor(
                 );
             }
             for (line, conflict) in &layout.unresolved {
-                let top = row_y(*line)
-                    .map(|(top, _)| top)
-                    .or_else(|| galley.rows.last().map(|row| output.galley_pos.y + row.rect().max.y))
-                    .unwrap_or(output.galley_pos.y);
-                if top < visible.top() - 20.0 || top > visible.bottom() + 20.0 {
+                let Some((top, bottom)) = row_y(*line) else { continue };
+                if bottom < visible.top() || top > visible.bottom() {
                     continue;
                 }
-                let marker = egui::Rect::from_min_max(
-                    egui::pos2(gutter.left(), top - 1.0),
-                    egui::pos2(full_right, top + 1.0),
-                );
-                shapes.push(egui::Shape::rect_filled(marker, CornerRadius::same(0), unresolved_color()));
                 let badge = ui.painter().text(
-                    egui::pos2(gutter.left() + 2.0, top + 1.0),
-                    egui::Align2::LEFT_TOP,
+                    egui::pos2(gutter.left() + ORIGIN_WIDTH / 2.0, (top + bottom) / 2.0),
+                    egui::Align2::CENTER_CENTER,
                     "!",
                     FontId::monospace(12.0),
                     unresolved_color(),
                 );
-                let hint = egui::Rect::from_min_size(badge.min, vec2(gutter_width, monospace_row_height(ui)));
+                let hint = egui::Rect::from_min_size(
+                    egui::pos2(gutter.left(), top),
+                    vec2(gutter_width, (bottom - top).max(badge.height())),
+                );
                 ui.interact(hint, ui.scope_id().with(("unresolved", conflict)), egui::Sense::hover())
                     .on_hover_text(format!(
-                        "Conflict {} is unresolved: pick lines from A or B, or type the result here",
+                        "Conflict {} is unresolved: pick lines from A or B, or edit its lines here and remove the conflict markers",
                         conflict + 1
                     ));
             }
@@ -1568,7 +1698,14 @@ mod tests {
         assert!(!editor.is_resolved(3), "both sides changed it: the user decides");
         assert!(!editor.is_resolved(4), "no common ancestor to compare with");
         assert_eq!(editor.choices[1], vec![line(Side::Incoming, 0)]);
-        assert_eq!(editor.proposal, "same\ntheirs only\nours only\n");
+        assert_eq!(
+            editor.proposal,
+            concat!(
+                "same\ntheirs only\nours only\n",
+                "<<<<<<< A\nmine\n=======\nyours\n>>>>>>> B\n",
+                "<<<<<<< A\nleft\n=======\nright\n>>>>>>> B\n",
+            )
+        );
     }
 
     #[test]
@@ -1614,7 +1751,7 @@ mod tests {
         assert_eq!(state.proposal, "before\ntheirs\nafter\n");
         state.completed[0] = true;
         state.toggle_line(0, theirs);
-        assert_eq!(state.proposal, "before\nafter\n");
+        assert_eq!(state.proposal, "before\n<<<<<<< A\nours\n=======\ntheirs\n>>>>>>> B\nafter\n");
         assert!(!state.completed[0]);
     }
 
@@ -1873,21 +2010,37 @@ mod tests {
     }
 
     #[test]
-    fn output_marks_origin_and_reports_conflict_start_rows() {
+    fn output_marks_origin_and_reports_conflict_rows() {
         let mut state = ConflictEditorState::new(
             "file.txt".into(),
             versions("a\n<<<<<<< ours\nleft\n=======\nright\n>>>>>>> theirs\nz\n"),
         );
-        let (rows, starts) = output_rows(&state);
+        let (rows, ranges) = output_rows(&state);
         assert_eq!(rows[1].origin, Origin::Unresolved(0));
-        assert_eq!(starts, vec![1]);
+        assert_eq!(ranges, vec![1..6]);
 
         state.choose_side(0, Side::Incoming);
-        let (rows, _) = output_rows(&state);
+        let (rows, ranges) = output_rows(&state);
         assert_eq!(
             rows.iter().map(|row| row.origin).collect::<Vec<_>>(),
             vec![Origin::Common, Origin::Side(Side::Incoming), Origin::Common]
         );
+        assert_eq!(ranges, vec![1..2]);
+    }
+
+    #[test]
+    fn an_unresolved_conflict_keeps_both_sides_between_markers() {
+        let mut state = ConflictEditorState::new(
+            "file.txt".into(),
+            versions("a\n<<<<<<< ours\nleft\n=======\nright\n>>>>>>> theirs\nz\n"),
+        );
+        assert_eq!(state.proposal, "a\n<<<<<<< A\nleft\n=======\nright\n>>>>>>> B\nz\n");
+        assert!(!state.has_manual_edits());
+        assert_eq!(output_layout(&state).unresolved, vec![(1, 0)]);
+        state.toggle_line(0, line(Side::Current, 0));
+        assert_eq!(state.proposal, "a\nleft\nz\n");
+        state.toggle_line(0, line(Side::Current, 0));
+        assert_eq!(state.proposal, "a\n<<<<<<< A\nleft\n=======\nright\n>>>>>>> B\nz\n");
     }
 
     #[test]
@@ -1898,27 +2051,104 @@ mod tests {
         );
         state.choose_side(0, Side::Current);
         let layout = output_layout(&state);
+        let unresolved = Origin::Unresolved(1);
         assert_eq!(
             layout.origins,
-            vec![Origin::Common, Origin::Side(Side::Current), Origin::Common, Origin::Common]
+            vec![
+                Origin::Common,
+                Origin::Side(Side::Current),
+                Origin::Common,
+                unresolved,
+                unresolved,
+                unresolved,
+                unresolved,
+                unresolved,
+                Origin::Common,
+            ]
         );
-        // The second conflict is unresolved: it sits before "c" (line 3).
         assert_eq!(layout.unresolved, vec![(3, 1)]);
-        assert_eq!(layout.conflict_lines, vec![1, 3]);
+        assert_eq!(layout.conflict_lines, vec![1..2, 3..8]);
 
-        // Typing two lines in place of "x": only they become hand-written, "b" and "c" keep
-        // their origin and the unresolved marker moves down by one line.
-        state.proposal = "a\nx1\nx2\nb\nc\n".into();
+        // Typing two lines in place of "x": only they become hand-written, the other lines keep
+        // their origin and the unresolved conflict moves down by one line.
+        state.proposal = state.proposal.replacen("x\n", "x1\nx2\n", 1);
         assert!(state.has_manual_edits());
         let layout = output_layout(&state);
-        assert_eq!(
-            layout.origins,
-            vec![Origin::Common, Origin::Manual, Origin::Manual, Origin::Common, Origin::Common]
-        );
+        assert_eq!(&layout.origins[..4], &[Origin::Common, Origin::Manual, Origin::Manual, Origin::Common]);
         assert_eq!(layout.unresolved, vec![(4, 1)]);
-        assert!(state.can_save(), "no markers left in a hand-written output");
-        state.proposal.push_str(">>>>>>> theirs\n");
+        assert_eq!(layout.edited, vec![true, false]);
+        assert!(!state.can_save(), "the second conflict is still unresolved");
+    }
+
+    /// Typing in one conflict used to pause the A/B selections of every other one, and made the
+    /// output savable with every conflict not picked yet left out of the file.
+    #[test]
+    fn typing_in_one_conflict_leaves_the_others_pickable_and_unsaved() {
+        let mut state = ConflictEditorState::new(
+            "file.txt".into(),
+            versions(concat!(
+                "a\n<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\n",
+                "b\n<<<<<<< ours\nz\n=======\nw\n>>>>>>> theirs\n",
+                "c\n<<<<<<< ours\nm\n=======\nn\n>>>>>>> theirs\nd\n",
+            )),
+        );
+        state.toggle_line(0, line(Side::Current, 0));
+        // A stray line typed right after the first conflict's pick is outside every conflict.
+        state.proposal = state.proposal.replacen("x\n", "x\njjjj\n", 1);
+        assert!(state.has_manual_edits());
+        assert!(!state.can_save(), "two conflicts are still unresolved");
+        assert_eq!(state.resolved_count(), 1);
+        assert!((0..3).all(|conflict| !state.is_locked(conflict)));
+
+        // The second conflict is still pickable, and the typed line stays.
+        state.toggle_line(1, line(Side::Incoming, 0));
+        assert!(state.proposal.starts_with("a\nx\njjjj\nb\nw\nc\n<<<<<<< A\n"), "{:?}", state.proposal);
         assert!(!state.can_save());
+        state.choose_side(2, Side::Current);
+        assert_eq!(state.proposal, "a\nx\njjjj\nb\nw\nc\nm\nd\n");
+        assert!(state.can_save());
+
+        // Changing a picked line locks that conflict: picks there are ignored, "Take all"
+        // skips it and the others still follow.
+        state.proposal = state.proposal.replacen("x\n", "x edited\n", 1);
+        assert!(state.is_locked(0) && !state.is_locked(1) && !state.is_locked(2));
+        state.toggle_line(0, line(Side::Incoming, 0));
+        assert_eq!(state.choices[0], vec![line(Side::Current, 0)]);
+        state.choose_side_everywhere(Side::Incoming);
+        assert_eq!(state.proposal, "a\nx edited\njjjj\nb\nw\nc\nn\nd\n");
+        assert!(state.is_locked(0) && state.can_save());
+
+        // Discarding the edits unlocks it.
+        state.rebuild_proposal();
+        assert!(!state.has_manual_edits() && !state.is_locked(0));
+    }
+
+    #[test]
+    fn a_conflict_typed_by_hand_is_resolved_once_its_markers_are_gone() {
+        let mut state = ConflictEditorState::new(
+            "file.txt".into(),
+            versions("a\n<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\nb\n<<<<<<< ours\nz\n=======\nw\n>>>>>>> theirs\nc\n"),
+        );
+        state.choose_side(1, Side::Current);
+        // Writing inside the markers is not a resolution yet.
+        state.proposal = state.proposal.replacen("x\n", "x\nmerged\n", 1);
+        assert!(state.is_locked(0));
+        assert!(!state.is_resolved(0) && !state.can_save());
+        // Removing them is.
+        state.proposal = "a\nx\nmerged\ny\nb\nz\nc\n".into();
+        assert!(state.is_resolved(0) && state.can_save());
+        let layout = output_layout(&state);
+        assert_eq!(layout.conflict_lines[0], 1..4);
+        assert!(layout.unresolved.is_empty());
+
+        // Deleting a conflict's lines entirely resolves it with nothing.
+        state.proposal = "a\nb\nz\nc\n".into();
+        assert!(state.is_resolved(0) && state.can_save());
+
+        // Editing only the line next to an unresolved conflict does not resolve it.
+        state.rebuild_proposal();
+        state.proposal = state.proposal.replacen("a\n", "A\n", 1);
+        assert!(!state.is_locked(0) && !state.is_resolved(0) && !state.can_save());
     }
 
     #[test]
@@ -1979,7 +2209,10 @@ n
 
         state.clear_conflict(0);
         state.clear_conflict(1);
-        assert_eq!(state.proposal, "mid\n");
+        assert_eq!(
+            state.proposal,
+            "<<<<<<< A\none\n=======\nuno\n>>>>>>> B\nmid\n<<<<<<< A\ntwo\n=======\ndos\n>>>>>>> B\n"
+        );
         assert!(state.completed.iter().all(|done| !*done));
     }
 
@@ -2039,7 +2272,7 @@ n
         state.toggle_line(0, line(Side::Current, 1));
         assert_eq!(state.proposal, "");
         let layout = output_layout(&state);
-        assert_eq!(layout.conflict_lines, vec![0]);
+        assert_eq!(layout.conflict_lines, vec![0..0]);
         draw(&mut state);
 
         state.choose_side(0, Side::Incoming);
@@ -2152,7 +2385,7 @@ n
         assert_eq!(state.last_scrolled_conflict, Some(1));
         assert!(state.pending_pane_y.is_none());
         assert!(
-            state.pending_output_lines.is_some_and(|(first, _, _)| first == 2),
+            state.pending_output_lines.is_some_and(|(first, count, _)| (first, count) == (7, 5)),
             "the output keeps centring the second conflict for a few frames"
         );
     }
@@ -2229,7 +2462,7 @@ n
         });
         output.textures_delta.clear();
         let active = format!("{} a{}", state.path, state.active_conflict);
-        let line = output_layout(state).conflict_lines[state.active_conflict];
+        let line = output_layout(state).conflict_lines[state.active_conflict].clone();
         let mut drawn = Drawn {
             pane: f32::INFINITY,
             output: f32::INFINITY,
@@ -2242,8 +2475,11 @@ n
                 drawn.pane = (shape.pos.y + shape.galley.size().y / 2.0 - middle) / row_height;
             } else if shape.galley.job.text == state.proposal {
                 drawn.output_text = shape.pos;
-                if let Some(row) = shape.galley.rows.get(line) {
-                    drawn.output = (shape.pos.y + row.rect().center().y - middle) / row_height;
+                // The middle of the conflict's lines (all of an unresolved one's markers).
+                let last = line.end.max(line.start + 1) - 1;
+                if let (Some(first), Some(last)) = (shape.galley.rows.get(line.start), shape.galley.rows.get(last)) {
+                    let centre = (first.rect().min.y + last.rect().max.y) / 2.0;
+                    drawn.output = (shape.pos.y + centre - middle) / row_height;
                 }
             }
         }

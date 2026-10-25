@@ -29,6 +29,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - The Changes tree could keep showing the files of the previously opened repository, or files
   no longer changed, when as many files as before were listed (a submodule of another
   repository shown as changed, say).
+- Typing in the merge tool's output, even a stray key, paused the A/B checkboxes of every
+  conflict in the file. Now only the conflicts whose lines were edited are locked; the others
+  can still be picked, around the typed text.
+- After typing in the merge tool's output, *Save and mark resolved* was enabled with conflicts
+  still unpicked, and saving left their lines (both sides) out of the file. An unresolved
+  conflict now stays in the output as both sides between `<<<<<<<`/`>>>>>>>` markers, and
+  saving needs every conflict picked or edited free of markers.
 - Opening a conflicted file after a shorter one could leave the merge tool's A/B panes away from
   the conflict: they bounced off the end of the previous file and drifted on.
 - Undo in the merge tool's output could bring back the previous file's output, which *Save and
