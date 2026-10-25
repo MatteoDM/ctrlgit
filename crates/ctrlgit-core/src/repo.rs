@@ -404,7 +404,7 @@ fn assemble_repo_state_with_status(
         (parsed, more)
     };
 
-    let rows: Vec<Row> = commits
+    let rows: Vec<Row> = children_before_parents(commits)
         .into_iter()
         .map(|commit| Row {
             hash: commit.hash,
@@ -478,6 +478,48 @@ fn assemble_repo_state_with_status(
         parent_repo,
     };
     Ok((state, status_out))
+}
+
+/// `commits` reordered so every commit comes after all of its children in the list, otherwise
+/// in the order given. `git log`'s default order is by committer date alone, so a commit dated
+/// before its parent (clock skew) is listed after that parent; the graph would leave the
+/// child's lane open to the bottom, waiting for a parent it already drew above.
+fn children_before_parents(commits: Vec<Commit>) -> Vec<Commit> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let index: HashMap<&str, usize> =
+        commits.iter().enumerate().map(|(i, c)| (c.hash.as_str(), i)).collect();
+    let mut misplaced = false;
+    let mut children = vec![0usize; commits.len()];
+    for (i, commit) in commits.iter().enumerate() {
+        for parent in &commit.parents {
+            if let Some(&p) = index.get(parent.as_str()) {
+                children[p] += 1;
+                misplaced |= p < i;
+            }
+        }
+    }
+    if !misplaced {
+        return commits;
+    }
+    // Kahn's algorithm, always taking the earliest ready commit: an already valid prefix stays put.
+    let mut ready: BinaryHeap<Reverse<usize>> =
+        (0..commits.len()).filter(|&i| children[i] == 0).map(Reverse).collect();
+    let mut order = Vec::with_capacity(commits.len());
+    while let Some(Reverse(i)) = ready.pop() {
+        order.push(i);
+        for parent in &commits[i].parents {
+            if let Some(&p) = index.get(parent.as_str()) {
+                children[p] -= 1;
+                if children[p] == 0 {
+                    ready.push(Reverse(p));
+                }
+            }
+        }
+    }
+    drop(index);
+    let mut slots: Vec<Option<Commit>> = commits.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
 }
 
 fn internal_stash_commit_hashes(stashes: &[Stash]) -> HashSet<String> {

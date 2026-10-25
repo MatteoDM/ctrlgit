@@ -276,3 +276,36 @@ fn test_submodule_assembly_and_superproject() {
     let parent = state.parent_repo.unwrap();
     assert_eq!(parent.name, "gen2lvi_fw");
 }
+
+#[test]
+fn a_commit_dated_before_its_parent_is_still_listed_above_it() {
+    let root = std::env::temp_dir().join(format!("ctrlgit_skew_graph_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create temp repo");
+    run_git(&root, &["init", "-b", "main"]);
+    run_git(&root, &["config", "user.name", "CtrlGit Test"]);
+    run_git(&root, &["config", "user.email", "ctrlgit@example.invalid"]);
+    let commit_at = |message: &str, date: &str| {
+        let output = Command::new("git")
+            .args(["commit", "--allow-empty", "-m", message])
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_DATE", date)
+            .current_dir(&root)
+            .output()
+            .expect("git should start");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    };
+    commit_at("root", "@1000000000 +0000");
+    commit_at("parent", "@1000000300 +0000");
+    run_git(&root, &["branch", "skewed"]);
+    commit_at("newest", "@1000000400 +0000");
+    run_git(&root, &["checkout", "skewed"]);
+    // Committed on a machine whose clock was behind: older than its own parent.
+    commit_at("skewed child", "@1000000200 +0000");
+
+    let state = assemble_repo_state(root.to_str().unwrap(), 100, None, None, &AppConfig::default())
+        .expect("assemble state");
+    let subjects: Vec<&str> = state.rows.iter().map(|r| r.subject.as_str()).collect();
+    assert_eq!(subjects, ["newest", "skewed child", "parent", "root"]);
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -23,6 +23,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the first.
 
 ### Fixed
+- A commit dated before its parent (made on a machine with its clock behind) was listed below
+  that parent, and the graph drew its branch line on to the bottom of the history without ever
+  reaching a commit. Commits now always come above their parents.
 - The Changes tree could keep showing the files of the previously opened repository, or files
   no longer changed, when as many files as before were listed (a submodule of another
   repository shown as changed, say).
