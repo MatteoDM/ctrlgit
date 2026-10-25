@@ -38,6 +38,15 @@ pub fn operation_texts(repo: &RepoState, kind: &str) -> (String, String, String)
     }
 }
 
+/// Names the operation in progress and the commit it stopped at: the commit message edited in
+/// the panel belongs to it, and is replaced by git's once another one is shown.
+pub fn operation_message_key(repo: &RepoState, kind: &str) -> String {
+    repo.operation_detail
+        .as_ref()
+        .map(|d| format!("{}:{}:{}:{}", d.kind, d.source, d.target, d.commit.as_deref().unwrap_or("")))
+        .unwrap_or_else(|| kind.to_string())
+}
+
 /// One file row: badge, path, selection highlight. Returns the row's response.
 fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, selected: bool) -> egui::Response {
     let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
@@ -72,11 +81,7 @@ pub fn render_operation_panel(
     let selected_path = state.selected_file.as_ref().map(|f| f.path.clone());
 
     // The message git prepared, kept while the same operation is shown so edits survive refreshes.
-    let message_key = repo
-        .operation_detail
-        .as_ref()
-        .map(|d| format!("{}:{}:{}:{}", d.kind, d.source, d.target, d.commit.as_deref().unwrap_or("")))
-        .unwrap_or_else(|| kind.to_string());
+    let message_key = operation_message_key(repo, kind);
     if state.operation_message_key.as_deref() != Some(message_key.as_str()) {
         state.operation_message_key = Some(message_key);
         let message = repo
@@ -131,6 +136,20 @@ pub fn render_operation_panel(
                 if kind == "merge" { "Merge commit summary" } else { "Commit summary" },
             );
             ui.add_space(6.0);
+            // A replayed commit can be dropped: the only way on when resolving left it empty.
+            if kind != "merge" {
+                let label = match &replayed {
+                    Some(commit) => format!("Skip commit {commit}"),
+                    None => "Skip this commit".to_string(),
+                };
+                let skip = ui
+                    .add(egui::Button::new(egui::RichText::new(label).font(font_small()).color(text_dim())).frame(false))
+                    .on_hover_text("Drop this commit (and any resolution of its conflicts) and go on with the next one");
+                if skip.clicked() {
+                    action = Some(InspectorAction::SkipOperation(kind.to_string()));
+                }
+                ui.add_space(4.0);
+            }
             let spacing = ui.spacing().item_spacing.x;
             let half = ((ui.available_width() - spacing) / 2.0).max(60.0);
             ui.horizontal(|ui| {

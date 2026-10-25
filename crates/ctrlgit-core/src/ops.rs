@@ -652,7 +652,11 @@ pub fn continue_operation(root: &str, kind: &str, message: Option<&str>) -> AppR
             }
         },
         "rebase" | "cherry-pick" | "revert" => {
-            git_exec_env(root, &[kind, "--continue"], &no_editor)?;
+            let result = git_exec_env(root, &[kind, "--continue"], &no_editor);
+            if kind == "rebase" {
+                crate::interactive_rebase::clean_rebase_work_dir(root);
+            }
+            result?;
         }
         other => {
             return Err(AppError::GitError(format!("No {other} in progress to continue.")));
@@ -665,10 +669,63 @@ pub fn continue_operation(root: &str, kind: &str, message: Option<&str>) -> AppR
 pub fn abort_operation(root: &str, kind: &str) -> AppResult<()> {
     match kind {
         "merge" | "rebase" | "cherry-pick" | "revert" => {
-            git_exec(root, &[kind, "--abort"])?;
+            let result = git_exec(root, &[kind, "--abort"]);
+            if kind == "rebase" {
+                crate::interactive_rebase::clean_rebase_work_dir(root);
+            }
+            result?;
             Ok(())
         }
         other => Err(AppError::GitError(format!("No {other} in progress to abort."))),
+    }
+}
+
+/// How old a lock file must be before it counts as left by an interrupted Git command: git holds
+/// one for the moment it writes the index or HEAD, never for this long.
+pub const STALE_LOCK_AGE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A lock file in the worktree's Git directory (`index.lock`, `HEAD.lock`) left by a Git command
+/// that was stopped midway, such as when CtrlGit was closed during a rebase: every later
+/// command that writes the index fails until it is removed. Returns its path and age, or `None`
+/// when there is none or it is recent enough to belong to a command still running.
+pub fn stale_lock_file(root: &str) -> Option<(std::path::PathBuf, std::time::Duration)> {
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
+    ["index.lock", "HEAD.lock"].into_iter().find_map(|name| {
+        let path = git_dir.join(name);
+        let age = std::fs::metadata(&path).ok()?.modified().ok()?.elapsed().unwrap_or_default();
+        (age >= STALE_LOCK_AGE).then_some((path, age))
+    })
+}
+
+/// Removes the lock file [`stale_lock_file`] found, if it is still there and still stale.
+pub fn remove_stale_lock_file(root: &str) -> AppResult<String> {
+    let (path, _) = stale_lock_file(root).ok_or_else(|| {
+        AppError::General("No stale Git lock file to remove.".to_string())
+    })?;
+    std::fs::remove_file(&path)?;
+    Ok(path.display().to_string())
+}
+
+/// Whether a git error says a lock file is in the way ("Unable to create '.../index.lock':
+/// File exists").
+pub fn is_lock_file_error(error: &str) -> bool {
+    error.contains(".lock") && (error.contains("File exists") || error.contains("Another git process"))
+}
+
+/// Skips the commit a rebase, cherry-pick or revert stopped at, dropping its changes (and any
+/// resolution of them) and going on with the next one. The way past a commit that became empty
+/// once its conflicts were resolved, which a cherry-pick or revert cannot continue with.
+pub fn skip_operation(root: &str, kind: &str) -> AppResult<()> {
+    match kind {
+        "rebase" | "cherry-pick" | "revert" => {
+            let result = git_exec_env(root, &[kind, "--skip"], &[("GIT_EDITOR", "true")]);
+            if kind == "rebase" {
+                crate::interactive_rebase::clean_rebase_work_dir(root);
+            }
+            result?;
+            Ok(())
+        }
+        other => Err(AppError::GitError(format!("A {other} has no commit to skip."))),
     }
 }
 
@@ -1873,13 +1930,11 @@ pub fn search_commits(root: &str, query: &str, mode: &str) -> AppResult<Vec<Stri
 }
 
 pub fn rebase_continue(root: &str) -> AppResult<()> {
-    git_exec(root, &["rebase", "--continue"])?;
-    Ok(())
+    continue_operation(root, "rebase", None)
 }
 
 pub fn rebase_abort(root: &str) -> AppResult<()> {
-    git_exec(root, &["rebase", "--abort"])?;
-    Ok(())
+    abort_operation(root, "rebase")
 }
 
 pub fn merge_abort(root: &str) -> AppResult<()> {

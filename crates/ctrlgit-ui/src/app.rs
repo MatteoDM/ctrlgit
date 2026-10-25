@@ -101,6 +101,16 @@ pub enum PromptModal {
     AbortOperationConfirm {
         operation: String,
     },
+    /// A lock file left by an interrupted Git command blocks the repository.
+    RemoveStaleLock {
+        path: String,
+        minutes: u64,
+    },
+    SkipCommitConfirm {
+        operation: String,
+        /// The commit being skipped (short hash), when known.
+        commit: Option<String>,
+    },
     StashSave {
         message: String,
         staged_only: bool,
@@ -128,6 +138,15 @@ pub enum PromptModal {
     DeleteAllTagsConfirm {
         commit_hash: String,
         tags: Vec<String>,
+    },
+    /// Leaving the repository, or quitting, would lose unsaved work or stop a running Git
+    /// command midway.
+    LeaveConfirm {
+        target: LeaveTarget,
+        /// What would be lost or interrupted, one sentence each.
+        reasons: Vec<String>,
+        /// A Git command is still running (quitting can wait for it).
+        running: bool,
     },
     ConflictResolver {
         paths: Vec<String>,
@@ -163,6 +182,15 @@ enum DialogRun {
     /// A confirmed destructive action, queued like the others.
     Destructive(DestructiveAction),
     Job(QueuedJob),
+    /// Leave the repository or quit, confirmed; `wait` quits once the running Git command ends.
+    Leave { target: LeaveTarget, wait: bool },
+}
+
+/// Where the user is going when work would be lost on the way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeaveTarget {
+    OpenRepository(String),
+    Quit,
 }
 
 impl DialogRun {
@@ -500,9 +528,10 @@ pub struct CtrlGitApp {
     diff_collapse_unchanged: bool,
     pub window_focused: bool,
 
-    /// Results of the external merge tool: the file and what happened once the tool closed.
-    pub merge_tool_tx: crossbeam_channel::Sender<(String, Result<MergeToolOutcome, String>)>,
-    pub merge_tool_rx: crossbeam_channel::Receiver<(String, Result<MergeToolOutcome, String>)>,
+    /// Results of the external merge tool: the repository, the file and what happened once the
+    /// tool closed.
+    pub merge_tool_tx: crossbeam_channel::Sender<(String, String, Result<MergeToolOutcome, String>)>,
+    pub merge_tool_rx: crossbeam_channel::Receiver<(String, String, Result<MergeToolOutcome, String>)>,
     pub auto_fetch_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
     pub auto_fetch_rx: crossbeam_channel::Receiver<(String, Result<(), String>)>,
     pub auto_fetch_running: bool,
@@ -510,9 +539,19 @@ pub struct CtrlGitApp {
     /// The last background fetch failed; the error is reported once, not on every retry.
     pub auto_fetch_failing: bool,
 
-    pub git_action_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
-    pub git_action_rx: crossbeam_channel::Receiver<(String, Result<(), String>)>,
+    /// Results of `run_git_action_async`: the repository it ran in, its label and outcome.
+    pub git_action_tx: crossbeam_channel::Sender<(String, String, Result<(), String>)>,
+    pub git_action_rx: crossbeam_channel::Receiver<(String, String, Result<(), String>)>,
     pub git_action_running: bool,
+    /// The label of the running `run_git_action_async` action.
+    git_action_label: Option<String>,
+    /// Quitting was confirmed: the next close request goes through.
+    quit_confirmed: bool,
+    /// Quit as soon as no Git command is running any more.
+    quit_when_idle: bool,
+    /// The commit message edited in the operation panel of a repository left meanwhile, by root:
+    /// the operation's key, summary and description, given back on return.
+    operation_messages: HashMap<String, (String, String, String)>,
     /// Set after an Undo; Redo restores it until another Git action runs.
     pub redo_available: bool,
     /// The theme colors last applied, so a theme picked in Settings repaints on the next frame.
@@ -735,6 +774,10 @@ impl CtrlGitApp {
             git_action_tx,
             git_action_rx,
             git_action_running: false,
+            git_action_label: None,
+            quit_confirmed: false,
+            quit_when_idle: false,
+            operation_messages: HashMap::new(),
             redo_available: false,
             applied_theme: None,
             status_after_refresh: None,
@@ -1512,7 +1555,7 @@ impl CtrlGitApp {
             .name("ctrlgit-merge-tool".into())
             .spawn(move || {
                 let result = run_merge_tool(&root, &path, &command).map_err(|error| error.to_string());
-                let _ = tx.send((path, result));
+                let _ = tx.send((root, path, result));
                 ctx.request_repaint();
             });
         if spawned.is_err() {
@@ -1524,8 +1567,23 @@ impl CtrlGitApp {
     }
 
     /// After the merge tool closed: a file without conflict markers is staged as resolved and the
-    /// next conflict opens; otherwise the editor reloads what the tool saved.
-    fn finish_merge_tool(&mut self, path: String, result: Result<MergeToolOutcome, String>) {
+    /// next conflict opens; otherwise the editor reloads what the tool saved. A tool opened in a
+    /// repository no longer shown resolves the file there, never in the one on screen.
+    fn finish_merge_tool(&mut self, root: String, path: String, result: Result<MergeToolOutcome, String>) {
+        if root != self.repo_root {
+            let name = repo_display_name(&root);
+            let message = match result {
+                Ok(outcome) if !outcome.markers_remain => match mark_conflict_resolved(&root, &path) {
+                    Ok(()) => format!("Resolved '{path}' in {name} with {}", outcome.tool),
+                    Err(error) => format!("Could not mark '{path}' as resolved in {name}: {error}"),
+                },
+                Ok(outcome) => format!("{} closed; '{path}' in {name} still has conflict markers", outcome.tool),
+                Err(error) => format!("{error} (in {name})"),
+            };
+            self.repo_cache.retain(|cached| cached.root != root);
+            self.set_status(message);
+            return;
+        }
         let editing_this = self
             .inspector_state
             .conflict_editor
@@ -1781,17 +1839,19 @@ impl CtrlGitApp {
         self.redo_available = false;
 
         self.git_action_running = true;
+        self.git_action_label = Some(label.to_string());
         self.set_status(format!("{}…", label));
         let tx = self.git_action_tx.clone();
         let root = self.repo_root.clone();
         if let Err(error) = std::thread::Builder::new()
             .name("ctrlgit-git-action".into())
             .spawn(move || {
-                let result = action(root).map_err(|error| error.to_string());
-                let _ = tx.send((label.to_string(), result));
+                let result = action(root.clone()).map_err(|error| error.to_string());
+                let _ = tx.send((root, label.to_string(), result));
             })
         {
             self.git_action_running = false;
+            self.git_action_label = None;
             self.set_status(format!("Could not start {}: {}", label, error));
         }
     }
@@ -2324,7 +2384,136 @@ impl CtrlGitApp {
         self.refresh_state();
     }
 
+    /// Opens the repository at `path`, asking first when leaving the current one would lose work
+    /// not saved yet (picks in the merge tool, an interactive rebase plan being edited).
     pub fn open_repository(&mut self, path: String) {
+        let target = canonical_path(std::path::Path::new(&path))
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| path.clone());
+        let reasons = self.unsaved_work(false);
+        if target != self.repo_root && !reasons.is_empty() {
+            self.prompt_modal = Some(PromptModal::LeaveConfirm {
+                target: LeaveTarget::OpenRepository(path),
+                reasons,
+                running: false,
+            });
+            return;
+        }
+        self.open_repository_now(path);
+    }
+
+    /// What leaving the repository (or quitting, with `quitting`) would lose, one sentence each.
+    /// The repository itself keeps any operation in progress and its conflicts either way.
+    fn unsaved_work(&self, quitting: bool) -> Vec<String> {
+        let mut reasons = Vec::new();
+        if let Some(editor) = self.inspector_state.conflict_editor.as_ref() {
+            if editor.has_unsaved_work() {
+                reasons.push(format!(
+                    "Your picks and edits in the merge tool for '{}' are not saved; the file keeps its conflict.",
+                    editor.path
+                ));
+            }
+            if quitting && editor.external_running {
+                reasons.push(format!(
+                    "{} is still open on '{}'; CtrlGit will not mark it resolved when it closes.",
+                    editor.external_tool.as_deref().unwrap_or("The merge tool"),
+                    editor.path
+                ));
+            }
+        }
+        if self.rebase_editor.as_ref().is_some_and(|editor| editor.is_modified()) {
+            reasons.push("The interactive rebase plan you are editing has not been started.".to_string());
+        }
+        // Kept per repository when switching; only quitting loses it.
+        if quitting && self.operation_message_edited() {
+            reasons.push("The commit message you edited for the operation in progress is not used yet.".to_string());
+        }
+        reasons
+    }
+
+    /// The Git command still running, as a sentence, if any: quitting would stop it midway.
+    fn running_work(&self) -> Option<String> {
+        let what = match (&self.git_action_label, self.local_jobs_pending) {
+            (Some(label), _) => format!("{label} is still running"),
+            (None, 0) => return None,
+            (None, 1) => "A Git command is still running".to_string(),
+            (None, jobs) => format!("{jobs} Git commands are still running"),
+        };
+        Some(format!(
+            "{what}. Quitting now stops Git midway: a rebase, merge or cherry-pick stays in progress, to continue or abort when you reopen the repository."
+        ))
+    }
+
+    /// Handles the window's close button (and File > Quit): quits at once when nothing would be
+    /// lost, otherwise cancels the close and asks.
+    fn handle_close_request(&mut self, ctx: &egui::Context, requested: bool) {
+        if requested && !self.quit_confirmed {
+            let running = self.running_work();
+            let mut reasons = self.unsaved_work(true);
+            if let Some(running) = &running {
+                reasons.insert(0, running.clone());
+            }
+            if !reasons.is_empty() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.prompt_modal = Some(PromptModal::LeaveConfirm {
+                    target: LeaveTarget::Quit,
+                    reasons,
+                    running: running.is_some(),
+                });
+            }
+        }
+        if self.quit_when_idle && self.running_work().is_none() {
+            self.quit_when_idle = false;
+            self.quit_confirmed = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Why committing now would record a submodule in the middle of an operation (its HEAD is
+    /// a half-replayed commit), if a staged submodule is.
+    fn unfinished_submodule_staged(&self) -> Option<String> {
+        let repo = self.repo_state.as_ref()?;
+        let submodule = repo.submodules.iter().find(|submodule| {
+            submodule.operation.is_some() && repo.working.staged.iter().any(|file| file.path == submodule.path)
+        })?;
+        Some(format!(
+            "Submodule '{}' is in the middle of a {}: finish or abort it there, or unstage it, before committing",
+            submodule.path,
+            submodule.operation.as_deref().unwrap_or("operation")
+        ))
+    }
+
+    /// Asks to remove a lock file an interrupted Git command left in the repository, if there is
+    /// one. Returns whether it asked.
+    fn offer_stale_lock_removal(&mut self) -> bool {
+        let Some((path, age)) = stale_lock_file(&self.repo_root) else {
+            return false;
+        };
+        self.prompt_modal = Some(PromptModal::RemoveStaleLock {
+            path: path.display().to_string(),
+            minutes: age.as_secs() / 60,
+        });
+        true
+    }
+
+    /// Whether the commit message in the operation panel differs from the one git prepared.
+    fn operation_message_edited(&self) -> bool {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return false;
+        };
+        let Some(kind) = repo.operation.as_deref() else {
+            return false;
+        };
+        let state = &self.inspector_state;
+        if state.operation_message_key.as_deref() != Some(crate::inspector::operation_panel::operation_message_key(repo, kind).as_str()) {
+            return false;
+        }
+        let prepared = repo.operation_detail.as_ref().and_then(|d| d.message.clone()).unwrap_or_default();
+        crate::inspector::panel_kit::split_message(&prepared)
+            != (state.operation_summary.clone(), state.operation_description.clone())
+    }
+
+    fn open_repository_now(&mut self, path: String) {
         // A repository deleted or moved since it was listed: forget it and stay on the current
         // one, or, if that is gone too, open the first listed repository that still exists.
         if !std::path::Path::new(&path).join(".git").exists() {
@@ -2353,6 +2542,21 @@ impl CtrlGitApp {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or(path);
 
+        // A commit message edited for the operation in progress waits for the return.
+        if path != self.repo_root
+            && self.operation_message_edited()
+            && let Some(key) = self.inspector_state.operation_message_key.clone()
+        {
+            self.operation_messages.insert(
+                self.repo_root.clone(),
+                (
+                    key,
+                    std::mem::take(&mut self.inspector_state.operation_summary),
+                    std::mem::take(&mut self.inspector_state.operation_description),
+                ),
+            );
+        }
+
         // Keep the repository being left, unfiltered and at the default depth, for a quick return.
         let initial_limit = self.config.initial_load_commits as usize;
         let previous_state = self.repo_state.take();
@@ -2377,6 +2581,19 @@ impl CtrlGitApp {
             .position(|cached| cached.root == path)
             .map(|index| self.repo_cache.remove(index));
 
+        if path != self.repo_root {
+            // The panel compares the key with the operation shown: a stale one is replaced.
+            let restored = self.operation_messages.remove(&path);
+            let state = &mut self.inspector_state;
+            match restored {
+                Some((key, summary, description)) => {
+                    state.operation_message_key = Some(key);
+                    state.operation_summary = summary;
+                    state.operation_description = description;
+                }
+                None => state.operation_message_key = None,
+            }
+        }
         self.repo_root = path.clone();
         self.rebase_editor = None;
         self.last_periodic_refresh = Instant::now();
@@ -2759,6 +2976,8 @@ impl CtrlGitApp {
 
 impl eframe::App for CtrlGitApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        self.handle_close_request(ctx, close_requested);
         ctrlgit_core::git::inproc::set_enabled(self.config.git_in_process_reads);
         // The Settings page and the diff toolbar both change the diff style.
         self.inspector_state.diff_mode = diff_mode_of(&self.config.diff_style);
@@ -2804,8 +3023,8 @@ impl eframe::App for CtrlGitApp {
         }
 
         self.maybe_start_auto_fetch(ctx);
-        while let Ok((path, result)) = self.merge_tool_rx.try_recv() {
-            self.finish_merge_tool(path, result);
+        while let Ok((root, path, result)) = self.merge_tool_rx.try_recv() {
+            self.finish_merge_tool(root, path, result);
         }
         while let Ok((root, result)) = self.auto_fetch_rx.try_recv() {
             self.auto_fetch_running = false;
@@ -2832,6 +3051,11 @@ impl eframe::App for CtrlGitApp {
         while let Ok((root, result, follow_up)) = self.local_result_rx.try_recv() {
             self.local_jobs_pending = self.local_jobs_pending.saturating_sub(1);
             if root != self.repo_root {
+                // A job queued before switching repository: a failure there is still reported.
+                if let Err(message) = result {
+                    self.set_status(format!("{message} (in {})", repo_display_name(&root)));
+                }
+                self.repo_cache.retain(|cached| cached.root != root);
                 continue;
             }
             match (result, follow_up) {
@@ -2846,7 +3070,12 @@ impl eframe::App for CtrlGitApp {
                         self.after_local_job(follow_up);
                     }
                 }
-                (Err(message), _) => self.set_status(message),
+                (Err(message), _) => {
+                    if is_lock_file_error(&message) {
+                        self.offer_stale_lock_removal();
+                    }
+                    self.set_status(message)
+                }
             }
             // One refresh once the queue drains, not one per queued click.
             if self.local_jobs_pending == 0 {
@@ -3036,8 +3265,21 @@ impl eframe::App for CtrlGitApp {
             ctx.request_repaint();
         }
 
-        while let Ok((label, result)) = self.git_action_rx.try_recv() {
+        while let Ok((root, label, result)) = self.git_action_rx.try_recv() {
             self.git_action_running = false;
+            self.git_action_label = None;
+            // Started in a repository no longer shown: say how it went, naming it, and leave
+            // this one alone (no force-push prompt, no conflict hint for the wrong repository).
+            if root != self.repo_root {
+                let name = repo_display_name(&root);
+                match result {
+                    Ok(()) => self.set_status(format!("{label} completed in {name}")),
+                    Err(error) => self.set_status(format!("{label} failed in {name}: {error}")),
+                }
+                self.repo_cache.retain(|cached| cached.root != root);
+                ctx.request_repaint();
+                continue;
+            }
             // Discard any repository snapshot started while the Git action was
             // in progress, then start a fresh one from the completed state.
             let status = match result {
@@ -3064,6 +3306,13 @@ impl eframe::App for CtrlGitApp {
                             .to_string(),
                     )
                 }
+                Err(error) if is_lock_file_error(&error) && self.offer_stale_lock_removal() => {
+                    Some(format!("{label} failed: a Git lock file is in the way"))
+                }
+                Err(error) if label.starts_with("Continue") && error.contains("is now empty") => Some(
+                    "Nothing is left to commit once the conflicts were resolved: skip this commit, or abort"
+                        .to_string(),
+                ),
                 Err(error) => Some(format!("{} failed: {}", label, error)),
             };
             self.status_after_refresh = status;
@@ -4133,6 +4382,14 @@ impl eframe::App for CtrlGitApp {
                                         InspectorAction::ContinueOperation { kind, message } => {
                                             self.continue_operation(kind, message);
                                         }
+                                        InspectorAction::SkipOperation(operation) => {
+                                            let commit = self
+                                                .repo_state
+                                                .as_ref()
+                                                .and_then(|repo| repo.operation_detail.as_ref())
+                                                .and_then(|detail| detail.commit.clone());
+                                            self.prompt_modal = Some(PromptModal::SkipCommitConfirm { operation, commit });
+                                        }
                                         InspectorAction::AbortOperation(operation) => {
                                             self.prompt_modal = Some(PromptModal::AbortOperationConfirm { operation });
                                         }
@@ -4160,13 +4417,17 @@ impl eframe::App for CtrlGitApp {
                                             self.request_destructive(DestructiveAction::DiscardAll);
                                         }
                                         InspectorAction::Commit { message, amend } => {
-                                            // Queued behind any staging still running, so it
-                                            // commits exactly what was staged before the click.
-                                            self.queue_local_job("Committing", None, move |root| {
-                                                commit_changes(root, &message, amend)
-                                                    .map(|_| "Changes committed".to_string())
-                                                    .map_err(|e| format!("Commit failed: {}", e))
-                                            });
+                                            if let Some(refusal) = self.unfinished_submodule_staged() {
+                                                self.set_status(refusal);
+                                            } else {
+                                                // Queued behind any staging still running, so it
+                                                // commits exactly what was staged before the click.
+                                                self.queue_local_job("Committing", None, move |root| {
+                                                    commit_changes(root, &message, amend)
+                                                        .map(|_| "Changes committed".to_string())
+                                                        .map_err(|e| format!("Commit failed: {}", e))
+                                                });
+                                            }
                                         }
                                         InspectorAction::RewordCommitPrompt { hash } => {
                                             self.open_reword_prompt(hash);
@@ -4953,6 +5214,18 @@ impl eframe::App for CtrlGitApp {
                 self.queue_local_job(&label, follow_up, job);
             }
             Some(DialogRun::Destructive(action)) => self.queue_destructive(action),
+            Some(DialogRun::Leave { target: LeaveTarget::OpenRepository(path), .. }) => {
+                self.open_repository_now(path);
+            }
+            Some(DialogRun::Leave { target: LeaveTarget::Quit, wait }) => {
+                if wait {
+                    self.quit_when_idle = true;
+                    self.set_status("Quitting once the running Git command finishes…");
+                } else {
+                    self.quit_confirmed = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
             None => {
                 if let Some(msg) = msg {
                     self.set_status(msg);
@@ -5059,6 +5332,14 @@ impl eframe::App for CtrlGitApp {
     fn on_exit(&mut self) {
         let _ = ctrlgit_core::config::save_config(&self.config);
     }
+}
+
+/// The folder name of the repository at `root`, for messages about a repository not shown.
+fn repo_display_name(root: &str) -> String {
+    std::path::Path::new(root)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| root.to_string())
 }
 
 /// The repository to reopen at startup when none is given: the last one opened, if it is still
@@ -5229,13 +5510,14 @@ fn render_prompt_modal(
             PromptModal::AddWorktree { .. } => "Add Worktree",
             PromptModal::LockWorktree { .. } => "Lock Worktree",
             PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
-            PromptModal::AbortOperationConfirm { operation } => {
-                if operation == "rebase" {
-                    "Abort Rebase"
-                } else {
-                    "Abort Merge"
-                }
-            }
+            PromptModal::AbortOperationConfirm { operation } => match operation.as_str() {
+                "rebase" => "Abort Rebase",
+                "cherry-pick" => "Abort Cherry-pick",
+                "revert" => "Abort Revert",
+                _ => "Abort Merge",
+            },
+            PromptModal::SkipCommitConfirm { .. } => "Skip Commit",
+            PromptModal::RemoveStaleLock { .. } => "Remove Git Lock File",
             PromptModal::StashSave { .. } => "Stash Changes",
             PromptModal::BranchFromStash { .. } => "Branch from Stash",
             PromptModal::DeleteBranchConfirm { unmerged, .. } => {
@@ -5250,6 +5532,8 @@ fn render_prompt_modal(
             PromptModal::DeleteAllBranchesConfirm { .. } => "Delete All Branches on Commit",
             PromptModal::DeleteAllTagsConfirm { .. } => "Delete All Tags on Commit",
             PromptModal::ConflictResolver { .. } => "Resolve Conflicts",
+            PromptModal::LeaveConfirm { target: LeaveTarget::Quit, .. } => "Quit CtrlGit?",
+            PromptModal::LeaveConfirm { .. } => "Leave This Repository?",
         };
         let focus_now = ctx.data(|d| d.get_temp::<&'static str>(focus_key)) != Some(title);
         if focus_now {
@@ -5331,6 +5615,68 @@ fn render_prompt_modal(
                                     }
                                 },
                             );
+                        });
+                    }
+                    PromptModal::RemoveStaleLock { path, minutes } => {
+                        ui.set_min_width(420.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!(
+                                    "A Git command was stopped midway (CtrlGit or a terminal closed while it ran) and left its lock file behind {}. Until it is removed, every change to this repository fails.",
+                                    if *minutes == 0 { "less than a minute ago".to_string() } else { format!("{minutes} min ago") }
+                                ))
+                                .color(text_primary()),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(egui::RichText::new(path.as_str()).font(font_code()).color(text_dim())).wrap());
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new("Remove it only if no other Git program is working on this repository right now.")
+                                .font(font_small())
+                                .color(text_muted()),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Keep it").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button("Remove lock file", Tone::Warning)).clicked() {
+                                    status_update = Some(match remove_stale_lock_file(repo_root) {
+                                        Ok(path) => format!("Removed {path}; try again"),
+                                        Err(error) => format!("Could not remove the lock file: {error}"),
+                                    });
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::SkipCommitConfirm { operation, commit } => {
+                        let what = commit.as_deref().map(|hash| format!("commit {hash}")).unwrap_or_else(|| "this commit".to_string());
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Skip {what} and go on with the {operation}? Its changes, and how you resolved its conflicts, are dropped."
+                            ))
+                            .color(text_dim()),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Keep commit").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button("Skip commit", Tone::Warning)).clicked() {
+                                    let operation = operation.clone();
+                                    *run = DialogRun::job(queue(format!("Skipping {what}"), None, move |root| {
+                                        skip_operation(root, &operation)
+                                            .map(|()| format!("Skipped {what}"))
+                                            .map_err(|error| format!("Could not skip {what}: {error}"))
+                                    }));
+                                    close = true;
+                                }
+                            });
                         });
                     }
                     PromptModal::CreateBranch { at, name } => {
@@ -5877,6 +6223,46 @@ fn render_prompt_modal(
                                             .map_err(|e| format!("Failed to delete remote tag: {e}"))
                                     }));
                                     close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::LeaveConfirm { target, reasons, running } => {
+                        ui.set_min_width(420.0);
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            close = true;
+                        }
+                        for reason in reasons.iter() {
+                            ui.horizontal(|ui| {
+                                let (icon, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                paint_codicon(ui.painter(), icon, Codicon::Warning, warning());
+                                ui.add(egui::Label::new(egui::RichText::new(reason.as_str()).color(text_primary())).wrap());
+                            });
+                            ui.add_space(4.0);
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Stay (Esc)").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let leave_label = match target {
+                                    LeaveTarget::Quit if *running => "Quit now",
+                                    LeaveTarget::Quit => "Quit anyway",
+                                    LeaveTarget::OpenRepository(_) => "Leave anyway",
+                                };
+                                if ui.add(solid_button(leave_label, Tone::Danger)).clicked() {
+                                    *run = Some(DialogRun::Leave { target: target.clone(), wait: false });
+                                    close = true;
+                                }
+                                if *target == LeaveTarget::Quit && *running {
+                                    let wait = ui
+                                        .add(solid_button("Quit when finished", Tone::Accent))
+                                        .on_hover_text("Let the running Git command end, then quit");
+                                    if wait.clicked() {
+                                        *run = Some(DialogRun::Leave { target: target.clone(), wait: true });
+                                        close = true;
+                                    }
                                 }
                             });
                         });
@@ -7226,6 +7612,7 @@ mod tests {
             .expect("send current refresh result");
         app.git_action_tx
             .send((
+                app.repo_root.clone(),
                 "Push".into(),
                 Err("non-fast-forward update rejected".into()),
             ))

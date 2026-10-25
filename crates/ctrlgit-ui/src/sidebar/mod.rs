@@ -1420,7 +1420,7 @@ pub fn render_sidebar(
 
                     let is_uninitialized = sub.head.is_none();
                     let is_diverged = sub.ahead.unwrap_or(0) != 0 || sub.behind.unwrap_or(0) != 0 || sub.changes.unwrap_or(0) > 0;
-                    let badge_color = if sub.conflicted {
+                    let badge_color = if sub.conflicted || sub.operation.is_some() {
                         warning()
                     } else if is_uninitialized {
                         text_muted()
@@ -1429,7 +1429,9 @@ pub fn render_sidebar(
                     } else {
                         success()
                     };
-                    let badge_text = if sub.conflicted {
+                    let badge_text = if let Some(operation) = &sub.operation {
+                        format!("⚠ {operation}")
+                    } else if sub.conflicted {
                         "⚠ conflict".to_string()
                     } else if is_uninitialized {
                         "uninitialized".to_string()
@@ -1445,7 +1447,7 @@ pub fn render_sidebar(
                     } else {
                         "synced".to_string()
                     };
-                    let badge_compact = if sub.conflicted {
+                    let badge_compact = if sub.conflicted || sub.operation.is_some() {
                         "⚠".to_string()
                     } else if is_uninitialized {
                         "–".to_string()
@@ -1461,7 +1463,12 @@ pub fn render_sidebar(
 
                     let badge = RowBadge::new(badge_text, badge_compact, badge_color).outlined();
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-                    let tooltip = if sub.conflicted {
+                    let tooltip = if let Some(operation) = &sub.operation {
+                        format!(
+                            "A {operation} is in progress in {}: open it to continue or abort it. Until then its HEAD is an unfinished commit; don't commit it in the parent.",
+                            sub.path
+                        )
+                    } else if sub.conflicted {
                         format!("{} has an unresolved gitlink conflict in the parent repository", sub.path)
                     } else if let (Some(ahead), Some(behind)) = (sub.ahead, sub.behind) {
                         format!(
@@ -1744,6 +1751,12 @@ pub fn render_sidebar(
                     }
 
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    let resp = match &wt.operation {
+                        Some(operation) => resp.on_hover_text(format!(
+                            "A {operation} is in progress in this worktree: open it to continue or abort it"
+                        )),
+                        None => resp,
+                    };
                     if resp.hovered() {
                         ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1767,6 +1780,9 @@ pub fn render_sidebar(
                     paint_codicon(painter, icon_rect, Codicon::GitFork, info());
 
                     let mut badges = Vec::new();
+                    if let Some(operation) = &wt.operation {
+                        badges.push(RowBadge::new(format!("⚠ {operation}"), "⚠", warning()).outlined());
+                    }
                     if wt.locked.is_some() {
                         badges.push(RowBadge::new("locked", "🔒", warning()));
                     }

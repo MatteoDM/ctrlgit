@@ -358,6 +358,7 @@ fn submodule_sidebar_badges_show_conflicts_and_commit_direction() {
                 behind,
                 changes: Some(0),
                 conflicted,
+                operation: None,
             }],
             ..Default::default()
         };

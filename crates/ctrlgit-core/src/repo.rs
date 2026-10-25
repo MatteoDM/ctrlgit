@@ -148,6 +148,8 @@ fn submodule_digest(root: &Path, paths: &[String], working: &WorkingState) -> u6
     for path in paths {
         path.hash(&mut hasher);
         crate::git::gitdir::history_fingerprint(&root.join(path)).hash(&mut hasher);
+        // A cherry-pick stopping on a conflict leaves HEAD where it was: only its marker shows.
+        crate::git::gitdir::detect_operation(&root.join(path)).hash(&mut hasher);
         for file in working
             .staged
             .iter()
@@ -249,7 +251,11 @@ fn assemble_repo_state_with_status(
             let worktree_out =
                 read_or_git(root, inproc_state::worktree_output, &["worktree", "list", "--porcelain"])
                     .unwrap_or_default();
-            parse_worktrees(&worktree_out, root)
+            let mut worktrees = parse_worktrees(&worktree_out, root);
+            for worktree in worktrees.iter_mut().filter(|w| !w.current && !w.prunable) {
+                worktree.operation = crate::git::gitdir::detect_operation(Path::new(&worktree.path));
+            }
+            worktrees
         });
         let t_remotes = s.spawn(|| {
             let remote_out =

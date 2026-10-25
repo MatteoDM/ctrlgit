@@ -344,6 +344,7 @@ pub fn parse_worktrees(output: &str, current_root: &str) -> Vec<Worktree> {
             prunable,
             changes: None,
             locked,
+            operation: None,
         });
     }
 
@@ -839,6 +840,9 @@ pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<
                     behind,
                     changes,
                     conflicted,
+                    operation: initialized
+                        .then(|| crate::git::gitdir::detect_operation(&sub_root))
+                        .flatten(),
                 }
             }));
         }

@@ -61,6 +61,9 @@ pub struct ConflictEditorState {
     focus_request: bool,
     pub proposal: String,
     pub generated_proposal: String,
+    /// The output as the file was opened (after any automatic picks): anything else is work
+    /// the user did and has not saved.
+    opened_proposal: String,
     /// The lines of each conflict in `generated_proposal`.
     generated_ranges: Vec<Range<usize>>,
     pub versions: ConflictVersions,
@@ -150,6 +153,7 @@ impl ConflictEditorState {
             focus_request: false,
             proposal: String::new(),
             generated_proposal: String::new(),
+            opened_proposal: String::new(),
             generated_ranges: Vec::new(),
             versions,
             confirm_abort: false,
@@ -189,7 +193,14 @@ impl ConflictEditorState {
             .unwrap_or(0);
         state.rows = Arc::from(rows);
         state.rebuild_proposal();
+        state.opened_proposal.clone_from(&state.proposal);
         state
+    }
+
+    /// Whether the user picked lines or typed since the file was opened, and has not saved:
+    /// leaving the editor would lose that work (the file on disk still has its conflict).
+    pub fn has_unsaved_work(&self) -> bool {
+        self.proposal != self.opened_proposal
     }
 
     pub fn conflict_count(&self) -> usize {
@@ -412,6 +423,8 @@ impl ConflictEditorState {
         }
         if !picks.is_empty() {
             self.apply_selections();
+            // Picks made for the user are not work of theirs to lose.
+            self.opened_proposal.clone_from(&self.proposal);
         }
         picks.len()
     }

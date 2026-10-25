@@ -12,6 +12,19 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **Skip commit** in the conflicts panel of a rebase, cherry-pick or revert drops the commit it
+  stopped at and goes on with the next one. A cherry-pick or revert whose resolution left nothing
+  to commit could only be aborted before, undoing the commits already picked.
+- Quitting while a Git command runs, or with picks in the merge tool, an interactive rebase
+  plan or an edited operation message not used yet, asks first; *Quit when finished* waits for
+  the command. Opening another repository or a submodule asks too when merge-tool picks or a
+  rebase plan would be lost; an edited operation message is kept for the return.
+- A lock file left by a Git command stopped midway (`index.lock`, `HEAD.lock`) blocked every
+  change with *File exists*: CtrlGit now offers to remove it once it is older than 30 seconds.
+- Submodules and worktrees with a merge, rebase, cherry-pick or revert in progress show it in
+  the sidebar, and committing a staged submodule that is in the middle of one is refused.
+
 ### Changed
 - Compare shows every changed file in one scrolling stream, without *Load Next 25 Files*: only
   the files in view are drawn and their diffs are read as they come into view (the files on
@@ -23,6 +36,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the first.
 
 ### Fixed
+- A Git action finishing after switching repository acted on the one on screen: a push rejected
+  in the first repository offered to force push the second one's branch, and a merge tool closed
+  after switching marked the file resolved in the second repository. Results now go to the
+  repository they came from, and a failure there is reported with its name.
+- The interactive rebase's message files stayed in `.git/ctrlgit-rebase` after the rebase was
+  continued or aborted.
 - A commit dated before its parent (made on a machine with its clock behind) was listed below
   that parent, and the graph drew its branch line on to the bottom of the history without ever
   reaching a commit. Commits now always come above their parents.

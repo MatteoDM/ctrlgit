@@ -31,6 +31,8 @@ pub enum InspectorAction {
     SelectCommit(String),
     /// Finish the in-progress operation; `message` is the merge commit message.
     ContinueOperation { kind: String, message: Option<String> },
+    /// Skip the commit the rebase, cherry-pick or revert stopped at.
+    SkipOperation(String),
     AbortOperation(String),
     /// Stage these conflicted files as they are on disk.
     MarkResolved(Vec<String>),

@@ -108,6 +108,16 @@ impl RebaseEditorState {
             .collect()
     }
 
+    /// Whether the plan differs from the one the editor opened with (order, actions, messages).
+    pub fn is_modified(&self) -> bool {
+        self.rows.len() != self.original.len()
+            || self.rows.iter().zip(&self.original).any(|(row, original)| {
+                row.commit.hash != original.commit.hash
+                    || row.action != original.action
+                    || row.message != original.message
+            })
+    }
+
     pub fn reset(&mut self) {
         self.rows = self.original.clone();
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
@@ -553,6 +563,18 @@ mod tests {
             ],
             &reword.iter().map(|hash| hash.to_string()).collect(),
         )
+    }
+
+    #[test]
+    fn a_changed_plan_is_modified_until_reset() {
+        let mut state = editor(&["b"]);
+        assert!(!state.is_modified(), "rewords asked for when opening are not the user's edits");
+        state.set_action(0, RebaseAction::Drop);
+        assert!(state.is_modified());
+        state.reset();
+        assert!(!state.is_modified());
+        state.rows[1].message.push_str(" edited");
+        assert!(state.is_modified());
     }
 
     #[test]

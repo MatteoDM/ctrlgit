@@ -4108,3 +4108,271 @@ fn bench_conflicts() {
     report("save and open the next conflict (2 frames)", saves);
     eprintln!("git processes per save: {processes}");
 }
+
+/// Two repositories, each stopped at a merge conflict on `conflict.txt`.
+fn two_merge_conflict_repos(area: &Path) -> (PathBuf, PathBuf) {
+    let first = merge_conflict_repo(area);
+    let second_area = area.join("second");
+    fs::create_dir_all(&second_area).expect("create the second area");
+    (first, merge_conflict_repo(&second_area))
+}
+
+fn status_text(app: &CtrlGitApp) -> String {
+    app.status_message.as_ref().map(|m| m.0.clone()).unwrap_or_default()
+}
+
+fn has_unmerged_files(repo: &Path) -> bool {
+    !git_stdout(repo, &["ls-files", "--unmerged"]).trim().is_empty()
+}
+
+#[test]
+fn e2e_leaving_a_repository_with_unsaved_merge_tool_picks_asks_first() {
+    run_isolated("e2e_leaving_a_repository_with_unsaved_merge_tool_picks_asks_first", |area| {
+        let (first, second) = two_merge_conflict_repos(area);
+        let mut d = Driver::open(&first);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+        d.click_label("C conflict.txt");
+        d.click_label("B only");
+        assert!(d.app.inspector_state.conflict_editor.as_ref().is_some_and(|e| e.has_unsaved_work()));
+
+        // Stay: nothing changes, the picks are still there.
+        d.app.open_repository(second.to_string_lossy().into_owned());
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::LeaveConfirm { target: LeaveTarget::OpenRepository(_), .. })
+        ));
+        d.settle();
+        assert!(d.has("Leave This Repository?"), "{:?}", d.visible_labels());
+        d.click_label("Stay (Esc)");
+        assert!(d.app.prompt_modal.is_none());
+        assert_eq!(d.app.repo_root, first.to_string_lossy());
+        assert!(d.app.inspector_state.conflict_editor.as_ref().is_some_and(|e| e.has_unsaved_work()));
+
+        // Leave anyway: the second repository opens; the first keeps its conflict on disk.
+        d.app.open_repository(second.to_string_lossy().into_owned());
+        d.settle();
+        d.click_label("Leave anyway");
+        d.run_until("the second repository", |app| {
+            app.repo_root == second.to_string_lossy() && in_merge_with_conflicts(app)
+        });
+        assert!(d.app.inspector_state.conflict_editor.is_none());
+        assert!(has_unmerged_files(&first), "nothing was written to the first repository");
+
+        // Without unsaved work there is nothing to ask.
+        d.app.open_repository(first.to_string_lossy().into_owned());
+        assert!(d.app.prompt_modal.is_none());
+        assert_eq!(d.app.repo_root, first.to_string_lossy());
+    });
+}
+
+#[test]
+fn e2e_an_edited_operation_message_survives_a_visit_to_another_repository() {
+    run_isolated("e2e_an_edited_operation_message_survives_a_visit_to_another_repository", |area| {
+        let (first, second) = two_merge_conflict_repos(area);
+        let mut d = Driver::open(&first);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+        d.app.inspector_state.operation_summary = "My own merge message".into();
+        d.app.open_repository(second.to_string_lossy().into_owned());
+        assert!(d.app.prompt_modal.is_none(), "the message is kept, not lost: no question");
+        d.run_until("the second repository", |app| {
+            app.repo_root == second.to_string_lossy() && in_merge_with_conflicts(app)
+        });
+        d.settle();
+        assert_eq!(d.app.inspector_state.operation_summary, "Merge branch 'incoming'");
+
+        d.app.open_repository(first.to_string_lossy().into_owned());
+        d.run_until("the first repository", |app| {
+            app.repo_root == first.to_string_lossy() && in_merge_with_conflicts(app)
+        });
+        d.settle();
+        assert_eq!(d.app.inspector_state.operation_summary, "My own merge message");
+    });
+}
+
+#[test]
+fn e2e_quitting_asks_while_git_runs_or_work_is_unsaved() {
+    run_isolated("e2e_quitting_asks_while_git_runs_or_work_is_unsaved", |area| {
+        let repo = merge_conflict_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+
+        // Nothing to lose: the window closes.
+        d.app.handle_close_request(&d.ctx.clone(), true);
+        assert!(d.app.prompt_modal.is_none());
+
+        // An edited operation message.
+        d.app.inspector_state.operation_summary = "Edited".into();
+        d.app.handle_close_request(&d.ctx.clone(), true);
+        match &d.app.prompt_modal {
+            Some(PromptModal::LeaveConfirm { target: LeaveTarget::Quit, reasons, running: false }) => {
+                assert!(reasons.iter().any(|r| r.contains("commit message")), "{reasons:?}");
+            }
+            other => panic!("expected the quit question, got {}", other.is_some()),
+        }
+        d.settle();
+        d.click_label("Stay (Esc)");
+        assert!(!d.app.quit_confirmed);
+
+        // A Git command still running: quitting can wait for it.
+        d.app.git_action_running = true;
+        d.app.git_action_label = Some("Interactive rebase".into());
+        d.app.handle_close_request(&d.ctx.clone(), true);
+        assert!(matches!(d.app.prompt_modal, Some(PromptModal::LeaveConfirm { running: true, .. })));
+        d.settle();
+        assert!(d.has("Quit CtrlGit?"), "{:?}", d.visible_labels());
+        d.click_label("Quit when finished");
+        assert!(d.app.quit_when_idle && !d.app.quit_confirmed);
+        d.settle();
+        assert!(!d.app.quit_confirmed, "still running");
+        d.app.git_action_running = false;
+        d.app.git_action_label = None;
+        d.settle();
+        assert!(d.app.quit_confirmed, "quits once the command is done");
+    });
+}
+
+#[test]
+fn e2e_a_result_from_a_repository_left_meanwhile_stays_there() {
+    run_isolated("e2e_a_result_from_a_repository_left_meanwhile_stays_there", |area| {
+        let repo = fixture_repo(area);
+        let elsewhere = area.join("elsewhere");
+        let mut d = Driver::open(&repo);
+        d.app.git_action_running = true;
+        d.app
+            .git_action_tx
+            .send((
+                elsewhere.to_string_lossy().into_owned(),
+                "Push".into(),
+                Err("! [rejected] main -> main (non-fast-forward)".into()),
+            ))
+            .expect("send the push result");
+        d.settle();
+        assert!(d.app.prompt_modal.is_none(), "no force push offered for this repository");
+        assert!(!d.app.git_action_running);
+        let status = status_text(&d.app);
+        assert!(status.contains("Push failed in elsewhere"), "{status}");
+    });
+}
+
+#[test]
+fn e2e_a_merge_tool_closed_after_switching_resolves_its_own_repository() {
+    run_isolated("e2e_a_merge_tool_closed_after_switching_resolves_its_own_repository", |area| {
+        let (first, second) = two_merge_conflict_repos(area);
+        let gate = area.join("gate");
+        let mut d = Driver::open_with(&first, |app| {
+            // Keeps the incoming version once the test lets it close.
+            app.config.merge_tool_command = format!(
+                r#"sh -c 'while [ ! -e {} ]; do sleep 0.05; done; cp "$1" "$2"' tool $REMOTE $MERGED"#,
+                gate.to_string_lossy().replace('\\', "/")
+            );
+        });
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+        d.click_label("C conflict.txt");
+        d.click_label("Open in sh");
+        assert!(d.app.inspector_state.conflict_editor.as_ref().is_some_and(|e| e.external_running));
+
+        d.app.open_repository(second.to_string_lossy().into_owned());
+        d.run_until("the second repository", |app| {
+            app.repo_root == second.to_string_lossy() && in_merge_with_conflicts(app)
+        });
+        fs::write(&gate, "").expect("let the tool close");
+        d.run_until("the tool's result", |app| status_text(app).contains("Resolved 'conflict.txt' in merge"));
+        assert!(!has_unmerged_files(&first), "resolved where the tool ran");
+        assert!(has_unmerged_files(&second), "the repository on screen is untouched");
+    });
+}
+
+/// A cherry-pick of two commits stopped at the first, whose only change conflicts.
+fn cherry_pick_conflict_repo(area: &Path) -> PathBuf {
+    let repo = area.join("pick");
+    fs::create_dir_all(&repo).expect("create cherry-pick repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("f.txt"), "base\n").expect("write base");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "topic"]);
+    fs::write(repo.join("f.txt"), "topic\n").expect("write topic");
+    git(&repo, &["commit", "-qam", "topic change"]);
+    fs::write(repo.join("g.txt"), "new\n").expect("write g");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "add g"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("f.txt"), "main\n").expect("write main");
+    git(&repo, &["commit", "-qam", "main change"]);
+    let pick = Command::new("git")
+        .args(["cherry-pick", "topic~1", "topic"])
+        .current_dir(&repo)
+        .output()
+        .expect("start the cherry-pick");
+    assert!(!pick.status.success(), "the cherry-pick stops at a conflict");
+    canonical_path(&repo).expect("canonicalize cherry-pick repository")
+}
+
+#[test]
+fn e2e_a_cherry_pick_left_empty_by_its_resolution_is_skipped() {
+    run_isolated("e2e_a_cherry_pick_left_empty_by_its_resolution_is_skipped", |area| {
+        let repo = cherry_pick_conflict_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the cherry-pick to be detected", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.operation.as_deref() == Some("cherry-pick") && r.operation_detail.is_some()
+            })
+        });
+        // Resolved by keeping the current side: nothing is left of the picked commit.
+        fs::write(repo.join("f.txt"), "main\n").expect("keep main's line");
+        git(&repo, &["add", "f.txt"]);
+        d.app.refresh_state();
+        d.run_until("the conflict to be resolved", |app| {
+            !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.working.conflicts.is_empty())
+        });
+        d.settle();
+        d.click_label("Continue Cherry-pick");
+        d.run_until("continue to fail", |app| !app.git_action_running && !app.is_refreshing);
+        assert!(status_text(&d.app).contains("skip this commit"), "{}", status_text(&d.app));
+
+        let commit = d.app.repo_state.as_ref().and_then(|r| r.operation_detail.as_ref()).and_then(|o| o.commit.clone());
+        let label = format!("Skip commit {}", commit.expect("the stopped commit"));
+        d.settle();
+        d.click_label(&label);
+        assert!(matches!(d.app.prompt_modal, Some(PromptModal::SkipCommitConfirm { .. })));
+        d.settle();
+        d.click_label("Skip commit");
+        d.run_until("the cherry-pick to finish", |app| {
+            app.local_jobs_pending == 0
+                && !app.is_refreshing
+                && app.repo_state.as_ref().is_some_and(|r| r.operation.is_none())
+        });
+        assert_eq!(git_stdout(&repo, &["log", "-2", "--format=%s"]).trim(), "add g\nmain change");
+        assert_eq!(fs::read_to_string(repo.join("f.txt")).expect("read f"), "main\n");
+    });
+}
+
+#[test]
+fn e2e_a_lock_file_left_by_an_interrupted_command_can_be_removed() {
+    run_isolated("e2e_a_lock_file_left_by_an_interrupted_command_can_be_removed", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let lock = repo.join(".git/index.lock");
+        let file = fs::File::create(&lock).expect("leave a lock file");
+        file.set_modified(SystemTime::now() - Duration::from_secs(600)).expect("age it");
+        drop(file);
+
+        d.click_label("Stage all");
+        d.run_until("staging to fail on the lock", |app| matches!(app.prompt_modal, Some(PromptModal::RemoveStaleLock { .. })));
+        d.settle();
+        assert!(d.has("Remove Git Lock File"), "{:?}", d.visible_labels());
+        d.click_label("Remove lock file");
+        assert!(!lock.exists());
+        d.click_label("Stage all");
+        d.run_until("staging to work", |app| {
+            app.local_jobs_pending == 0 && app.repo_state.as_ref().is_some_and(|r| r.working.unstaged.is_empty())
+        });
+    });
+}

@@ -99,6 +99,10 @@ pub struct Worktree {
     pub changes: Option<i32>,
     #[serde(default)]
     pub locked: Option<String>,
+    /// A merge, rebase, cherry-pick or revert in progress there (not read for the current one,
+    /// whose operation is `RepoState::operation`).
+    #[serde(default)]
+    pub operation: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,6 +122,9 @@ pub struct Submodule {
     pub changes: Option<i32>,
     #[serde(default)]
     pub conflicted: bool,
+    /// A merge, rebase, cherry-pick or revert in progress inside the submodule.
+    #[serde(default)]
+    pub operation: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -262,6 +262,19 @@ fn rebase_work_dir(root: &str) -> AppResult<PathBuf> {
     Ok(PathBuf::from(git_dir.trim()).join("ctrlgit-rebase"))
 }
 
+/// Removes the message files of an interactive rebase once it is over (finished, aborted or
+/// skipped to its end, from CtrlGit or a terminal); kept while it is still in progress, since
+/// its remaining `exec` lines read them.
+pub fn clean_rebase_work_dir(root: &str) {
+    let Some(git_dir) = crate::git::gitdir::resolve_git_dirs(Path::new(root)).map(|dirs| dirs.git_dir) else {
+        return;
+    };
+    let work_dir = git_dir.join("ctrlgit-rebase");
+    if work_dir.exists() && crate::git::gitdir::detect_operation(Path::new(root)).as_deref() != Some("rebase") {
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+}
+
 /// Runs `steps` as one interactive rebase. Uncommitted changes are stashed meanwhile. When a
 /// commit conflicts the rebase stops there, in progress, and the error says so.
 pub fn run_interactive_rebase(
