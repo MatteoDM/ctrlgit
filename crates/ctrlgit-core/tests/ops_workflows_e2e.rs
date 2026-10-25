@@ -8,7 +8,8 @@ use ctrlgit_core::ops::{
     delete_branch, delete_remote_branch, delete_remote_tag, delete_tag, discard_all, discard_files,
     discard_hunk, discard_selected_patch, extract_repo_name_from_url, fast_forward, fetch,
     get_blame, get_commit_diff, get_compare_diff, get_compare_file_diff, get_compare_files,
-    get_file_blame, get_file_content, get_file_diff, get_repo_files, get_unresolved_conflict_paths,
+    get_conflict_versions, get_file_blame, get_file_content, get_file_diff, get_merge_side_labels,
+    get_repo_files, get_unresolved_conflict_paths, mark_conflicts_resolved,
     merge, open_in_editor, open_terminal, push_tag, rebase, rebase_abort,
     rebase_continue, rename_branch, reset, revert, revert_multiple, reword_commit, search_commits,
     stage_all, stage_files, stage_hunk, stage_selected_patch, stash_apply, stash_branch,
@@ -1436,4 +1437,53 @@ fn staging_thousands_of_long_paths_fits_the_command_line() {
 
     unstage_files(root, &paths).expect("unstage every file");
     assert!(git(&repo, &["diff", "--cached", "--name-only"]).is_empty());
+}
+
+#[test]
+fn marking_many_conflicts_resolved_runs_a_few_git_commands() {
+    // Opening, saving and marking conflicts read in process; staging many files is one `git add`.
+    let area = TestArea::new("mark_many_resolved");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    for i in 0..30 {
+        fs::write(repo.join(format!("c{i}.txt")), "base\n").expect("write base");
+    }
+    fs::write(repo.join("gone.txt"), "base\n").expect("write base");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "incoming"]);
+    for i in 0..30 {
+        fs::write(repo.join(format!("c{i}.txt")), "incoming\n").expect("write incoming");
+    }
+    fs::write(repo.join("gone.txt"), "incoming\n").expect("write incoming");
+    git(&repo, &["commit", "-qam", "incoming"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    for i in 0..30 {
+        fs::write(repo.join(format!("c{i}.txt")), "current\n").expect("write current");
+    }
+    git(&repo, &["rm", "-q", "gone.txt"]);
+    git(&repo, &["commit", "-qam", "current"]);
+    assert!(!git_output(&repo, &["merge", "incoming"]).status.success(), "the merge stops at conflicts");
+
+    let before = last_command_id();
+    let versions = get_conflict_versions(root, "c3.txt").expect("read the versions");
+    assert_eq!(versions.incoming.as_deref(), Some("incoming\n"));
+    let (current, incoming) = get_merge_side_labels(root);
+    assert!(current.ends_with("on main") && incoming.ends_with("on incoming"), "{current} / {incoming}");
+    assert_eq!(commands_since(&repo, before), Vec::<String>::new(), "opening a conflict reads in process");
+
+    let mut paths: Vec<String> = (0..30).map(|i| format!("c{i}.txt")).collect();
+    for path in &paths[..29] {
+        fs::write(repo.join(path), "resolved\n").expect("resolve");
+    }
+    fs::remove_file(repo.join("gone.txt")).expect("resolve by deleting");
+    paths.push("gone.txt".into());
+    let before = last_command_id();
+    let failures = mark_conflicts_resolved(root, &paths);
+    let commands = commands_since(&repo, before);
+    assert!(commands.len() <= 2, "{} git commands: {commands:?}", commands.len());
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].0, "c29.txt", "its conflict markers are still there");
+    assert_eq!(get_unresolved_conflict_paths(root).expect("list"), vec!["c29.txt".to_string()]);
+    assert!(!status(&repo).contains("gone.txt"), "the deletion is staged: {}", status(&repo));
 }

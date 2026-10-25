@@ -8,6 +8,10 @@ skill), with `git fast-import`, in a few seconds:
                                    tags, a last commit touching `wide` files (default 5000), the
                                    same files edited in the working tree, and a 100 000-line
                                    `huge.txt` with every third line changed
+  conflicts <dir> [files] [hunks]  a history of 30 000 commits and a merge stopped at conflicts
+                                   in `files` files (default 300), the first of them,
+                                   `large/conflict_00000.txt`, a 20 000-line file with `hunks`
+                                   conflicts (default 500): the conflicts panel and the editor
 
 Run the benchmarks against them, in release mode:
 
@@ -86,10 +90,47 @@ def history(repo, commits=30000, wide=5000):
                         else f"\tline {i} original text here {i * 7}\n" for i in range(100000)))
 
 
+def conflicts(repo, files=300, hunks=500, commits=30000, lines=20000):
+    importer = init(repo)
+    write = importer.stdin.write
+    for c in range(commits):
+        message = f"Commit number {c}\n".encode()
+        write(f"commit refs/heads/main\nmark :{c + 1}\ncommitter Bench <bench@example.invalid> "
+              f"{1600000000 + c * 60} +0000\ndata {len(message)}\n".encode())
+        write(message)
+        blob(write, f"src/m{c % 97}/f{c % 1013}.txt", f"content {c}\n".encode() * 20)
+    path = lambda i: "large/conflict_00000.txt" if i == 0 else f"conflicts/d{i // 50:02d}/c{i:05d}.txt"
+    size = lambda i: lines if i == 0 else 200
+
+    def version(i, side):
+        step = max(1, size(i) // (hunks if i == 0 else 3))
+        return "".join(f"{side} line {n} of file {i}\n" if side and n % step == step // 2
+                       else f"common line {n} of file {i}\n" for n in range(size(i)))
+
+    def commit(ref, mark, parent, when, side):
+        message = (side or "base").encode()
+        write(f"commit {ref}\nmark :{mark}\ncommitter Bench <bench@example.invalid> {when} +0000\n"
+              f"data {len(message)}\n".encode())
+        write(message)
+        write(f"\nfrom :{parent}\n".encode())
+        for i in range(files):
+            blob(write, path(i), version(i, side).encode())
+
+    base, when = commits + 1, 1600000000 + commits * 60
+    commit("refs/heads/main", base, commits, when, "")
+    commit("refs/heads/incoming", base + 1, base, when + 60, "incoming")
+    commit("refs/heads/main", base + 2, base, when + 120, "current")
+    finish(importer, repo)
+    merge = subprocess.run(["git", "-C", repo, "merge", "incoming"], capture_output=True)
+    if merge.returncode == 0:
+        sys.exit("the merge was expected to stop at conflicts")
+
+
 if __name__ == "__main__":
-    if len(sys.argv) < 3 or sys.argv[1] not in ("compare", "history"):
+    kinds = {"compare": compare, "history": history, "conflicts": conflicts}
+    if len(sys.argv) < 3 or sys.argv[1] not in kinds:
         sys.exit(__doc__)
     kind, target, *counts = sys.argv[1:]
     if os.path.exists(target):
         sys.exit(f"{target} already exists; pick a new directory")
-    {"compare": compare, "history": history}[kind](target, *map(int, counts))
+    kinds[kind](target, *map(int, counts))

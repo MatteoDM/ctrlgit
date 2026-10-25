@@ -27,6 +27,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the conflict: they bounced off the end of the previous file and drifted on.
 - Undo in the merge tool's output could bring back the previous file's output, which *Save and
   mark resolved* would then have written into this file.
+- Diffs read by the built-in fast reader now show exactly git's hunks, whatever the
+  configuration: `diff.algorithm=patience` showed a histogram diff, function names in hunk
+  headers could end in a broken character, and `diff.suppressBlankEmpty` and
+  `diff.indentHeuristic=false` were ignored. `diff.interHunkContext` and a `diff=<driver>`
+  attribute (such as `diff=cpp`) are left to git.
+- With an external diff driver configured, Compare ran the external program when it fell back
+  to git, instead of showing the diff the commit view shows.
 - Every frame spent tens of milliseconds on Windows looking for the editor command in `PATH`
   (twice: toolbar and status bar), in every view; the answer is now remembered and rechecked in
   the background.
@@ -34,6 +41,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   is closed, or scrolls and jumps between files slowly.
 - The periodic refresh with thousands of changed files took a fifth of a second on Windows:
   their sizes and times are read from directory listings instead of one file at a time.
+- Opening a conflicted file started ten `git` processes and saving it sixteen, each of which can
+  take a second under an antivirus: opening now reads in process and saving runs only the
+  `git add`. *Mark resolved* on many files stages them with one command instead of one per file.
+- The conflict editor on a long file (thousands of lines, hundreds of conflicts) redrew every
+  line of the output on each frame and lagged on every click and mouse move; *Take all* rebuilt
+  the output once per conflict.
 - Discarding a selection of files starts a few git commands instead of two per file.
 - Staging or unstaging thousands of files at once failed on Windows when their paths did not fit
   on one command line; they are split over several commands.

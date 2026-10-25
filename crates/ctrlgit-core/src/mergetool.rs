@@ -122,10 +122,70 @@ pub fn effective_merge_tool(configured: &str) -> Option<String> {
     if !configured.is_empty() {
         return Some(configured.to_string());
     }
-    MERGE_TOOL_PRESETS
-        .iter()
-        .find(|preset| merge_tool_program(preset.command).is_some())
-        .map(|preset| preset.command.to_string())
+    installed_preset().map(str::to_string)
+}
+
+/// How long the detected preset is trusted before it is looked up again, in the background.
+const PRESET_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The first preset installed on this system. Finding it looks every preset up in every PATH
+/// directory: hundreds of filesystem probes, each inspected by the antivirus on Windows, and
+/// every conflict opened asks. So the first ask looks it up and later ones get the remembered
+/// answer; once it is older than [`PRESET_RECHECK`] it is looked up again on a background
+/// thread (a tool installed or removed meanwhile shows up a moment later).
+fn installed_preset() -> Option<&'static str> {
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    struct Known {
+        command: Option<&'static str>,
+        checked: Instant,
+        rechecking: bool,
+    }
+    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+    let detect = || {
+        MERGE_TOOL_PRESETS
+            .iter()
+            .find(|preset| merge_tool_program(preset.command).is_some())
+            .map(|preset| preset.command)
+    };
+
+    let Ok(mut known) = KNOWN.lock() else {
+        return detect();
+    };
+    match known.as_mut() {
+        Some(entry) => {
+            if !entry.rechecking && entry.checked.elapsed() >= PRESET_RECHECK {
+                entry.rechecking = true;
+                let spawned = std::thread::Builder::new()
+                    .name("ctrlgit-merge-tool-lookup".into())
+                    .spawn(move || {
+                        let command = detect();
+                        if let Ok(mut known) = KNOWN.lock() {
+                            *known = Some(Known {
+                                command,
+                                checked: Instant::now(),
+                                rechecking: false,
+                            });
+                        }
+                    });
+                if spawned.is_err() {
+                    entry.rechecking = false;
+                    entry.checked = Instant::now();
+                }
+            }
+            entry.command
+        }
+        None => {
+            let command = detect();
+            *known = Some(Known {
+                command,
+                checked: Instant::now(),
+                rechecking: false,
+            });
+            command
+        }
+    }
 }
 
 /// A readable name for a command: the preset's name, or the program.
