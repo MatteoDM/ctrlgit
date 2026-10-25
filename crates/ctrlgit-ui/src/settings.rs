@@ -296,6 +296,7 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
                         .clicked()
                     {
                         *config = CtrlGitConfig::default();
+                        ui.ctx().set_zoom_factor(config.ui_zoom_factor.clamp(0.8, 2.0));
                         let _ = save_config(config);
                         state.last_saved_time = Some(Instant::now());
                         state.feedback_message =
@@ -1331,8 +1332,9 @@ fn render_appearance_section(
                                 .suffix("x"),
                         );
                         if response.changed() {
-                            config.ui_zoom_factor = zoom_factor;
-                            ui.ctx().set_zoom_factor(zoom_factor);
+                            let rounded = ((zoom_factor.clamp(0.8, 2.0) * 10.0).round()) / 10.0;
+                            config.ui_zoom_factor = rounded;
+                            ui.ctx().set_zoom_factor(rounded);
                             changed = true;
                         }
                     });

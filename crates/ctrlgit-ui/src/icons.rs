@@ -335,9 +335,28 @@ pub(crate) fn accessible(resp: Response, role: Role, selected: Option<bool>, lab
 
 /// Icon-only clickable square button with hover effect
 pub fn codicon_icon_button(ui: &mut Ui, icon: Codicon, size: f32, tooltip: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(size + 6.0, size + 6.0), Sense::click());
+    codicon_icon_button_enabled(ui, icon, size, true, tooltip)
+}
+
+/// Icon-only clickable square button that dims and ignores clicks when `enabled` is false.
+pub fn codicon_icon_button_enabled(
+    ui: &mut Ui,
+    icon: Codicon,
+    size: f32,
+    enabled: bool,
+    tooltip: &str,
+) -> Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(size + 6.0, size + 6.0), sense);
     if ui.is_rect_visible(rect) {
-        let fg = if resp.is_pointer_button_down_on() {
+        let fg = if !enabled {
+            ui.visuals()
+                .widgets
+                .noninteractive
+                .fg_stroke
+                .color
+                .linear_multiply(0.45)
+        } else if resp.is_pointer_button_down_on() {
             ui.visuals().widgets.active.fg_stroke.color
         } else if resp.hovered() {
             ui.painter().rect_filled(

@@ -497,6 +497,13 @@ impl Driver {
             .widget_matches(label)
             .into_iter()
             .map(|w| w.center)
+            .chain(
+                self.texts
+                    .iter()
+                    .rev()
+                    .filter(|hit| hit.text == label && hit.clip.contains(hit.center))
+                    .map(|hit| hit.center),
+            )
             .find(|center| center.y > TOOLBAR_HEIGHT)
             .unwrap_or_else(|| panic!("no `{label}` below the toolbar"));
         self.click(pos);
@@ -571,7 +578,7 @@ fn e2e_tabs_menu_and_settings_round_trip() {
         assert_eq!(d.app.active_tab, AppTab::Graph);
 
         d.click_label("File");
-        d.click_label_below_toolbar("Settings (Ctrl+,)");
+        d.click_label_below_toolbar("Settings");
         assert_eq!(d.app.active_tab, AppTab::Settings);
         assert_eq!(
             d.count_text("✕ Exit Settings (Esc)"),
@@ -4391,5 +4398,64 @@ fn e2e_a_lock_file_left_by_an_interrupted_command_can_be_removed() {
         d.run_until("staging to work", |app| {
             app.local_jobs_pending == 0 && app.repo_state.as_ref().is_some_and(|r| r.working.unstaged.is_empty())
         });
+    });
+}
+
+#[test]
+fn e2e_top_bar_zoom_controls_adjust_and_persist_zoom() {
+    run_isolated("e2e_top_bar_zoom_controls_adjust_and_persist_zoom", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.settle();
+
+        let zoom_out = d.target("Zoom Out (Ctrl+-)").expect("Zoom Out button");
+        let zoom_pct = d.target("120%").expect("120% zoom indicator");
+        let zoom_in = d.target("Zoom In (Ctrl++)").expect("Zoom In button");
+        let sidebar_btn = d
+            .target("Hide Left Sidebar (Ctrl+Shift+B)")
+            .expect("Left sidebar toggle");
+        let inspector_btn = d
+            .target("Hide Inspector Panel (Ctrl+B)")
+            .expect("Inspector toggle");
+
+        assert!(
+            zoom_out.x < zoom_pct.x
+                && zoom_pct.x < zoom_in.x
+                && zoom_in.x < sidebar_btn.x
+                && sidebar_btn.x < inspector_btn.x,
+            "zoom controls sit left of the panel toggles: out={zoom_out:?}, pct={zoom_pct:?}, in={zoom_in:?}, sb={sidebar_btn:?}, insp={inspector_btn:?}"
+        );
+
+        d.click_label("Zoom In (Ctrl++)");
+        d.settle();
+        assert!((d.app.config.ui_zoom_factor - 1.3).abs() < 0.005);
+        assert!((d.ctx.zoom_factor() - 1.3).abs() < 0.005);
+        assert!(d.has("130%"));
+
+        let saved = ctrlgit_core::config::load_config();
+        assert!(
+            (saved.ui_zoom_factor - 1.3).abs() < 0.005,
+            "zoom factor is saved to config.json: {}",
+            saved.ui_zoom_factor
+        );
+
+        let mut restarted = Driver::open_with_config(&repo, saved);
+        restarted.settle();
+        assert!((restarted.ctx.zoom_factor() - 1.3).abs() < 0.005);
+        assert!(restarted.has("130%"));
+
+        restarted.click_label("Zoom Out (Ctrl+-)");
+        restarted.settle();
+        restarted.click_label("Zoom Out (Ctrl+-)");
+        restarted.settle();
+        assert!((restarted.app.config.ui_zoom_factor - 1.1).abs() < 0.005);
+        assert!(restarted.has("110%"));
+
+        restarted.click_label("Reset Zoom");
+        restarted.settle();
+        assert!((restarted.app.config.ui_zoom_factor - 1.2).abs() < 0.005);
+        assert!(restarted.has("120%"));
+        let reset_saved = ctrlgit_core::config::load_config();
+        assert!((reset_saved.ui_zoom_factor - 1.2).abs() < 0.005);
     });
 }

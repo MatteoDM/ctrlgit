@@ -51,6 +51,20 @@ pub enum AppTab {
     Settings,
 }
 
+const UI_ZOOM_MIN: f32 = 0.8;
+const UI_ZOOM_MAX: f32 = 2.0;
+const UI_ZOOM_STEP: f32 = 0.1;
+const UI_ZOOM_DEFAULT: f32 = 1.2;
+
+fn normalize_zoom_factor(zoom: f32) -> f32 {
+    let clamped = if zoom.is_finite() {
+        zoom.clamp(UI_ZOOM_MIN, UI_ZOOM_MAX)
+    } else {
+        UI_ZOOM_DEFAULT
+    };
+    ((clamped * 100.0).round()) / 100.0
+}
+
 /// Irreversible actions that must be confirmed before they run.
 #[derive(Debug, Clone)]
 pub enum DestructiveAction {
@@ -555,6 +569,8 @@ pub struct CtrlGitApp {
     pub redo_available: bool,
     /// The theme colors last applied, so a theme picked in Settings repaints on the next frame.
     applied_theme: Option<crate::theme::ThemeColors>,
+    /// The UI zoom factor last applied, kept in sync with `config.ui_zoom_factor` and `ctx.zoom_factor()`.
+    applied_zoom: f32,
     pub status_after_refresh: Option<String>,
 
     pub folder_pick_tx: crossbeam_channel::Sender<PathBuf>,
@@ -578,7 +594,8 @@ impl CtrlGitApp {
         config: CtrlGitConfig,
     ) -> Self {
         configure_theme(ctx);
-        ctx.set_zoom_factor(config.ui_zoom_factor.clamp(0.8, 2.0));
+        let initial_zoom = normalize_zoom_factor(config.ui_zoom_factor);
+        ctx.set_zoom_factor(initial_zoom);
         let limit = config.initial_load_commits as usize;
 
         let root_str = initial_repo
@@ -778,6 +795,7 @@ impl CtrlGitApp {
             operation_messages: HashMap::new(),
             redo_available: false,
             applied_theme: None,
+            applied_zoom: initial_zoom,
             status_after_refresh: None,
 
             folder_pick_tx,
@@ -944,6 +962,75 @@ impl CtrlGitApp {
                 self.graph_state.scroll_to_hash = Some("WORKTREE".to_string());
             }
         }
+    }
+
+    fn set_zoom_factor(&mut self, ctx: &egui::Context, zoom: f32) {
+        let zoom = normalize_zoom_factor(zoom);
+        self.config.ui_zoom_factor = zoom;
+        self.applied_zoom = zoom;
+        ctx.set_zoom_factor(zoom);
+        let _ = ctrlgit_core::config::save_config(&self.config);
+    }
+
+    /// Compact `- 120% +` zoom control in the top-right bar, styled to match the sidebar toggle
+    /// icons beside it. Called inside a right-to-left layout, so `+` is added first, then the
+    /// percentage button (click to reset to default), then `-`.
+    fn render_zoom_controls(&mut self, ui: &mut egui::Ui) {
+        let zoom = normalize_zoom_factor(self.config.ui_zoom_factor);
+        let pct = (zoom * 100.0).round() as i32;
+        let can_zoom_in = zoom < UI_ZOOM_MAX - 0.005;
+        let can_zoom_out = zoom > UI_ZOOM_MIN + 0.005;
+
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+
+            if codicon_icon_button_enabled(ui, Codicon::Plus, 14.0, can_zoom_in, "Zoom In (Ctrl++)")
+                .clicked()
+            {
+                self.set_zoom_factor(ui.ctx(), zoom + UI_ZOOM_STEP);
+            }
+
+            let pct_label = format!("{pct}%");
+            let (pct_rect, pct_resp) = ui.allocate_exact_size(vec2(38.0, 20.0), Sense::click());
+            if ui.is_rect_visible(pct_rect) {
+                let fg = if pct_resp.is_pointer_button_down_on() {
+                    ui.visuals().widgets.active.fg_stroke.color
+                } else if pct_resp.hovered() {
+                    ui.painter().rect_filled(
+                        pct_rect,
+                        CornerRadius::same(crate::theme::RADIUS),
+                        ui.visuals().widgets.hovered.bg_fill,
+                    );
+                    ui.visuals().widgets.hovered.fg_stroke.color
+                } else {
+                    ui.visuals().widgets.inactive.fg_stroke.color
+                };
+                ui.painter().text(
+                    pct_rect.center(),
+                    Align2::CENTER_CENTER,
+                    &pct_label,
+                    font_small(),
+                    fg,
+                );
+            }
+            let pct_resp = pct_resp.on_hover_text("Reset Zoom (120%)");
+            let pct_resp = accessible(pct_resp, egui::Role::Button, None, "Reset Zoom");
+            if pct_resp.clicked() {
+                self.set_zoom_factor(ui.ctx(), UI_ZOOM_DEFAULT);
+            }
+
+            if codicon_icon_button_enabled(
+                ui,
+                Codicon::Minus,
+                14.0,
+                can_zoom_out,
+                "Zoom Out (Ctrl+-)",
+            )
+            .clicked()
+            {
+                self.set_zoom_factor(ui.ctx(), zoom - UI_ZOOM_STEP);
+            }
+        });
     }
 
     /// Runs an irreversible action, asking first unless its confirmation is turned off in Settings.
@@ -3024,6 +3111,20 @@ impl eframe::App for CtrlGitApp {
             apply_theme(ctx, &theme);
             self.applied_theme = Some(theme);
         }
+        let config_zoom = normalize_zoom_factor(self.config.ui_zoom_factor);
+        if (config_zoom - self.applied_zoom).abs() > 0.005 {
+            self.config.ui_zoom_factor = config_zoom;
+            self.applied_zoom = config_zoom;
+            ctx.set_zoom_factor(config_zoom);
+        } else {
+            let ctx_zoom = normalize_zoom_factor(ctx.zoom_factor());
+            if (ctx_zoom - self.applied_zoom).abs() > 0.005 {
+                self.config.ui_zoom_factor = ctx_zoom;
+                self.applied_zoom = ctx_zoom;
+                ctx.set_zoom_factor(ctx_zoom);
+                let _ = ctrlgit_core::config::save_config(&self.config);
+            }
+        }
         let refresh_interval_seconds = self.config.repository_refresh_interval_seconds.clamp(1, 60);
         if refresh_interval_seconds != self.last_refresh_interval_seconds {
             self.last_refresh_interval_seconds = refresh_interval_seconds;
@@ -3563,8 +3664,9 @@ impl eframe::App for CtrlGitApp {
         egui::Panel::top("top_menu").show(ui, |ui| {
             let avail_w = ui.available_width();
 
-            // Only the panel toggles live on the right; tools are in the action bar above the graph.
-            let needed_right_w: f32 = 26.0 * 2.0 + 4.0;
+            // Panel toggles and zoom controls live on the right; tools are in the action bar above the graph.
+            let zoom_controls_w: f32 = if avail_w >= 560.0 { 96.0 } else { 0.0 };
+            let needed_right_w: f32 = 26.0 * 2.0 + 4.0 + zoom_controls_w;
             let right_need_w = needed_right_w.min((avail_w * 0.88).max(180.0));
 
             // Primary tabs are centred on the graph area, i.e. between the sidebar and the inspector.
@@ -3794,7 +3896,7 @@ impl eframe::App for CtrlGitApp {
                     self.render_primary_tabs(ui)
                 });
 
-                // Right Zone: panel toggles only; tools sit in the action bar above the graph.
+                // Right Zone: zoom controls and panel toggles; tools sit in the action bar above the graph.
                 top_bar_zone(ui, right_rect, zone_rtl, |ui| {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                     if self.active_tab != AppTab::Settings {
@@ -3811,6 +3913,19 @@ impl eframe::App for CtrlGitApp {
                             self.config.show_sidebar = !self.config.show_sidebar;
                             let _ = ctrlgit_core::config::save_config(&self.config);
                         }
+                    }
+                    if ui.available_width() >= 92.0 {
+                        if self.active_tab != AppTab::Settings {
+                            let (sep_rect, _) = ui.allocate_exact_size(vec2(6.0, 14.0), Sense::hover());
+                            ui.painter().line_segment(
+                                [
+                                    pos2(sep_rect.center().x, sep_rect.top() + 1.0),
+                                    pos2(sep_rect.center().x, sep_rect.bottom() - 1.0),
+                                ],
+                                Stroke::new(1.0, border_subtle()),
+                            );
+                        }
+                        self.render_zoom_controls(ui);
                     }
                 });
 
