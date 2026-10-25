@@ -2315,13 +2315,12 @@ impl CtrlGitApp {
         let Some(detail) = self.commit_detail.as_ref() else {
             return;
         };
-        let Some(first) = detail.files.first().cloned() else {
+        // A stash of only untracked files has no changed files: open the first of those.
+        let first = detail.files.first().or_else(|| detail.untracked.as_ref().and_then(|u| u.files.first()));
+        let Some(first) = first.cloned() else {
             return;
         };
-        let source = DiffSource::Commit {
-            hash: detail.hash.clone(),
-            parent: detail.parents.first().cloned(),
-        };
+        let source = detail.diff_source_for(&first.path);
         self.inspector_state.selected_file = Some(first.clone());
         self.request_file_diff(source, &first, true);
     }
@@ -2438,10 +2437,7 @@ impl CtrlGitApp {
                 to: md.target.clone(),
             }
         } else if let Some(detail) = self.commit_detail.as_ref() {
-            DiffSource::Commit {
-                hash: detail.hash.clone(),
-                parent: detail.parents.first().cloned(),
-            }
+            detail.diff_source_for(&file.path)
         } else {
             return;
         };
@@ -4750,10 +4746,7 @@ impl eframe::App for CtrlGitApp {
                                                         to: md.target.clone(),
                                                     }
                                                 } else if let Some(ref d) = self.commit_detail {
-                                                    DiffSource::Commit {
-                                                        hash: d.hash.clone(),
-                                                        parent: d.parents.first().cloned(),
-                                                    }
+                                                    d.diff_source_for(&file.path)
                                                 } else {
                                                     let is_staged = self
                                                         .repo_state

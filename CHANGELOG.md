@@ -12,6 +12,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- A stash's untracked files (saved with *Include untracked files* or `git stash -u`) are listed
+  in the stash details under *Untracked Files*, and clicking one shows its content. A stash of
+  only untracked files looked empty before, although applying it restores them.
+
 ## [0.7.0] - 2026-10-25
 
 ### Added

@@ -264,6 +264,7 @@ pub fn render_commit_info(
         ("modified", count("M"), warning()),
         ("deleted", count("D"), danger()),
         ("renamed", count("R"), purple()),
+        ("untracked", d.untracked.as_ref().map_or(0, |u| u.files.len()), text_secondary()),
     ];
     if kinds.iter().any(|(_, n, _)| *n > 0) {
         ui.add_space(6.0);

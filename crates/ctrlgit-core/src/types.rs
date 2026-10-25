@@ -342,6 +342,29 @@ pub struct CommitDetail {
     pub untracked: Option<UntrackedFiles>,
 }
 
+impl CommitDetail {
+    /// Whether `path` is one of a stash's untracked files and not one of its changed files.
+    pub fn is_untracked_file(&self, path: &str) -> bool {
+        !self.files.iter().any(|f| f.path == path)
+            && self.untracked.as_ref().is_some_and(|u| u.files.iter().any(|f| f.path == path))
+    }
+
+    /// The diff that shows `path` as this commit has it: a stash's untracked file is shown as
+    /// git saved it in the stash's third parent (a commit without parents), against nothing.
+    pub fn diff_source_for(&self, path: &str) -> DiffSource {
+        match self.parents.get(2) {
+            Some(snapshot) if self.is_untracked_file(path) => DiffSource::Commit {
+                hash: snapshot.clone(),
+                parent: None,
+            },
+            _ => DiffSource::Commit {
+                hash: self.hash.clone(),
+                parent: self.parents.first().cloned(),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Comparison {
     pub from: String,

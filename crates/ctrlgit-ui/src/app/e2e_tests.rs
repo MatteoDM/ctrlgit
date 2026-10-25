@@ -1715,6 +1715,49 @@ fn e2e_settings_editor_sets_autocrlf_for_the_repository() {
 }
 
 #[test]
+fn e2e_stash_of_only_untracked_files_lists_shows_and_applies_them() {
+    run_isolated(
+        "e2e_stash_of_only_untracked_files_lists_shows_and_applies_them",
+        |area| {
+            let repo = fixture_repo(area);
+            // Only an untracked file: `git stash -u` keeps it in the stash's third parent, so the
+            // stash itself changes no file. The fixture's edit of dir/b.txt stays in the tree.
+            fs::write(repo.join("notes.txt"), "hello untracked
+").expect("write untracked file");
+            git(&repo, &["stash", "push", "-u", "-q", "-m", "only untracked", "--", "notes.txt"]);
+            assert!(!repo.join("notes.txt").exists());
+            let stash = git_stdout(&repo, &["rev-parse", "stash@{0}"]).trim().to_string();
+
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.stashes_open = true);
+            d.click_label("Stash stash@{0}");
+            d.run_until("the stash detail to load", |app| {
+                app.commit_detail.as_ref().is_some_and(|detail| detail.hash == stash)
+            });
+            d.settle();
+            assert!(d.has("Changed Files (1)"), "labels: {:?}", d.visible_labels());
+            assert!(d.has("Untracked Files (1)"), "labels: {:?}", d.visible_labels());
+
+            d.click_label("notes.txt");
+            d.run_until("the untracked file's diff to load", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|diff| diff.contains("+hello untracked"))
+            });
+
+            d.context_click_label("Stash stash@{0}");
+            d.click_label("📥 Apply Stash (keep in list)");
+            d.run_until("the stash to be applied", |app| !app.git_action_running);
+            assert_eq!(
+                fs::read_to_string(repo.join("notes.txt")).expect("restored untracked file"),
+                "hello untracked
+"
+            );
+        },
+    );
+}
+
+#[test]
 fn e2e_clear_all_stashes_asks_before_removing_everything() {
     run_isolated(
         "e2e_clear_all_stashes_asks_before_removing_everything",

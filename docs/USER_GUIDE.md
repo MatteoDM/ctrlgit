@@ -139,7 +139,7 @@ With lines selected:
 ### Graph Stash Badges & Context Menu
 Stashes are rendered in the graph as distinct dashed purple branches off their base commit:
 - **Hover on Stash Chip**: Shows tooltip with `stash@{N}` ref and stash message.
-- **Left-Click on Stash Chip**: Instantly displays the full stash diff in the stage inspector.
+- **Left-Click on Stash Chip**: Instantly displays the full stash diff in the stage inspector. Files that were untracked when the stash was saved (`git stash -u`) are listed separately under *Untracked Files*; applying the stash restores them as untracked files.
 - **Right-Click on Stash Chip or Row**:
   - **📥 Apply Stash**: Applies the stash changes to your current working tree while retaining the stash entry (`git stash apply stash@{N}`).
   - **🍿 Pop Stash**: Applies the stash changes and immediately deletes it from the stash list (`git stash pop stash@{N}`).

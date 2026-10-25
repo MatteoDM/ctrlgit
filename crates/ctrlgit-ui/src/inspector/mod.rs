@@ -56,6 +56,8 @@ pub struct InspectorState {
     pub diff_selection: DiffSelectionState,
     pub cached_commit_hash: Option<String>,
     pub cached_commit_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
+    /// A stash's untracked files as a tree, built with `cached_commit_tree`.
+    pub cached_untracked_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
     pub cached_multi_key: Option<(String, String, usize)>,
     pub cached_multi_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
     /// The files `cached_unstaged_tree` was built from. The whole list, not its length: the
@@ -95,6 +97,7 @@ impl Default for InspectorState {
             diff_selection: DiffSelectionState::default(),
             cached_commit_hash: None,
             cached_commit_tree: None,
+            cached_untracked_tree: None,
             cached_multi_key: None,
             cached_multi_tree: None,
             cached_unstaged_files: Vec::new(),
@@ -432,7 +435,11 @@ pub fn render_inspector(
             // Changed Files Header with Layout Toggle (Flat List vs Tree View)
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
-                let has_files = !d.files.is_empty();
+                let first_file = d
+                    .files
+                    .first()
+                    .or_else(|| d.untracked.as_ref().and_then(|u| u.files.first()));
+                let has_files = first_file.is_some();
                 let show_compact_diff = avail_w < 260.0;
                 let right_w = if has_files {
                     if show_compact_diff { 74.0 } else { 108.0 }
@@ -446,10 +453,13 @@ pub fn render_inspector(
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.set_clip_rect(ui.max_rect());
+                        // A stash's untracked files count too: a stash of only those has no
+                        // changed files.
+                        let count = d.files.len() + d.untracked.as_ref().map_or(0, |u| u.files.len());
                         let label_text = if left_w < 100.0 {
-                            format!("Files ({})", d.files.len())
+                            format!("Files ({count})")
                         } else {
-                            format!("Changed Files ({})", d.files.len())
+                            format!("Changed Files ({count})")
                         };
                         ui.add(
                             egui::Label::new(
@@ -497,7 +507,7 @@ pub fn render_inspector(
                                 )
                                 .clicked()
                                 {
-                                    if let Some(first) = d.files.first() {
+                                    if let Some(first) = first_file {
                                         requested_action =
                                             Some(InspectorAction::SelectFile(first.clone()));
                                     }
@@ -507,7 +517,7 @@ pub fn render_inspector(
                                     .on_hover_text("View diff in center stage")
                                     .clicked()
                                 {
-                                    if let Some(first) = d.files.first() {
+                                    if let Some(first) = first_file {
                                         requested_action =
                                             Some(InspectorAction::SelectFile(first.clone()));
                                     }
@@ -531,6 +541,8 @@ pub fn render_inspector(
                             || state.cached_commit_tree.is_none()
                         {
                             state.cached_commit_tree = Some(TreeNode::build_tree(&d.files));
+                            state.cached_untracked_tree =
+                                d.untracked.as_ref().map(|u| TreeNode::build_tree(&u.files));
                             state.cached_commit_hash = Some(d.hash.clone());
                         }
                         if let Some(ref tree) = state.cached_commit_tree {
@@ -540,54 +552,27 @@ pub fn render_inspector(
                                 }
                             }
                         }
+                        if let Some(ref tree) = state.cached_untracked_tree {
+                            untracked_files_heading(ui, d);
+                            for node in tree.values() {
+                                if let Some(file) = render_tree_node(ui, node, selected_path) {
+                                    requested_action = Some(InspectorAction::SelectFile(file));
+                                }
+                            }
+                        }
                     } else {
                         for file in &d.files {
-                            let is_selected = selected_path == Some(&file.path);
-
-                            if panel_kit::skip_offscreen_row(ui, 20.0) {
-                                continue;
-                            }
-                            let (row_rect, resp) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 20.0),
-                                Sense::click(),
-                            );
-                            if is_selected {
-                                paint_azzurrino_selection(ui.painter(), row_rect);
-                            } else if resp.hovered() {
-                                ui.painter().rect_filled(
-                                    row_rect,
-                                    CornerRadius::same(2),
-                                    bg_hover(),
-                                );
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-
-                            if resp.clicked() {
+                            if commit_file_row(ui, file, selected_path) {
                                 requested_action = Some(InspectorAction::SelectFile(file.clone()));
                             }
-
-                            let s_rect = egui::Rect::from_min_size(
-                                egui::pos2(row_rect.left() + 2.0, row_rect.center().y - 8.0),
-                                vec2(16.0, 16.0),
-                            );
-                            paint_file_status(ui.painter(), s_rect, &file.status);
-
-                            let text_clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
-                                egui::pos2(row_rect.left() + 24.0, row_rect.top()),
-                                row_rect.max,
-                            ));
-                            let text_color = if is_selected {
-                                text_bright()
-                            } else {
-                                text_primary()
-                            };
-                            text_clip.text(
-                                egui::pos2(row_rect.left() + 24.0, row_rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                &file.path,
-                                font_small(),
-                                text_color,
-                            );
+                        }
+                        if let Some(untracked) = &d.untracked {
+                            untracked_files_heading(ui, d);
+                            for file in &untracked.files {
+                                if commit_file_row(ui, file, selected_path) {
+                                    requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                                }
+                            }
                         }
                     }
                 });
@@ -1595,4 +1580,49 @@ mod tests {
         });
         output.textures_delta.clear();
     }
+}
+
+/// One file of the commit details' flat list; returns whether it was clicked.
+fn commit_file_row(ui: &mut Ui, file: &FileChange, selected_path: Option<&str>) -> bool {
+    if panel_kit::skip_offscreen_row(ui, 20.0) {
+        return false;
+    }
+    let is_selected = selected_path == Some(&file.path);
+    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+    if is_selected {
+        paint_azzurrino_selection(ui.painter(), row_rect);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(row_rect, CornerRadius::same(2), bg_hover());
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let s_rect = egui::Rect::from_min_size(
+        egui::pos2(row_rect.left() + 2.0, row_rect.center().y - 8.0),
+        vec2(16.0, 16.0),
+    );
+    paint_file_status(ui.painter(), s_rect, &file.status);
+
+    let text_clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
+        egui::pos2(row_rect.left() + 24.0, row_rect.top()),
+        row_rect.max,
+    ));
+    let text_color = if is_selected { text_bright() } else { text_primary() };
+    text_clip.text(
+        egui::pos2(row_rect.left() + 24.0, row_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        &file.path,
+        font_small(),
+        text_color,
+    );
+    resp.clicked()
+}
+
+/// Heading above a stash's untracked files (saved by `git stash -u` in its third parent), which
+/// `git stash apply` restores as untracked files.
+fn untracked_files_heading(ui: &mut Ui, d: &CommitDetail) {
+    let count = d.untracked.as_ref().map_or(0, |u| u.files.len());
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(format!("Untracked Files ({count})")).font(font_small()).strong())
+        .on_hover_text("Files that were not tracked by Git when the stash was saved; applying the stash restores them");
+    ui.add_space(2.0);
 }
