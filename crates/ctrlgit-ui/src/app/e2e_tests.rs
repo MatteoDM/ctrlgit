@@ -793,7 +793,8 @@ fn e2e_multi_commit_selection_reads_files_in_the_background() {
             assert_eq!(md.count, 2);
             let mut paths: Vec<&str> = md.files.iter().map(|f| f.path.as_str()).collect();
             paths.sort_unstable();
-            assert_eq!(paths, ["a.txt", "dir/c.txt"]);
+            // The selection reaches the root commit: everything it added counts too.
+            assert_eq!(paths, ["a.txt", "dir/b.txt", "dir/c.txt"]);
         },
     );
 }
@@ -4761,4 +4762,178 @@ fn e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts(
             assert!(reopened.app.inspector_state.conflict_editor.is_some());
         },
     );
+}
+
+/// Started on a commit that worked, the bisect asks for a bad one: the pick button says so,
+/// in red, and marks the commit bad.
+#[test]
+fn e2e_bisect_started_on_a_good_commit_asks_for_a_bad_one() {
+    run_isolated("e2e_bisect_started_on_a_good_commit_asks_for_a_bad_one", |area| {
+        use ctrlgit_core::bisect::BisectPhase;
+        let repo = fixture_repo(area);
+        let head = git_stdout(&repo, &["rev-parse", "--short", "HEAD"]).trim().to_string();
+        // Only a good commit marked, as `git bisect start; git bisect good` in a terminal leaves it.
+        git(&repo, &["bisect", "start"]);
+        git(&repo, &["bisect", "good", "HEAD~1"]);
+        let mut d = Driver::open(&repo);
+        d.run_until("the bisect", |app| app.repo_state.as_ref().is_some_and(|r| r.bisect.is_some()));
+        d.settle();
+        d.click_label("Bisect");
+        d.run_until("the bisect to ask for a bad commit", |app| {
+            app.bisect_view.as_ref().is_some_and(|v| v.phase == BisectPhase::NeedBad)
+        });
+        d.settle();
+        assert!(d.has("Mark Bad"), "{:?}", d.visible_labels());
+        assert!(!d.has("Mark Good"), "the pick marks the missing bad commit");
+
+        d.click_label(&format!("Mark {head} bad"));
+        d.run_until("the first bad commit", |app| {
+            app.local_jobs_pending == 0
+                && !app.is_refreshing
+                && app.bisect_view.as_ref().is_some_and(|v| matches!(v.phase, BisectPhase::Found { .. }))
+        });
+        let bad = git_stdout(&repo, &["rev-parse", "refs/bisect/bad"]).trim().to_string();
+        assert_eq!(bad, head_hash(&repo), "the picked commit is the bad one");
+    });
+}
+
+/// Checking out a tag from the sidebar moves HEAD there (detached), not only the selection.
+#[test]
+fn e2e_sidebar_checks_out_a_tag() {
+    run_isolated("e2e_sidebar_checks_out_a_tag", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["tag", "release-one", "HEAD~1"]);
+        let tagged = git_stdout(&repo, &["rev-parse", "HEAD~1"]).trim().to_string();
+        let mut d = Driver::open(&repo);
+        d.run_until("the tag", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.tags.iter().any(|t| t.name == "release-one"))
+        });
+        d.click_label("TAGS section");
+        d.settle();
+        // The graph draws the tag too: the sidebar's is the leftmost.
+        let pos = d
+            .texts
+            .iter()
+            .filter(|hit| hit.text == "release-one" && hit.clip.contains(hit.center))
+            .map(|hit| hit.center)
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap_or_else(|| panic!("no tag in the sidebar: {:?}", d.visible_labels()));
+        d.click_with(pos, PointerButton::Secondary);
+        d.click_label("✓ Checkout Tag (detached)");
+        d.run_until("the tag checkout", |app| {
+            app.local_jobs_pending == 0
+                && app.repo_state.as_ref().is_some_and(|r| r.head.as_deref() == Some(tagged.as_str()))
+        });
+        assert_eq!(head_hash(&repo), tagged);
+        assert!(git_stdout(&repo, &["branch", "--show-current"]).trim().is_empty(), "detached");
+    });
+}
+
+/// Committing every change removes the working-tree row: the new commit is selected.
+#[test]
+fn e2e_committing_everything_selects_the_new_commit() {
+    run_isolated("e2e_committing_everything_selects_the_new_commit", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.click_label("Stage all");
+        d.run_until("the change to be staged", |app| {
+            app.repo_state.as_ref().is_some_and(|r| !r.working.staged.is_empty())
+        });
+        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.type_text("Everything");
+        d.click_label("Commit changes to 1 file");
+        let before = d.app.repo_state.as_ref().and_then(|r| r.head.clone());
+        d.run_until("the new commit to be selected", |app| {
+            let head = app.repo_state.as_ref().and_then(|r| r.head.clone());
+            head != before && head.is_some_and(|head| app.selected_hashes.contains(&head))
+        });
+        assert!(!d.app.selected_hashes.contains("WORKTREE"));
+        assert_eq!(d.app.selected_hashes.len(), 1);
+    });
+}
+
+/// A file changed in both sections is selected in one: selecting files among the unstaged
+/// changes offers to stage them, and nothing to unstage.
+#[test]
+fn e2e_changes_selection_belongs_to_one_section() {
+    run_isolated("e2e_changes_selection_belongs_to_one_section", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("a.txt"), "one\ntwo\nstaged\n").expect("edit a.txt");
+        git(&repo, &["add", "-A"]);
+        fs::write(repo.join("a.txt"), "one\ntwo\nstaged\nunstaged\n").expect("edit a.txt again");
+        fs::write(repo.join("dir/b.txt"), "bee changed again\n").expect("edit dir/b.txt again");
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.run_until("both sections", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.working.staged.len() == 2 && r.working.unstaged.len() == 2)
+        });
+        d.app.inspector_state.selected_files = ["a.txt", "dir/b.txt"].map(String::from).into();
+        d.settle();
+        assert!(d.has("Stage (2)"), "{:?}", d.visible_labels());
+        assert!(!d.has("Unstage (2)"), "the staged section has nothing selected");
+
+        d.app.inspector_state.clear_file_selection();
+        d.app.inspector_state.selected_staged_files = ["a.txt", "dir/b.txt"].map(String::from).into();
+        d.settle();
+        assert!(d.has("Unstage (2)"), "{:?}", d.visible_labels());
+        assert!(!d.has("Stage (2)"));
+    });
+}
+
+/// Unstaging a staged rename puts the old file back in the index too.
+#[test]
+fn e2e_unstaging_a_rename_unstages_both_names() {
+    run_isolated("e2e_unstaging_a_rename_unstages_both_names", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["stash", "push", "-q"]);
+        git(&repo, &["mv", "a.txt", "renamed.txt"]);
+        let mut d = Driver::open_with(&repo, |app| app.inspector_state.tree_mode = false);
+        d.click_label("Changes");
+        d.run_until("the staged rename", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.working.staged.iter().any(|f| f.old_path.is_some()))
+        });
+        d.settle();
+        d.context_click_label("a.txt → renamed.txt");
+        d.click_label("Unstage File");
+        d.run_until("the rename to be unstaged", |app| {
+            app.local_jobs_pending == 0
+                && app.repo_state.as_ref().is_some_and(|r| r.working.staged.is_empty())
+        });
+        assert!(git_stdout(&repo, &["diff", "--cached", "--name-only"]).trim().is_empty());
+    });
+}
+
+/// The Files tree's folder menu closes and opens the folder.
+#[test]
+fn e2e_files_folder_menu_expands_and_collapses_it() {
+    run_isolated("e2e_files_folder_menu_expands_and_collapses_it", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Files");
+        d.run_until("the repository files", |app| app.sidebar_state.cached_tree.is_some());
+        d.settle();
+        // The inspector lists a `dir` folder too: the sidebar's is the leftmost.
+        let folder = |d: &Driver| {
+            d.texts
+                .iter()
+                .filter(|hit| hit.text == "dir" && hit.clip.contains(hit.center))
+                .map(|hit| hit.center)
+                .min_by(|a, b| a.x.total_cmp(&b.x))
+                .expect("the dir folder")
+        };
+        assert!(d.app.sidebar_state.expanded_folders.contains("dir"), "folders start open");
+
+        let pos = folder(&d);
+        d.click_with(pos, PointerButton::Secondary);
+        d.click_label("Collapse Folder");
+        d.settle();
+        assert!(!d.app.sidebar_state.expanded_folders.contains("dir"));
+
+        let pos = folder(&d);
+        d.click_with(pos, PointerButton::Secondary);
+        d.click_label("Expand Folder");
+        d.settle();
+        assert!(d.app.sidebar_state.expanded_folders.contains("dir"));
+    });
 }

@@ -220,7 +220,6 @@ fn assemble_repo_state_with_status(
         op,
         bisect,
         parent_repo,
-        recent_moves,
     ) = std::thread::scope(|s| {
         let t_head = s.spawn(|| {
             read_or_git(root, inproc_state::head_commit, &["rev-parse", "--verify", "--quiet", "HEAD"])
@@ -296,14 +295,6 @@ fn assemble_repo_state_with_status(
                     RepoInfo { root: p, name }
                 })
         });
-        let t_reflog = s.spawn(|| {
-            read_or_git(
-                root,
-                |root| inproc_state::head_reflog_messages(root, 50),
-                &["reflog", "--max-count=50", "--format=%gs", "HEAD"],
-            )
-            .unwrap_or_default()
-        });
 
         (
             t_head.join().unwrap(),
@@ -317,7 +308,6 @@ fn assemble_repo_state_with_status(
             t_op.join().unwrap(),
             t_bisect.join().unwrap(),
             t_parent.join().unwrap(),
-            t_reflog.join().unwrap(),
         )
     });
 
@@ -428,13 +418,9 @@ fn assemble_repo_state_with_status(
         })
         .collect();
 
-    let recent_branches =
-        parse_recent_branches(&recent_moves, &parsed_refs.branches, branch.as_deref());
-
     let conflict_files = conflict_files_from(&working);
     let submodules = detect_submodules_with_status(root, &working);
 
-    let github = detect_github_info(root, &remotes);
     let changes_count = change_count(&working);
 
     let state = RepoState {
@@ -461,7 +447,6 @@ fn assemble_repo_state_with_status(
         identity,
         filter: filter.cloned(),
         scope: scope.cloned(),
-        recent_branches,
         favorites: Vec::new(),
         default_pull: if config.pull_rebase {
             if config.pull_autostash {
@@ -475,8 +460,6 @@ fn assemble_repo_state_with_status(
             "pull".to_string()
         },
         repos: Vec::new(),
-        github,
-        pulls: HashMap::new(),
         agents_window: false,
         worktrees_root: Some(config.worktrees_folder.clone()),
         open_branches: config.branches_open_in.clone(),
@@ -810,74 +793,6 @@ fn detect_bisect(root: &str) -> Option<Bisect> {
         skipped,
         suspects: None,
     })
-}
-
-fn parse_recent_branches(
-    subjects: &str,
-    branches: &[Branch],
-    current: Option<&str>,
-) -> Vec<String> {
-    let branch_names: std::collections::HashSet<&str> =
-        branches.iter().map(|b| b.name.as_str()).collect();
-    let mut recent = Vec::new();
-
-    for line in subjects.lines() {
-        if let Some(rest) = line.strip_prefix("checkout: moving from ") {
-            if let Some(pos) = rest.find(" to ") {
-                let from = &rest[..pos];
-                let to = &rest[pos + 4..];
-                for candidate in [to, from] {
-                    if Some(candidate) != current
-                        && branch_names.contains(candidate)
-                        && !recent.contains(&candidate.to_string())
-                    {
-                        recent.push(candidate.to_string());
-                    }
-                }
-            }
-        }
-        if recent.len() >= 5 {
-            break;
-        }
-    }
-
-    recent
-}
-
-fn detect_github_info(root: &str, remotes: &[String]) -> Option<GitHubInfo> {
-    if remotes.is_empty() {
-        return None;
-    }
-    let remote_to_check = if remotes.iter().any(|r| r == "origin") {
-        "origin"
-    } else {
-        &remotes[0]
-    };
-    let out = read_or_git(
-        root,
-        |root| inproc_state::remote_url(root, remote_to_check),
-        &["remote", "get-url", remote_to_check],
-    )
-    .ok()?;
-    let url = out.trim();
-    if url.contains("github.com") {
-        let path_part = if let Some(idx) = url.find("github.com:") {
-            &url[idx + 11..]
-        } else if let Some(idx) = url.find("github.com/") {
-            &url[idx + 11..]
-        } else {
-            return None;
-        };
-        let clean = path_part.trim_end_matches(".git").trim_matches('/');
-        let parts: Vec<&str> = clean.split('/').collect();
-        if parts.len() >= 2 {
-            return Some(GitHubInfo {
-                owner: parts[0].to_string(),
-                repo: parts[1].to_string(),
-            });
-        }
-    }
-    None
 }
 
 fn search_commits_universal(

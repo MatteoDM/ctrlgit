@@ -92,7 +92,7 @@ For branches that already track a remote, the row shows `↑N` commits to push a
 ### Local Branch Actions
 Right-click a local branch — its row in the sidebar or its label in the graph — for the actions that apply to it right now: checkout (or pull/push for the current branch), merge into / fast-forward / rebase the current branch, create a branch or tag there, solo, **rename**, copy the name and delete. Actions that would do nothing are hidden: fast-forward only appears when it is possible, and merge/rebase disappear when the current branch already contains the branch. The right-click menu of a commit also lists *Rename branch* for every local branch on it.
 
-In the graph, **double-click** a branch, remote branch or tag label to check it out; a single click selects the commit.
+In the graph, **double-click** a branch, remote branch or tag label to check it out; a single click selects the commit. In the sidebar, double-clicking a tag (or **✓ Checkout Tag (detached)** in its menu) checks it out too, leaving HEAD detached at it.
 
 **Drag and drop**: drag a branch (a graph label or a sidebar row, local or remote) onto a local branch (again a graph label or a sidebar row). A menu opens where you release it with the actions that make sense for the two branches: *Fast-forward target to source* (moves the target without checking it out, only when possible), *Merge source into target*, *Rebase target onto source* and *Rebase source onto target*. Merge and rebase check out the branch they change first. `Esc` or a click elsewhere closes the menu without doing anything.
 
@@ -201,7 +201,7 @@ When one of these stops at a conflict, the conflicts panel shows **Message of co
 
 ### Finding the commit that broke something (Bisect)
 Bisect finds the first bad commit by halving the commits in between at each answer.
-- **Start** from the graph: right-click a commit → **Git Bisect** → **Start Bisect: It Worked Here** (that commit is good and the checked-out one is bad), or **Start Bisect: It's Broken Here** (that commit is bad; then pick a good one among its ancestors with **Mark Good**).
+- **Start** from the graph: right-click a commit → **Git Bisect** → **Start Bisect: It Worked Here** (that commit is good and the checked-out one is bad), or **Start Bisect: It's Broken Here** (that commit is bad; then pick a good one among its ancestors with **Mark Good**). A bisect started on the command line with only good commits asks for the bad one instead: the pick button reads **Mark Bad**.
 - The **Bisect** view replaces the graph and a **Bisect** tab appears next to *Graph* and *Compare*. Git checks out a commit to test: the card **Test this commit** shows it (its changes are in the inspector); build it or run your test (*Terminal* and *Editor* are in the toolbar), then answer **✓ Good**, **✗ Bad** or **Skip** (for a commit that can't be tested), or press `G`, `B` or `S`. The header counts the commits left and about how many answers remain.
 - The list shows the candidates and the good commits: the one being tested, those skipped, the bad one. Click a commit to see its details; right-click it to mark it good, bad or skipped.
 - When it is found, **First bad commit** shows it: **Finish and Show in Graph** ends the bisect (Git checks out the branch you started from) and selects it in the graph; **Finish** only ends it. **Stop Bisect** ends it at any time.

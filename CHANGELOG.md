@@ -12,6 +12,36 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- Renamed files show as `old → new`, their diff compares the file with its old name instead of
+  showing every line as added, and **Unstage** or **Discard** of a staged rename puts the old
+  file back instead of leaving its deletion staged.
+- **Checkout Tag** in the sidebar (or a double-click on a tag) checks the tag out; it only
+  selected its commit before.
+- A bisect waiting for a bad commit labels the pick button **Mark Bad**, in red; it read
+  *Mark Good* while marking the commit bad.
+- **Expand Folder** and **Collapse Folder** in the Files tree's folder menu do what they say.
+- Staging or unstaging a file whose name holds glob characters (`[id].tsx`) touches only that
+  file; it also matched `i.tsx` and `d.tsx`.
+- **Unstage all** works before the first commit.
+- Unstaging or discarding some lines of a new file, and staging some lines of a deleted one,
+  works; staging every line of a deletion deletes the file instead of leaving it empty.
+- Selecting several commits down to the first one of the repository lists the files that first
+  commit added, and their diffs open.
+- A file changed in both *Staged* and *Unstaged* is highlighted only in the section it was
+  clicked in, and each section's buttons count only its own selected files.
+- After committing or stashing every change the new `HEAD` is selected; after a reword, amend,
+  reset, rebase or dropping the selected stash, the details of the commit that is gone close.
+- An **Apply** or **Pop** of a stash that stops at conflicts shows the changes and conflicts.
+- **Changes** closes the file open in the editor, so the changes show.
+- The commit details and conflicts list have a right-click menu (*Open in CtrlGit*, *Copy File
+  Path*, *Mark resolved*); a right-click on a conflict no longer opens it.
+- **Save Stash** in the Stash Changes dialog runs in the background instead of freezing the
+  window.
+
+### Changed
+- A refresh no longer reads the HEAD reflog nor the remote's URL, which nothing used.
+
 ## [0.7.1] - 2026-10-25
 
 ### Fixed

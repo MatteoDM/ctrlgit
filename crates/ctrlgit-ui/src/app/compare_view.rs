@@ -40,6 +40,8 @@ struct DiffJob {
     root: String,
     base: String,
     target: String,
+    /// The old name of each renamed file among the ones wanted, to diff it against.
+    renamed_from: HashMap<String, String>,
 }
 
 #[derive(Default)]
@@ -139,7 +141,12 @@ fn read_diffs(state: &Mutex<QueueState>, tx: &Sender<CompareMessage>, repaint: &
         let Some((job, path)) = next else {
             return;
         };
-        let diff = get_compare_file_diff(&job.root, &job.base, &job.target, &path)
+        let file = FileChange {
+            status: String::new(),
+            path: path.clone(),
+            old_path: job.renamed_from.get(&path).cloned(),
+        };
+        let diff = get_compare_change_diff(&job.root, &job.base, &job.target, &file)
             .unwrap_or_default();
         let message = CompareMessage::Diff {
             epoch: job.epoch,
@@ -427,11 +434,19 @@ impl CtrlGitApp {
         if wanted.is_empty() && self.compare_diff_pending.is_empty() {
             return;
         }
+        let renamed_from = wanted
+            .iter()
+            .filter_map(|path| {
+                let file = self.compare_files.get(*self.compare_index.get(path)?)?;
+                Some((path.clone(), file.old_path.clone()?))
+            })
+            .collect();
         let job = DiffJob {
             epoch: self.compare_diff_epoch,
             root: self.repo_root.clone(),
             base,
             target,
+            renamed_from,
         };
         self.compare_diff_pending = self.compare_queue.replace(job, wanted);
     }
@@ -868,7 +883,7 @@ impl CtrlGitApp {
                 ui.painter(),
                 pos2(h_rect.left() + 48.0, h_rect.center().y),
                 egui::Align::Min,
-                file_path,
+                &file.display_path(),
                 font_body(),
                 text_bright(),
                 h_rect.right().min(ui.clip_rect().right()) - 8.0 - (h_rect.left() + 48.0),
@@ -995,7 +1010,7 @@ impl CtrlGitApp {
                     for &idx in &matched[range] {
                         let file = &self.compare_files[idx];
                         let selected = active_path.as_deref() == Some(file.path.as_str());
-                        if paint_file_row(ui, &file.path, &file.status, 0, selected) {
+                        if paint_file_row(ui, &file.display_path(), &file.status, 0, selected) {
                             file_to_select = Some(file.clone());
                         }
                     }

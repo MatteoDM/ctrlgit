@@ -253,6 +253,16 @@ fn create_branch_job(name: &str, at: &str) -> Option<QueuedJob> {
     })
 }
 
+/// `git stash push` with the Stash Changes dialog's options, on the local Git worker.
+fn stash_save_job(message: &str, staged_only: bool, include_untracked: bool) -> Option<QueuedJob> {
+    let message = Some(message.trim().to_string()).filter(|m| !m.is_empty());
+    queue("Stashing", None, move |root| {
+        stash_push_with_options(root, None, staged_only, include_untracked, message.as_deref())
+            .map(|_| "Saved changes to stash".to_string())
+            .map_err(|e| format!("Stash save failed: {e}"))
+    })
+}
+
 /// `git branch -d`; see [`JobFollowUp::DeleteBranch`].
 fn delete_branch_job(name: &str) -> Option<QueuedJob> {
     let name = name.to_string();
@@ -981,13 +991,93 @@ impl CtrlGitApp {
     /// Selects the working tree, so the inspector lists the uncommitted changes.
     fn show_working_changes(&mut self) {
         self.active_tab = AppTab::Graph;
+        self.bisect_open = false;
+        self.editor_file_path = None;
         self.selected_hashes.clear();
         self.selected_hashes.insert("WORKTREE".to_string());
         self.commit_detail = None;
         self.multi_commit_detail = None;
         self.inspector_state.selected_file = None;
         self.inspector_state.diff_content = None;
+        self.inspector_state.conflict_editor = None;
+        self.inspector_state.clear_file_selection();
+        self.inspector_state.diff_selection.clear();
+        self.inspector_state.is_working_tree = true;
+        self.inspector_state.is_staged = false;
         self.graph_state.scroll_to_hash = Some("WORKTREE".to_string());
+    }
+
+    /// Keeps the selection on something `new_state` still shows. Committing or stashing every
+    /// change removes the working-tree row: `HEAD` is selected instead. A selected commit
+    /// rewritten (reword, amend, rebase), reset away or a stash dropped is no longer listed:
+    /// its details close and what is left of the selection, or the changes, show.
+    fn follow_vanished_selection(&mut self, new_state: &RepoState) {
+        let Some(old_state) = self.repo_state.as_ref() else {
+            return;
+        };
+        let worktree_only = self.selected_hashes.len() == 1 && self.selected_hashes.contains("WORKTREE");
+        if worktree_only {
+            let all_saved = old_state.changes > 0
+                && new_state.changes == 0
+                && new_state.operation.is_none()
+                && self.inspector_state.conflict_editor.is_none();
+            if all_saved && let Some(head) = new_state.head.clone() {
+                self.select_commit_in_graph(head.clone());
+                self.graph_state.scroll_to_hash = Some(head);
+            }
+            return;
+        }
+        let listed = |hash: &str| {
+            hash == "WORKTREE"
+                || new_state.rows.iter().any(|row| row.hash == hash)
+                || new_state.stashes.iter().any(|stash| stash.hash == hash)
+        };
+        // A commit can also fall past the rows loaded; that is only taken for gone when
+        // history moved (HEAD changed) or it was a stash, or when every commit is loaded.
+        let was_stash = |hash: &str| old_state.stashes.iter().any(|stash| stash.hash == hash);
+        let history_moved = old_state.head != new_state.head || !new_state.has_more;
+        let gone: Vec<String> = self
+            .selected_hashes
+            .iter()
+            .filter(|hash| !listed(hash) && (history_moved || was_stash(hash)))
+            .cloned()
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        self.selected_hashes.retain(|hash| !gone.contains(hash));
+        if self.selected_hashes.is_empty() {
+            if new_state.changes > 0 {
+                self.show_working_changes();
+            } else if let Some(head) = new_state.head.clone() {
+                self.select_commit_in_graph(head.clone());
+                self.graph_state.scroll_to_hash = Some(head);
+            } else {
+                self.commit_detail = None;
+                self.multi_commit_detail = None;
+            }
+        } else {
+            // What is left of a multi-selection is shown on its own.
+            self.update_commit_selection_details();
+        }
+    }
+
+    /// `paths` and, for each staged rename among them, its old name: unstaging or discarding
+    /// a rename puts the old file back too.
+    fn with_renamed_from(&self, mut paths: Vec<String>) -> Vec<String> {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return paths;
+        };
+        let old_paths: Vec<String> = repo
+            .working
+            .staged
+            .iter()
+            .filter(|file| paths.contains(&file.path))
+            .filter_map(|file| file.old_path.clone())
+            .filter(|old| !paths.contains(old))
+            .collect();
+        paths.extend(old_paths);
+        paths
     }
 
     fn set_zoom_factor(&mut self, ctx: &egui::Context, zoom: f32) {
@@ -1088,7 +1178,7 @@ impl CtrlGitApp {
             _ => {
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
-                self.inspector_state.selected_files.clear();
+                self.inspector_state.clear_file_selection();
                 self.inspector_state.diff_selection.clear();
                 None
             }
@@ -2129,7 +2219,7 @@ impl CtrlGitApp {
                 self.inspector_state.diff_content = None;
                 self.inspector_state.diff_selection.clear();
                 self.inspector_state.conflict_editor = Some(editor);
-                self.inspector_state.selected_files.clear();
+                self.inspector_state.clear_file_selection();
                 self.inspector_state.selected_files.insert(file.path);
                 self.selected_hashes.clear();
                 self.selected_hashes.insert("WORKTREE".to_string());
@@ -2177,7 +2267,7 @@ impl CtrlGitApp {
     fn request_file_diff(&mut self, source: DiffSource, file: &FileChange, show_loading: bool) {
         self.diff_request_id += 1;
         let id = self.diff_request_id;
-        if let Some(diff) = cached_file_diff(&self.repo_root, &source, &file.path) {
+        if let Some(diff) = cached_change_diff(&self.repo_root, &source, file) {
             // Seen before or prefetched: it shows on the next frame, without a spinner.
             self.diff_loading = false;
             let root = self.repo_root.clone();
@@ -2192,14 +2282,12 @@ impl CtrlGitApp {
         let tx = self.diff_tx.clone();
         let repaint = self.repaint.clone();
         let root = self.repo_root.clone();
-        let path = file.path.clone();
-        let status = file.status.clone();
+        let file = file.clone();
         let spawned = std::thread::Builder::new()
             .name("ctrlgit-diff".into())
             .spawn(move || {
-                let result =
-                    get_file_diff(&root, &source, &path, &status).map_err(|e| e.to_string());
-                let _ = tx.send((id, root, path, result));
+                let result = get_change_diff(&root, &source, &file).map_err(|e| e.to_string());
+                let _ = tx.send((id, root, file.path, result));
                 repaint.request_repaint();
             });
         if spawned.is_err() {
@@ -2293,8 +2381,23 @@ impl CtrlGitApp {
             source: source.clone(),
             path: file.path.clone(),
         };
-        let mut tasks: Vec<PrefetchTask> =
-            detail.files.iter().take(FIRST_FILES).map(file_task).collect();
+        // A stash's untracked files, against nothing in its third parent.
+        let untracked_source = detail.parents.get(2).map(|snapshot| DiffSource::Commit {
+            hash: snapshot.clone(),
+            parent: None,
+        });
+        let untracked_files = detail
+            .untracked
+            .iter()
+            .flat_map(|untracked| &untracked.files)
+            .filter_map(|file| {
+                Some(PrefetchTask::FileDiff {
+                    source: untracked_source.clone()?,
+                    path: file.path.clone(),
+                })
+            });
+        let mut ordered = detail.files.iter().map(file_task).chain(untracked_files);
+        let mut tasks: Vec<PrefetchTask> = ordered.by_ref().take(FIRST_FILES).collect();
         if let Some(repo) = self.repo_state.as_ref()
             && let Some(index) = repo.rows.iter().position(|row| row.hash == detail.hash)
         {
@@ -2305,14 +2408,7 @@ impl CtrlGitApp {
                 }
             }));
         }
-        tasks.extend(
-            detail
-                .files
-                .iter()
-                .skip(FIRST_FILES)
-                .take(MAX_FILES - FIRST_FILES)
-                .map(file_task),
-        );
+        tasks.extend(ordered.take(MAX_FILES - FIRST_FILES));
         prefetch(&self.repo_root, tasks);
     }
 
@@ -2326,7 +2422,7 @@ impl CtrlGitApp {
         let Some(first) = first.cloned() else {
             return;
         };
-        let source = detail.diff_source_for(&first.path);
+        let source = detail.diff_source_for(&first);
         self.inspector_state.selected_file = Some(first.clone());
         self.request_file_diff(source, &first, true);
     }
@@ -2443,7 +2539,7 @@ impl CtrlGitApp {
                 to: md.target.clone(),
             }
         } else if let Some(detail) = self.commit_detail.as_ref() {
-            detail.diff_source_for(&file.path)
+            detail.diff_source_for(&file)
         } else {
             return;
         };
@@ -2665,7 +2761,7 @@ impl CtrlGitApp {
         };
         let Some((file, is_staged)) = selected else {
             self.inspector_state.selected_file = None;
-            self.inspector_state.selected_files.clear();
+            self.inspector_state.clear_file_selection();
             self.inspector_state.diff_content = None;
             return None;
         };
@@ -2677,6 +2773,10 @@ impl CtrlGitApp {
         };
         let file = file.clone();
         self.inspector_state.selected_file = Some(file.clone());
+        if self.inspector_state.is_staged != is_staged {
+            // The file moved to the other section: the lines selected were in the other diff.
+            self.inspector_state.diff_selection.clear();
+        }
         self.inspector_state.is_staged = is_staged;
         // The current diff stays visible and is replaced when the new one arrives.
         self.request_file_diff(source, &file, false);
@@ -2920,7 +3020,7 @@ impl CtrlGitApp {
         self.commit_detail = None;
         self.multi_commit_detail = None;
         self.inspector_state.selected_file = None;
-        self.inspector_state.selected_files.clear();
+        self.inspector_state.clear_file_selection();
         self.inspector_state.last_clicked_file = None;
         self.inspector_state.cached_multi_tree = None;
         self.inspector_state.cached_unstaged_tree = None;
@@ -3273,11 +3373,12 @@ impl CtrlGitApp {
                     let oldest_row = &repo.rows[oldest_idx];
 
                     let target = newest_row.hash.clone();
-                    let base = if let Some(parent) = oldest_row.parents.first() {
-                        parent.clone()
-                    } else {
-                        format!("{}^", oldest_row.hash)
-                    };
+                    // A root commit is compared from the empty tree.
+                    let base = oldest_row
+                        .parents
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| ctrlgit_core::EMPTY_TREE_SHA1.to_string());
 
                     let oldest = oldest_row.hash.clone();
                     self.multi_commit_detail = Some(MultiCommitDetail {
@@ -3578,6 +3679,7 @@ impl eframe::App for CtrlGitApp {
                 } else {
                     None
                 };
+                self.follow_vanished_selection(&new_state);
                 let selected_diff_error = self.refresh_selected_working_diff(&new_state);
                 self.repo_state = Some(new_state);
                 self.maybe_auto_open_conflict_view();
@@ -3618,7 +3720,12 @@ impl eframe::App for CtrlGitApp {
             }
             // What a stash brought back is a working-tree change: show the changes, not the
             // stash details still selected (its untracked files would otherwise seem missing).
-            if result.is_ok() && matches!(label.as_str(), "Apply stash" | "Pop stash") {
+            // Conflicts make git fail, and they are working-tree changes to resolve too.
+            if matches!(label.as_str(), "Apply stash" | "Pop stash")
+                && (result.is_ok()
+                    || get_unresolved_conflict_paths(&self.repo_root)
+                        .is_ok_and(|paths| !paths.is_empty()))
+            {
                 self.show_working_changes();
             }
             // Discard any repository snapshot started while the Git action was
@@ -4463,11 +4570,10 @@ impl eframe::App for CtrlGitApp {
                                         .map_err(|e| format!("Failed to delete remote branch '{name}': {e}"))
                                 });
                             }
-                            SidebarAction::CheckoutTag(hash) => {
+                            SidebarAction::CheckoutTag(tag_name) => {
                                 self.inspector_state.selected_file = None;
                                 self.inspector_state.diff_content = None;
-                                self.select_commit(hash);
-                                self.active_tab = AppTab::Graph;
+                                self.checkout_branch(&tag_name);
                             }
                             SidebarAction::Branch(action) => {
                                 self.handle_branch_action(ui.ctx(), action);
@@ -4757,7 +4863,7 @@ impl eframe::App for CtrlGitApp {
                                                         to: md.target.clone(),
                                                     }
                                                 } else if let Some(ref d) = self.commit_detail {
-                                                    d.diff_source_for(&file.path)
+                                                    d.diff_source_for(&file)
                                                 } else {
                                                     let is_staged = self
                                                         .repo_state
@@ -4780,6 +4886,13 @@ impl eframe::App for CtrlGitApp {
                                             self.request_file_diff(diff_source, &file, true);
                                         }
                                         InspectorAction::SelectWorkingFile { file, is_staged } => {
+                                            // The other section's selection goes: one section
+                                            // at a time holds the selected files.
+                                            if is_staged {
+                                                self.inspector_state.selected_files.clear();
+                                            } else {
+                                                self.inspector_state.selected_staged_files.clear();
+                                            }
                                             self.inspector_state.conflict_editor = None;
                                             self.inspector_state.selected_file = Some(file.clone());
                                             self.inspector_state.is_working_tree = true;
@@ -4823,13 +4936,16 @@ impl eframe::App for CtrlGitApp {
                                             });
                                         }
                                         InspectorAction::UnstageFiles(paths) => {
+                                            let count = paths.len();
+                                            let paths = self.with_renamed_from(paths);
                                             self.queue_local_job("Unstaging", None, move |root| {
                                                 unstage_files(root, &paths)
-                                                    .map(|_| format!("Unstaged {} file(s)", paths.len()))
+                                                    .map(|_| format!("Unstaged {count} file(s)"))
                                                     .map_err(|e| format!("Unstage failed: {}", e))
                                             });
                                         }
                                         InspectorAction::DiscardFiles(paths) => {
+                                            let paths = self.with_renamed_from(paths);
                                             self.request_destructive(DestructiveAction::DiscardFiles(paths));
                                         }
                                         InspectorAction::DiscardAll => {
@@ -5060,7 +5176,7 @@ impl eframe::App for CtrlGitApp {
                                     let (b_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                                     paint_file_status(ui.painter(), b_rect, &file.status);
 
-                                    ui.add(egui::Label::new(egui::RichText::new(&file.path).font(font_heading()).strong()).truncate());
+                                    ui.add(egui::Label::new(egui::RichText::new(file.display_path()).font(font_heading()).strong()).truncate());
                                 });
 
                                 ui.allocate_ui_with_layout(vec2(right_w, 26.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -6465,11 +6581,7 @@ fn render_prompt_modal(
                             ui.checkbox(include_untracked, "Include untracked files (--include-untracked)");
                         }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            let msg_opt = if message.trim().is_empty() { None } else { Some(message.trim()) };
-                                match stash_push_with_options(repo_root, None, *staged_only, *include_untracked, msg_opt) {
-                                Ok(_) => status_update = Some("Saved changes to stash".to_string()),
-                                Err(e) => status_update = Some(format!("Stash save failed: {}", e)),
-                            }
+                            *run = DialogRun::job(stash_save_job(message, *staged_only, *include_untracked));
                             close = true;
                         }
                         ui.add_space(10.0);
@@ -6479,11 +6591,7 @@ fn render_prompt_modal(
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.button("Save Stash").clicked() {
-                                    let msg_opt = if message.trim().is_empty() { None } else { Some(message.trim()) };
-                                    match stash_push_with_options(repo_root, None, *staged_only, *include_untracked, msg_opt) {
-                                        Ok(_) => status_update = Some("Saved changes to stash".to_string()),
-                                        Err(e) => status_update = Some(format!("Stash save failed: {}", e)),
-                                    }
+                                    *run = DialogRun::job(stash_save_job(message, *staged_only, *include_untracked));
                                     close = true;
                                 }
                             });
@@ -6499,7 +6607,8 @@ fn render_prompt_modal(
                         }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !branch_name.trim().is_empty() {
                             let (branch, stash) = (branch_name.trim().to_string(), stash_ref.clone());
-                            *run = DialogRun::job(queue(format!("Creating '{branch}'"), None, move |root| {
+                            let follow_up = Some(JobFollowUp::Checkout { target: branch.clone() });
+                            *run = DialogRun::job(queue(format!("Creating '{branch}'"), follow_up, move |root| {
                                 stash_branch(root, &branch, &stash)
                                     .map(|_| format!("Created and checked out '{branch}' from {stash}"))
                                     .map_err(|e| format!("Branch from stash failed: {e}"))
@@ -6515,7 +6624,8 @@ fn render_prompt_modal(
                                 let valid = !branch_name.trim().is_empty();
                                 if ui.add_enabled(valid, egui::Button::new("Create Branch")).clicked() {
                                     let (branch, stash) = (branch_name.trim().to_string(), stash_ref.clone());
-                                    *run = DialogRun::job(queue(format!("Creating '{branch}'"), None, move |root| {
+                                    let follow_up = Some(JobFollowUp::Checkout { target: branch.clone() });
+                                    *run = DialogRun::job(queue(format!("Creating '{branch}'"), follow_up, move |root| {
                                         stash_branch(root, &branch, &stash)
                                             .map(|_| format!("Created and checked out '{branch}' from {stash}"))
                                             .map_err(|e| format!("Branch from stash failed: {e}"))

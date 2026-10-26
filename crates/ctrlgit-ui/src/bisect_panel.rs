@@ -384,6 +384,7 @@ fn commit_list(
                         ui,
                         commit,
                         *mark,
+                        pick_verdict,
                         is_current,
                         selected == Some(commit.hash.as_str()),
                         now,
@@ -425,6 +426,7 @@ fn commit_row(
     ui: &mut egui::Ui,
     commit: &BisectCommit,
     mark: BisectMark,
+    pick_verdict: BisectVerdict,
     is_current: bool,
     selected: bool,
     now: i64,
@@ -511,8 +513,22 @@ fn commit_row(
     // Right: age, author, and the pick button while choosing the missing good or bad commit.
     let mut right = rect.right() - 8.0;
     if mark == BisectMark::Pickable {
-        let label = "Mark Good";
-        let galley = painter.layout_no_wrap(label.to_string(), font_small(), success());
+        // The pick marks the missing end: good while waiting for a good commit, bad otherwise.
+        let (label, word, color, tooltip) = match pick_verdict {
+            BisectVerdict::Bad => (
+                "Mark Bad",
+                "bad",
+                danger(),
+                "Mark this commit as bad: it has the problem",
+            ),
+            _ => (
+                "Mark Good",
+                "good",
+                success(),
+                "Mark this commit as good: it did not have the problem",
+            ),
+        };
+        let galley = painter.layout_no_wrap(label.to_string(), font_small(), color);
         let button = egui::Rect::from_min_max(
             egui::pos2(right - galley.size().x - 16.0, rect.top() + 3.0),
             egui::pos2(right, rect.bottom() - 3.0),
@@ -523,19 +539,19 @@ fn commit_row(
                 ui.make_persistent_id(("bisect_pick", &commit.hash)),
                 Sense::click(),
             )
-            .on_hover_text("Mark this commit as good: it did not have the problem");
+            .on_hover_text(tooltip);
         let pick = accessible(
             pick,
             egui::Role::Button,
             None,
-            &format!("Mark {} good", commit.short),
+            &format!("Mark {} {word}", commit.short),
         );
         painter.rect_filled(
             button,
             CornerRadius::same(RADIUS),
-            success().gamma_multiply(if pick.hovered() { 0.3 } else { 0.16 }),
+            color.gamma_multiply(if pick.hovered() { 0.3 } else { 0.16 }),
         );
-        painter.galley(button.center() - galley.size() / 2.0, galley, success());
+        painter.galley(button.center() - galley.size() / 2.0, galley, color);
         pick_clicked = pick.clicked();
         right = button.left() - 8.0;
     }

@@ -10,43 +10,90 @@ Ogni sezione contiene:
 
 ---
 
+## Stato (rianalisi del 2026-10-26)
+
+Tutti i punti sono stati verificati sul codice e, dove possibile, riprodotti con `git` reale
+prima di correggerli. Esito:
+
+- **Confermati e corretti**: 1.1–1.4, 2.1, 3.1, 4.1, 5.1–5.7 (5.7 solo la parte sul thread UI),
+  6.2 (solo `unstage_all`), 6.3, 6.4, 7.1 (2 e 3), 7.2, 8.1, 8.3, 8.4, 9.
+- **Falsi positivi** (nessuna modifica necessaria):
+  - **6.1** — `git restore --source=HEAD --staged --worktree` gira in modalità *no-overlay*: su un
+    file aggiunto in stage (`A`/`AM`) esce con 0 e lo toglie da indice e disco. Il problema reale
+    riguardava solo il vecchio nome di un rename (non nell'indice, quindi trattato come
+    untracked), corretto in 1.4 con `ls-files --with-tree=HEAD`.
+  - **6.2 (`unstage_files`)** — `git reset HEAD -- <path>` funziona anche prima del primo commit;
+    fallisce solo `git reset HEAD` senza path (`unstage_all`), ora `git reset`.
+  - **6.5** — `get_file_diff_cli` usa `git diff` (non `diff-tree`), e i `diff-tree` del codice
+    hanno già `--no-commit-id`.
+  - **5.7 (no-op)** — `stash_push_with_options` confronta già lo stash prima e dopo e restituisce
+    errore se git non ne ha creato uno.
+  - **7.1.1** — `git apply --cached` di una patch di creazione funziona su un file untracked: lo
+    stage parziale era già corretto. Erano rotti unstage/discard parziali di file nuovi
+    (`new file depends on old contents`) e lo stage di tutte le righe di una cancellazione (file
+    lasciato vuoto invece che cancellato).
+- **Ridimensionato**: **8.2** — con `git stash -u` reale il commit `w` mantiene il file tolto
+  dall'indice, quindi lo stesso path non compare mai come `D` fra le modifiche e `A` fra gli
+  untracked. La disambiguazione per path + status è stata comunque aggiunta (innocua) ed è
+  coperta da uno unit test con un `CommitDetail` costruito a mano.
+- **Note di implementazione**:
+  - I diff dei rename passano sempre da `git diff -M -- <old> <new>` e non vengono messi in
+    cache: il lettore in-process cerca un path con un solo nome, e gli stessi due commit nella
+    vista commit (senza rename detection) elencano il nuovo nome come file aggiunto.
+  - 5.2: un commit sparito dalle righe viene considerato "rimosso" solo se HEAD è cambiato, se
+    era uno stash o se tutta la history è caricata, per non chiudere i dettagli di un commit
+    finito oltre il limite di righe caricate dopo un fetch.
+  - 5.5: la selezione passa al nuovo HEAD solo nella transizione da `changes > 0` a `0`.
+  - 8.3: due insiemi di selezione (`selected_files` per Unstaged/conflitti,
+    `selected_staged_files` per Staged); un click in una sezione azzera l'altra.
+  - 9: rimossi la lettura del reflog di HEAD e di `remote get-url` dal refresh, i campi
+    `recent_branches`, `github`, `pulls` di `RepoState` e i tipi inutilizzati (`Search`,
+    `PullRequest`, `GitHubInfo`, `BranchLog`, `Comparison`, `Comparing`, `ComparedRef`,
+    `CompareSide`, `CompareCommit`, `CompareView`, `RebaseStep`).
+- **Test aggiunti**: `ops_workflows_e2e.rs` (unstage senza HEAD, pathspec letterali, diff,
+  unstage e discard dei rename, patch parziali su file nuovi/cancellati, selezione fino al root
+  commit), unit test in `types.rs`, e2e UI in `app/e2e_tests.rs` (Mark Bad, checkout tag dalla
+  sidebar, selezione dopo commit totale, selezione per sezione, unstage di un rename, menu
+  cartelle del tree Files). Il test e2e della multi-selezione ora si aspetta anche i file del
+  root commit.
+
 ## Indice dei Task Operativi
 
-- [ ] **1. Gestione File Rinominati (`FileChange::old_path`)**
-  - [ ] 1.1 Visualizzazione `old_path -> path` nell'Inspector (Flat e Tree view) e header diff
-  - [ ] 1.2 Calcolo del diff per file rinominati in `inproc::worktree_file_diff`, `tree_file_diff` e CLI
-  - [ ] 1.3 `unstage_files`: ripristino atomico di `old_path` e `path` da `HEAD`
-  - [ ] 1.4 `discard_files`: ripristino di `old_path` e rimozione di `new_path`
-- [ ] **2. Sidebar & Navigazione Tag**
-  - [ ] 2.1 `SidebarAction::CheckoutTag`: vero checkout con `checkout_branch` invece di sola selezione nel grafo
-- [ ] **3. Bisect: Correzione Tasto "Mark Bad"**
-  - [ ] 3.1 `BisectPhase::NeedBad`: etichetta "Mark Bad", colore `danger()` e tooltip corretto
-- [ ] **4. File Tree: Menu Contestuale Cartelle**
-  - [ ] 4.1 "Expand Folder" / "Collapse Folder": mutazione corretta di `expanded_folders`
-- [ ] **5. Stato della Selezione e Transizioni Post-Azione (App.rs)**
-  - [ ] 5.1 Drop Stash / Clear All Stashes: pulizia `commit_detail` e ritorno a `show_working_changes()`
-  - [ ] 5.2 Branch from Stash: `JobFollowUp::Checkout` e pulizia stash eliminato
-  - [ ] 5.3 Reword, Commit Amend, Reset, Rebase: riallineamento selezione quando lo SHA scompare
-  - [ ] 5.4 Stash Apply / Pop con conflitti: transizione a `show_working_changes()` anche su errore
-  - [ ] 5.5 `show_working_changes()`: azzeramento `editor_file_path`, `conflict_editor` e flag `is_working_tree`
-  - [ ] 5.6 Commit all / Stash all: azzeramento selezione `WORKTREE` e selezione `HEAD` se `changes == 0`
-  - [ ] 5.7 `PromptModal::StashSave`: asincronicità sul worker thread e rilevamento no-op
-- [ ] **6. Operazioni Git Core (`ops.rs`)**
-  - [ ] 6.1 `discard_files`: gestione file nuovi staged (`A`/`AM`) non presenti in `HEAD`
-  - [ ] 6.2 `unstage_files` / `unstage_all`: supporto ad unborn `HEAD` (prima del primo commit)
-  - [ ] 6.3 `stage_files` / `unstage_files`: prefisso `:(literal)` contro problemi di globbing (`[id].tsx`)
-  - [ ] 6.4 Multi-commit con Root commit: uso dell'empty tree SHA invece di `hash^`
-  - [ ] 6.5 `get_file_diff_cli`: aggiunta di `--no-commit-id` contro il leak dello SHA
-- [ ] **7. Diff View & Hunk Parziali (`diff_view.rs` & `ops.rs`)**
-  - [ ] 7.1 `build_selected_patch`: inibizione o gestione ad-hoc per Untracked (`?`), Nuovi (`A`) e Cancellati (`D`)
-  - [ ] 7.2 `refresh_selected_working_diff`: pulizia `diff_selection` al cambio `is_staged`
-- [ ] **8. UI Inspector: Stash Untracked & File Parzialmente Staged**
-  - [ ] 8.1 Stash Untracked Tree View: isolamento ID egui (`push_id`) e prefetch dei diff
-  - [ ] 8.2 `CommitDetail::is_untracked_file`: disambiguazione in caso di file con stesso nome in `files` e `untracked`
-  - [ ] 8.3 Separazione selezione Staged vs Unstaged per file con modifiche in entrambe le sezioni
-  - [ ] 8.4 Menu contestuale ("Open in CtrlGit", "Copy File Path") in Commit Details Flat/Tree View e Conflicts
-- [ ] **9. Pulizia e Performance Core**
-  - [ ] 9.1 Rimozione reflog HEAD e check GitHub remoto ad ogni refresh se non usati
+- [x] **1. Gestione File Rinominati (`FileChange::old_path`)**
+  - [x] 1.1 Visualizzazione `old_path -> path` nell'Inspector (Flat e Tree view) e header diff
+  - [x] 1.2 Calcolo del diff per file rinominati in `inproc::worktree_file_diff`, `tree_file_diff` e CLI
+  - [x] 1.3 `unstage_files`: ripristino atomico di `old_path` e `path` da `HEAD`
+  - [x] 1.4 `discard_files`: ripristino di `old_path` e rimozione di `new_path`
+- [x] **2. Sidebar & Navigazione Tag**
+  - [x] 2.1 `SidebarAction::CheckoutTag`: vero checkout con `checkout_branch` invece di sola selezione nel grafo
+- [x] **3. Bisect: Correzione Tasto "Mark Bad"**
+  - [x] 3.1 `BisectPhase::NeedBad`: etichetta "Mark Bad", colore `danger()` e tooltip corretto
+- [x] **4. File Tree: Menu Contestuale Cartelle**
+  - [x] 4.1 "Expand Folder" / "Collapse Folder": mutazione corretta di `expanded_folders`
+- [x] **5. Stato della Selezione e Transizioni Post-Azione (App.rs)**
+  - [x] 5.1 Drop Stash / Clear All Stashes: pulizia `commit_detail` e ritorno a `show_working_changes()`
+  - [x] 5.2 Branch from Stash: `JobFollowUp::Checkout` e pulizia stash eliminato
+  - [x] 5.3 Reword, Commit Amend, Reset, Rebase: riallineamento selezione quando lo SHA scompare
+  - [x] 5.4 Stash Apply / Pop con conflitti: transizione a `show_working_changes()` anche su errore
+  - [x] 5.5 `show_working_changes()`: azzeramento `editor_file_path`, `conflict_editor` e flag `is_working_tree`
+  - [x] 5.6 Commit all / Stash all: azzeramento selezione `WORKTREE` e selezione `HEAD` se `changes == 0`
+  - [x] 5.7 `PromptModal::StashSave`: asincronicità sul worker thread (il rilevamento no-op esisteva già)
+- [x] **6. Operazioni Git Core (`ops.rs`)**
+  - [x] 6.1 ~~`discard_files`: gestione file nuovi staged (`A`/`AM`)~~ — falso positivo, vedi Stato
+  - [x] 6.2 `unstage_all`: supporto ad unborn `HEAD` (`unstage_files` funzionava già)
+  - [x] 6.3 `stage_files` / `unstage_files`: prefisso `:(literal)` contro problemi di globbing (`[id].tsx`)
+  - [x] 6.4 Multi-commit con Root commit: uso dell'empty tree SHA invece di `hash^`
+  - [x] 6.5 ~~`get_file_diff_cli`: aggiunta di `--no-commit-id`~~ — falso positivo, vedi Stato
+- [x] **7. Diff View & Hunk Parziali (`diff_view.rs` & `ops.rs`)**
+  - [x] 7.1 `build_selected_patch`: Nuovi (`A`/`?`) e Cancellati (`D`) gestiti nella patch (nessuna inibizione necessaria)
+  - [x] 7.2 `refresh_selected_working_diff`: pulizia `diff_selection` al cambio `is_staged`
+- [x] **8. UI Inspector: Stash Untracked & File Parzialmente Staged**
+  - [x] 8.1 Stash Untracked Tree View: isolamento ID egui (`push_id`) e prefetch dei diff
+  - [x] 8.2 `CommitDetail::is_untracked_file`: disambiguazione per path + status
+  - [x] 8.3 Separazione selezione Staged vs Unstaged per file con modifiche in entrambe le sezioni
+  - [x] 8.4 Menu contestuale ("Open in CtrlGit", "Copy File Path") in Commit Details Flat/Tree View e Conflicts
+- [x] **9. Pulizia e Performance Core**
+  - [x] 9.1 Rimozione reflog HEAD e check GitHub remoto ad ogni refresh se non usati
 
 ---
 

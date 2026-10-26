@@ -154,7 +154,6 @@ fn full_refresh_runs_no_git_in_an_ordinary_repository() {
     let before = last_command_id();
     let (state, _) = full_state(&repo);
     assert_eq!(state.rows.len(), 3, "both commits and the stash");
-    assert!(state.github.is_some());
     let commands = commands_since(&repo, before);
     assert!(commands.is_empty(), "a full refresh ran {commands:?}");
 }

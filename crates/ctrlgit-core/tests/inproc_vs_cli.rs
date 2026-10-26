@@ -1080,18 +1080,6 @@ fn refresh_reads_match_git(root: &str, what: &str) {
         git(&["rev-parse", "--show-superproject-working-tree"]).unwrap(),
         "{what}: superproject"
     );
-    assert_eq!(
-        st::head_reflog_messages(root, 50).unwrap(),
-        git(&["reflog", "--max-count=50", "--format=%gs", "HEAD"]).unwrap_or_default(),
-        "{what}: HEAD reflog"
-    );
-    for remote in git(&["remote"]).unwrap().lines() {
-        assert_eq!(
-            st::remote_url(root, remote).unwrap(),
-            git(&["remote", "get-url", remote]).unwrap(),
-            "{what}: URL of {remote}"
-        );
-    }
 }
 
 mod erased {

@@ -1505,3 +1505,167 @@ fn marking_many_conflicts_resolved_runs_a_few_git_commands() {
     assert_eq!(get_unresolved_conflict_paths(root).expect("list"), vec!["c29.txt".to_string()]);
     assert!(!status(&repo).contains("gone.txt"), "the deletion is staged: {}", status(&repo));
 }
+
+#[test]
+fn unstaging_works_before_the_first_commit() {
+    let area = TestArea::new("unstage_unborn");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    fs::write(repo.join("a.txt"), "a\n").expect("write a");
+    fs::write(repo.join("b.txt"), "b\n").expect("write b");
+
+    stage_all(root).expect("stage in unborn repository");
+    unstage_files(root, &["a.txt".to_string()]).expect("unstage one file without HEAD");
+    assert_eq!(status(&repo), "A  b.txt\n?? a.txt");
+
+    unstage_all(root).expect("unstage everything without HEAD");
+    assert_eq!(status(&repo), "?? a.txt\n?? b.txt");
+}
+
+#[test]
+fn stage_and_unstage_take_paths_literally() {
+    // `[id].tsx` is a glob that also matches `i.tsx` and `d.tsx`.
+    let area = TestArea::new("literal_paths");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    commit_file(&repo, "base.txt", "base\n", "base");
+    for name in ["[id].tsx", "i.tsx", "d.tsx"] {
+        fs::write(repo.join(name), "x\n").expect("write file");
+    }
+
+    stage_files(root, &["[id].tsx".to_string()]).expect("stage the bracketed file");
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "[id].tsx");
+
+    stage_all(root).expect("stage everything");
+    unstage_files(root, &["[id].tsx".to_string()]).expect("unstage the bracketed file");
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "d.tsx\ni.tsx");
+}
+
+/// A repository whose index holds `old.txt` renamed to `new.txt` with one more line.
+fn staged_rename_repo(area: &TestArea) -> PathBuf {
+    let repo = area.repo("repo");
+    commit_file(&repo, "old.txt", "one\ntwo\nthree\nfour\nfive\n", "base");
+    git(&repo, &["mv", "old.txt", "new.txt"]);
+    fs::write(repo.join("new.txt"), "one\ntwo\nthree\nfour\nfive\nsix\n").expect("edit renamed file");
+    git(&repo, &["add", "new.txt"]);
+    assert_eq!(status(&repo), "R  old.txt -> new.txt");
+    repo
+}
+
+fn renamed() -> ctrlgit_core::FileChange {
+    ctrlgit_core::FileChange {
+        status: "R".into(),
+        path: "new.txt".into(),
+        old_path: Some("old.txt".into()),
+    }
+}
+
+#[test]
+fn a_staged_rename_is_diffed_against_its_old_name() {
+    let area = TestArea::new("rename_diff");
+    let repo = staged_rename_repo(&area);
+    let diff = ctrlgit_core::get_change_diff(root(&repo), &DiffSource::Staged, &renamed())
+        .expect("diff the rename");
+    let added: Vec<&str> = diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).collect();
+    assert_eq!(added, ["+six"], "only the new line is added:\n{diff}");
+    assert!(!diff.contains("--- /dev/null"), "not shown as a new file:\n{diff}");
+
+    // The same between two commits, as the Compare view and a multi-commit selection read it.
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["commit", "-qm", "rename"]);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let files = get_compare_files(root(&repo), &base, &head).expect("compare files");
+    let file = files.iter().find(|f| f.path == "new.txt").expect("renamed file listed");
+    assert_eq!(file.old_path.as_deref(), Some("old.txt"));
+    let diff = ctrlgit_core::get_compare_change_diff(root(&repo), &base, &head, file)
+        .expect("compare diff of the rename");
+    assert!(diff.contains("+six") && !diff.contains("+one"), "{diff}");
+}
+
+#[test]
+fn a_staged_rename_is_unstaged_and_discarded_with_both_names() {
+    let area = TestArea::new("rename_unstage");
+    let repo = staged_rename_repo(&area);
+    let root = root(&repo);
+    let both = ["new.txt".to_string(), "old.txt".to_string()];
+
+    unstage_files(root, &both).expect("unstage the rename");
+    assert!(git(&repo, &["diff", "--cached", "--name-only"]).is_empty(), "nothing stays staged");
+    assert_eq!(status(&repo), "D old.txt\n?? new.txt");
+
+    git(&repo, &["add", "-A"]);
+    discard_files(root, &both).expect("discard the rename");
+    assert!(status(&repo).is_empty(), "back to HEAD: {}", status(&repo));
+    assert_eq!(fs::read_to_string(repo.join("old.txt")).unwrap(), "one\ntwo\nthree\nfour\nfive\n");
+    assert!(!repo.join("new.txt").exists());
+}
+
+fn selected(lines: &[(usize, usize)]) -> HashSet<(usize, usize)> {
+    lines.iter().copied().collect()
+}
+
+#[test]
+fn some_lines_of_new_and_deleted_files_are_staged_unstaged_and_discarded() {
+    use ctrlgit_core::ops::{SelectedPatchMode, build_selected_patch};
+    let area = TestArea::new("partial_new_deleted");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    commit_file(&repo, "gone.txt", "a\nb\nc\n", "base");
+
+    // Unstage the middle line of a staged new file: the other two stay staged.
+    fs::write(repo.join("new.txt"), "l1\nl2\nl3\n").expect("write new file");
+    git(&repo, &["add", "new.txt"]);
+    let diff = get_file_diff(root, &DiffSource::Staged, "new.txt", "A").expect("staged diff");
+    let patch = build_selected_patch(&diff, "new.txt", &selected(&[(0, 1)]), SelectedPatchMode::Unstage)
+        .expect("patch");
+    unstage_selected_patch(root, &patch).expect("unstage one line of a new file");
+    assert_eq!(git(&repo, &["show", ":new.txt"]), "l1\nl3");
+    assert_eq!(fs::read_to_string(repo.join("new.txt")).unwrap(), "l1\nl2\nl3\n");
+
+    // Discard the middle line of an untracked file.
+    fs::write(repo.join("untracked.txt"), "u1\nu2\nu3\n").expect("write untracked file");
+    let diff = get_file_diff(root, &DiffSource::Unstaged, "untracked.txt", "?").expect("untracked diff");
+    let patch = build_selected_patch(&diff, "untracked.txt", &selected(&[(0, 1)]), SelectedPatchMode::Discard)
+        .expect("patch");
+    discard_selected_patch(root, &patch).expect("discard one line of an untracked file");
+    assert_eq!(fs::read_to_string(repo.join("untracked.txt")).unwrap(), "u1\nu3\n");
+
+    // Stage the first line of a deletion: the file stays with the others.
+    fs::remove_file(repo.join("gone.txt")).expect("delete file");
+    let diff = get_file_diff(root, &DiffSource::Unstaged, "gone.txt", "D").expect("deletion diff");
+    let patch = build_selected_patch(&diff, "gone.txt", &selected(&[(0, 0)]), SelectedPatchMode::Stage)
+        .expect("patch");
+    stage_selected_patch(root, &patch).expect("stage part of a deletion");
+    assert_eq!(git(&repo, &["show", ":gone.txt"]), "b\nc");
+
+    // Every line of it: the file is deleted, not left empty.
+    let diff = get_file_diff(root, &DiffSource::Unstaged, "gone.txt", "D").expect("rest of the deletion");
+    let patch = build_selected_patch(&diff, "gone.txt", &selected(&[(0, 0), (0, 1)]), SelectedPatchMode::Stage)
+        .expect("patch");
+    stage_selected_patch(root, &patch).expect("stage the rest of the deletion");
+    assert!(status(&repo).contains("D  gone.txt"), "{}", status(&repo));
+
+    // Unstage one line of the staged deletion: the index gets that line back.
+    let diff = get_file_diff(root, &DiffSource::Staged, "gone.txt", "D").expect("staged deletion");
+    let patch = build_selected_patch(&diff, "gone.txt", &selected(&[(0, 0)]), SelectedPatchMode::Unstage)
+        .expect("patch");
+    unstage_selected_patch(root, &patch).expect("unstage part of a deletion");
+    assert_eq!(git(&repo, &["show", ":gone.txt"]), "a");
+}
+
+#[test]
+fn a_selection_reaching_the_root_commit_compares_from_the_empty_tree() {
+    let area = TestArea::new("root_compare");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    commit_file(&repo, "first.txt", "first\n", "root");
+    let head = commit_file(&repo, "second.txt", "second\n", "second");
+
+    let base = ctrlgit_core::EMPTY_TREE_SHA1;
+    let files = get_compare_files(root, base, &head).expect("files since the empty tree");
+    let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["first.txt", "second.txt"]);
+    let source = DiffSource::Compare { from: base.to_string(), to: head };
+    let diff = get_file_diff(root, &source, "first.txt", "A").expect("diff of a root file");
+    assert!(diff.contains("+first"), "{diff}");
+}

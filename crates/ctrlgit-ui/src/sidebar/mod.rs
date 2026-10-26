@@ -1583,7 +1583,7 @@ pub fn render_sidebar(
                     }
 
                     if resp.double_clicked() {
-                        requested_action = Some(SidebarAction::CheckoutTag(t.hash.clone()));
+                        requested_action = Some(SidebarAction::CheckoutTag(t.name.clone()));
                     }
 
                     let painter = ui.painter();
@@ -1612,7 +1612,7 @@ pub fn render_sidebar(
                     resp.context_menu(|ui| {
                         ui.set_min_width(200.0);
                         if ui.button("✓ Checkout Tag (detached)").clicked() {
-                            requested_action = Some(SidebarAction::CheckoutTag(tag_hash.clone()));
+                            requested_action = Some(SidebarAction::CheckoutTag(tag_name.clone()));
                             ui.close();
                         }
                         if ui.button("+ Create Branch Here...").clicked() {

@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 /// Pseudo-hash of the row that stands for uncommitted changes.
 pub const WORKTREE: &str = "WORKTREE";
@@ -135,6 +134,19 @@ pub struct FileChange {
     pub old_path: Option<String>,
 }
 
+impl FileChange {
+    /// The path as the file lists show it: `old → new` for a rename or a copy.
+    pub fn display_path(&self) -> std::borrow::Cow<'_, str> {
+        match &self.old_path {
+            Some(old) => format!("{old} → {}", self.path).into(),
+            None => self.path.as_str().into(),
+        }
+    }
+}
+
+/// Git's empty tree (SHA-1): what a root commit is compared against.
+pub const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct WorkingState {
     pub staged: Vec<FileChange>,
@@ -180,19 +192,6 @@ pub enum Scope {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind")]
-pub enum Search {
-    #[serde(rename = "message")]
-    Message { query: String },
-    #[serde(rename = "author")]
-    Author { query: String },
-    #[serde(rename = "pickaxe")]
-    Pickaxe { query: String },
-    #[serde(rename = "regex")]
-    Regex { query: String },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Bisect {
     pub good: Vec<String>,
     pub bad: Option<String>,
@@ -213,25 +212,10 @@ pub struct Identity {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PullRequest {
-    pub number: u64,
-    pub title: String,
-    pub url: String,
-    pub draft: bool,
-    pub checks: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConflictFile {
     pub path: String,
     pub conflicts: usize,
     pub resolvable: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GitHubInfo {
-    pub owner: String,
-    pub repo: String,
 }
 
 /// What an in-progress merge, rebase, cherry-pick or revert is doing, for the conflict panel.
@@ -288,14 +272,10 @@ pub struct RepoState {
     pub identity: Identity,
     pub filter: Option<Filter>,
     pub scope: Option<Scope>,
-    #[serde(rename = "recentBranches")]
-    pub recent_branches: Vec<String>,
     pub favorites: Vec<String>,
     #[serde(rename = "defaultPull")]
     pub default_pull: String,
     pub repos: Vec<RepoInfo>,
-    pub github: Option<GitHubInfo>,
-    pub pulls: HashMap<String, PullRequest>,
     #[serde(rename = "agentsWindow")]
     pub agents_window: bool,
     #[serde(rename = "worktreesRoot")]
@@ -305,16 +285,6 @@ pub struct RepoState {
     pub home: Option<RepoInfo>,
     #[serde(rename = "parentRepo", skip_serializing_if = "Option::is_none")]
     pub parent_repo: Option<RepoInfo>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BranchLog {
-    pub root: String,
-    pub commits: Vec<Commit>,
-    #[serde(rename = "hasMore")]
-    pub has_more: bool,
-    pub unpushed: Option<Vec<String>>,
-    pub upstream: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -343,17 +313,20 @@ pub struct CommitDetail {
 }
 
 impl CommitDetail {
-    /// Whether `path` is one of a stash's untracked files and not one of its changed files.
-    pub fn is_untracked_file(&self, path: &str) -> bool {
-        !self.files.iter().any(|f| f.path == path)
-            && self.untracked.as_ref().is_some_and(|u| u.files.iter().any(|f| f.path == path))
+    /// Whether `file` is one of a stash's untracked files and not one of its changed files.
+    /// The status tells them apart when a path is in both lists: a file taken out of the index
+    /// (`D` among the changes) can be saved again as an untracked one (`A`).
+    pub fn is_untracked_file(&self, file: &FileChange) -> bool {
+        let same = |f: &FileChange| f.path == file.path && f.status == file.status;
+        !self.files.iter().any(same)
+            && self.untracked.as_ref().is_some_and(|u| u.files.iter().any(same))
     }
 
-    /// The diff that shows `path` as this commit has it: a stash's untracked file is shown as
+    /// The diff that shows `file` as this commit has it: a stash's untracked file is shown as
     /// git saved it in the stash's third parent (a commit without parents), against nothing.
-    pub fn diff_source_for(&self, path: &str) -> DiffSource {
+    pub fn diff_source_for(&self, file: &FileChange) -> DiffSource {
         match self.parents.get(2) {
-            Some(snapshot) if self.is_untracked_file(path) => DiffSource::Commit {
+            Some(snapshot) if self.is_untracked_file(file) => DiffSource::Commit {
                 hash: snapshot.clone(),
                 parent: None,
             },
@@ -363,64 +336,6 @@ impl CommitDetail {
             },
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Comparison {
-    pub from: String,
-    pub to: String,
-    pub files: Vec<FileChange>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Comparing {
-    pub from: String,
-    pub to: String,
-    #[serde(rename = "fromName")]
-    pub from_name: String,
-    #[serde(rename = "toName")]
-    pub to_name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ComparedRef {
-    pub name: String,
-    pub hash: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CompareSide {
-    pub name: String,
-    pub hash: String,
-    pub live: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gone: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CompareCommit {
-    pub hash: String,
-    pub subject: String,
-    pub author: String,
-    pub date: i64,
-    pub side: String,
-    pub equivalent: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CompareView {
-    pub from: CompareSide,
-    pub to: CompareSide,
-    pub mode: String,
-    pub base: Option<String>,
-    pub since: String,
-    pub ahead: i32,
-    pub behind: i32,
-    pub commits: Vec<CompareCommit>,
-    pub matched: bool,
-    pub conflicts: Option<Vec<String>>,
-    pub path: Option<String>,
-    pub files: Vec<FileChange>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -443,16 +358,6 @@ pub struct FilePatch {
     pub removed: usize,
     pub binary: bool,
     pub hunks: Option<Vec<Hunk>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RebaseStep {
-    pub action: String,
-    pub hash: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    #[serde(rename = "keepBody", skip_serializing_if = "Option::is_none")]
-    pub keep_body: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -499,4 +404,53 @@ pub struct BlameLine {
     pub committed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous: Option<BlamePrevious>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(status: &str, path: &str) -> FileChange {
+        FileChange {
+            status: status.into(),
+            path: path.into(),
+            old_path: None,
+        }
+    }
+
+    #[test]
+    fn a_stash_untracked_file_is_told_apart_from_a_change_to_the_same_path() {
+        let detail = CommitDetail {
+            hash: "w".into(),
+            parents: vec!["base".into(), "index".into(), "untracked".into()],
+            author: String::new(),
+            email: String::new(),
+            date: 0,
+            subject: String::new(),
+            committer: String::new(),
+            committer_email: String::new(),
+            commit_date: 0,
+            body: String::new(),
+            files: vec![change("D", "x.txt")],
+            untracked: Some(UntrackedFiles {
+                hash: "w^3".into(),
+                files: vec![change("A", "x.txt"), change("A", "y.txt")],
+            }),
+        };
+        assert!(!detail.is_untracked_file(&change("D", "x.txt")));
+        assert!(detail.is_untracked_file(&change("A", "x.txt")));
+        assert!(detail.is_untracked_file(&change("A", "y.txt")));
+        let saved = detail.diff_source_for(&change("A", "x.txt"));
+        assert!(matches!(saved, DiffSource::Commit { ref hash, parent: None } if hash == "untracked"));
+        let deleted = detail.diff_source_for(&change("D", "x.txt"));
+        assert!(matches!(deleted, DiffSource::Commit { ref hash, parent: Some(_) } if hash == "w"));
+    }
+
+    #[test]
+    fn a_rename_shows_both_names() {
+        let mut file = change("R", "new.txt");
+        assert_eq!(file.display_path(), "new.txt");
+        file.old_path = Some("old.txt".into());
+        assert_eq!(file.display_path(), "old.txt → new.txt");
+    }
 }

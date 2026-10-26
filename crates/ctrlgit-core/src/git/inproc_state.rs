@@ -428,42 +428,6 @@ pub fn superproject_output(root: &str) -> InprocResult<String> {
     Ok(String::new())
 }
 
-/// `git reflog --max-count=<n> --format=%gs HEAD`: the latest reflog messages, newest first.
-pub fn head_reflog_messages(root: &str, max_count: usize) -> InprocResult<String> {
-    let repo = open(root)?;
-    let head = repo.find_reference("HEAD").map_err(err)?;
-    let mut log = head.log_iter();
-    let Some(entries) = log.rev().map_err(err)? else {
-        return Ok(String::new());
-    };
-    let mut out = String::new();
-    let mut shown = 0;
-    for entry in entries {
-        let entry = entry.map_err(err)?;
-        // git walks the commits the entries point to; a branch rename logs a null one.
-        if entry.new_oid.is_null() {
-            continue;
-        }
-        if shown == max_count {
-            break;
-        }
-        out.push_str(&format!("{}\n", entry.message));
-        shown += 1;
-    }
-    Ok(out)
-}
-
-/// `git remote get-url <name>`: the fetch URL, after `url.<base>.insteadOf` rewrites.
-pub fn remote_url(root: &str, name: &str) -> InprocResult<String> {
-    let repo = open(root)?;
-    let remote = repo.find_remote(name).map_err(err)?;
-    let url = remote
-        .url(gix::remote::Direction::Fetch)
-        .ok_or("no URL")?
-        .to_bstring();
-    Ok(format!("{url}\n"))
-}
-
 /// `git config --file .gitmodules --get-regexp ^submodule\.`: every `submodule.*` entry of the
 /// working tree's `.gitmodules`, in file order, section and key names in lower case.
 /// Entries without a value are left out; [`crate::git::parse`] ignores them anyway.

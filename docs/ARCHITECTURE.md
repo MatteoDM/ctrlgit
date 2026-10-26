@@ -106,7 +106,7 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   `for-each-ref --points-at`), also used by the refresh's operation details.
 - Every read of a full refresh, in `git/inproc_state.rs`: the graph's `git log` (git's default
   order: committer date, ties in arrival order), `for-each-ref` with upstreams and
-  ahead/behind, `stash list`, the HEAD reflog, remotes and their URLs, identity, bisect refs, and
+  ahead/behind, `stash list`, remotes, identity, bisect refs, and
   `worktree list` when there are no linked worktrees. A refresh after an operation in an ordinary
   repository starts no `git` process (`refresh_ops.rs` checks it).
 
@@ -123,7 +123,7 @@ the first invalid UTF-8 byte, like git), `diff.suppressBlankEmpty`, binary detec
 attributes. Whatever is not reproduced faithfully (`patience`, which gitoxide would quietly
 replace with histogram, a named diff driver such as `diff=cpp`, external diff drivers, textconv,
 `diff.interHunkContext`, non-UTF-8 commit encodings, type changes, mode-only changes, staged
-renames, conflicts' combined diffs, sparse checkouts, shallow clones, replace refs, CRLF already
+renames, a renamed file's diff (`git diff -M -- <old> <new>`, never cached), conflicts' combined diffs, sparse checkouts, shallow clones, replace refs, CRLF already
 in the index under `autocrlf`) returns an error and the caller runs `git` as before. `CTRLGIT_NO_INPROC=1` or
 turning off the `ctrlgit.git.inProcessReads` setting forces `git` everywhere: callers check
 `inproc::enabled()`, and every read declines on its own when it is off (`open` /

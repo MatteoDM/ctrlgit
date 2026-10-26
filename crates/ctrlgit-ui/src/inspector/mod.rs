@@ -44,7 +44,10 @@ pub struct InspectorState {
     pub tree_mode: bool,
     pub diff_mode: DiffMode,
     pub selected_file: Option<FileChange>,
+    /// The files selected among the unstaged changes (and the conflicts), and among the staged
+    /// ones: a file changed in both is selected in one section only.
     pub selected_files: HashSet<String>,
+    pub selected_staged_files: HashSet<String>,
     pub last_clicked_file: Option<String>,
     pub diff_content: Option<String>,
     pub commit_message: String,
@@ -86,6 +89,7 @@ impl Default for InspectorState {
             diff_mode: DiffMode::Unified,
             selected_file: None,
             selected_files: HashSet::new(),
+            selected_staged_files: HashSet::new(),
             last_clicked_file: None,
             diff_content: None,
             commit_message: String::new(),
@@ -110,6 +114,14 @@ impl Default for InspectorState {
             message_height: ctrlgit_core::config::default_commit_message_height(),
             message_height_changed: false,
         }
+    }
+}
+
+impl InspectorState {
+    /// Forgets the files selected in both sections of the working changes.
+    pub fn clear_file_selection(&mut self) {
+        self.selected_files.clear();
+        self.selected_staged_files.clear();
     }
 }
 
@@ -352,7 +364,7 @@ pub fn render_inspector(
                             text_clip.text(
                                 egui::pos2(row_rect.left() + 24.0, row_rect.center().y),
                                 egui::Align2::LEFT_CENTER,
-                                &file.path,
+                                file.display_path(),
                                 font_small(),
                                 text_color,
                             );
@@ -554,22 +566,26 @@ pub fn render_inspector(
                         }
                         if let Some(ref tree) = state.cached_untracked_tree {
                             untracked_files_heading(ui, d);
-                            for node in tree.values() {
-                                if let Some(file) = render_tree_node(ui, node, selected_path) {
-                                    requested_action = Some(InspectorAction::SelectFile(file));
+                            // Its folders can share names with the changed files' ones.
+                            ui.push_id("stash_untracked_tree", |ui| {
+                                for node in tree.values() {
+                                    if let Some(file) = render_tree_node(ui, node, selected_path) {
+                                        requested_action = Some(InspectorAction::SelectFile(file));
+                                    }
                                 }
-                            }
+                            });
                         }
                     } else {
+                        let selected = state.selected_file.as_ref();
                         for file in &d.files {
-                            if commit_file_row(ui, file, selected_path) {
+                            if commit_file_row(ui, file, selected) {
                                 requested_action = Some(InspectorAction::SelectFile(file.clone()));
                             }
                         }
                         if let Some(untracked) = &d.untracked {
                             untracked_files_heading(ui, d);
                             for file in &untracked.files {
-                                if commit_file_row(ui, file, selected_path) {
+                                if commit_file_row(ui, file, selected) {
                                     requested_action = Some(InspectorAction::SelectFile(file.clone()));
                                 }
                             }
@@ -691,6 +707,9 @@ pub fn render_inspector(
             ui.separator();
 
             let selected_path = state.selected_file.as_ref().map(|f| f.path.as_str());
+            // A file changed in both sections is selected in the one it was clicked in.
+            let staged_selected_path = selected_path.filter(|_| state.is_staged);
+            let unstaged_selected_path = selected_path.filter(|_| !state.is_staged);
 
             // Reserve enough height for a readable summary and multi-line description.
             let commit_box_h = 184.0;
@@ -732,10 +751,31 @@ pub fn render_inspector(
                                     bg_hover(),
                                 );
                             }
-                            if response.clicked() || response.secondary_clicked() {
+                            if response.clicked() {
                                 requested_action =
                                     Some(InspectorAction::SelectConflictFile(file.clone()));
                             }
+                            response.context_menu(|ui| {
+                                if ui.button("Open in merge tool").clicked() {
+                                    requested_action =
+                                        Some(InspectorAction::SelectConflictFile(file.clone()));
+                                    ui.close();
+                                }
+                                if ui
+                                    .button("Mark resolved")
+                                    .on_hover_text("Stage the file as it is now on disk")
+                                    .clicked()
+                                {
+                                    requested_action =
+                                        Some(InspectorAction::MarkResolved(vec![file.path.clone()]));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("Copy File Path").clicked() {
+                                    ui.ctx().copy_text(file.path.clone());
+                                    ui.close();
+                                }
+                            });
 
                             let badge_rect = Rect::from_min_size(
                                 pos2(row_rect.left() + 3.0, row_rect.center().y - 8.0),
@@ -749,7 +789,7 @@ pub fn render_inspector(
                             text_clip.text(
                                 pos2(row_rect.left() + 26.0, row_rect.center().y),
                                 Align2::LEFT_CENTER,
-                                &file.path,
+                                file.display_path(),
                                 font_small(),
                                 if is_selected {
                                     text_bright()
@@ -921,7 +961,7 @@ pub fn render_inspector(
                                 let (file, act) = render_working_tree_node(
                                     ui,
                                     node,
-                                    selected_path,
+                                    unstaged_selected_path,
                                     &mut state.selected_files,
                                     &mut state.last_clicked_file,
                                     &repo.working.unstaged,
@@ -940,7 +980,7 @@ pub fn render_inspector(
                     } else {
                         for file in &repo.working.unstaged {
                             let is_selected = state.selected_files.contains(&file.path)
-                                || selected_path == Some(&file.path);
+                                || unstaged_selected_path == Some(&file.path);
                             if panel_kit::skip_offscreen_row(ui, 20.0) {
                                 continue;
                             }
@@ -1086,7 +1126,7 @@ pub fn render_inspector(
                             text_clip.text(
                                 pos2(row_rect.left() + 22.0, row_rect.center().y),
                                 Align2::LEFT_CENTER,
-                                &file.path,
+                                file.display_path(),
                                 font_small(),
                                 if is_selected {
                                     text_bright()
@@ -1149,7 +1189,7 @@ pub fn render_inspector(
                             repo.working
                                 .staged
                                 .iter()
-                                .filter(|f| state.selected_files.contains(&f.path))
+                                .filter(|f| state.selected_staged_files.contains(&f.path))
                                 .map(|f| f.path.clone())
                                 .collect()
                         } else {
@@ -1268,8 +1308,8 @@ pub fn render_inspector(
                                 let (file, act) = render_working_tree_node(
                                     ui,
                                     node,
-                                    selected_path,
-                                    &mut state.selected_files,
+                                    staged_selected_path,
+                                    &mut state.selected_staged_files,
                                     &mut state.last_clicked_file,
                                     &repo.working.staged,
                                     true,
@@ -1286,8 +1326,8 @@ pub fn render_inspector(
                         }
                     } else {
                         for file in &repo.working.staged {
-                            let is_selected = state.selected_files.contains(&file.path)
-                                || selected_path == Some(&file.path);
+                            let is_selected = state.selected_staged_files.contains(&file.path)
+                                || staged_selected_path == Some(&file.path);
                             if panel_kit::skip_offscreen_row(ui, 20.0) {
                                 continue;
                             }
@@ -1328,18 +1368,18 @@ pub fn render_inspector(
                                                 .insert(staged_paths[idx].to_string());
                                         }
                                     } else {
-                                        state.selected_files.insert(file.path.clone());
+                                        state.selected_staged_files.insert(file.path.clone());
                                     }
                                 } else if is_ctrl {
-                                    if state.selected_files.contains(&file.path) {
-                                        state.selected_files.remove(&file.path);
+                                    if state.selected_staged_files.contains(&file.path) {
+                                        state.selected_staged_files.remove(&file.path);
                                     } else {
-                                        state.selected_files.insert(file.path.clone());
+                                        state.selected_staged_files.insert(file.path.clone());
                                         state.last_clicked_file = Some(file.path.clone());
                                     }
                                 } else {
-                                    state.selected_files.clear();
-                                    state.selected_files.insert(file.path.clone());
+                                    state.selected_staged_files.clear();
+                                    state.selected_staged_files.insert(file.path.clone());
                                     state.last_clicked_file = Some(file.path.clone());
                                 }
                                 requested_action = Some(InspectorAction::SelectWorkingFile {
@@ -1349,10 +1389,10 @@ pub fn render_inspector(
                             }
 
                             if resp.secondary_clicked()
-                                && !state.selected_files.contains(&file.path)
+                                && !state.selected_staged_files.contains(&file.path)
                             {
-                                state.selected_files.clear();
-                                state.selected_files.insert(file.path.clone());
+                                state.selected_staged_files.clear();
+                                state.selected_staged_files.insert(file.path.clone());
                                 state.last_clicked_file = Some(file.path.clone());
                                 requested_action = Some(InspectorAction::SelectWorkingFile {
                                     file: file.clone(),
@@ -1365,12 +1405,12 @@ pub fn render_inspector(
                                 .working
                                 .staged
                                 .iter()
-                                .filter(|f| state.selected_files.contains(&f.path))
+                                .filter(|f| state.selected_staged_files.contains(&f.path))
                                 .map(|f| f.path.clone())
                                 .collect();
                             resp.context_menu(|ui| {
                                 if staged_selected.len() > 1
-                                    && state.selected_files.contains(&f_path)
+                                    && state.selected_staged_files.contains(&f_path)
                                 {
                                     if ui
                                         .button(format!(
@@ -1413,7 +1453,7 @@ pub fn render_inspector(
                             text_clip.text(
                                 pos2(row_rect.left() + 22.0, row_rect.center().y),
                                 Align2::LEFT_CENTER,
-                                &file.path,
+                                file.display_path(),
                                 font_small(),
                                 if is_selected {
                                     text_bright()
@@ -1525,12 +1565,14 @@ pub fn render_inspector(
     requested_action
 }
 
-/// One file of the commit details' flat list; returns whether it was clicked.
-fn commit_file_row(ui: &mut Ui, file: &FileChange, selected_path: Option<&str>) -> bool {
+/// One file of the commit details' flat list; returns whether it was clicked (or opened from
+/// its menu).
+fn commit_file_row(ui: &mut Ui, file: &FileChange, selected: Option<&FileChange>) -> bool {
     if panel_kit::skip_offscreen_row(ui, 20.0) {
         return false;
     }
-    let is_selected = selected_path == Some(&file.path);
+    // The status too: a stash can list a path among its changes and its untracked files.
+    let is_selected = selected.is_some_and(|s| s.path == file.path && s.status == file.status);
     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
     if is_selected {
         paint_azzurrino_selection(ui.painter(), row_rect);
@@ -1553,11 +1595,23 @@ fn commit_file_row(ui: &mut Ui, file: &FileChange, selected_path: Option<&str>) 
     text_clip.text(
         egui::pos2(row_rect.left() + 24.0, row_rect.center().y),
         egui::Align2::LEFT_CENTER,
-        &file.path,
+        file.display_path(),
         font_small(),
         text_color,
     );
-    resp.clicked()
+    let mut open = resp.clicked();
+    resp.context_menu(|ui| {
+        if ui.button("Open in CtrlGit").clicked() {
+            open = true;
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Copy File Path").clicked() {
+            ui.ctx().copy_text(file.path.clone());
+            ui.close();
+        }
+    });
+    open
 }
 
 /// Heading above a stash's untracked files (saved by `git stash -u` in its third parent), which

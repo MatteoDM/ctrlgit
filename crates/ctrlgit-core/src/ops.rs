@@ -1406,8 +1406,14 @@ fn git_exec_paths(root: &str, command: &[&str], paths: &[String]) -> AppResult<(
     Ok(())
 }
 
+/// `paths` as `:(literal)` pathspecs, so `[id].tsx` or `*.rs` name one file and match nothing
+/// else.
+fn literal_pathspecs(paths: &[String]) -> Vec<String> {
+    paths.iter().map(|path| format!(":(literal){path}")).collect()
+}
+
 pub fn stage_files(root: &str, paths: &[String]) -> AppResult<()> {
-    git_exec_paths(root, &["add"], paths)
+    git_exec_paths(root, &["add"], &literal_pathspecs(paths))
 }
 
 pub fn stage_all(root: &str) -> AppResult<()> {
@@ -1415,18 +1421,23 @@ pub fn stage_all(root: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Takes `paths` out of the index. A staged rename is undone by passing both of its paths.
 pub fn unstage_files(root: &str, paths: &[String]) -> AppResult<()> {
-    git_exec_paths(root, &["reset", "HEAD"], paths)
+    // `git reset HEAD -- <paths>` also works before the first commit: it empties those entries.
+    git_exec_paths(root, &["reset", "HEAD"], &literal_pathspecs(paths))
 }
 
 pub fn unstage_all(root: &str) -> AppResult<()> {
-    git_exec(root, &["reset", "HEAD"])?;
+    // Without `HEAD`: `git reset HEAD` fails before the first commit, a bare reset empties
+    // the index there.
+    git_exec(root, &["reset"])?;
     Ok(())
 }
 
 /// Throws away the changes to `paths`: tracked ones go back to `HEAD` (or out of the index
-/// before the first commit), untracked ones are deleted. A handful of git commands for any
-/// number of paths, not two per path: on Windows each one can take a second.
+/// before the first commit), untracked ones are deleted. A staged rename is undone by passing
+/// both of its paths. A handful of git commands for any number of paths, not two per path: on
+/// Windows each one can take a second.
 pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
     if paths.is_empty() {
         return Ok(());
@@ -1437,12 +1448,18 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
         Some(Ok(head)) => head.is_some(),
         _ => git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok(),
     };
-    let literal: Vec<String> = paths.iter().map(|path| format!(":(literal){path}")).collect();
+    let literal = literal_pathspecs(paths);
 
-    // Which paths git tracks (a directory counts when it holds a tracked file).
+    // Which paths git tracks (a directory counts when it holds a tracked file). A path
+    // removed from the index but still in `HEAD` (the old name of a staged rename) counts too:
+    // it is restored.
     let mut tracked_files = std::collections::BTreeSet::new();
     for batch in command_line_batches(&literal) {
-        let mut args = vec!["ls-files", "-z", "--"];
+        let mut args = vec!["ls-files", "-z"];
+        if has_head {
+            args.push("--with-tree=HEAD");
+        }
+        args.push("--");
         args.extend(batch.iter().map(String::as_str));
         let output = git_exec(root, &args)?;
         tracked_files.extend(output.split('\0').filter(|f| !f.is_empty()).map(str::to_string));
@@ -1576,6 +1593,26 @@ pub fn get_file_diff(
     file_path: &str,
     status: &str,
 ) -> AppResult<String> {
+    get_change_diff(
+        root,
+        source,
+        &FileChange {
+            status: status.to_string(),
+            path: file_path.to_string(),
+            old_path: None,
+        },
+    )
+}
+
+/// [`get_file_diff`] of a listed change: a rename (`old_path`) is diffed against its old
+/// name, not shown as a new file.
+pub fn get_change_diff(root: &str, source: &DiffSource, file: &FileChange) -> AppResult<String> {
+    if let Some(old_path) = file.old_path.as_deref() {
+        // Read by git (the in-process reader looks a path up under one name), never cached:
+        // the same commits list the new name as an added file where renames aren't detected.
+        return renamed_file_diff_cli(root, source, old_path, &file.path);
+    }
+    let (file_path, status) = (file.path.as_str(), file.status.as_str());
     use crate::git::inproc_cache;
     let fixed = fixed_revisions(source).filter(|_| status != "?");
     if let Some((from, to)) = fixed
@@ -1598,6 +1635,14 @@ pub fn get_file_diff(
 pub fn cached_file_diff(root: &str, source: &DiffSource, file_path: &str) -> Option<String> {
     let (from, to) = fixed_revisions(source)?;
     crate::git::inproc_cache::file_diff(root, from, to, file_path)
+}
+
+/// [`cached_file_diff`] of a listed change; renames are never cached.
+pub fn cached_change_diff(root: &str, source: &DiffSource, file: &FileChange) -> Option<String> {
+    if file.old_path.is_some() {
+        return None;
+    }
+    cached_file_diff(root, source, &file.path)
 }
 
 /// Reads and caches the diff of a file between two commits in process, for a later click;
@@ -1668,38 +1713,7 @@ pub fn get_file_diff_cli(
         "--submodule=short",
     ];
 
-    let hash_ref;
-    let parent_ref;
-    match source {
-        DiffSource::Commit { hash, parent } => {
-            if let Some(p) = parent {
-                parent_ref = p.clone();
-                args.push(&parent_ref);
-                hash_ref = hash.clone();
-                args.push(&hash_ref);
-            } else {
-                // Root commit: diff against empty tree
-                let empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-                args.push(empty_tree);
-                hash_ref = hash.clone();
-                args.push(&hash_ref);
-            }
-        }
-        DiffSource::Worktree => {
-            args.push("HEAD");
-        }
-        DiffSource::Staged => {
-            args.push("--cached");
-        }
-        DiffSource::Unstaged | DiffSource::Conflict => {
-            // standard diff against working tree
-        }
-        DiffSource::Compare { from, to } => {
-            args.push(from.as_str());
-            args.push(to.as_str());
-        }
-    }
-
+    push_diff_revisions(&mut args, source);
     args.push("--");
     args.push(file_path);
 
@@ -1722,6 +1736,47 @@ pub fn get_file_diff_cli(
 
     let output = git_exec(root, &args).unwrap_or_default();
     Ok(output)
+}
+
+/// The revisions (or `--cached`) `git diff` compares for `source`.
+fn push_diff_revisions<'a>(args: &mut Vec<&'a str>, source: &'a DiffSource) {
+    match source {
+        DiffSource::Commit { hash, parent } => {
+            // A root commit is compared against the empty tree.
+            args.push(parent.as_deref().unwrap_or(EMPTY_TREE_SHA1));
+            args.push(hash);
+        }
+        DiffSource::Worktree => args.push("HEAD"),
+        DiffSource::Staged => args.push("--cached"),
+        // The index against the working tree.
+        DiffSource::Unstaged | DiffSource::Conflict => {}
+        DiffSource::Compare { from, to } => {
+            args.push(from);
+            args.push(to);
+        }
+    }
+}
+
+/// The diff of a file renamed from `old_path` to `new_path`, as one change: `git diff -M`
+/// limited to both names pairs them.
+fn renamed_file_diff_cli(
+    root: &str,
+    source: &DiffSource,
+    old_path: &str,
+    new_path: &str,
+) -> AppResult<String> {
+    let context_arg = context_flag();
+    let mut args = vec![
+        "diff",
+        &context_arg,
+        "-M",
+        "--no-color",
+        "--no-ext-diff",
+        "--submodule=short",
+    ];
+    push_diff_revisions(&mut args, source);
+    args.extend(["--", old_path, new_path]);
+    git_exec(root, &args)
 }
 
 pub fn get_commit_diff(root: &str, hash: &str) -> AppResult<Vec<FilePatch>> {
@@ -1842,7 +1897,8 @@ pub fn build_selected_patch(
         return None;
     }
 
-    let is_new_file = diff_text.lines().any(|l| l.starts_with("--- /dev/null"));
+    let mut is_new_file = diff_text.lines().any(|l| l.starts_with("--- /dev/null"));
+    let mut is_deleted_file = diff_text.lines().any(|l| l.starts_with("+++ /dev/null"));
 
     let mut hunks_data: Vec<(String, usize, usize, Vec<String>)> = Vec::new();
     let mut current_header = String::new();
@@ -1886,6 +1942,24 @@ pub fn build_selected_patch(
             current_new_start,
             current_lines,
         ));
+    }
+
+    // A patch that creates or deletes the file holds no context. When some lines of a new
+    // file stay (unstaging or discarding part of it) or some of a deleted one go (staging
+    // part of the deletion), the file remains on both sides: the patch changes it instead.
+    let all_selected = |kind: char| {
+        hunks_data.iter().enumerate().all(|(hunk_idx, (_, _, _, lines))| {
+            lines.iter().enumerate().all(|(line_idx, line)| {
+                !line.starts_with(kind) || selected_lines.contains(&(hunk_idx, line_idx))
+            })
+        })
+    };
+    let new_file_kept = is_new_file && mode != SelectedPatchMode::Stage && !all_selected('+');
+    if new_file_kept {
+        is_new_file = false;
+    }
+    if is_deleted_file && mode == SelectedPatchMode::Stage && !all_selected('-') {
+        is_deleted_file = false;
     }
 
     let mut patch_hunks = Vec::new();
@@ -1959,16 +2033,19 @@ pub fn build_selected_patch(
             .filter(|l| l.starts_with(' ') || l.starts_with('+'))
             .count();
 
-        let hunk_old_start = if is_new_file && orig_old_start == 0 {
-            0
+        let hunk_old_start = if new_file_kept && old_count > 0 {
+            // The lines of a new file that stay start at its first line.
+            orig_old_start.max(1)
         } else {
             orig_old_start
         };
-        let hunk_new_start = (orig_old_start as isize + cumulative_delta).max(1) as usize;
+        let hunk_new_start = (hunk_old_start as isize + cumulative_delta).max(1) as usize;
         cumulative_delta += new_count as isize - old_count as isize;
 
         let hunk_header = if hunk_old_start == 0 {
             format!("@@ -0,0 +{},{} @@", hunk_new_start, new_count)
+        } else if is_deleted_file {
+            format!("@@ -{},{} +0,0 @@", hunk_old_start, old_count)
         } else {
             format!(
                 "@@ -{},{} +{},{} @@",
@@ -1993,6 +2070,8 @@ pub fn build_selected_patch(
     let mut full_patch = String::new();
     if is_new_file {
         full_patch.push_str(&format!("--- /dev/null\n+++ b/{}\n", file_path));
+    } else if is_deleted_file {
+        full_patch.push_str(&format!("--- a/{}\n+++ /dev/null\n", file_path));
     } else {
         full_patch.push_str(&format!("--- a/{}\n+++ b/{}\n", file_path, file_path));
     }
@@ -2052,6 +2131,25 @@ pub fn get_compare_files(root: &str, base: &str, target: &str) -> AppResult<Vec<
     let files = parse_diff_stat(&output);
     inproc_cache::put_compare_files(root, mode, base, target, &files);
     Ok(files)
+}
+
+/// [`get_compare_file_diff`] of a listed change: a rename is diffed against its old name.
+pub fn get_compare_change_diff(
+    root: &str,
+    base: &str,
+    target: &str,
+    file: &FileChange,
+) -> AppResult<String> {
+    match file.old_path.as_deref() {
+        Some(old_path) => {
+            let source = DiffSource::Compare {
+                from: base.to_string(),
+                to: target.to_string(),
+            };
+            renamed_file_diff_cli(root, &source, old_path, &file.path)
+        }
+        None => get_compare_file_diff(root, base, target, &file.path),
+    }
 }
 
 /// The diff of `path` between `base` and `target`; remembered when both are full commit ids.

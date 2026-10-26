@@ -142,12 +142,12 @@ pub fn render_repo_tree_node(
             resp.context_menu(|ui| {
                 if is_open {
                     if ui.button("Collapse Folder").clicked() {
+                        expanded_folders.remove(&p_clone);
                         ui.close();
                     }
-                } else {
-                    if ui.button("Expand Folder").clicked() {
-                        ui.close();
-                    }
+                } else if ui.button("Expand Folder").clicked() {
+                    expanded_folders.insert(p_clone.clone());
+                    ui.close();
                 }
                 ui.separator();
                 if ui.button("Copy Folder Path").clicked() {
@@ -433,9 +433,24 @@ pub fn render_tree_node(
                 text_color,
             );
 
+            let resp = match &file.old_path {
+                Some(old) => resp.on_hover_text(format!("Renamed from {old}")),
+                None => resp,
+            };
             if resp.clicked() {
                 selected = Some(file.clone());
             }
+            resp.context_menu(|ui| {
+                if ui.button("Open in CtrlGit").clicked() {
+                    selected = Some(file.clone());
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Copy File Path").clicked() {
+                    ui.ctx().copy_text(file.path.clone());
+                    ui.close();
+                }
+            });
         }
     }
 
@@ -551,6 +566,10 @@ pub fn render_working_tree_node(
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
+            let resp = match &file.old_path {
+                Some(old) => resp.on_hover_text(format!("Renamed from {old}")),
+                None => resp,
+            };
             // Click handling (Ctrl toggle, Shift range, click single)
             if resp.clicked() {
                 let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
