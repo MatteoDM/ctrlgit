@@ -1,9 +1,30 @@
 use crate::app::render_tab_item;
 use crate::icons::*;
 use crate::theme::*;
+use crate::inspector::code_view::*;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::types::{BlameLine, FileBlameResult};
+use std::ops::Range;
+use std::sync::{Arc, Mutex};
+
+/// How the file view shows text: wrapped or not, and the encoding it was read in.
+pub struct TextOptions<'a> {
+    pub word_wrap: bool,
+    /// The `encoding_rs` name of the encoding the text was read in.
+    pub encoding: &'a str,
+    pub encoding_guessed: bool,
+    /// The text has bytes its encoding can't read (shown as U+FFFD).
+    pub invalid_text: bool,
+}
+
+/// What the file view's toolbar asked for.
+#[derive(Debug, Default)]
+pub struct TextRequests {
+    pub toggle_wrap: bool,
+    /// Read the file again in this encoding (a name, or `encoding::GUESS`).
+    pub encoding: Option<String>,
+}
 
 /// Central File Editor / Viewer supporting full code inspection and interactive Git Blame toggle
 pub fn render_file_editor_view(
@@ -18,6 +39,8 @@ pub fn render_file_editor_view(
     on_toggle_blame: &mut bool,
     on_close: &mut bool,
     on_select_commit: &mut Option<String>,
+    text: &TextOptions,
+    requests: &mut TextRequests,
 ) -> Option<String> {
     let full_path = std::path::Path::new(repo_root).join(file_path);
     let total_lines = content.lines().count();
@@ -26,7 +49,7 @@ pub fn render_file_editor_view(
     ui.vertical(|ui| {
         // Top Toolbar
         let total_w = ui.available_width();
-        let right_w = 260.0;
+        let right_w = 380.0;
         let left_w = (total_w - right_w - 10.0).max(60.0);
 
         ui.horizontal(|ui| {
@@ -67,6 +90,15 @@ pub fn render_file_editor_view(
                         *on_close = true;
                     }
 
+                    ui.separator();
+
+                    if codicon_icon_toggle_button(ui, Codicon::WordWrap, 14.0, text.word_wrap, "Word Wrap (Alt+Z)")
+                        .clicked()
+                    {
+                        requests.toggle_wrap = true;
+                    }
+                    requests.encoding =
+                        encoding_picker(ui, text.encoding, text.encoding_guessed, false, text.invalid_text);
                     ui.separator();
 
                     if codicon_icon_button(
@@ -144,88 +176,242 @@ pub fn render_file_editor_view(
                 });
             }
         } else {
-            render_clean_code(ui, file_path, content);
+            render_clean_code(ui, file_path, content, text.word_wrap);
         }
     });
 
     external_open_error
 }
 
-/// Clean code viewer with sticky line numbers and horizontal scrolling
-pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str) {
-    let lines: Vec<&str> = content.lines().collect();
-    let max_len = lines.iter().map(|l| l.len()).max().unwrap_or(40);
+/// Where each line of a file sits once long lines wrap. Built once per text and width, so a
+/// frame costs what is on screen.
+struct FileLayout {
+    key: (usize, usize, usize, u32, usize),
+    /// Each line's bytes in the text, without its line ending.
+    lines: Vec<Range<usize>>,
+    tops: Vec<f32>,
+    height: f32,
+    /// The longest line, in characters with tabs expanded.
+    max_len: usize,
+    occurrences: Mutex<Option<(String, Arc<[RulerMark]>)>>,
+}
 
-    let row_height = editor_row_height();
-    let gutter_w = 54.0;
-    let content_w = (max_len as f32 * 8.0 + gutter_w + 60.0).max(ui.available_width());
+impl FileLayout {
+    fn build(content: &str, key: (usize, usize, usize, u32, usize), row_h: f32) -> Self {
+        let wrap = key.2;
+        let mut layout = FileLayout {
+            key,
+            lines: Vec::new(),
+            tops: Vec::new(),
+            height: 0.0,
+            max_len: 0,
+            occurrences: Mutex::new(None),
+        };
+        let mut at = 0;
+        for line in content.split_inclusive('\n') {
+            let text = line.trim_end_matches(['\r', '\n']);
+            layout.lines.push(at..at + text.len());
+            layout.tops.push(layout.height);
+            at += line.len();
+            let expanded = expand_tabs(text);
+            layout.max_len = layout.max_len.max(expanded.len());
+            layout.height += wrapped_row_count(&expanded, wrap) as f32 * row_h;
+        }
+        layout
+    }
 
-    let salt = ui.scope_id().with("clean_code_scroll").with(file_path);
-    egui::ScrollArea::both()
-        .id_salt(salt)
-        .auto_shrink([false, false])
-        .scroll_bar_visibility(
-            egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
-        )
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+    fn line_bottom(&self, index: usize) -> f32 {
+        self.tops.get(index + 1).copied().unwrap_or(self.height)
+    }
 
-            for (idx, line) in lines.iter().enumerate() {
-                let line_num = idx + 1;
-                let (row_rect, _) =
-                    ui.allocate_exact_size(vec2(content_w, row_height), Sense::hover());
-                let draw_bottom = row_rect.bottom() + 0.5;
-
-                let view_left = ui.clip_rect().left();
-                let view_right = ui.clip_rect().right();
-
-                // 1. Row background
-                let full_row =
-                    Rect::from_min_max(row_rect.min, pos2(row_rect.right(), draw_bottom));
-                ui.painter()
-                    .rect_filled(full_row, CornerRadius::ZERO, diff_code_bg());
-
-                // 2. Code text (scrolled)
-                let code_start_x = row_rect.left() + gutter_w + 14.0;
-                let code_clip = Rect::from_min_max(
-                    pos2(view_left + gutter_w, row_rect.top()),
-                    pos2(view_right, draw_bottom),
-                );
-                let text_painter = ui.painter().with_clip_rect(code_clip);
-                let clean_text = expand_tabs(line);
-                text_painter.text(
-                    pos2(code_start_x, row_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    clean_text,
-                    font_editor(),
-                    text_primary(),
-                );
-
-                // 3. Sticky line number gutter
-                let gutter_rect = Rect::from_min_max(
-                    pos2(view_left, row_rect.top()),
-                    pos2(view_left + gutter_w, draw_bottom),
-                );
-                ui.painter()
-                    .rect_filled(gutter_rect, CornerRadius::ZERO, diff_gutter_bg());
-
-                ui.painter().text(
-                    pos2(view_left + 42.0, row_rect.center().y),
-                    Align2::RIGHT_CENTER,
-                    line_num.to_string(),
-                    font_editor(),
-                    diff_linenum(),
-                );
-
-                ui.painter().line_segment(
-                    [
-                        pos2(view_left + gutter_w, row_rect.top()),
-                        pos2(view_left + gutter_w, draw_bottom),
-                    ],
-                    Stroke::new(1.0, diff_gutter_sep()),
-                );
+    fn occurrence_marks(&self, content: &str, word: &str) -> Arc<[RulerMark]> {
+        let mut cache = self.occurrences.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_word, marks)) = cache.as_ref()
+            && cached_word == word
+        {
+            return marks.clone();
+        }
+        let mut marks = Vec::new();
+        for (index, range) in self.lines.iter().enumerate() {
+            if contains_word(&content[range.clone()], word) {
+                push_mark(&mut marks, self.tops[index], self.line_bottom(index), MarkKind::Occurrence);
             }
-        });
+        }
+        let marks: Arc<[RulerMark]> = marks.into();
+        *cache = Some((word.to_string(), marks.clone()));
+        marks
+    }
+}
+
+/// Clean code viewer with sticky line numbers, sideways scrolling or wrapped lines, and the
+/// overview ruler: a click marks the line, a double click highlights the word everywhere.
+pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str, word_wrap: bool) {
+    let available = ui.available_rect_before_wrap();
+    let full = Rect::from_min_size(
+        available.min,
+        vec2(available.width().max(200.0), available.height().max(60.0)),
+    );
+    let row_height = editor_row_height();
+    let char_w = char_width(ui);
+    let gutter_w = 54.0;
+    let pad = 14.0;
+    let code_w = full.width() - RULER_W;
+    let view_w = (code_w - gutter_w - pad - 6.0).max(10.0);
+    let wrap = if word_wrap { wrap_columns(view_w, char_w) } else { 0 };
+    let key = (content.as_ptr() as usize, content.len(), wrap, row_height.to_bits(), editor_tab_size());
+    let layout = cached(
+        ui,
+        ui.make_persistent_id(("file_layout", file_path)),
+        |layout: &FileLayout| layout.key == key,
+        || FileLayout::build(content, key, row_height),
+    );
+
+    let state_id = ui.make_persistent_id(("file_view_state", file_path));
+    let (mut cursor, mut word): (Option<usize>, Option<String>) =
+        ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
+
+    let content_w = if wrap > 0 { 0.0 } else { layout.max_len as f32 * char_w + 20.0 };
+    let scroll_id = ui.make_persistent_id(("file_scroll_x", file_path));
+    let max_scroll = (content_w - view_w).max(0.0);
+    let scroll_area = Rect::from_x_y_ranges(full.left()..=full.left() + code_w, full.y_range());
+    let stored: f32 = ui.data(|d| d.get_temp(scroll_id)).unwrap_or(0.0);
+    let mut scroll_x = (stored - wheel_scroll_x(ui, scroll_area)).clamp(0.0, max_scroll);
+    let show_slide = max_scroll > 0.0;
+    let scroll_rect = Rect::from_min_size(
+        full.min,
+        vec2(code_w, full.height() - if show_slide { SLIDE_BAR_H } else { 0.0 }),
+    );
+
+    let offset_id = ui.make_persistent_id(("file_ruler_offset", file_path));
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt(ui.scope_id().with("clean_code_scroll").with(file_path))
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if let Some(offset) = ui.data_mut(|d| d.remove_temp::<f32>(offset_id)) {
+        area = area.vertical_scroll_offset(offset);
+    }
+    let output = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
+            area.show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                let (rect, _) = ui.allocate_exact_size(vec2(code_w, layout.height), Sense::hover());
+                let clip = ui.clip_rect();
+                let first = layout.tops.partition_point(|top| rect.top() + top + row_height < clip.top());
+                let first = first.saturating_sub(1);
+                for index in first..layout.lines.len() {
+                    let top = rect.top() + layout.tops[index];
+                    if top > clip.bottom() {
+                        break;
+                    }
+                    let row_rect = Rect::from_min_max(
+                        pos2(rect.left(), top),
+                        pos2(rect.right(), rect.top() + layout.line_bottom(index)),
+                    );
+                    let paint_rect = Rect::from_min_max(row_rect.min, pos2(row_rect.right(), row_rect.bottom() + 0.5));
+                    let text = expand_tabs(&content[layout.lines[index].clone()]);
+                    let highlights: Vec<Highlight> = word
+                        .as_deref()
+                        .map(|word| {
+                            word_occurrences(&text, word)
+                                .map(|range| Highlight { range, color: occurrence_bg() })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let code = CodeLine {
+                        text: &text,
+                        color: text_primary(),
+                        highlights: &highlights,
+                        x: rect.left() + gutter_w + pad - scroll_x,
+                        top,
+                        wrap,
+                    };
+                    let response = ui.interact(row_rect, ui.make_persistent_id(("file_line", index)), Sense::click());
+                    if response.clicked() {
+                        cursor = Some(index);
+                    }
+                    if response.double_clicked()
+                        && let Some(pos) = response.interact_pointer_pos()
+                    {
+                        word = byte_at_pos(ui.painter(), row_height, &code, pos)
+                            .and_then(|at| word_at(&text, at))
+                            .map(|range| text[range].to_string());
+                    }
+
+                    // 1. Row background
+                    ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, diff_code_bg());
+                    if cursor == Some(index) {
+                        ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, overlay(8));
+                    }
+
+                    // 2. Code text (scrolled or wrapped)
+                    let code_clip = Rect::from_min_max(
+                        pos2(rect.left() + gutter_w, paint_rect.top()),
+                        paint_rect.max,
+                    )
+                    .intersect(clip);
+                    paint_code_line(ui.painter(), code_clip, row_height, &code);
+
+                    // 3. Sticky line number gutter
+                    let gutter_rect = Rect::from_min_max(
+                        paint_rect.min,
+                        pos2(rect.left() + gutter_w, paint_rect.bottom()),
+                    );
+                    ui.painter()
+                        .rect_filled(gutter_rect, CornerRadius::ZERO, diff_gutter_bg());
+                    ui.painter().text(
+                        pos2(rect.left() + 42.0, top + row_height * 0.5),
+                        Align2::RIGHT_CENTER,
+                        (index + 1).to_string(),
+                        font_editor(),
+                        if cursor == Some(index) { text_bright() } else { diff_linenum() },
+                    );
+                    ui.painter().line_segment(
+                        [
+                            pos2(gutter_rect.right(), paint_rect.top()),
+                            pos2(gutter_rect.right(), paint_rect.bottom()),
+                        ],
+                        Stroke::new(1.0, diff_gutter_sep()),
+                    );
+                }
+            })
+        })
+        .inner;
+
+    let ruler_rect = Rect::from_min_max(pos2(scroll_rect.right(), full.top()), pos2(full.right(), scroll_rect.bottom()));
+    let occurrences = word.as_deref().map(|word| layout.occurrence_marks(content, word));
+    let view = RulerView {
+        content_h: output.content_size.y,
+        view_h: output.inner_rect.height(),
+        offset: output.state.clamped_offset().y,
+    };
+    let ruler_id = ui.make_persistent_id(("file_ruler", file_path));
+    if let Some(offset) = overview_ruler(
+        ui,
+        ruler_id,
+        ruler_rect,
+        &view,
+        &[],
+        occurrences.as_deref().unwrap_or(&[]),
+        cursor.map(|index| layout.tops.get(index).copied().unwrap_or(0.0)..layout.line_bottom(index)),
+    ) {
+        ui.data_mut(|d| d.insert_temp(offset_id, offset));
+        ui.ctx().request_repaint();
+    }
+
+    if show_slide {
+        let bar = Rect::from_min_max(pos2(full.left(), scroll_rect.bottom()), full.max);
+        ui.painter().rect_filled(bar, CornerRadius::ZERO, diff_empty_bg());
+        ui.painter().line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, diff_gutter_sep()));
+        let gutter = Rect::from_min_max(bar.min, pos2(bar.left() + gutter_w, bar.bottom()));
+        ui.painter().rect_filled(gutter, CornerRadius::ZERO, diff_gutter_bg());
+        let track = Rect::from_min_max(pos2(gutter.right(), bar.top()), pos2(scroll_rect.right(), bar.bottom()));
+        slide_bar(ui, ui.make_persistent_id(("file_slide", file_path)), track, view_w, content_w, &mut scroll_x);
+    }
+    ui.data_mut(|d| {
+        d.insert_temp(scroll_id, scroll_x);
+        d.insert_temp(state_id, (cursor, word));
+    });
+    ui.advance_cursor_after_rect(full);
 }
 
 /// The blame age heat-map (`ctrlgit.fileBlame.age.*`): a stripe at the left of each blamed line,

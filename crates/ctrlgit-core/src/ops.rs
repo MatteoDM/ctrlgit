@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::git::exec::{git_exec, git_exec_env, git_exec_stdin, git_exec_stdin_env};
+use crate::git::exec::{git_exec, git_exec_bytes, git_exec_env, git_exec_stdin, git_exec_stdin_env};
 use crate::git::parse::*;
 use crate::types::*;
 use std::path::Path;
@@ -1704,6 +1704,16 @@ pub fn get_file_diff_cli(
     file_path: &str,
     status: &str,
 ) -> AppResult<String> {
+    file_diff_cli_bytes(root, source, file_path, status).map(lossy_utf8)
+}
+
+/// `git diff` of a file as git printed it, in the file's own encoding.
+fn file_diff_cli_bytes(
+    root: &str,
+    source: &DiffSource,
+    file_path: &str,
+    status: &str,
+) -> AppResult<Vec<u8>> {
     let context_arg = context_flag();
     let mut args = vec![
         "diff",
@@ -1718,7 +1728,7 @@ pub fn get_file_diff_cli(
     args.push(file_path);
 
     if status == "?" {
-        if let Ok(untracked_diff) = git_exec(
+        if let Ok(untracked_diff) = git_exec_bytes(
             root,
             &[
                 "diff",
@@ -1734,8 +1744,28 @@ pub fn get_file_diff_cli(
         }
     }
 
-    let output = git_exec(root, &args).unwrap_or_default();
+    let output = git_exec_bytes(root, &args).unwrap_or_default();
     Ok(output)
+}
+
+/// [`get_change_diff`] read in another encoding than UTF-8: `encoding` names it, or is
+/// [`crate::encoding::GUESS`] to guess it from the changed lines. Returns the diff and the name
+/// of the encoding it was read in. Always runs `git diff`, which hands over the file's bytes.
+pub fn get_change_diff_in_encoding(
+    root: &str,
+    source: &DiffSource,
+    file: &FileChange,
+    encoding: &str,
+) -> AppResult<(String, &'static str)> {
+    let bytes = match file.old_path.as_deref() {
+        Some(old_path) => renamed_file_diff_cli_bytes(root, source, old_path, &file.path)?,
+        None => file_diff_cli_bytes(root, source, &file.path, &file.status)?,
+    };
+    Ok(crate::encoding::decode_diff(&bytes, encoding))
+}
+
+fn lossy_utf8(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// The revisions (or `--cached`) `git diff` compares for `source`.
@@ -1765,6 +1795,15 @@ fn renamed_file_diff_cli(
     old_path: &str,
     new_path: &str,
 ) -> AppResult<String> {
+    renamed_file_diff_cli_bytes(root, source, old_path, new_path).map(lossy_utf8)
+}
+
+fn renamed_file_diff_cli_bytes(
+    root: &str,
+    source: &DiffSource,
+    old_path: &str,
+    new_path: &str,
+) -> AppResult<Vec<u8>> {
     let context_arg = context_flag();
     let mut args = vec![
         "diff",
@@ -1776,7 +1815,7 @@ fn renamed_file_diff_cli(
     ];
     push_diff_revisions(&mut args, source);
     args.extend(["--", old_path, new_path]);
-    git_exec(root, &args)
+    git_exec_bytes(root, &args)
 }
 
 pub fn get_commit_diff(root: &str, hash: &str) -> AppResult<Vec<FilePatch>> {
@@ -2550,17 +2589,15 @@ pub fn get_repo_files(root: &str) -> AppResult<Vec<String>> {
 }
 
 pub fn get_file_content(root: &str, file_path: &str) -> AppResult<String> {
-    let p = std::path::Path::new(root).join(file_path);
-    if p.exists() {
-        match std::fs::read_to_string(&p) {
-            Ok(s) => return Ok(s),
-            Err(_) => {
-                // Return notice for binary files or UTF-8 decode issues
-            }
-        }
+    get_file_bytes(root, file_path).map(lossy_utf8)
+}
+
+/// A file's bytes: the working tree copy, or the committed one when it isn't on disk.
+pub fn get_file_bytes(root: &str, file_path: &str) -> AppResult<Vec<u8>> {
+    if let Ok(bytes) = std::fs::read(Path::new(root).join(file_path)) {
+        return Ok(bytes);
     }
-    let output = git_exec(root, &["show", &format!("HEAD:{}", file_path)])?;
-    Ok(output)
+    git_exec_bytes(root, &["show", &format!("HEAD:{}", file_path)])
 }
 
 pub fn open_terminal(path: &str) -> Result<(), String> {

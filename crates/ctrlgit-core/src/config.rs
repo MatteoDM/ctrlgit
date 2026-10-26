@@ -245,6 +245,10 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.diff.style", default = "default_diff_style")]
     pub diff_style: String,
 
+    /// Wrap long lines in the diff and file views instead of scrolling sideways.
+    #[serde(rename = "ctrlgit.diff.wordWrap", default = "default_false")]
+    pub diff_word_wrap: bool,
+
     #[serde(
         rename = "ctrlgit.cherryPick.promptConfirmation",
         default = "default_true"
@@ -753,6 +757,7 @@ impl Default for AppConfig {
             conflicts_hide_sidebar: default_true(),
             flow_diff_collapse_unchanged: default_true(),
             diff_style: default_diff_style(),
+            diff_word_wrap: default_false(),
             cherry_pick_prompt_confirmation: default_true(),
             initial_load_commits: default_load_commits(),
             repository_refresh_interval_seconds: default_repository_refresh_interval_seconds(),
@@ -1031,6 +1036,7 @@ mod tests {
         assert_eq!(config.editor_line_ending, "auto");
         assert!(config.git_in_process_reads);
         assert!(!config.git_use_custom_executable);
+        assert!(!config.diff_word_wrap);
         assert_eq!(config.git_executable_path, "");
         assert!(config.conflicts_hide_sidebar);
         assert_eq!(config.ui_theme, "dark-plus");

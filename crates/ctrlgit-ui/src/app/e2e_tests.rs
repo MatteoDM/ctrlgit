@@ -4986,3 +4986,94 @@ fn e2e_files_folder_menu_expands_and_collapses_it() {
         assert!(d.app.sidebar_state.expanded_folders.contains("dir"));
     });
 }
+
+#[test]
+fn e2e_diff_view_rereads_another_encoding_wraps_and_highlights_a_word() {
+    run_isolated("e2e_diff_view_rereads_another_encoding_wraps_and_highlights_a_word", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("latin.txt"), b"caf\xe9 au lait\n").expect("write latin.txt");
+        git(&repo, &["add", "latin.txt"]);
+        git(&repo, &["commit", "-qm", "latin"]);
+        fs::write(repo.join("latin.txt"), b"caf\xe9 cr\xe8me au lait\n").expect("edit latin.txt");
+        let mut d = Driver::open(&repo);
+        let file = FileChange { status: "M".into(), path: "latin.txt".into(), old_path: None };
+        d.app.inspector_state.selected_file = Some(file.clone());
+        d.app.inspector_state.is_working_tree = true;
+        d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+        d.run_until("the diff read as UTF-8", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|diff| diff.contains("+caf"))
+        });
+        d.settle();
+        assert!(d.app.diff_has_invalid_utf8, "Latin-1 bytes aren't UTF-8");
+        assert_eq!(d.app.diff_encoding, None);
+
+        // Read it again in Windows 1252 from the encoding button.
+        d.click_label("UTF-8");
+        d.click_label("Western (Windows 1252, ISO 8859-1)    windows-1252");
+        d.run_until("the diff read in Windows 1252", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|diff| diff.contains("+café crème au lait"))
+        });
+        d.settle();
+        assert_eq!(d.app.diff_encoding, Some("windows-1252"));
+        assert!(!d.app.diff_has_invalid_utf8);
+        assert!(d.has("café crème au lait"), "the line is drawn decoded");
+
+        // Back to UTF-8, then guessed: the guess finds Windows 1252 again.
+        d.click_label("windows-1252");
+        d.click_label("Unicode (UTF-8)    UTF-8");
+        d.run_until("the diff read as UTF-8 again", |app| app.diff_encoding.is_none() && app.diff_has_invalid_utf8);
+        assert!(!d.app.file_encodings.contains_key("latin.txt"));
+        d.settle();
+        d.click_label("UTF-8");
+        d.click_label("Guess encoding");
+        d.run_until("the guessed encoding", |app| app.diff_encoding == Some("windows-1252"));
+        assert_eq!(d.app.file_encodings.get("latin.txt").map(String::as_str), Some(ctrlgit_core::encoding::GUESS));
+        d.settle();
+
+        // Alt+Z wraps long lines, and again unwraps them.
+        assert!(!d.app.config.diff_word_wrap);
+        d.key(Key::Z, Modifiers::ALT);
+        assert!(d.app.config.diff_word_wrap);
+        d.key(Key::Z, Modifiers::ALT);
+        assert!(!d.app.config.diff_word_wrap);
+
+        // A double click on a word highlights it; Esc clears it before closing the diff.
+        let line = d
+            .texts
+            .iter()
+            .rev()
+            .find(|hit| hit.text == "café crème au lait")
+            .map(|hit| hit.rect)
+            .expect("the added line");
+        let char_w = line.width() / "café crème au lait".chars().count() as f32;
+        d.double_click(pos2(line.left() + char_w * 7.5, line.center().y));
+        assert_eq!(d.app.inspector_state.diff_selection.word.as_deref(), Some("crème"));
+        d.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(d.app.inspector_state.diff_selection.word, None);
+        assert!(d.app.inspector_state.selected_file.is_some(), "the first Esc only clears the word");
+    });
+}
+
+#[test]
+fn e2e_file_view_reads_a_file_in_the_guessed_encoding() {
+    run_isolated("e2e_file_view_reads_a_file_in_the_guessed_encoding", |area| {
+        let repo = fixture_repo(area);
+        let text = "Perché è così difficile? Più caffè, già pronto, però è là.\n";
+        // Latin-1, which these letters share with Windows 1252.
+        let latin: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
+        fs::write(repo.join("latin.txt"), &latin).expect("write latin.txt");
+        let mut d = Driver::open(&repo);
+        d.app.open_editor_file("latin.txt".into());
+        d.settle();
+        assert_eq!(d.app.editor_encoding, "UTF-8");
+        assert!(d.app.editor_has_invalid_text);
+
+        d.click_label("UTF-8");
+        d.click_label("Guess encoding");
+        assert_eq!(d.app.editor_encoding, "windows-1252");
+        assert!(!d.app.editor_has_invalid_text);
+        assert_eq!(d.app.editor_file_content.as_deref(), Some(text));
+        d.settle();
+        assert!(d.has(text.trim_end()));
+    });
+}

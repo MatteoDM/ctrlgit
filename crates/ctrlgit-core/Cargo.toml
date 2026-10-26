@@ -18,3 +18,5 @@ which = { workspace = true }
 open = { workspace = true }
 crossbeam-channel = { workspace = true }
 gix = { workspace = true }
+encoding_rs = { workspace = true }
+chardetng = { workspace = true }

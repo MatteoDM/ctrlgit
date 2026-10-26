@@ -58,6 +58,7 @@ pub enum Codicon {
     LayoutSidebarLeft,
     LayoutSidebarRight,
     Info,
+    WordWrap,
 }
 
 /// The icons are glyphs of the Phosphor icon font (regular weight, MIT), bundled with the app:
@@ -136,6 +137,7 @@ impl Codicon {
             // Drawn by paint_sidebar_icon (Phosphor has the left one only).
             Codicon::LayoutSidebarLeft | Codicon::LayoutSidebarRight => '\u{EC24}',
             Codicon::Info => '\u{E2CE}',
+            Codicon::WordWrap => '\u{E07E}',
         }
     }
 }

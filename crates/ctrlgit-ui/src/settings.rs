@@ -2136,7 +2136,7 @@ fn render_diff_blame_section(
 
     if matches_filter(
         filter,
-        &["diff", "unified", "side-by-side", "compare", "context"],
+        &["diff", "unified", "side-by-side", "compare", "context", "wrap", "word wrap", "lines"],
     ) {
         card_frame(
             ui,
@@ -2167,6 +2167,12 @@ fn render_diff_blame_section(
                     }
                 });
                 ui.add_space(6.0);
+                changed |= setting_toggle_row(
+                    ui,
+                    "Word wrap",
+                    "Wrap long lines in the diff and file views instead of scrolling sideways (Alt+Z)",
+                    &mut config.diff_word_wrap,
+                );
                 changed |= setting_toggle_row(
                     ui,
                     "Collapse unchanged regions",
@@ -2313,6 +2319,18 @@ const SHORTCUTS: &[ShortcutDef] = &[
         action: "Back to Graph",
         context: "Diff",
         description: "Navigate back from center diff viewer to graph canvas",
+    },
+    ShortcutDef {
+        keys: "Alt + Z",
+        action: "Toggle Word Wrap",
+        context: "Diff / File",
+        description: "Wrap long lines instead of scrolling sideways",
+    },
+    ShortcutDef {
+        keys: "Double-Click a word",
+        action: "Highlight Occurrences",
+        context: "Diff / File",
+        description: "Highlight every occurrence of the word, also marked in the overview ruler beside the scrollbar",
     },
     ShortcutDef {
         keys: "Ctrl + Click",

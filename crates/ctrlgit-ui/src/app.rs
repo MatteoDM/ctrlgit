@@ -26,10 +26,11 @@ use crate::dialog::{
 };
 use crate::graph::{GraphAction, GraphCanvasState, render_graph_canvas};
 use crate::icons::*;
-use crate::inspector::blame_view::{BlameHeat, render_file_editor_view, render_interactive_blame};
+use crate::inspector::blame_view::{BlameHeat, TextOptions, TextRequests, render_file_editor_view, render_interactive_blame};
 use crate::inspector::conflict_merge::{
     ConflictEditorState, ConflictMergeAction, Side, render_conflict_merge,
 };
+use crate::inspector::code_view::encoding_picker;
 use crate::inspector::diff_view::{DiffAction, DiffMode, render_diff_content, render_diff_viewer};
 use crate::inspector::file_tree::TreeNode;
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
@@ -281,7 +282,9 @@ type LocalJobResult = (String, Result<String, String>, Option<JobFollowUp>);
 type CommitDetailMessage = (u64, String, String, Result<Option<CommitDetail>, String>);
 
 /// (request id, repository root, file path, diff or error) from a background diff load.
-type DiffMessage = (u64, String, String, Result<String, String>);
+/// A file's diff from the worker: request id, repository, path, the diff, and the encoding it
+/// was read in when the user picked one (`None`: as git prints it, UTF-8).
+type DiffMessage = (u64, String, String, Result<String, String>, Option<&'static str>);
 
 /// (request id, repository root, base, target, changed files or error) from a background read
 /// of a multi-commit selection.
@@ -469,11 +472,22 @@ pub struct CtrlGitApp {
 
     // Editor & Blame State
     pub editor_file_path: Option<String>,
-    pub editor_file_content: Option<String>,
+    /// The open file's text, shared so the view takes it each frame without copying it.
+    pub editor_file_content: Option<std::sync::Arc<str>>,
     pub editor_blame_result: Option<FileBlameResult>,
     pub editor_blame_active: bool,
     pub diff_blame_active: bool,
     pub diff_blame_result: Option<FileBlameResult>,
+    /// The encoding picked for a file in the diff or file view (`encoding::GUESS` to guess
+    /// it), by path, for this session; other files read as UTF-8.
+    pub file_encodings: HashMap<String, String>,
+    /// The encoding the open diff was read in, when one was picked.
+    pub diff_encoding: Option<&'static str>,
+    /// The open diff, read as UTF-8, has bytes UTF-8 can't read (shown as U+FFFD).
+    pub diff_has_invalid_utf8: bool,
+    /// The encoding the open file was read in, and whether it has bytes it can't read.
+    pub editor_encoding: &'static str,
+    pub editor_has_invalid_text: bool,
     blame_tx: crossbeam_channel::Sender<BlameMessage>,
     blame_rx: crossbeam_channel::Receiver<BlameMessage>,
     /// The bisect view replaces the graph (while a bisect runs; the Graph tab hides it).
@@ -754,6 +768,11 @@ impl CtrlGitApp {
             editor_blame_active: false,
             diff_blame_active: false,
             diff_blame_result: None,
+            file_encodings: HashMap::new(),
+            diff_encoding: None,
+            diff_has_invalid_utf8: false,
+            editor_encoding: ctrlgit_core::encoding::UTF8,
+            editor_has_invalid_text: false,
             blame_tx,
             blame_rx,
             bisect_open: false,
@@ -2275,17 +2294,20 @@ impl CtrlGitApp {
     fn request_file_diff(&mut self, source: DiffSource, file: &FileChange, show_loading: bool) {
         self.diff_request_id += 1;
         let id = self.diff_request_id;
-        if let Some(diff) = cached_change_diff(&self.repo_root, &source, file) {
+        let encoding = self.file_encodings.get(&file.path).cloned();
+        if encoding.is_none()
+            && let Some(diff) = cached_change_diff(&self.repo_root, &source, file)
+        {
             // Seen before or prefetched: it shows on the next frame, without a spinner.
             self.diff_loading = false;
             let root = self.repo_root.clone();
-            let _ = self.diff_tx.send((id, root, file.path.clone(), Ok(diff)));
+            let _ = self.diff_tx.send((id, root, file.path.clone(), Ok(diff), None));
             self.repaint.request_repaint();
             return;
         }
         if show_loading {
             self.diff_loading = true;
-            self.inspector_state.diff_content = Some(String::new());
+            self.inspector_state.diff_content = Some("".into());
         }
         let tx = self.diff_tx.clone();
         let repaint = self.repaint.clone();
@@ -2294,8 +2316,16 @@ impl CtrlGitApp {
         let spawned = std::thread::Builder::new()
             .name("ctrlgit-diff".into())
             .spawn(move || {
-                let result = get_change_diff(&root, &source, &file).map_err(|e| e.to_string());
-                let _ = tx.send((id, root, file.path, result));
+                let (result, read_in) = match encoding {
+                    Some(encoding) => {
+                        match ctrlgit_core::ops::get_change_diff_in_encoding(&root, &source, &file, &encoding) {
+                            Ok((diff, name)) => (Ok(diff), Some(name)),
+                            Err(e) => (Err(e.to_string()), None),
+                        }
+                    }
+                    None => (get_change_diff(&root, &source, &file).map_err(|e| e.to_string()), None),
+                };
+                let _ = tx.send((id, root, file.path, result, read_in));
                 repaint.request_repaint();
             });
         if spawned.is_err() {
@@ -2442,6 +2472,25 @@ impl CtrlGitApp {
         });
     }
 
+    /// Reads the open file in the encoding picked for it (UTF-8 unless one was).
+    fn load_editor_file(&mut self, path: &str) {
+        use ctrlgit_core::encoding;
+        match ctrlgit_core::ops::get_file_bytes(&self.repo_root, path) {
+            Ok(bytes) => {
+                let choice = self.file_encodings.get(path).map_or(encoding::UTF8, String::as_str);
+                let (content, name) = encoding::decode(&bytes, choice);
+                self.editor_has_invalid_text = content.contains('\u{FFFD}');
+                self.editor_encoding = name;
+                self.editor_file_content = Some(content.into());
+            }
+            Err(e) => {
+                self.editor_has_invalid_text = false;
+                self.editor_encoding = encoding::UTF8;
+                self.editor_file_content = Some(format!("Error reading file: {}", e).into());
+            }
+        }
+    }
+
     pub fn open_editor_file(&mut self, path: String) {
         self.active_tab = AppTab::Graph;
         self.inspector_state.conflict_editor = None;
@@ -2450,10 +2499,7 @@ impl CtrlGitApp {
         self.diff_blame_active = false;
         self.diff_blame_result = None;
         self.editor_file_path = Some(path.clone());
-        match get_file_content(&self.repo_root, &path) {
-            Ok(content) => self.editor_file_content = Some(content),
-            Err(e) => self.editor_file_content = Some(format!("Error reading file: {}", e)),
-        }
+        self.load_editor_file(&path);
         self.editor_blame_result = None;
         if self.editor_blame_active {
             self.request_blame(BlameTarget::Editor, path);
@@ -2529,6 +2575,12 @@ impl CtrlGitApp {
         self.diff_collapse_unchanged = collapse;
         set_collapse_unchanged(collapse);
         self.clear_compare_diffs();
+        self.reload_open_diff();
+    }
+
+    /// Reads the open diff again (another context, another encoding), keeping it on screen
+    /// until the new one arrives.
+    fn reload_open_diff(&mut self) {
         let Some(file) = self.inspector_state.selected_file.clone() else {
             return;
         };
@@ -2553,6 +2605,28 @@ impl CtrlGitApp {
         };
         self.inspector_state.diff_selection.clear();
         self.request_file_diff(source, &file, false);
+    }
+
+    /// Reads the open diff or file in `choice` (an encoding name, or `encoding::GUESS`); UTF-8
+    /// is the default, so it forgets the file's choice.
+    fn set_file_encoding(&mut self, path: &str, choice: String) {
+        if choice == ctrlgit_core::encoding::UTF8 {
+            self.file_encodings.remove(path);
+        } else {
+            self.file_encodings.insert(path.to_string(), choice);
+        }
+        if self.editor_file_path.as_deref() == Some(path) {
+            self.load_editor_file(path);
+        }
+        if self.inspector_state.selected_file.as_ref().is_some_and(|file| file.path == path) {
+            self.reload_open_diff();
+        }
+    }
+
+    /// Turns word wrap in the diff and file views on or off, and remembers it.
+    fn toggle_word_wrap(&mut self) {
+        self.config.diff_word_wrap = !self.config.diff_word_wrap;
+        let _ = ctrlgit_core::config::save_config(&self.config);
     }
 
     /// Follows the blame settings: turning blame off closes the blames on screen; changing
@@ -3586,7 +3660,7 @@ impl eframe::App for CtrlGitApp {
         }
         self.sync_bisect_view();
 
-        while let Ok((id, root, path, result)) = self.diff_rx.try_recv() {
+        while let Ok((id, root, path, result, read_in)) = self.diff_rx.try_recv() {
             let still_selected = self
                 .inspector_state
                 .selected_file
@@ -3605,9 +3679,13 @@ impl eframe::App for CtrlGitApp {
                     self.inspector_state.selected_file = None;
                     self.inspector_state.diff_content = None;
                 }
-                Ok(diff) => self.inspector_state.diff_content = Some(diff),
+                Ok(diff) => {
+                    self.diff_encoding = read_in;
+                    self.diff_has_invalid_utf8 = read_in.is_none() && diff.contains('\u{FFFD}');
+                    self.inspector_state.diff_content = Some(diff.into());
+                }
                 Err(error) => {
-                    self.inspector_state.diff_content = Some(String::new());
+                    self.inspector_state.diff_content = Some("".into());
                     self.set_status(format!("Could not load the diff of {}: {}", path, error));
                 }
             }
@@ -3925,6 +4003,13 @@ impl eframe::App for CtrlGitApp {
         }) {
             self.console_state.is_open = !self.console_state.is_open;
         }
+        let code_on_screen = self.editor_file_path.is_some() || self.inspector_state.diff_content.is_some();
+        if code_on_screen
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::Z))
+        {
+            self.toggle_word_wrap();
+        }
         if ui.input(|i| {
             (i.modifiers.command || i.modifiers.ctrl)
                 && i.modifiers.shift
@@ -4001,10 +4086,19 @@ impl eframe::App for CtrlGitApp {
                     self.search_query.clear();
                     self.refresh_state();
                 }
+            } else if self.inspector_state.selected_file.is_some()
+                && self.inspector_state.conflict_editor.is_none()
+                && (!self.inspector_state.diff_selection.selected_lines.is_empty()
+                    || self.inspector_state.diff_selection.word.is_some())
+            {
+                // The first Esc drops the selected lines and the highlighted word, the next one
+                // closes the diff.
+                self.inspector_state.diff_selection.clear();
             } else if self.inspector_state.selected_file.is_some() {
                 self.inspector_state.conflict_editor = None;
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
+                self.inspector_state.diff_selection.clear();
                 self.diff_blame_active = false;
                 self.diff_blame_result = None;
             } else if self.editor_file_path.is_some() {
@@ -5176,6 +5270,7 @@ impl eframe::App for CtrlGitApp {
                     } else if let (Some(file), Some(diff)) = (&self.inspector_state.selected_file.clone(), &self.inspector_state.diff_content.clone()) {
                         let mut close_diff = false;
                         let mut diff_action = None;
+                        let mut encoding_choice = None;
                         ui.vertical(|ui| {
                             // Center-Stage Diff Top Bar (tabbed editor)
                             let total_w = ui.available_width();
@@ -5183,7 +5278,7 @@ impl eframe::App for CtrlGitApp {
                             let is_staged = self.inspector_state.is_staged;
                             let sel_count = self.inspector_state.diff_selection.selected_lines.len();
                             let has_selection = is_working_tree && sel_count > 0;
-                            let right_w: f32 = (if has_selection { 540.0_f32 } else { 210.0_f32 }).min((total_w - 120.0).max(210.0));
+                            let right_w: f32 = (if has_selection { 660.0_f32 } else { 330.0_f32 }).min((total_w - 120.0).max(330.0));
                             let left_w = (total_w - right_w - 10.0).max(60.0);
 
                             ui.horizontal(|ui| {
@@ -5210,6 +5305,18 @@ impl eframe::App for CtrlGitApp {
                                     if codicon_icon_toggle_button(ui, Codicon::DiffUnified, 14.0, is_unified, "Unified Diff").clicked() {
                                         self.set_diff_mode(DiffMode::Unified);
                                     }
+                                    ui.separator();
+                                    if codicon_icon_toggle_button(ui, Codicon::WordWrap, 14.0, self.config.diff_word_wrap, "Word Wrap (Alt+Z)").clicked() {
+                                        self.toggle_word_wrap();
+                                    }
+                                    let guessed = self.file_encodings.get(&file.path).is_some_and(|c| c == ctrlgit_core::encoding::GUESS);
+                                    encoding_choice = encoding_picker(
+                                        ui,
+                                        self.diff_encoding.unwrap_or(ctrlgit_core::encoding::UTF8),
+                                        guessed,
+                                        true,
+                                        self.diff_has_invalid_utf8,
+                                    );
                                     ui.separator();
                                     // Hidden when blame is turned off in Settings.
                                     if self.config.blame_enabled {
@@ -5270,20 +5377,27 @@ impl eframe::App for CtrlGitApp {
                                     ui.spinner();
                                 });
                             } else {
+                                // Lines read in another encoding than UTF-8 can't be staged one by one.
+                                let selectable = self.inspector_state.is_working_tree
+                                    && self.diff_encoding.is_none_or(|name| name == ctrlgit_core::encoding::UTF8);
                                 if let Some(act) = render_diff_viewer(
                                     ui,
                                     diff,
                                     &file.path,
                                     &mut self.inspector_state.diff_mode,
                                     &mut self.inspector_state.diff_selection,
-                                    self.inspector_state.is_working_tree,
+                                    selectable,
                                     self.inspector_state.is_staged,
+                                    self.config.diff_word_wrap,
                                 ) {
                                     diff_action = Some(act);
                                 }
                             }
                         });
 
+                        if let Some(choice) = encoding_choice {
+                            self.set_file_encoding(&file.path, choice);
+                        }
                         if let Some(act) = diff_action {
                             match act {
                                 DiffAction::ClearSelection => {
@@ -5352,7 +5466,6 @@ impl eframe::App for CtrlGitApp {
                             }
                         }
 
-                        let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
                         let mouse_back = ui.input(|i| {
                             i.pointer.button_clicked(egui::PointerButton::Extra1)
                                 || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
@@ -5368,13 +5481,6 @@ impl eframe::App for CtrlGitApp {
                                 })
                         });
 
-                        if esc_pressed {
-                            if !self.inspector_state.diff_selection.selected_lines.is_empty() {
-                                self.inspector_state.diff_selection.clear();
-                            } else {
-                                close_diff = true;
-                            }
-                        }
                         if mouse_back {
                             close_diff = true;
                         }
@@ -5389,6 +5495,13 @@ impl eframe::App for CtrlGitApp {
                     } else if let (Some(file_path), Some(content)) = (&self.editor_file_path.clone(), &self.editor_file_content.clone()) {
                         let mut toggle_blame = false;
                         let mut close_editor = false;
+                        let text_options = TextOptions {
+                            word_wrap: self.config.diff_word_wrap,
+                            encoding: self.editor_encoding,
+                            encoding_guessed: self.file_encodings.get(file_path).is_some_and(|c| c == ctrlgit_core::encoding::GUESS),
+                            invalid_text: self.editor_has_invalid_text,
+                        };
+                        let mut text_requests = TextRequests::default();
 
                         let editor_back = ui.input(|i| {
                             i.pointer.button_clicked(egui::PointerButton::Extra1)
@@ -5421,9 +5534,17 @@ impl eframe::App for CtrlGitApp {
                             &mut toggle_blame,
                             &mut close_editor,
                             &mut self.blame_jump_commit,
+                            &text_options,
+                            &mut text_requests,
                         );
                         if let Some(error) = external_open_error {
                             self.set_status(error);
+                        }
+                        if text_requests.toggle_wrap {
+                            self.toggle_word_wrap();
+                        }
+                        if let Some(choice) = text_requests.encoding {
+                            self.set_file_encoding(file_path, choice);
                         }
 
                         if toggle_blame {
@@ -8378,7 +8499,7 @@ mod tests {
             Some("stale diff"),
             "the shown diff stays until the new one arrives"
         );
-        let (id, _, path, refreshed_diff) = app
+        let (id, _, path, refreshed_diff, _) = app
             .diff_rx
             .recv_timeout(Duration::from_secs(10))
             .expect("background diff for the selected file");

@@ -186,6 +186,8 @@ ctrlgit-app/
 | **Toggle Inspector** | `Ctrl + B` | Global |
 | **Close Modal / Exit Settings** | `Esc` | Global |
 | **Back to Parent Repository** | `Alt + Left` / `Alt + Up` | Submodule |
+| **Toggle Word Wrap** | `Alt + Z` | Diff / File view |
+| **Highlight a Word's Occurrences** | Double-click the word (`Esc` clears it) | Diff / File view |
 | **Bisect: Good / Bad / Skip** | `G` / `B` / `S` | Bisect view |
 | **Move Through Commits** | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` | Commit Graph |
 | **Select Multiple Commits** | `Ctrl + Click` | Commit Graph |
@@ -322,6 +324,7 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.graph.showSha": true,
   "ctrlgit.graph.branchLabelColors": true,
   "ctrlgit.diff.style": "unified",
+  "ctrlgit.diff.wordWrap": false,
   "ctrlgit.flowDiff.collapseUnchanged": true,
   "ctrlgit.blame.enabled": true,
   "ctrlgit.blame.ignoreWhitespaceAndMoves": false,

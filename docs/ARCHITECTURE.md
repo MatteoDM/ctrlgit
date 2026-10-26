@@ -28,6 +28,8 @@ ctrlgit-app/
     │   ├── src/
     │   │   ├── bisect.rs         # git bisect: start, mark, reset, and where the search stands
     │   │   ├── config.rs         # Persistent settings & JSON serialization
+    │   │   ├── encoding.rs       # Text encodings offered by the views, and guessing one
+    │   │   ├── inline_diff.rs    # Changed characters inside replaced lines (VS Code's algorithm)
     │   │   ├── error.rs          # AppError & AppResult error types
     │   │   ├── git/
     │   │   │   ├── exec.rs       # Git CLI execution, logging, and safe UTF-8 boundaries
@@ -54,7 +56,8 @@ ctrlgit-app/
             ├── buttons.rs        # Solid, tinted and segment buttons
             ├── icons.rs          # Icons (bundled Phosphor icon font) and file status badges
             ├── inspector/
-            │   ├── blame_view.rs # Interactive blame viewer
+            │   ├── blame_view.rs # Interactive blame viewer and the file view
+            │   ├── code_view.rs  # Shared by diff and file views: wrapping, highlights, overview ruler
             │   ├── diff_view.rs  # Unified & Side-by-Side diff renderer with drag-selection
             │   ├── file_tree.rs  # Stage file tree & flat file list
             │   └── mod.rs        # Stage controls & commit details
@@ -180,8 +183,11 @@ The commit graph uses a multi-lane routing algorithm:
 - **Branch Badges**: Rendered inline with `ui.interact` for one-click checkout without opening diffs.
 - **Column Splitters**: Full-height hitboxes between graph columns enable smooth drag resizing.
 
-### 4.3 Inspector & Diff Viewer (`inspector/diff_view.rs`)
-- **Viewport culling**: both views lay out and paint only rows inside the clip rect; rows above and below are one block of plain space each (`visible_rows`), and side by side builds its paired rows only for the visible range (`split_rows_in`), so frame cost depends on the window height, not the diff length. Line positions for range selection come from per-hunk offsets, not a scan; the widest line of each side is measured once per diff (`split_widths`).
+### 4.3 Inspector & Diff Viewer (`inspector/diff_view.rs`, `inspector/code_view.rs`)
+- **Layout once, paint what is visible**: a `DiffLayout` gives every row its top and height (several rows' worth when long lines wrap), the hunk banners, each line's row and the overview ruler's change marks. It is built once per diff, mode and wrap width and kept in a small bounded cache (`code_view::cached`); each frame finds the first visible row by binary search and paints only the rows inside the clip rect, so frame cost depends on the window height, not the diff length. The diff text is an `Arc<str>`, so the panel takes it each frame without copying it and the layout stays valid. The widest line of each side is measured once per diff (`split_widths`).
+- **Changed text**: each block of removed lines and the added lines after it is compared character by character the way VS Code does (`ctrlgit_core::inline_diff`, ported from its `refineDiff` and heuristics), the first time one of its lines is drawn; lines with no counterpart are tinted as a whole.
+- **Overview ruler** (`code_view::overview_ruler`): replaces the vertical scrollbar of the diff and file views; it draws the change marks, the occurrences of the double-clicked word and the cursor line over the whole content, and scrolls by setting the `ScrollArea` offset on the next frame. Sideways scrolling is per column with a slide bar, or off when lines wrap.
+- **Encodings** (`ctrlgit_core::encoding`): diffs and files read as UTF-8 unless one is picked; another encoding reads the diff through `git diff` as bytes (`ops::get_change_diff_in_encoding`) on the diff worker thread, and guessing uses byte order marks, UTF-8 validity and `chardetng`.
 - **Drag-to-Select State Machine**:
   - `PointerButton::Primary` down captures the start line.
   - Hover coordinates during drag update the active selection range `[min_line, max_line]`.

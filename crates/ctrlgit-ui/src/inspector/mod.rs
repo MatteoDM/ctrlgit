@@ -1,4 +1,5 @@
 pub mod blame_view;
+pub mod code_view;
 pub mod commit_info;
 pub mod conflict_merge;
 pub mod diff_view;
@@ -49,7 +50,9 @@ pub struct InspectorState {
     pub selected_files: HashSet<String>,
     pub selected_staged_files: HashSet<String>,
     pub last_clicked_file: Option<String>,
-    pub diff_content: Option<String>,
+    /// The open file's diff. Shared, so the panel takes it each frame without copying it, and
+    /// views can keep what they derive from it for as long as it is the same diff.
+    pub diff_content: Option<std::sync::Arc<str>>,
     pub commit_message: String,
     pub commit_description: String,
     pub amend: bool,

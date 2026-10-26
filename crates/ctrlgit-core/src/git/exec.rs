@@ -173,6 +173,15 @@ pub fn git_exec<P: AsRef<Path>, S: AsRef<str>>(repo_path: P, args: &[S]) -> AppR
     git_exec_internal(repo_path.as_ref(), args, None, &[])
 }
 
+/// [`git_exec`] returning the output as git wrote it, for text that may not be UTF-8 (a file
+/// read in another encoding).
+pub fn git_exec_bytes<P: AsRef<Path>, S: AsRef<str>>(
+    repo_path: P,
+    args: &[S],
+) -> AppResult<Vec<u8>> {
+    git_exec_raw(repo_path.as_ref(), args, None, &[])
+}
+
 /// Executes a git command with extra environment variables, e.g. to forbid credential prompts.
 pub fn git_exec_env<P: AsRef<Path>, S: AsRef<str>>(
     repo_path: P,
@@ -207,6 +216,16 @@ fn git_exec_internal<S: AsRef<str>>(
     stdin_data: Option<&str>,
     envs: &[(&str, &str)],
 ) -> AppResult<String> {
+    git_exec_raw(repo_path, args, stdin_data, envs)
+        .map(|stdout| String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
+fn git_exec_raw<S: AsRef<str>>(
+    repo_path: &Path,
+    args: &[S],
+    stdin_data: Option<&str>,
+    envs: &[(&str, &str)],
+) -> AppResult<Vec<u8>> {
     let start_time = Instant::now();
     let git_bin = find_git()?;
     let str_args: Vec<&str> = args.iter().map(|s| s.as_ref()).collect();
@@ -275,8 +294,8 @@ fn git_exec_internal<S: AsRef<str>>(
         AppError::GitError(format!("Failed reading git output: {}", e))
     })?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     let duration_ms = start_time.elapsed().as_millis() as u64;
 
     let success = output.status.success()
@@ -295,7 +314,8 @@ fn git_exec_internal<S: AsRef<str>>(
     );
 
     if success {
-        Ok(stdout)
+        drop(stdout);
+        Ok(output.stdout)
     } else {
         let err_msg = if !stderr.trim().is_empty() {
             stderr.trim().to_string()
