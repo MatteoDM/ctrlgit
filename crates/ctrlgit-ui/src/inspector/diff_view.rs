@@ -837,6 +837,13 @@ impl CodeDocument for DiffDoc<'_> {
     fn home_side(&self, line: u32) -> u8 {
         u8::from(self.split && self.kind(line) == LineKind::Add)
     }
+    fn source(&self) -> Option<&str> {
+        Some(self.text)
+    }
+    fn line_range(&self, line: u32) -> Range<usize> {
+        let span = self.layout.span(line);
+        span.start as usize..span.end as usize
+    }
 }
 
 /// The lines a selection touches, for staging: each line it covers, the caret's line when

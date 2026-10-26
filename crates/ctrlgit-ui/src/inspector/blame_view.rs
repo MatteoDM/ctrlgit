@@ -330,6 +330,12 @@ impl CodeDocument for FileDoc<'_> {
     fn home_side(&self, _line: u32) -> u8 {
         0
     }
+    fn source(&self) -> Option<&str> {
+        Some(self.content)
+    }
+    fn line_range(&self, line: u32) -> Range<usize> {
+        self.layout.lines.get(line as usize).cloned().unwrap_or(0..0)
+    }
 }
 
 /// Clean code viewer with sticky line numbers, sideways scrolling or wrapped lines, the

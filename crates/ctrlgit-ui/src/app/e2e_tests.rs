@@ -4399,6 +4399,12 @@ fn bench_workflows() {
             let scroll: Vec<_> = (0..100).map(|_| time(&mut d, wheel(-3000.0))).collect();
             report(&format!("huge diff ({mode:?}), scrolling"), scroll);
         }
+        // Ctrl+F: each key of the query searches the whole diff again.
+        d.key(Key::F, Modifiers::CTRL);
+        let typing: Vec<_> = "CHANGED text 9".chars().map(|c| time(&mut d, vec![Event::Text(c.to_string())])).collect();
+        assert!(d.app.inspector_state.diff_selection.view.find.query.ends_with("text 9"), "typed into the search");
+        report("huge diff, Ctrl+F typing", typing);
+        d.key(Key::Escape, Modifiers::NONE);
     }
     eprintln!("heap at the end: {:.1} MB", live_mb());
 }
@@ -5547,6 +5553,46 @@ fn e2e_file_view_selects_and_searches_text() {
         assert!(d.app.editor_file_path.is_some());
         d.key(Key::Escape, Modifiers::NONE);
         assert!(d.app.editor_file_path.is_none());
+    });
+}
+
+#[test]
+fn e2e_graph_search_follows_a_rewritten_history() {
+    run_isolated("e2e_graph_search_follows_a_rewritten_history", |area| {
+        let repo = fixture_repo(area);
+        // A side branch with an old commit, so the newest commit (the first row) stays "second".
+        let old_commit = |message: &str| {
+            let out = Command::new("git")
+                .args(["commit-tree", "HEAD~1^{tree}", "-p", "HEAD~1", "-m", message])
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_DATE", "2001-01-01T00:00:00Z")
+                .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
+                .output()
+                .expect("run git commit-tree");
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let side = old_commit("side work");
+        git(&repo, &["branch", "side", &side]);
+        let mut d = Driver::open(&repo);
+        d.key(Key::F, Modifiers::CTRL);
+        d.type_text("side");
+        d.settle();
+        assert_eq!(d.app.graph_search_hits, std::slice::from_ref(&side));
+        let first_row = |app: &CtrlGitApp| app.repo_state.as_ref().and_then(|r| r.rows.first()).map(|row| row.hash.clone());
+        let first = first_row(&d.app);
+
+        // The side branch rewritten (say a force-push fetched): as many commits, the same
+        // first row, but another commit where "side work" was.
+        let reworded = old_commit("side work, reworded");
+        git(&repo, &["branch", "-f", "side", &reworded]);
+        d.app.refresh_state();
+        d.run_until("the reworded commit", |app| {
+            !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.rows.iter().any(|row| row.hash == reworded))
+        });
+        d.settle();
+        assert_eq!(first_row(&d.app), first);
+        assert_eq!(d.app.graph_search_hits, [reworded], "the search runs again over the new commits");
     });
 }
 

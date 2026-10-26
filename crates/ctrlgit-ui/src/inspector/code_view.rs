@@ -839,6 +839,71 @@ pub trait CodeDocument {
     fn on_side(&self, side: u8, line: u32) -> bool;
     /// The side a line found by searching is selected on.
     fn home_side(&self, line: u32) -> u8;
+    /// The text the lines (`raw`) are slices of, in order, when they are and each line's
+    /// `text` is `expand_tabs` of it: a search then scans it once rather than line by line.
+    fn source(&self) -> Option<&str> {
+        None
+    }
+    /// Where `line` is in [`CodeDocument::source`].
+    fn line_range(&self, _line: u32) -> Range<usize> {
+        0..0
+    }
+}
+
+/// `query` as a line as written holds it when the line with its tabs expanded does: each run
+/// of spaces and tabs may be any run of them.
+fn written_form(query: &str, match_case: bool) -> Option<regex::Regex> {
+    let mut pattern = String::new();
+    let mut in_run = false;
+    for c in query.chars() {
+        if c == ' ' || c == '\t' {
+            if !in_run {
+                pattern.push_str("[ \t]+");
+            }
+            in_run = true;
+        } else {
+            pattern.push_str(&regex::escape(c.encode_utf8(&mut [0; 4])));
+            in_run = false;
+        }
+    }
+    regex::RegexBuilder::new(&pattern).case_insensitive(!match_case).build().ok()
+}
+
+/// The lines whose text as written holds `needle` (no line break in what it matches, so no
+/// match spans lines), in order: found in one pass over the document's text when it has one, else line
+/// by line.
+fn lines_holding(doc: &dyn CodeDocument, needle: &regex::Regex) -> Vec<u32> {
+    let count = doc.line_count();
+    let Some(text) = doc.source() else {
+        return (0..count).filter(|line| needle.is_match(doc.raw(*line))).collect();
+    };
+    let mut lines = Vec::new();
+    let mut at = 0;
+    while at <= text.len()
+        && let Some(hit) = needle.find_at(text, at)
+    {
+        // The last line starting at or before the match.
+        let (mut low, mut high) = (0, count);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if doc.line_range(mid).start <= hit.start() {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        let range = low.checked_sub(1).map(|line| (line, doc.line_range(line)));
+        match range {
+            Some((line, range)) if hit.end() <= range.end => {
+                lines.push(line);
+                at = range.end.max(hit.end()).max(at + 1);
+            }
+            // Outside every line (a diff's header, a line's `+`): look on from the next
+            // character, which may start a match inside a line.
+            _ => at = hit.start() + text[hit.start()..].chars().next().map_or(1, char::len_utf8),
+        }
+    }
+    lines
 }
 
 /// The line before or after `line` on `side`.
@@ -1249,7 +1314,20 @@ pub fn find_all(
         list.invalid = true;
         return list;
     };
-    for line in 0..doc.line_count() {
+    // A plain query is in a line with its tabs expanded only where the line as written has
+    // it with each run of spaces as spaces or tabs (a tab only turns into spaces): only the
+    // lines with that are searched, so the others aren't copied to expand their tabs.
+    let needle = (!key.regex && !key.query.is_empty()).then(|| written_form(&key.query, key.match_case)).flatten();
+    let whole_query = needle.is_some() && !key.query.contains(char::is_whitespace);
+    if whole_query && let Some(text) = doc.source() {
+        find_in_source(doc, text, key, &pattern, span, kind, &mut list);
+        return list;
+    }
+    let candidates: Box<dyn Iterator<Item = u32>> = match &needle {
+        Some(needle) => Box::new(lines_holding(doc, needle).into_iter()),
+        None => Box::new(0..doc.line_count()),
+    };
+    for line in candidates {
         if let Some(scope) = key.scope
             && (line < scope.start().line
                 || line > scope.end().line
@@ -1301,6 +1379,70 @@ pub fn find_all(
         }
     }
     list
+}
+
+/// [`find_all`] for a plain query without whitespace in a document with a source: one search
+/// over its text. A match is the same in a line as written and with its tabs expanded (the
+/// query has no space a tab could become, and a tab next to it is no word character either
+/// way); only its place is converted.
+fn find_in_source(
+    doc: &dyn CodeDocument,
+    text: &str,
+    key: &MatchKey,
+    pattern: &regex::Regex,
+    span: &dyn Fn(u32) -> Option<(f32, f32)>,
+    kind: MarkKind,
+    list: &mut MatchList,
+) {
+    let count = doc.line_count();
+    let mut line = 0u32;
+    let mut at = 0;
+    let mut marked = None;
+    while at <= text.len()
+        && let Some(hit) = pattern.find_at(text, at)
+    {
+        let next_char = hit.start() + text[hit.start()..].chars().next().map_or(1, char::len_utf8);
+        // The line the match starts in: matches come in order, so the lines are walked once.
+        while line + 1 < count && doc.line_range(line + 1).start <= hit.start() {
+            line += 1;
+        }
+        let range = doc.line_range(line);
+        if count == 0 || hit.start() < range.start || hit.end() > range.end || hit.range().is_empty() {
+            // Outside every line (a diff's header, a line's `+`), or across one's start: a
+            // match may still start at the next character, inside the line.
+            at = next_char;
+            continue;
+        }
+        at = hit.end();
+        let raw = &text[range.clone()];
+        let (start, end) = (hit.start() - range.start, hit.end() - range.start);
+        if key.whole_word
+            && (raw[..start].chars().next_back().is_some_and(is_word_char)
+                || raw[end..].chars().next().is_some_and(is_word_char))
+        {
+            continue;
+        }
+        let expanded = expanded_len(&raw[..start])..expanded_len(&raw[..end]);
+        if let Some(scope) = key.scope
+            && (!doc.on_side(scope.side, line)
+                || !(scope.start() <= TextPos::new(line, expanded.start) && TextPos::new(line, expanded.end) <= scope.end()))
+        {
+            continue;
+        }
+        if list.hits.len() == MAX_MATCHES {
+            list.capped = true;
+            break;
+        }
+        list.hits.push((line, expanded));
+        if marked != Some(line) {
+            marked = Some(line);
+            if let Some((top, bottom)) = span(line)
+                && list.marks.last().is_none_or(|last| last.bottom <= top + 0.1)
+            {
+                push_mark(&mut list.marks, top, bottom, kind);
+            }
+        }
+    }
 }
 
 /// The last search of a kind and what it found, kept with a document's layout.
@@ -1617,6 +1759,135 @@ mod tests {
         fn home_side(&self, _line: u32) -> u8 {
             0
         }
+    }
+
+    /// Lines whose tabs are expanded as the views expand them.
+    struct Tabbed(Vec<&'static str>);
+
+    impl CodeDocument for Tabbed {
+        fn line_count(&self) -> u32 {
+            self.0.len() as u32
+        }
+        fn text(&self, line: u32) -> Cow<'_, str> {
+            expand_tabs(self.0[line as usize])
+        }
+        fn raw(&self, line: u32) -> &str {
+            self.0[line as usize]
+        }
+        fn on_side(&self, _side: u8, _line: u32) -> bool {
+            true
+        }
+        fn home_side(&self, _line: u32) -> u8 {
+            0
+        }
+    }
+
+    #[test]
+    fn a_search_finds_what_the_expanded_lines_hold_however_it_skips_lines() {
+        let doc = Tabbed(vec!["\tlet Total = 1;", "a\tb", "a    b", "total\tsum", "nothing here", "x total y"]);
+        let span = |line: u32| Some((line as f32 * 20.0, line as f32 * 20.0 + 20.0));
+        // Each line searched in full, the way a search worked before skipping lines.
+        let every_line = |key: &MatchKey| {
+            let pattern = key.compile().unwrap();
+            let mut hits = Vec::new();
+            for line in 0..doc.line_count() {
+                let text = doc.text(line);
+                for hit in pattern.find_iter(&text) {
+                    let range = hit.range();
+                    let word = |c: Option<char>| c.is_some_and(is_word_char);
+                    if !key.whole_word || (!word(text[..range.start].chars().next_back()) && !word(text[range.end..].chars().next())) {
+                        hits.push((line, range));
+                    }
+                }
+            }
+            hits
+        };
+        for (query, match_case, whole_word, regex) in [
+            ("total", false, false, false),
+            ("Total", true, false, false),
+            ("total", false, true, false),
+            ("a    b", true, false, false),
+            ("    let", true, false, false),
+            ("total    sum", false, false, false),
+            ("  ", true, false, false),
+            ("t.t", false, false, true),
+        ] {
+            let key = MatchKey { query: query.into(), match_case, whole_word, regex, scope: None };
+            let found = find_all(&doc, &key, &span, MarkKind::FindMatch);
+            assert_eq!(found.hits, every_line(&key), "{query:?}");
+        }
+        // A tab expands into what a query with spaces finds.
+        let key = MatchKey { query: "a   b".into(), match_case: true, whole_word: false, regex: false, scope: None };
+        assert_eq!(find_all(&doc, &key, &span, MarkKind::FindMatch).hits, [(1, 0..5)]);
+    }
+
+    /// Lines as slices of one text, each after a one-character prefix that is not part of
+    /// it (as a diff's `+`), with a header line of the text that is no line at all.
+    struct Prefixed {
+        text: String,
+        ranges: Vec<Range<usize>>,
+    }
+
+    impl Prefixed {
+        fn new(header: &str, lines: &[&str]) -> Self {
+            let mut text = format!("{header}\n");
+            let mut ranges = Vec::new();
+            for line in lines {
+                text.push('+');
+                ranges.push(text.len()..text.len() + line.len());
+                text.push_str(line);
+                text.push('\n');
+            }
+            Prefixed { text, ranges }
+        }
+    }
+
+    impl CodeDocument for Prefixed {
+        fn line_count(&self) -> u32 {
+            self.ranges.len() as u32
+        }
+        fn text(&self, line: u32) -> Cow<'_, str> {
+            expand_tabs(self.raw(line))
+        }
+        fn raw(&self, line: u32) -> &str {
+            &self.text[self.ranges[line as usize].clone()]
+        }
+        fn on_side(&self, _side: u8, _line: u32) -> bool {
+            true
+        }
+        fn home_side(&self, _line: u32) -> u8 {
+            0
+        }
+        fn source(&self) -> Option<&str> {
+            Some(&self.text)
+        }
+        fn line_range(&self, line: u32) -> Range<usize> {
+            self.ranges[line as usize].clone()
+        }
+    }
+
+    #[test]
+    fn a_search_over_the_whole_text_finds_what_a_search_line_by_line_finds() {
+        let lines = ["+x total", "", "Totalé\ttotal", "nothing", "+x", "àtotal", "total", "x-x-", "\tx\ttotal x"];
+        let with_text = Prefixed::new("total header +x", &lines);
+        // The same lines, searched one by one.
+        let one_by_one = Tabbed(lines.to_vec());
+        let span = |line: u32| Some((line as f32 * 20.0, line as f32 * 20.0 + 20.0));
+        for (query, match_case, whole_word) in
+            [("total", false, false), ("total", true, true), ("+x", true, false), ("x", true, true), ("É  total", false, false), ("é\ttotal", false, false), ("-x-", true, false), ("zzz", false, false)]
+        {
+            let key = MatchKey { query: query.into(), match_case, whole_word, regex: false, scope: None };
+            let found = find_all(&with_text, &key, &span, MarkKind::FindMatch);
+            let expected = find_all(&one_by_one, &key, &span, MarkKind::FindMatch);
+            assert_eq!(found.hits, expected.hits, "{query:?}");
+            assert!(!found.hits.is_empty() || ["zzz", "é\ttotal"].contains(&query), "{query:?} is found");
+        }
+        // Find in selection: from inside line 2 to inside line 8.
+        let scope = Some(TextSelection { side: 0, anchor: TextPos::new(2, 3), caret: TextPos::new(8, 9) });
+        let key = MatchKey { query: "total".into(), match_case: false, whole_word: false, regex: false, scope };
+        let found = find_all(&with_text, &key, &span, MarkKind::FindMatch);
+        assert_eq!(found.hits, find_all(&one_by_one, &key, &span, MarkKind::FindMatch).hits);
+        assert_eq!(found.hits.first(), Some(&(2, 9..14)), "the first one, before the scope, is left out");
     }
 
     #[test]

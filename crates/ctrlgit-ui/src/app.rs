@@ -426,10 +426,13 @@ pub struct CtrlGitApp {
     /// history, instead of highlighting them among the loaded ones.
     pub graph_search_filter: bool,
     /// The loaded commits the graph search found, in graph order, the one it is on, and what
-    /// they were found for (query, rows, first row).
+    /// they were found for (query, `graph_rows_epoch`).
     pub graph_search_hits: Vec<String>,
     pub graph_search_current: Option<usize>,
-    graph_search_key: Option<(String, usize, String)>,
+    graph_search_key: Option<(String, u64)>,
+    /// Bumped whenever the graph's rows are read again: new rows can match the old ones in
+    /// count and first commit while holding other commits (a side branch rewritten).
+    graph_rows_epoch: u64,
     pub graph_search_focus: bool,
     /// The branch the graph is in solo mode on, as a full ref (`refs/heads/topic`,
     /// `refs/remotes/origin/topic`).
@@ -755,6 +758,7 @@ impl CtrlGitApp {
             graph_search_hits: Vec::new(),
             graph_search_current: None,
             graph_search_key: None,
+            graph_rows_epoch: 0,
             graph_search_focus: false,
             solo_ref: None,
             prompt_modal: None,
@@ -2232,7 +2236,7 @@ impl CtrlGitApp {
     fn update_graph_search(&mut self) {
         let query = self.search_query.trim().to_lowercase();
         let rows = self.repo_state.as_ref().map_or(&[][..], |repo| repo.rows.as_slice());
-        let key = (query.clone(), rows.len(), rows.first().map(|r| r.hash.clone()).unwrap_or_default());
+        let key = (query.clone(), self.graph_rows_epoch);
         let active = self.graph_search_open && !query.is_empty() && !self.graph_search_filter;
         if !active {
             self.graph_search_hits.clear();
@@ -3310,6 +3314,7 @@ impl CtrlGitApp {
         self.sidebar_state.repo_files.clear();
         self.sidebar_state.expanded_folders.clear();
         self.graph_state.invalidate_cache();
+        self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
         self.commit_limit = self.config.initial_load_commits as usize;
 
         // Invalidate previous in-flight refreshes
@@ -3909,6 +3914,7 @@ impl eframe::App for CtrlGitApp {
                     // New rows can match the old ones in count, first commit and HEAD while
                     // holding other commits, which the graph's own cache keys would miss.
                     self.graph_state.invalidate_cache();
+                    self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
                     Some(*state)
                 }
                 Some((RefreshOutcome::Working(snapshot), cursor)) => {
