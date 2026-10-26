@@ -323,6 +323,8 @@ pub struct GraphCanvasState {
     pub show_author: bool,
     pub show_date: bool,
     pub show_sha: bool,
+    /// The commits the graph search found; the others are dimmed while it is on.
+    pub search_matches: Option<HashSet<String>>,
 }
 
 impl Default for GraphCanvasState {
@@ -357,6 +359,7 @@ impl Default for GraphCanvasState {
             show_author: true,
             show_date: true,
             show_sha: true,
+            search_matches: None,
         }
     }
 }
@@ -2264,6 +2267,16 @@ pub fn render_graph_canvas(
                         font_body(),
                         subject_color,
                         max_content_x - content_x,
+                    );
+                }
+
+                // The graph search dims the commits it didn't find, as GitKraken does.
+                if state.search_matches.as_ref().is_some_and(|found| !found.contains(&row.hash)) {
+                    let bg = bg_primary();
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::ZERO,
+                        Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 170),
                     );
                 }
             }

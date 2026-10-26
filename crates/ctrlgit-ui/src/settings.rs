@@ -2136,8 +2136,9 @@ fn render_diff_blame_section(
 
     if matches_filter(
         filter,
-        &["diff", "unified", "side-by-side", "compare", "context", "wrap", "word wrap", "lines"],
+        &["diff", "unified", "side-by-side", "compare", "context", "wrap", "word wrap", "lines", "whitespace", "trim"],
     ) {
+        let mut show_trim_whitespace = !config.diff_ignore_trim_whitespace;
         card_frame(
             ui,
             "Diff Viewer Defaults",
@@ -2175,6 +2176,12 @@ fn render_diff_blame_section(
                 );
                 changed |= setting_toggle_row(
                     ui,
+                    "Show leading/trailing whitespace differences",
+                    "Off hides changes that are only whitespace at the start or end of lines, as VS Code does (staging single lines then needs it on)",
+                    &mut show_trim_whitespace,
+                );
+                changed |= setting_toggle_row(
+                    ui,
                     "Collapse unchanged regions",
                     "Show 5 lines around each change; off shows the whole file with its changes",
                     &mut config.flow_diff_collapse_unchanged,
@@ -2193,6 +2200,7 @@ fn render_diff_blame_section(
                 );
             },
         );
+        config.diff_ignore_trim_whitespace = !show_trim_whitespace;
     }
 
     if matches_filter(filter, &["blame", "author", "age", "heatmap", "whitespace"]) {
@@ -2286,9 +2294,9 @@ const SHORTCUTS: &[ShortcutDef] = &[
     },
     ShortcutDef {
         keys: "Ctrl + F",
-        action: "Find / Filter in Graph",
-        context: "Graph",
-        description: "Open in-graph search bar to filter commits by author, hash, or message",
+        action: "Find",
+        context: "Diff / File / Graph",
+        description: "In a diff or a file: the find bar (match case, whole word, regular expression, Enter / Shift+Enter); elsewhere: search commits by message, author or SHA, as in GitKraken",
     },
     ShortcutDef {
         keys: "↑ / ↓  ·  Page Up / Page Down  ·  Home / End",
@@ -2327,10 +2335,16 @@ const SHORTCUTS: &[ShortcutDef] = &[
         description: "Wrap long lines instead of scrolling sideways",
     },
     ShortcutDef {
-        keys: "Double-Click a word",
-        action: "Highlight Occurrences",
+        keys: "Drag  ·  Shift + Arrows  ·  Double-Click",
+        action: "Select Text",
         context: "Diff / File",
-        description: "Highlight every occurrence of the word, also marked in the overview ruler beside the scrollbar",
+        description: "Select text as in an editor (a line from its number); its other occurrences are highlighted and marked in the overview ruler; right-click to stage, unstage or discard the lines it touches, or copy it",
+    },
+    ShortcutDef {
+        keys: "Ctrl + C  ·  Ctrl + A",
+        action: "Copy / Select All",
+        context: "Diff / File",
+        description: "Copy the selected text, or select the whole side",
     },
     ShortcutDef {
         keys: "Ctrl + Click",

@@ -1,7 +1,8 @@
 use super::code_view::*;
 use crate::theme::*;
 use ctrlgit_core::inline_diff::{TO_LINE_END, inline_block_changes};
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
@@ -14,24 +15,22 @@ pub enum DiffMode {
 
 #[derive(Debug, Clone, Default)]
 pub struct DiffSelectionState {
-    pub selected_lines: HashSet<(usize, usize)>, // (hunk_idx, line_idx)
-    pub drag_start: Option<(usize, usize)>,
-    pub is_dragging: bool,
-    pub last_clicked: Option<(usize, usize)>,
-    /// The line last clicked, marked in the overview ruler.
-    pub cursor: Option<(usize, usize)>,
-    /// The double-clicked word, highlighted wherever it occurs.
-    pub word: Option<String>,
+    /// The lines (hunk, line) the text selection touches, which the stage, unstage and
+    /// discard actions take; only in a working-tree diff.
+    pub selected_lines: HashSet<(usize, usize)>,
+    /// How many of them are added or removed lines (what the actions change).
+    pub selected_changes: usize,
+    /// The caret, the selected text and the Ctrl+F search.
+    pub view: CodeViewState,
 }
 
 impl DiffSelectionState {
+    /// Drops the selection (and the caret); the search stays.
     pub fn clear(&mut self) {
         self.selected_lines.clear();
-        self.drag_start = None;
-        self.is_dragging = false;
-        self.last_clicked = None;
-        self.cursor = None;
-        self.word = None;
+        self.selected_changes = 0;
+        self.view.selection = None;
+        self.view.dragging = None;
     }
 }
 
@@ -43,6 +42,15 @@ pub enum DiffAction {
     ClearSelection,
 }
 
+/// How the diff view shows the diff.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiffViewOptions {
+    pub word_wrap: bool,
+    /// Leave whitespace at the start and end of lines out of the changed-text tint (the diff
+    /// itself was already read without those changes).
+    pub ignore_trim_whitespace: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_diff_viewer(
     ui: &mut Ui,
@@ -52,7 +60,7 @@ pub fn render_diff_viewer(
     selection_state: &mut DiffSelectionState,
     is_working_tree: bool,
     is_staged: bool,
-    word_wrap: bool,
+    options: DiffViewOptions,
 ) -> Option<DiffAction> {
     if diff_text.trim().is_empty() {
         ui.vertical_centered(|ui| {
@@ -66,11 +74,6 @@ pub fn render_diff_viewer(
         return None;
     }
 
-    if !ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary)) {
-        selection_state.is_dragging = false;
-        selection_state.drag_start = None;
-    }
-
     let hunks = parse_diff(diff_text);
     render_scrolled_diff(
         ui,
@@ -80,7 +83,7 @@ pub fn render_diff_viewer(
         selection_state,
         is_working_tree,
         is_staged,
-        word_wrap,
+        options,
     )
 }
 
@@ -250,6 +253,7 @@ struct LayoutKey {
     wrap: (usize, usize),
     row_h: u32,
     tab: usize,
+    ignore_trim_whitespace: bool,
 }
 
 fn hunks_identity(hunks: &[ParsedHunk]) -> (usize, usize, usize, u64) {
@@ -293,7 +297,9 @@ struct DiffLayout {
     /// The changed parts of the lines drawn so far, in their text with tabs expanded; an end
     /// of `TO_LINE_END` fills the rest of the row.
     inline: Mutex<HashMap<u32, Arc<[Range<usize>]>>>,
-    occurrences: Mutex<Option<(String, Arc<[RulerMark]>)>>,
+    /// The last Ctrl+F search and the last occurrences of the selection.
+    find: MatchCache,
+    occurrences: MatchCache,
 }
 
 impl DiffLayout {
@@ -310,6 +316,7 @@ impl DiffLayout {
             height: 0.0,
             changes: Vec::new(),
             inline: Mutex::new(HashMap::new()),
+            find: Mutex::new(None),
             occurrences: Mutex::new(None),
         };
         let mut y = 0.0;
@@ -401,10 +408,12 @@ impl DiffLayout {
         (hunk, index - self.line_base.get(hunk).map_or(0, |b| *b as usize))
     }
 
+    #[cfg(test)]
     fn position(&self, (hunk, line): (usize, usize)) -> Option<usize> {
         self.line_base.get(hunk).map(|base| *base as usize + line)
     }
 
+    #[cfg(test)]
     fn row_of(&self, line: (usize, usize)) -> Option<&LayoutRow> {
         let row = *self.line_row.get(self.position(line)?)?;
         self.rows.get(row as usize)
@@ -434,37 +443,17 @@ impl DiffLayout {
         let (old, new) = (texts(removed.clone()), texts(added.clone()));
         let old: Vec<&str> = old.iter().map(String::as_str).collect();
         let new: Vec<&str> = new.iter().map(String::as_str).collect();
-        let (old_changes, new_changes) = inline_block_changes(&old, &new);
+        let (old_changes, new_changes) = inline_block_changes(&old, &new, self.key.ignore_trim_whitespace);
         for (at, ranges) in removed.zip(old_changes).chain(added.zip(new_changes)) {
             cache.insert(at, ranges.into());
         }
         cache.get(&index).cloned().unwrap_or_else(|| Arc::from([]))
     }
 
-    /// The rows where `word` occurs, for the overview ruler.
-    fn occurrence_marks(&self, hunks: &[ParsedHunk], word: &str) -> Arc<[RulerMark]> {
-        let mut cache = self.occurrences.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((cached_word, marks)) = cache.as_ref()
-            && cached_word == word
-        {
-            return marks.clone();
-        }
-        let mut marks: Vec<RulerMark> = Vec::new();
-        for (h, hunk) in hunks.iter().enumerate() {
-            for (l, line) in hunk.lines.iter().enumerate() {
-                if !contains_word(line_text(line), word) {
-                    continue;
-                }
-                if let Some(row) = self.row_of((h, l))
-                    && marks.last().is_none_or(|last| last.bottom <= row.top + 0.1)
-                {
-                    push_mark(&mut marks, row.top, row.top + row.height, MarkKind::Occurrence);
-                }
-            }
-        }
-        let marks: Arc<[RulerMark]> = marks.into();
-        *cache = Some((word.to_string(), marks.clone()));
-        marks
+    /// Where line `index` sits in the content: its row's top and bottom.
+    fn line_span(&self, index: u32) -> Option<(f32, f32)> {
+        let row = self.rows.get(*self.line_row.get(index as usize)? as usize)?;
+        Some((row.top, row.top + row.height))
     }
 }
 
@@ -503,34 +492,135 @@ impl Column {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Side {
-    Unified,
-    Left,
-    Right,
+/// The diff as the caret, the selection and the search see it: every line in order, the
+/// removed ones only on the left side and the added ones only on the right, side by side.
+struct DiffDoc<'a, 'h> {
+    hunks: &'a [ParsedHunk<'h>],
+    layout: &'a DiffLayout,
+    split: bool,
+}
+
+impl DiffDoc<'_, '_> {
+    fn line(&self, index: u32) -> &DiffLine<'_> {
+        let (hunk, line) = self.layout.line_at(index as usize);
+        &self.hunks[hunk].lines[line]
+    }
+}
+
+impl CodeDocument for DiffDoc<'_, '_> {
+    fn line_count(&self) -> u32 {
+        self.layout.line_row.len() as u32
+    }
+    fn text(&self, line: u32) -> Cow<'_, str> {
+        expand_tabs(line_text(self.line(line)))
+    }
+    fn raw(&self, line: u32) -> &str {
+        line_text(self.line(line))
+    }
+    fn on_side(&self, side: u8, line: u32) -> bool {
+        match (self.split, side, self.line(line)) {
+            (false, ..) => true,
+            (true, 0, DiffLine::Add { .. }) | (true, 1, DiffLine::Del { .. }) => false,
+            _ => true,
+        }
+    }
+    fn home_side(&self, line: u32) -> u8 {
+        u8::from(self.split && matches!(self.line(line), DiffLine::Add { .. }))
+    }
+}
+
+/// The lines a selection touches, for staging: each line it covers, the caret's line when
+/// nothing is selected, not the line it ends at the very start of.
+fn touched_lines(doc: &DiffDoc, selection: &TextSelection) -> HashSet<(usize, usize)> {
+    let (start, end) = (selection.start(), selection.end());
+    let mut lines = HashSet::new();
+    let mut at = Some(start.line);
+    while let Some(line) = at.filter(|l| *l <= end.line) {
+        if line == start.line || line < end.line || end.col > 0 {
+            lines.insert(doc.layout.line_at(line as usize));
+        }
+        at = step_line(doc, selection.side, line, true);
+    }
+    lines
 }
 
 /// What `paint_rows` draws: the diff, its layout, where its content starts on screen and its
 /// columns.
 struct RowsView<'a, 'h> {
-    hunks: &'a [ParsedHunk<'h>],
-    layout: &'a DiffLayout,
+    doc: &'a DiffDoc<'a, 'h>,
     top: f32,
     left: f32,
     width: f32,
     columns: &'a [Column],
+    /// Clicks place the caret and select text (not in the Compare tab's stream).
+    interactive: bool,
+    /// Lines can be staged, unstaged or discarded.
     selectable: bool,
     is_staged: bool,
-    word: Option<String>,
+    find: Option<&'a MatchList>,
+    occurrences: Option<&'a MatchList>,
 }
 
-/// Draws the hunk banners and the rows of the diff that are inside the clip rect.
-fn paint_rows(ui: &mut Ui, view: &RowsView, selection_state: &mut DiffSelectionState) -> Option<DiffAction> {
+/// Where the pointer is in the diff: a side, a place in a line, and whether it is over the
+/// line numbers.
+struct Hit {
+    side: u8,
+    at: TextPos,
+    in_gutter: bool,
+}
+
+/// The place in the diff under `pos`; with `side`, on that side whatever the column (a drag
+/// keeps to the side it started on).
+fn hit_test(ui: &Ui, view: &RowsView, pos: Pos2, side: Option<u8>) -> Option<Hit> {
+    let layout = view.doc.layout;
+    if layout.rows.is_empty() {
+        return None;
+    }
+    let side = side.unwrap_or(match view.columns {
+        [_, right] if pos.x >= right.left - DIVIDER_W * 0.5 => 1,
+        _ => 0,
+    });
+    let column = &view.columns[(side as usize).min(view.columns.len() - 1)];
+    let y = pos.y - view.top;
+    let index = layout.rows.partition_point(|r| r.top + r.height <= y).min(layout.rows.len() - 1);
+    let line_of = |row: &LayoutRow| {
+        let line = if side == 1 { row.right } else { row.left };
+        (line != NO_LINE).then(|| layout.line_base[row.hunk as usize] + line)
+    };
+    let in_gutter = pos.x < column.left + column.gutter;
+    let row = &layout.rows[index];
+    if let Some(line) = line_of(row) {
+        let text = view.doc.text(line);
+        let code = CodeLine {
+            text: &text,
+            color: text_primary(),
+            highlights: &[],
+            x: column.text_x(),
+            top: view.top + row.top,
+            wrap: column.wrap,
+            caret: None,
+        };
+        let col = nearest_byte(ui.painter(), editor_row_height(), &code, pos);
+        return Some(Hit { side, at: TextPos::new(line, col), in_gutter });
+    }
+    // No line on this side here (an addition seen from the left): the end of the line above,
+    // else the start of the line below.
+    if let Some(line) = layout.rows[..index].iter().rev().find_map(line_of) {
+        return Some(Hit { side, at: TextPos::new(line, view.doc.text(line).len()), in_gutter });
+    }
+    let line = layout.rows[index..].iter().find_map(line_of)?;
+    Some(Hit { side, at: TextPos::new(line, 0), in_gutter })
+}
+
+/// Draws the hunk banners and the rows of the diff that are inside the clip rect, and turns
+/// clicks, drags and the right-click menu into the caret, the selection and actions.
+fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> Option<DiffAction> {
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let clip = ui.clip_rect();
+    let layout = view.doc.layout;
     let mut requested_action = None;
 
-    for (hunk, top) in view.hunks.iter().zip(&view.layout.banner_tops) {
+    for (hunk, top) in view.doc.hunks.iter().zip(&layout.banner_tops) {
         let rect = Rect::from_min_size(pos2(view.left, view.top + top), vec2(view.width, BANNER_H));
         if !rect.intersects(clip) {
             continue;
@@ -551,7 +641,58 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, selection_state: &mut DiffSelectionS
         );
     }
 
-    let rows = &view.layout.rows;
+    if view.interactive {
+        let content = Rect::from_min_size(pos2(view.left, view.top), vec2(view.width, layout.height));
+        let response = ui.interact(content.intersect(clip), ui.make_persistent_id("diff_text"), Sense::click_and_drag());
+        let (pointer, pressed, down, shift) = ui.input(|i| {
+            (
+                i.pointer.interact_pos().or(i.pointer.hover_pos()),
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.modifiers.shift,
+            )
+        });
+        let doc = view.doc;
+        if let Some(pos) = pointer {
+            if pressed && response.hovered() {
+                if let Some(hit) = hit_test(ui, view, pos, None) {
+                    state.view.press(doc, hit.side, hit.at, hit.in_gutter, shift);
+                }
+            } else if down
+                && let Some(selection) = state.view.selection.filter(|_| state.view.dragging.is_some())
+                && let Some(hit) = hit_test(ui, view, pos, Some(selection.side))
+            {
+                state.view.drag_to(doc, hit.at);
+            }
+            if let Some(hit) = hit_test(ui, view, pos, None).filter(|_| response.hovered()) {
+                if response.triple_clicked() {
+                    state.view.select_line(doc, hit.side, hit.at);
+                } else if response.double_clicked() && !hit.in_gutter {
+                    state.view.select_word(doc, hit.side, hit.at);
+                }
+                if response.secondary_clicked() && !state.view.selection.is_some_and(|s| s.contains(hit.side, hit.at)) {
+                    state.view.selection = Some(TextSelection::caret(hit.side, hit.at));
+                }
+                if state.view.dragging.is_none() {
+                    ui.ctx().set_cursor_icon(if hit.in_gutter { CursorIcon::Default } else { CursorIcon::Text });
+                }
+            }
+        }
+        if !down {
+            state.view.dragging = None;
+        }
+        if view.selectable {
+            state.selected_lines = state.view.selection.map(|s| touched_lines(doc, &s)).unwrap_or_default();
+            state.selected_changes = state
+                .selected_lines
+                .iter()
+                .filter(|&&(h, l)| matches!(doc.hunks[h].lines[l], DiffLine::Add { .. } | DiffLine::Del { .. }))
+                .count();
+        }
+        selection_menu(&response, view, state, &mut requested_action);
+    }
+
+    let rows = &layout.rows;
     let first = rows.partition_point(|r| view.top + r.top + r.height < clip.top());
     for row in rows[first..].iter().take_while(|r| view.top + r.top <= clip.bottom()) {
         let (top, bottom) = (view.top + row.top, view.top + row.top + row.height);
@@ -560,7 +701,7 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, selection_state: &mut DiffSelectionS
         };
         match view.columns {
             [left, right] => {
-                diff_cell(ui, view, selection_state, &mut requested_action, cell(left), left, Side::Left, row.hunk, row.left);
+                diff_cell(ui, view, state, cell(left), left, Side::Left, row.hunk, row.left);
                 let divider = Rect::from_min_max(
                     pos2(left.left + left.width, top),
                     pos2(right.left, bottom + 0.5),
@@ -570,10 +711,10 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, selection_state: &mut DiffSelectionS
                     [pos2(divider.center().x, top), pos2(divider.center().x, bottom + 0.5)],
                     Stroke::new(1.0, diff_gutter_sep()),
                 );
-                diff_cell(ui, view, selection_state, &mut requested_action, cell(right), right, Side::Right, row.hunk, row.right);
+                diff_cell(ui, view, state, cell(right), right, Side::Right, row.hunk, row.right);
             }
             [only, ..] => {
-                diff_cell(ui, view, selection_state, &mut requested_action, cell(only), only, Side::Unified, row.hunk, row.left);
+                diff_cell(ui, view, state, cell(only), only, Side::Unified, row.hunk, row.left);
             }
             [] => {}
         }
@@ -581,13 +722,27 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, selection_state: &mut DiffSelectionS
     requested_action
 }
 
-/// One line of the diff in `rect`: its background, text, gutter, and the clicks on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Side {
+    Unified,
+    Left,
+    Right,
+}
+
+impl Side {
+    /// The side a selection on this column is on.
+    fn index(self) -> u8 {
+        u8::from(self == Side::Right)
+    }
+}
+
+/// One line of the diff in `rect`: its background, the changed-text tint, the search
+/// matches, the selection and the caret, the text, and the gutter.
 #[allow(clippy::too_many_arguments)]
 fn diff_cell(
     ui: &mut Ui,
     view: &RowsView,
-    selection_state: &mut DiffSelectionState,
-    requested_action: &mut Option<DiffAction>,
+    state: &DiffSelectionState,
     rect: Rect,
     column: &Column,
     side: Side,
@@ -607,22 +762,10 @@ fn diff_cell(
         return;
     }
     let key = (hunk as usize, line as usize);
-    let diff_line = &view.hunks[key.0].lines[key.1];
-
-    let id = ui.make_persistent_id(("diff_cell", side, key.0, key.1));
-    let response = ui.interact(
-        rect,
-        id,
-        if view.selectable { Sense::click_and_drag() } else { Sense::click() },
-    );
-    let is_selected = view.selectable && selection_state.selected_lines.contains(&key);
-    if view.selectable {
-        line_selection(ui, &response, key, rect, view.layout, selection_state, is_selected);
-        selection_menu(&response, view, selection_state, requested_action);
-    }
-    if response.clicked() || response.drag_started() {
-        selection_state.cursor = Some(key);
-    }
+    let layout = view.doc.layout;
+    let index = layout.line_base[key.0] + line;
+    let diff_line = &view.doc.hunks[key.0].lines[key.1];
+    let is_selected = view.selectable && state.selected_lines.contains(&key);
 
     let (gutter_bg, code_bg, stripe, text_color, word_bg) = match diff_line {
         DiffLine::Add { .. } => (
@@ -645,10 +788,8 @@ fn diff_cell(
     let text = expand_tabs(line_text(diff_line));
     let mut highlights = Vec::new();
     let mut code_bg = code_bg;
-    if !matches!(diff_line, DiffLine::Context { .. })
-        && let Some(index) = view.layout.position(key)
-    {
-        let ranges = view.layout.inline_ranges(view.hunks, index as u32);
+    if !matches!(diff_line, DiffLine::Context { .. }) {
+        let ranges = layout.inline_ranges(view.doc.hunks, index);
         if ranges.first().is_some_and(|r| r.start == 0 && r.end == TO_LINE_END) {
             // Changed as a whole (no line on the other side): the whole row takes the tint.
             code_bg = word_bg;
@@ -656,49 +797,42 @@ fn diff_cell(
             highlights.extend(ranges.iter().map(|range| Highlight { range: range.clone(), color: word_bg }));
         }
     }
-    if let Some(word) = &view.word {
-        highlights.extend(word_occurrences(&text, word).map(|range| Highlight { range, color: occurrence_bg() }));
-    }
+    let side_index = side.index();
+    line_highlights(&mut highlights, &state.view, side_index, index, text.len(), view.find, view.occurrences);
+    let selection = state.view.selection.filter(|s| s.side == side_index);
+    let caret = selection.filter(|s| s.caret.line == index).map(|s| s.caret.col);
     let code = CodeLine {
         text: &text,
-        color: if is_selected { text_bright() } else { text_color },
+        color: text_color,
         highlights: &highlights,
         x: column.text_x(),
         top: rect.top(),
         wrap: column.wrap,
+        caret,
     };
-    if response.double_clicked()
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        selection_state.word = byte_at_pos(ui.painter(), row_h, &code, pos)
-            .and_then(|at| word_at(&text, at))
-            .map(|range| text[range].to_string());
-        ui.ctx().request_repaint();
-    }
 
-    // Background, then the text scrolled and clipped right of the gutter.
-    if is_selected {
-        paint_azzurrino_selection(ui.painter(), paint_rect);
-    } else {
-        ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, code_bg);
-        if response.hovered() {
-            let alpha = if view.selectable { 10 } else { 7 };
-            ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, overlay(alpha));
-        }
+    ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, code_bg);
+    let hovered = view.interactive
+        && state.view.dragging.is_none()
+        && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p));
+    if hovered {
+        ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, overlay(6));
+    }
+    // The caret's line, when nothing is selected, gets a frame (VS Code's line highlight).
+    if caret.is_some() && selection.is_some_and(|s| s.is_empty()) {
+        ui.painter().rect_stroke(
+            paint_rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, overlay(40)),
+            egui::epaint::StrokeKind::Inside,
+        );
     }
     let code_clip = Rect::from_min_max(pos2(gutter_rect.right(), paint_rect.top()), paint_rect.max)
         .intersect(ui.clip_rect());
     paint_code_line(ui.painter(), code_clip, row_h, &code);
-    if selection_state.cursor == Some(key) && !is_selected {
-        ui.painter().rect_stroke(
-            paint_rect,
-            CornerRadius::ZERO,
-            Stroke::new(1.0, overlay(36)),
-            egui::epaint::StrokeKind::Inside,
-        );
-    }
 
-    // The gutter stays put: its background, the change stripe, line numbers and sign.
+    // The gutter stays put: its background, the change stripe, line numbers and sign. The
+    // lines the actions take are marked here.
     if is_selected {
         ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, selection_bg().linear_multiply(0.85));
     } else {
@@ -754,103 +888,55 @@ fn diff_cell(
     ui.painter().line_segment(separator, Stroke::new(1.0, diff_gutter_sep()));
 }
 
-/// Clicks and drags that select lines of a working-tree diff, to stage, unstage or discard.
-fn line_selection(
-    ui: &Ui,
-    response: &egui::Response,
-    key: (usize, usize),
-    rect: Rect,
-    layout: &DiffLayout,
-    selection_state: &mut DiffSelectionState,
-    is_selected: bool,
-) {
-    let select_range = |selection_state: &mut DiffSelectionState, anchor: (usize, usize)| {
-        if let (Some(a), Some(b)) = (layout.position(anchor), layout.position(key)) {
-            for index in a.min(b)..=a.max(b) {
-                selection_state.selected_lines.insert(layout.line_at(index));
-            }
-        }
-    };
-    if response.hovered() && !is_selected {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let (ctrl, shift) = ui.input(|i| (i.modifiers.command || i.modifiers.ctrl, i.modifiers.shift));
-    if response.clicked() {
-        if shift && let Some(anchor) = selection_state.last_clicked {
-            select_range(selection_state, anchor);
-        } else if ctrl {
-            if !selection_state.selected_lines.remove(&key) {
-                selection_state.selected_lines.insert(key);
-                selection_state.last_clicked = Some(key);
-            }
-        } else {
-            selection_state.selected_lines.clear();
-            selection_state.selected_lines.insert(key);
-            selection_state.last_clicked = Some(key);
-        }
-    }
-    if response.drag_started() {
-        if !ctrl && !selection_state.selected_lines.contains(&key) {
-            selection_state.selected_lines.clear();
-        }
-        selection_state.selected_lines.insert(key);
-        selection_state.drag_start = Some(key);
-        selection_state.last_clicked = Some(key);
-        selection_state.is_dragging = true;
-    }
-    if selection_state.is_dragging
-        && ui.input(|i| i.pointer.hover_pos()).is_some_and(|pos| rect.contains(pos))
-        && let Some(anchor) = selection_state.drag_start
-    {
-        select_range(selection_state, anchor);
-    }
-    if response.secondary_clicked() && !selection_state.selected_lines.contains(&key) {
-        selection_state.selected_lines.clear();
-        selection_state.selected_lines.insert(key);
-        selection_state.last_clicked = Some(key);
-    }
-}
-
-/// The right-click menu of a working-tree diff's lines.
+/// The right-click menu: stage, unstage or discard the selected lines (in a working-tree
+/// diff), copy the selected text, select all.
 fn selection_menu(
     response: &egui::Response,
     view: &RowsView,
-    selection_state: &DiffSelectionState,
+    state: &mut DiffSelectionState,
     requested_action: &mut Option<DiffAction>,
 ) {
     response.context_menu(|ui| {
-        let changes = selection_state
-            .selected_lines
-            .iter()
-            .filter(|&&(h, l)| {
-                view.hunks
-                    .get(h)
-                    .and_then(|hunk| hunk.lines.get(l))
-                    .is_some_and(|line| matches!(line, DiffLine::Add { .. } | DiffLine::Del { .. }))
-            })
-            .count();
-        let label = |action: &str, dots: &str| {
-            if changes > 0 {
-                format!("{action} Selected Lines ({changes}){dots}")
+        if view.selectable {
+            let changes = state.selected_changes;
+            let label = |action: &str, dots: &str| {
+                if changes > 0 {
+                    format!("{action} Selected Lines ({changes}){dots}")
+                } else {
+                    format!("{action} Selected Lines{dots}")
+                }
+            };
+            let mut item = |ui: &mut Ui, text: String, action: DiffAction| {
+                if ui.add_enabled(changes > 0, egui::Button::new(text)).clicked() {
+                    *requested_action = Some(action);
+                    ui.close();
+                }
+            };
+            if view.is_staged {
+                item(ui, label("Unstage", ""), DiffAction::UnstageSelectedLines);
             } else {
-                format!("{action} Selected Lines{dots}")
+                item(ui, label("Stage", ""), DiffAction::StageSelectedLines);
+                item(ui, label("Discard", "..."), DiffAction::DiscardSelectedLines);
             }
-        };
-        let mut item = |ui: &mut Ui, text: String, action: DiffAction| {
-            if ui.add_enabled(changes > 0, egui::Button::new(text)).clicked() {
-                *requested_action = Some(action);
-                ui.close();
-            }
-        };
-        if view.is_staged {
-            item(ui, label("Unstage", ""), DiffAction::UnstageSelectedLines);
-        } else {
-            item(ui, label("Stage", ""), DiffAction::StageSelectedLines);
-            item(ui, label("Discard", "..."), DiffAction::DiscardSelectedLines);
-        }
-        if !selection_state.selected_lines.is_empty() {
             ui.separator();
-            if ui.button("Deselect All (Esc)").clicked() {
+        }
+        let selected = state.view.selected(view.doc);
+        if ui
+            .add_enabled(selected.is_some(), egui::Button::new("Copy").shortcut_text("Ctrl+C"))
+            .clicked()
+        {
+            if let Some(text) = selected {
+                ui.ctx().copy_text(text);
+            }
+            ui.close();
+        }
+        if ui.add(egui::Button::new("Select All").shortcut_text("Ctrl+A")).clicked() {
+            state.view.select_all(view.doc);
+            ui.close();
+        }
+        if state.view.selection.is_some_and(|s| !s.is_empty()) {
+            ui.separator();
+            if ui.button("Deselect (Esc)").clicked() {
                 *requested_action = Some(DiffAction::ClearSelection);
                 ui.close();
             }
@@ -859,17 +945,18 @@ fn selection_menu(
 }
 
 /// The diff in its own vertical scroll area, with the overview ruler at its right, sideways
-/// scrolling per column (or wrapped lines) and, side by side, the divider that resizes them.
+/// scrolling per column (or wrapped lines), the Ctrl+F bar and, side by side, the divider
+/// that resizes the sides.
 #[allow(clippy::too_many_arguments)]
 fn render_scrolled_diff(
     ui: &mut Ui,
     hunks: &[ParsedHunk],
     file_path: &str,
     split: bool,
-    selection_state: &mut DiffSelectionState,
+    state: &mut DiffSelectionState,
     is_working_tree: bool,
     is_staged: bool,
-    word_wrap: bool,
+    options: DiffViewOptions,
 ) -> Option<DiffAction> {
     let available = ui.available_rect_before_wrap();
     let full = Rect::from_min_size(
@@ -895,20 +982,57 @@ fn render_scrolled_diff(
         vec![Column::new(full.left(), code_w, UNIFIED_GUTTER, 14.0)]
     };
 
-    if word_wrap {
+    if options.word_wrap {
         for column in &mut columns {
             column.wrap = wrap_columns(column.view_w, char_w);
         }
-    } else {
+    }
+    let key = LayoutKey {
+        identity: hunks_identity(hunks),
+        split,
+        wrap: (columns[0].wrap, columns[columns.len() - 1].wrap),
+        row_h: row_h.to_bits(),
+        tab: editor_tab_size(),
+        ignore_trim_whitespace: options.ignore_trim_whitespace,
+    };
+    let layout = cached(
+        ui,
+        ui.make_persistent_id(("diff_layout", mode, file_path)),
+        |layout: &DiffLayout| layout.key == key,
+        || DiffLayout::build(hunks, key, row_h),
+    );
+    let doc = DiffDoc { hunks, layout: &layout, split };
+
+    // The keyboard moves the caret before anything is drawn.
+    if let Some(text) = state.view.handle_keys(ui, &doc) {
+        ui.ctx().copy_text(text);
+    }
+    if !split && state.view.selection.is_some_and(|s| s.side == 1) {
+        state.view.selection = None;
+    }
+
+    if !options.word_wrap {
         let (left_len, right_len) = split_widths(ui, hunks);
         let lengths = if split { [left_len, right_len] } else { [left_len.max(right_len); 2] };
+        let caret = state.view.selection.filter(|_| state.view.reveal).map(|s| (s.side as usize, s.caret));
         for (index, column) in columns.iter_mut().enumerate() {
             column.content_w = lengths[index] as f32 * char_w + 20.0;
             let max_scroll = (column.content_w - column.view_w).max(0.0);
             let id = ui.make_persistent_id(("diff_scroll_x", mode, index, file_path));
             let area = Rect::from_x_y_ranges(column.left..=column.left + column.width, full.y_range());
-            let scroll_x: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
-            column.scroll_x = (scroll_x - wheel_scroll_x(ui, area)).clamp(0.0, max_scroll);
+            let mut scroll_x: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+            scroll_x -= wheel_scroll_x(ui, area);
+            // Keep a caret moved by the keyboard or the search in view sideways too.
+            if let Some((_, at)) = caret.filter(|(side, _)| *side == index) {
+                let text = doc.text(at.line);
+                let x = text[..at.col.min(text.len())].chars().count() as f32 * char_w;
+                if x < scroll_x {
+                    scroll_x = (x - 40.0).max(0.0);
+                } else if x > scroll_x + column.view_w - 20.0 {
+                    scroll_x = x - column.view_w + 60.0;
+                }
+            }
+            column.scroll_x = scroll_x.clamp(0.0, max_scroll);
             ui.data_mut(|d| d.insert_temp(id, column.scroll_x));
         }
     }
@@ -918,19 +1042,30 @@ fn render_scrolled_diff(
         vec2(code_w, full.height() - if show_slides { SLIDE_BAR_H } else { 0.0 }),
     );
 
-    let key = LayoutKey {
-        identity: hunks_identity(hunks),
-        split,
-        wrap: (columns[0].wrap, columns[columns.len() - 1].wrap),
-        row_h: row_h.to_bits(),
-        tab: editor_tab_size(),
-    };
-    let layout = cached(
-        ui,
-        ui.make_persistent_id(("diff_layout", mode, file_path)),
-        |layout: &DiffLayout| layout.key == key,
-        || DiffLayout::build(hunks, key, row_h),
-    );
+    // The Ctrl+F bar and its matches, and the occurrences of the selection.
+    let span = |line: u32| layout.line_span(line);
+    let search = |key: &MatchKey| cached_matches(&layout.find, key, || find_all(&doc, key, &span, MarkKind::FindMatch));
+    state.view.prefill_find(&doc);
+    let shown = state.view.find.key().map(|key| search(&key));
+    let mut find_step = None;
+    if state.view.find.open
+        && let Some(action) = find_bar(ui, ui.make_persistent_id(("diff_find", file_path)), scroll_rect, &mut state.view, shown.as_deref())
+    {
+        match action {
+            FindAction::Next => find_step = Some(true),
+            FindAction::Previous => find_step = Some(false),
+            FindAction::Close => {}
+        }
+    }
+    let find = state.view.find.key().map(|key| {
+        let list = search(&key);
+        state.view.follow_matches(&doc, &list, &key, find_step);
+        list
+    });
+    let occurrences = state
+        .view
+        .occurrence_query(&doc)
+        .map(|key| cached_matches(&layout.occurrences, &key, || find_all(&doc, &key, &span, MarkKind::Occurrence)));
 
     let offset_id = ui.make_persistent_id(("diff_ruler_offset", mode, file_path));
     let mut area = egui::ScrollArea::vertical()
@@ -940,49 +1075,67 @@ fn render_scrolled_diff(
     if let Some(offset) = ui.data_mut(|d| d.remove_temp::<f32>(offset_id)) {
         area = area.vertical_scroll_offset(offset);
     }
-    let word = selection_state.word.clone();
     let mut requested_action = None;
     let output = ui
         .scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
             area.show(ui, |ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(code_w, layout.height), Sense::hover());
                 let view = RowsView {
-                    hunks,
-                    layout: &layout,
+                    doc: &doc,
                     top: rect.top(),
                     left: rect.left(),
                     width: code_w,
                     columns: &columns,
+                    interactive: true,
                     selectable: is_working_tree,
                     is_staged,
-                    word: word.clone(),
+                    find: find.as_deref(),
+                    occurrences: occurrences.as_deref(),
                 };
-                requested_action = paint_rows(ui, &view, selection_state);
+                requested_action = paint_rows(ui, &view, state);
             })
         })
         .inner;
+    let offset = output.state.clamped_offset().y;
+    let view_h = output.inner_rect.height();
+
+    // Keep the caret in view after the keyboard or the search moved it, and scroll while a
+    // selection is dragged past the top or the bottom.
+    let mut scroll_to = None;
+    if std::mem::take(&mut state.view.reveal)
+        && let Some((top, bottom)) = state.view.selection.and_then(|s| layout.line_span(s.caret.line))
+    {
+        scroll_to = reveal_offset(top, bottom, offset, view_h);
+    }
+    if state.view.dragging.is_some()
+        && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+    {
+        let inner = output.inner_rect;
+        if pos.y < inner.top() {
+            scroll_to = Some((offset - (inner.top() - pos.y).min(60.0)).max(0.0));
+        } else if pos.y > inner.bottom() {
+            scroll_to = Some(offset + (pos.y - inner.bottom()).min(60.0));
+        }
+    }
 
     let ruler_rect = Rect::from_min_max(pos2(scroll_rect.right(), full.top()), pos2(full.right(), scroll_rect.bottom()));
-    let occurrences = word.as_deref().map(|word| layout.occurrence_marks(hunks, word));
-    let cursor = selection_state
-        .cursor
-        .and_then(|line| layout.row_of(line))
-        .map(|row| row.top..row.top + row.height);
-    let view = RulerView {
-        content_h: output.content_size.y,
-        view_h: output.inner_rect.height(),
-        offset: output.state.clamped_offset().y,
-    };
+    let cursor = state
+        .view
+        .selection
+        .and_then(|s| layout.line_span(s.caret.line))
+        .map(|(top, bottom)| (top + bottom) * 0.5);
+    let empty = MatchList::default();
+    let matches = [
+        occurrences.as_deref().unwrap_or(&empty).marks.as_slice(),
+        find.as_deref().unwrap_or(&empty).marks.as_slice(),
+    ];
+    let view = RulerView { content_h: output.content_size.y, view_h, offset };
     let ruler_id = ui.make_persistent_id(("diff_ruler", mode, file_path));
-    if let Some(offset) = overview_ruler(
-        ui,
-        ruler_id,
-        ruler_rect,
-        &view,
-        &layout.changes,
-        occurrences.as_deref().unwrap_or(&[]),
-        cursor,
-    ) {
+    let content = RulerContent { changes: Some(&layout.changes), matches: &matches, cursor };
+    if let Some(offset) = overview_ruler(ui, ruler_id, ruler_rect, &view, &content) {
+        scroll_to = Some(offset);
+    }
+    if let Some(offset) = scroll_to {
         ui.data_mut(|d| d.insert_temp(offset_id, offset));
         ui.ctx().request_repaint();
     }
@@ -1000,7 +1153,7 @@ fn render_scrolled_diff(
     if split {
         // The divider between the sides resizes them; a double click splits them evenly.
         let x = columns[0].left + columns[0].width + DIVIDER_W * 0.5;
-        let handle = Rect::from_min_max(pos2(x - 5.0, full.top()), pos2(x + 5.0, full.bottom()));
+        let handle = Rect::from_min_max(pos2(x - 3.0, full.top()), pos2(x + 3.0, full.bottom()));
         let response = ui.interact(handle, split_id, Sense::click_and_drag());
         if response.hovered() || response.dragged() {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeColumn);
@@ -1025,7 +1178,6 @@ fn render_scrolled_diff(
     requested_action
 }
 
-/// The slide bars under the columns, each between the column's gutter and its right edge.
 fn paint_slide_bars(ui: &mut Ui, bar: Rect, columns: &mut [Column], file_path: &str, mode: &str) {
     ui.painter().rect_filled(bar, CornerRadius::ZERO, diff_empty_bg());
     ui.painter().line_segment(
@@ -1052,6 +1204,7 @@ fn paint_slide_bars(ui: &mut Ui, bar: Rect, columns: &mut [Column], file_path: &
     }
 }
 
+
 /// A unified diff drawn into the surrounding layout (the Compare tab's stream), which scrolls
 /// it: rows as wide as the longest line, the gutter pinned to the left of the view.
 pub fn render_unified(
@@ -1073,6 +1226,7 @@ pub fn render_unified(
         wrap: (0, 0),
         row_h: row_h.to_bits(),
         tab: editor_tab_size(),
+        ignore_trim_whitespace: false,
     };
     let layout = cached(
         ui,
@@ -1084,16 +1238,18 @@ pub fn render_unified(
     let mut column = Column::new(view.left(), view.width(), UNIFIED_GUTTER, 14.0);
     column.scroll_x = view.left() - start.x;
     let columns = [column];
+    let doc = DiffDoc { hunks, layout: &layout, split: false };
     let rows = RowsView {
-        hunks,
-        layout: &layout,
+        doc: &doc,
         top: rect.top(),
         left: view.left(),
         width: view.width(),
         columns: &columns,
+        interactive: false,
         selectable: is_working_tree,
         is_staged,
-        word: None,
+        find: None,
+        occurrences: None,
     };
     paint_rows(ui, &rows, selection_state)
 }
@@ -1131,6 +1287,7 @@ fn render_side_by_side_embedded(ui: &mut Ui, hunks: &[ParsedHunk], file_path: &s
         wrap: (0, 0),
         row_h: row_h.to_bits(),
         tab: editor_tab_size(),
+        ignore_trim_whitespace: false,
     };
     let layout = cached(
         ui,
@@ -1140,16 +1297,18 @@ fn render_side_by_side_embedded(ui: &mut Ui, hunks: &[ParsedHunk], file_path: &s
     );
     let (rect, _) = ui.allocate_exact_size(vec2(avail_w, layout.height), Sense::hover());
     let mut dummy_sel = DiffSelectionState::default();
+    let doc = DiffDoc { hunks, layout: &layout, split: true };
     let rows = RowsView {
-        hunks,
-        layout: &layout,
+        doc: &doc,
         top: rect.top(),
         left: rect.left(),
         width: avail_w,
         columns: &columns,
+        interactive: false,
         selectable: false,
         is_staged: false,
-        word: None,
+        find: None,
+        occurrences: None,
     };
     let _ = paint_rows(ui, &rows, &mut dummy_sel);
 
@@ -1337,7 +1496,7 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
-            render_diff_viewer(ui, &diff, "f.rs", &mut mode, &mut selection, true, false, false);
+            render_diff_viewer(ui, &diff, "f.rs", &mut mode, &mut selection, true, false, DiffViewOptions::default());
         });
         output.textures_delta.clear();
         let texts = output
@@ -1370,7 +1529,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                render_diff_viewer(ui, diff, "f.rs", &mut mode, selection, false, false, wrap);
+                render_diff_viewer(ui, diff, "f.rs", &mut mode, selection, false, false, DiffViewOptions { word_wrap: wrap, ..Default::default() });
             });
             output.textures_delta.clear();
             shapes = output.shapes;
@@ -1400,10 +1559,13 @@ mod tests {
     #[test]
     fn occurrences_of_the_chosen_word_are_highlighted() {
         let diff = "@@ -1,3 +1,3 @@\n value = 1\n-other = value\n+other = value + 1\n";
-        let mut selection = DiffSelectionState {
-            word: Some("value".into()),
-            ..Default::default()
-        };
+        // "value" selected on the first line: its other occurrences are highlighted.
+        let mut selection = DiffSelectionState::default();
+        selection.view.selection = Some(TextSelection {
+            side: 0,
+            anchor: TextPos::new(0, 0),
+            caret: TextPos::new(0, 5),
+        });
         let fills = rect_fills(&render(diff, DiffMode::Unified, false, &mut selection));
         assert!(fills.iter().filter(|fill| **fill == occurrence_bg()).count() >= 3);
     }
@@ -1424,7 +1586,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                render_diff_viewer(ui, &diff, "f.rs", &mut mode, &mut selection, false, false, false);
+                render_diff_viewer(ui, &diff, "f.rs", &mut mode, &mut selection, false, false, DiffViewOptions::default());
             });
             output.textures_delta.clear();
             output
@@ -1465,6 +1627,7 @@ mod tests {
             wrap,
             row_h: 22.0f32.to_bits(),
             tab: 4,
+            ignore_trim_whitespace: false,
         };
         let flat = DiffLayout::build(&hunks, key(false, (0, 0)), 22.0);
         assert_eq!(flat.height, 4.0 + 26.0 + 3.0 * 22.0);
@@ -1484,9 +1647,12 @@ mod tests {
         assert_eq!(split.rows[0].height, 16.0 * 22.0);
         assert_eq!(split.changes[0].kind, MarkKind::Modified);
         assert_eq!(split.row_of((0, 1)).map(|row| row.top), Some(30.0), "the added line is on the first row");
-        let occurrences = split.occurrence_marks(&hunks, "same");
-        assert_eq!(occurrences.len(), 1);
-        assert_eq!(occurrences[0].top, 30.0 + 16.0 * 22.0);
+        let doc = DiffDoc { hunks: &hunks, layout: &split, split: true };
+        let key = MatchKey { query: "same".into(), match_case: true, whole_word: false, regex: false, scope: None };
+        let found = find_all(&doc, &key, &|line| split.line_span(line), MarkKind::Occurrence);
+        assert_eq!(found.hits, vec![(2, 0..4)]);
+        assert_eq!(found.marks.len(), 1);
+        assert_eq!(found.marks[0].top, 30.0 + 16.0 * 22.0);
     }
 
     #[test]

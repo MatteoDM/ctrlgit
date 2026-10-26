@@ -30,8 +30,8 @@ use crate::inspector::blame_view::{BlameHeat, TextOptions, TextRequests, render_
 use crate::inspector::conflict_merge::{
     ConflictEditorState, ConflictMergeAction, Side, render_conflict_merge,
 };
-use crate::inspector::code_view::encoding_picker;
-use crate::inspector::diff_view::{DiffAction, DiffMode, render_diff_content, render_diff_viewer};
+use crate::inspector::code_view::{CodeViewState, encoding_picker};
+use crate::inspector::diff_view::{DiffAction, DiffMode, DiffViewOptions, render_diff_content, render_diff_viewer};
 use crate::inspector::file_tree::TreeNode;
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
 use crate::modals::{
@@ -420,6 +420,14 @@ pub struct CtrlGitApp {
     pub active_tab: AppTab,
     pub search_query: String,
     pub graph_search_open: bool,
+    /// The graph search shows only the matching commits, searched by git over the whole
+    /// history, instead of highlighting them among the loaded ones.
+    pub graph_search_filter: bool,
+    /// The loaded commits the graph search found, in graph order, the one it is on, and what
+    /// they were found for (query, rows, first row).
+    pub graph_search_hits: Vec<String>,
+    pub graph_search_current: Option<usize>,
+    graph_search_key: Option<(String, usize, String)>,
     pub graph_search_focus: bool,
     /// The branch the graph is in solo mode on, as a full ref (`refs/heads/topic`,
     /// `refs/remotes/origin/topic`).
@@ -485,6 +493,8 @@ pub struct CtrlGitApp {
     pub diff_encoding: Option<&'static str>,
     /// The open diff, read as UTF-8, has bytes UTF-8 can't read (shown as U+FFFD).
     pub diff_has_invalid_utf8: bool,
+    /// The caret, the selection and the search of the open file.
+    pub editor_view: CodeViewState,
     /// The encoding the open file was read in, and whether it has bytes it can't read.
     pub editor_encoding: &'static str,
     pub editor_has_invalid_text: bool,
@@ -729,6 +739,10 @@ impl CtrlGitApp {
             active_tab: AppTab::Graph,
             search_query: String::new(),
             graph_search_open: false,
+            graph_search_filter: false,
+            graph_search_hits: Vec::new(),
+            graph_search_current: None,
+            graph_search_key: None,
             graph_search_focus: false,
             solo_ref: None,
             prompt_modal: None,
@@ -771,6 +785,7 @@ impl CtrlGitApp {
             file_encodings: HashMap::new(),
             diff_encoding: None,
             diff_has_invalid_utf8: false,
+            editor_view: CodeViewState::default(),
             editor_encoding: ctrlgit_core::encoding::UTF8,
             editor_has_invalid_text: false,
             blame_tx,
@@ -2192,46 +2207,156 @@ impl CtrlGitApp {
         }
     }
 
-    /// The commit search field, shown in the action bar while searching (Ctrl+F).
+    /// Whether the graph shows only the commits git found for the search.
+    fn graph_filter_active(&self) -> bool {
+        self.graph_search_filter && !self.search_query.trim().is_empty()
+    }
+
+    /// Finds the graph search's query among the loaded commits, in their message, author or
+    /// hash, when the query or the commits changed; the first one found is selected.
+    fn update_graph_search(&mut self) {
+        let query = self.search_query.trim().to_lowercase();
+        let rows = self.repo_state.as_ref().map_or(&[][..], |repo| repo.rows.as_slice());
+        let key = (query.clone(), rows.len(), rows.first().map(|r| r.hash.clone()).unwrap_or_default());
+        let active = self.graph_search_open && !query.is_empty() && !self.graph_search_filter;
+        if !active {
+            self.graph_search_hits.clear();
+            self.graph_search_current = None;
+            self.graph_search_key = None;
+            self.graph_state.search_matches = None;
+            return;
+        }
+        if self.graph_search_key.as_ref() == Some(&key) {
+            return;
+        }
+        let query_changed = self.graph_search_key.as_ref().is_none_or(|old| old.0 != key.0);
+        self.graph_search_hits = rows
+            .iter()
+            .filter(|row| row.hash != "WORKTREE")
+            .filter(|row| {
+                row.subject.to_lowercase().contains(&query)
+                    || row.author.to_lowercase().contains(&query)
+                    || row.email.to_lowercase().contains(&query)
+                    || row.hash.starts_with(&query)
+            })
+            .map(|row| row.hash.clone())
+            .collect();
+        self.graph_state.search_matches = Some(self.graph_search_hits.iter().cloned().collect());
+        self.graph_search_key = Some(key);
+        if query_changed {
+            self.graph_search_current = None;
+            self.step_graph_search(true);
+        } else {
+            // More commits loaded: stay on the same one.
+            let current = self.graph_search_current.and_then(|_| self.selected_hashes.iter().next().cloned());
+            self.graph_search_current = current.and_then(|hash| self.graph_search_hits.iter().position(|h| *h == hash));
+        }
+    }
+
+    /// Selects the next (or previous) commit the graph search found.
+    fn step_graph_search(&mut self, forward: bool) {
+        let count = self.graph_search_hits.len();
+        if count == 0 {
+            self.graph_search_current = None;
+            return;
+        }
+        let next = match self.graph_search_current {
+            Some(current) if forward => (current + 1) % count,
+            Some(current) => (current + count - 1) % count,
+            None => 0,
+        };
+        self.graph_search_current = Some(next);
+        self.select_commit(self.graph_search_hits[next].clone());
+    }
+
+    /// The commit search, shown in the action bar while searching (Ctrl+F), as in GitKraken:
+    /// the commits whose message, author or hash match are highlighted as you type and the
+    /// others dimmed; Enter or Down goes to the next one, Shift+Enter or Up to the previous.
+    /// The filter button shows only the matching commits of the whole history instead.
     fn render_graph_search(&mut self, ui: &mut egui::Ui) {
         let search_frame = egui::Frame::new()
             .fill(bg_primary())
             .stroke(Stroke::new(1.0, accent()))
             .corner_radius(CornerRadius::same(4))
             .inner_margin(egui::Margin::symmetric(6, 3));
+        let mut step = None;
         search_frame.show(ui, |ui| {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
                 let (ic_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
                 paint_codicon(ui.painter(), ic_rect, Codicon::Search, accent());
 
                 let text_edit = egui::TextEdit::singleline(&mut self.search_query)
                     .hint_text("Search commits...")
-                    .desired_width(180.0);
-                let resp = ui.add(text_edit);
+                    .desired_width(130.0);
+                let resp = ui.add(text_edit).on_hover_text("Message, author or SHA");
                 if self.graph_search_focus {
                     resp.request_focus();
                     self.graph_search_focus = false;
                 }
-                if resp.changed() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                    self.refresh_state();
+                let (enter, shift, up, down) = ui.input(|i| {
+                    (i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown))
+                });
+                if self.graph_search_filter {
+                    if resp.changed() || (resp.lost_focus() && enter) {
+                        self.refresh_state();
+                    }
+                } else if (resp.lost_focus() && enter) || (resp.has_focus() && (up || down)) {
+                    step = Some(!(up || (enter && shift)));
+                }
+                if resp.lost_focus() && enter {
+                    resp.request_focus();
                 }
 
                 if !self.search_query.trim().is_empty() {
-                    let count = self.repo_state.as_ref().map(|r| r.rows.len()).unwrap_or(0);
-                    let more = self.repo_state.as_ref().map(|r| r.has_more).unwrap_or(false);
-                    let badge_txt = if more { format!("{}+", count) } else { format!("{}", count) };
-                    ui.label(egui::RichText::new(badge_txt).font(font_small()).color(text_dim()));
+                    let label = if self.graph_search_filter {
+                        let count = self.repo_state.as_ref().map(|r| r.rows.len()).unwrap_or(0);
+                        let more = self.repo_state.as_ref().map(|r| r.has_more).unwrap_or(false);
+                        if more { format!("{}+", count) } else { format!("{}", count) }
+                    } else if self.graph_search_hits.is_empty() {
+                        "No results".to_string()
+                    } else {
+                        let current = self.graph_search_current.map_or("?".to_string(), |c| (c + 1).to_string());
+                        format!("{} of {}", current, self.graph_search_hits.len())
+                    };
+                    let missing = !self.graph_search_filter && self.graph_search_hits.is_empty();
+                    ui.label(egui::RichText::new(label).font(font_small()).color(if missing { danger() } else { text_dim() }));
                 }
-
-                if codicon_icon_button(ui, Codicon::Close, 11.0, "Close search (Esc)").clicked() {
-                    self.graph_search_open = false;
-                    if !self.search_query.is_empty() {
-                        self.search_query.clear();
+                if !self.graph_search_filter {
+                    let has_hits = !self.graph_search_hits.is_empty();
+                    if codicon_icon_button_enabled(ui, Codicon::ArrowUp, 11.0, has_hits, "Previous Result (Shift+Enter, Up)").clicked() {
+                        step = Some(false);
+                    }
+                    if codicon_icon_button_enabled(ui, Codicon::ArrowDown, 11.0, has_hits, "Next Result (Enter, Down)").clicked() {
+                        step = Some(true);
+                    }
+                }
+                if codicon_icon_toggle_button(ui, Codicon::Filter, 11.0, self.graph_search_filter, "Show only matching commits (searches the whole history)").clicked() {
+                    self.graph_search_filter = !self.graph_search_filter;
+                    if !self.search_query.trim().is_empty() {
                         self.refresh_state();
                     }
                 }
+
+                if codicon_icon_button(ui, Codicon::Close, 11.0, "Close search (Esc)").clicked() {
+                    self.close_graph_search();
+                }
             });
         });
+        if let Some(forward) = step {
+            self.step_graph_search(forward);
+        }
+    }
+
+    /// Closes the graph search; a filtered graph shows every commit again.
+    fn close_graph_search(&mut self) {
+        let was_filtered = self.graph_filter_active();
+        self.graph_search_open = false;
+        self.search_query.clear();
+        self.update_graph_search();
+        if was_filtered {
+            self.refresh_state();
+        }
     }
 
     fn open_conflict_file(&mut self, mut file: FileChange) {
@@ -2499,6 +2624,7 @@ impl CtrlGitApp {
         self.diff_blame_active = false;
         self.diff_blame_result = None;
         self.editor_file_path = Some(path.clone());
+        self.editor_view = CodeViewState::default();
         self.load_editor_file(&path);
         self.editor_blame_result = None;
         if self.editor_blame_active {
@@ -2623,6 +2749,14 @@ impl CtrlGitApp {
         }
     }
 
+    /// Shows or hides changes that are only whitespace at the start or end of lines, and reads
+    /// the open diff again.
+    fn toggle_trim_whitespace(&mut self) {
+        self.config.diff_ignore_trim_whitespace = !self.config.diff_ignore_trim_whitespace;
+        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.reload_open_diff();
+    }
+
     /// Turns word wrap in the diff and file views on or off, and remembers it.
     fn toggle_word_wrap(&mut self) {
         self.config.diff_word_wrap = !self.config.diff_word_wrap;
@@ -2733,7 +2867,7 @@ impl CtrlGitApp {
         };
 
         let scope = self.solo_scope();
-        let filter = if !self.search_query.trim().is_empty() {
+        let filter = if self.graph_filter_active() {
             Some(Filter::Message {
                 query: self.search_query.trim().to_string(),
             })
@@ -3061,7 +3195,7 @@ impl CtrlGitApp {
         let previous_state = self.repo_state.take();
         let previous_cursor = self.refresh_cursor.take();
         if let (Some(state), Some(cursor)) = (previous_state, previous_cursor) {
-            let unfiltered = self.search_query.trim().is_empty() && self.solo_ref.is_none();
+            let unfiltered = !self.graph_filter_active() && self.solo_ref.is_none();
             if unfiltered && self.commit_limit == initial_limit && self.repo_root != path {
                 self.repo_cache.retain(|cached| cached.root != self.repo_root);
                 self.repo_cache.push(CachedRepo {
@@ -3682,6 +3816,11 @@ impl eframe::App for CtrlGitApp {
                 Ok(diff) => {
                     self.diff_encoding = read_in;
                     self.diff_has_invalid_utf8 = read_in.is_none() && diff.contains('\u{FFFD}');
+                    let diff = if self.config.diff_ignore_trim_whitespace && self.inspector_state.conflict_editor.is_none() {
+                        ctrlgit_core::text_diff::hide_trim_whitespace_changes(&diff)
+                    } else {
+                        diff
+                    };
                     self.inspector_state.diff_content = Some(diff.into());
                 }
                 Err(error) => {
@@ -3760,7 +3899,7 @@ impl eframe::App for CtrlGitApp {
                         self.pending_full_refresh = true;
                     }
                 }
-                let has_filter = !self.search_query.trim().is_empty();
+                let has_filter = self.graph_filter_active();
                 let first_match = if has_filter {
                     new_state.rows.first().map(|r| r.hash.clone())
                 } else {
@@ -3981,13 +4120,23 @@ impl eframe::App for CtrlGitApp {
             self.open_repository_dialog();
         }
         if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::F)) {
-            self.graph_search_open = true;
-            self.graph_search_focus = true;
-            self.active_tab = AppTab::Graph;
-            self.inspector_state.selected_file = None;
-            self.inspector_state.diff_content = None;
-            self.editor_file_path = None;
+            // Ctrl+F searches what is on screen: the open diff, the open file, else the graph.
+            let diff_open = self.active_tab == AppTab::Graph
+                && self.inspector_state.selected_file.is_some()
+                && self.inspector_state.diff_content.is_some()
+                && self.inspector_state.conflict_editor.is_none()
+                && !self.diff_blame_active;
+            if diff_open {
+                self.inspector_state.diff_selection.view.find.request_open();
+            } else if self.active_tab == AppTab::Graph && self.editor_file_path.is_some() && !self.editor_blame_active {
+                self.editor_view.find.request_open();
+            } else {
+                self.graph_search_open = true;
+                self.graph_search_focus = true;
+                self.active_tab = AppTab::Graph;
+            }
         }
+        self.update_graph_search();
         let redo_keys = ui.input(|i| {
             (i.modifiers.command || i.modifiers.ctrl)
                 && ((i.modifiers.shift && i.key_pressed(egui::Key::Z)) || i.key_pressed(egui::Key::Y))
@@ -4081,18 +4230,19 @@ impl eframe::App for CtrlGitApp {
             } else if self.console_state.is_open {
                 self.console_state.is_open = false;
             } else if self.graph_search_open {
-                self.graph_search_open = false;
-                if !self.search_query.is_empty() {
-                    self.search_query.clear();
-                    self.refresh_state();
-                }
+                self.close_graph_search();
+            } else if self.inspector_state.selected_file.is_some()
+                && self.inspector_state.conflict_editor.is_none()
+                && self.inspector_state.diff_selection.view.find.open
+            {
+                // Esc closes the search first, then drops the selection, then closes the diff.
+                self.inspector_state.diff_selection.view.find.open = false;
+                self.inspector_state.diff_selection.view.find.in_selection = None;
             } else if self.inspector_state.selected_file.is_some()
                 && self.inspector_state.conflict_editor.is_none()
                 && (!self.inspector_state.diff_selection.selected_lines.is_empty()
-                    || self.inspector_state.diff_selection.word.is_some())
+                    || self.inspector_state.diff_selection.view.selection.is_some())
             {
-                // The first Esc drops the selected lines and the highlighted word, the next one
-                // closes the diff.
                 self.inspector_state.diff_selection.clear();
             } else if self.inspector_state.selected_file.is_some() {
                 self.inspector_state.conflict_editor = None;
@@ -4101,6 +4251,11 @@ impl eframe::App for CtrlGitApp {
                 self.inspector_state.diff_selection.clear();
                 self.diff_blame_active = false;
                 self.diff_blame_result = None;
+            } else if self.editor_file_path.is_some() && self.editor_view.find.open {
+                self.editor_view.find.open = false;
+                self.editor_view.find.in_selection = None;
+            } else if self.editor_file_path.is_some() && self.editor_view.selection.is_some() {
+                self.editor_view.selection = None;
             } else if self.editor_file_path.is_some() {
                 self.editor_file_path = None;
                 self.editor_file_content = None;
@@ -5276,7 +5431,8 @@ impl eframe::App for CtrlGitApp {
                             let total_w = ui.available_width();
                             let is_working_tree = self.inspector_state.is_working_tree;
                             let is_staged = self.inspector_state.is_staged;
-                            let sel_count = self.inspector_state.diff_selection.selected_lines.len();
+                            // What the actions would change: the selected added and removed lines.
+                            let sel_count = self.inspector_state.diff_selection.selected_changes;
                             let has_selection = is_working_tree && sel_count > 0;
                             let right_w: f32 = (if has_selection { 660.0_f32 } else { 330.0_f32 }).min((total_w - 120.0).max(330.0));
                             let left_w = (total_w - right_w - 10.0).max(60.0);
@@ -5308,6 +5464,10 @@ impl eframe::App for CtrlGitApp {
                                     ui.separator();
                                     if codicon_icon_toggle_button(ui, Codicon::WordWrap, 14.0, self.config.diff_word_wrap, "Word Wrap (Alt+Z)").clicked() {
                                         self.toggle_word_wrap();
+                                    }
+                                    let show_whitespace = !self.config.diff_ignore_trim_whitespace;
+                                    if codicon_icon_toggle_button(ui, Codicon::Whitespace, 14.0, show_whitespace, "Show Leading/Trailing Whitespace Differences").clicked() {
+                                        self.toggle_trim_whitespace();
                                     }
                                     let guessed = self.file_encodings.get(&file.path).is_some_and(|c| c == ctrlgit_core::encoding::GUESS);
                                     encoding_choice = encoding_picker(
@@ -5378,8 +5538,10 @@ impl eframe::App for CtrlGitApp {
                                 });
                             } else {
                                 // Lines read in another encoding than UTF-8 can't be staged one by one.
+                                // Hidden whitespace changes make context lines differ from the file.
                                 let selectable = self.inspector_state.is_working_tree
-                                    && self.diff_encoding.is_none_or(|name| name == ctrlgit_core::encoding::UTF8);
+                                    && self.diff_encoding.is_none_or(|name| name == ctrlgit_core::encoding::UTF8)
+                                    && !self.config.diff_ignore_trim_whitespace;
                                 if let Some(act) = render_diff_viewer(
                                     ui,
                                     diff,
@@ -5388,7 +5550,10 @@ impl eframe::App for CtrlGitApp {
                                     &mut self.inspector_state.diff_selection,
                                     selectable,
                                     self.inspector_state.is_staged,
-                                    self.config.diff_word_wrap,
+                                    DiffViewOptions {
+                                        word_wrap: self.config.diff_word_wrap,
+                                        ignore_trim_whitespace: self.config.diff_ignore_trim_whitespace,
+                                    },
                                 ) {
                                     diff_action = Some(act);
                                 }
@@ -5503,9 +5668,10 @@ impl eframe::App for CtrlGitApp {
                         };
                         let mut text_requests = TextRequests::default();
 
+                        // Esc is handled with the other keys: it closes the search and drops the
+                        // selection before it closes the file.
                         let editor_back = ui.input(|i| {
                             i.pointer.button_clicked(egui::PointerButton::Extra1)
-                                || i.key_pressed(egui::Key::Escape)
                                 || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
                                 || i.raw.events.iter().any(|e| {
                                     matches!(
@@ -5536,6 +5702,7 @@ impl eframe::App for CtrlGitApp {
                             &mut self.blame_jump_commit,
                             &text_options,
                             &mut text_requests,
+                            &mut self.editor_view,
                         );
                         if let Some(error) = external_open_error {
                             self.set_status(error);

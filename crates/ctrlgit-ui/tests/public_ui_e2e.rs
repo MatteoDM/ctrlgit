@@ -11,6 +11,7 @@ use ctrlgit_ui::icons::{
     Codicon, codicon_button, codicon_icon_button, codicon_icon_toggle_button, paint_codicon,
     ui_codicon,
 };
+use ctrlgit_ui::inspector::code_view::CodeViewState;
 use ctrlgit_ui::inspector::blame_view::{
     TextOptions, TextRequests,
     BlameHeat,
@@ -18,7 +19,7 @@ use ctrlgit_ui::inspector::blame_view::{
 };
 use ctrlgit_ui::inspector::conflict_merge::{ConflictEditorState, render_conflict_merge};
 use ctrlgit_ui::inspector::diff_view::{
-    DiffMode, DiffSelectionState, build_split_rows, parse_diff, render_diff_content,
+    DiffMode, DiffSelectionState, DiffViewOptions, build_split_rows, parse_diff, render_diff_content,
     render_diff_viewer, render_unified,
 };
 use ctrlgit_ui::inspector::file_tree::{
@@ -183,7 +184,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                 &mut selection,
                 true,
                 false,
-                false,
+                DiffViewOptions::default(),
             )
             .is_none()
         );
@@ -198,12 +199,12 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                 &mut selection,
                 false,
                 true,
-                true,
+                DiffViewOptions { word_wrap: true, ignore_trim_whitespace: true },
             )
             .is_none()
         );
         render_diff_content(ui, diff, "src/file.rs", DiffMode::SideBySide);
-        render_clean_code(ui, "src/file.rs", "fn main() {}\n", false);
+        render_clean_code(ui, "src/file.rs", "fn main() {}\n", false, &mut CodeViewState::default());
         let heat = BlameHeat::from_config(&CtrlGitConfig::default());
         assert!(heat.is_some(), "the age heat-map is on by default");
         render_interactive_blame(ui, "src/file.rs", &blame, heat, &mut selected_commit);
@@ -227,6 +228,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                     invalid_text: false,
                 },
                 &mut TextRequests::default(),
+                &mut CodeViewState::default(),
             )
             .is_none()
         );

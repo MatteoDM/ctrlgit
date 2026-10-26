@@ -2,11 +2,12 @@ use crate::app::render_tab_item;
 use crate::icons::*;
 use crate::theme::*;
 use crate::inspector::code_view::*;
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use std::borrow::Cow;
 use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::types::{BlameLine, FileBlameResult};
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 /// How the file view shows text: wrapped or not, and the encoding it was read in.
 pub struct TextOptions<'a> {
@@ -41,6 +42,7 @@ pub fn render_file_editor_view(
     on_select_commit: &mut Option<String>,
     text: &TextOptions,
     requests: &mut TextRequests,
+    view_state: &mut CodeViewState,
 ) -> Option<String> {
     let full_path = std::path::Path::new(repo_root).join(file_path);
     let total_lines = content.lines().count();
@@ -176,7 +178,7 @@ pub fn render_file_editor_view(
                 });
             }
         } else {
-            render_clean_code(ui, file_path, content, text.word_wrap);
+            render_clean_code(ui, file_path, content, text.word_wrap, view_state);
         }
     });
 
@@ -193,7 +195,9 @@ struct FileLayout {
     height: f32,
     /// The longest line, in characters with tabs expanded.
     max_len: usize,
-    occurrences: Mutex<Option<(String, Arc<[RulerMark]>)>>,
+    /// The last Ctrl+F search and the last occurrences of the selection.
+    find: MatchCache,
+    occurrences: MatchCache,
 }
 
 impl FileLayout {
@@ -205,6 +209,7 @@ impl FileLayout {
             tops: Vec::new(),
             height: 0.0,
             max_len: 0,
+            find: Mutex::new(None),
             occurrences: Mutex::new(None),
         };
         let mut at = 0;
@@ -224,28 +229,54 @@ impl FileLayout {
         self.tops.get(index + 1).copied().unwrap_or(self.height)
     }
 
-    fn occurrence_marks(&self, content: &str, word: &str) -> Arc<[RulerMark]> {
-        let mut cache = self.occurrences.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((cached_word, marks)) = cache.as_ref()
-            && cached_word == word
-        {
-            return marks.clone();
-        }
-        let mut marks = Vec::new();
-        for (index, range) in self.lines.iter().enumerate() {
-            if contains_word(&content[range.clone()], word) {
-                push_mark(&mut marks, self.tops[index], self.line_bottom(index), MarkKind::Occurrence);
-            }
-        }
-        let marks: Arc<[RulerMark]> = marks.into();
-        *cache = Some((word.to_string(), marks.clone()));
-        marks
+    fn line_span(&self, index: u32) -> Option<(f32, f32)> {
+        let top = *self.tops.get(index as usize)?;
+        Some((top, self.line_bottom(index as usize)))
+    }
+
+    /// The line at `y` in the content.
+    fn line_at_y(&self, y: f32) -> usize {
+        self.tops.partition_point(|top| *top <= y).saturating_sub(1)
     }
 }
 
-/// Clean code viewer with sticky line numbers, sideways scrolling or wrapped lines, and the
-/// overview ruler: a click marks the line, a double click highlights the word everywhere.
-pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str, word_wrap: bool) {
+/// A file as the caret, the selection and the search see it.
+struct FileDoc<'a> {
+    content: &'a str,
+    layout: &'a FileLayout,
+}
+
+impl CodeDocument for FileDoc<'_> {
+    fn line_count(&self) -> u32 {
+        self.layout.lines.len() as u32
+    }
+    fn text(&self, line: u32) -> Cow<'_, str> {
+        expand_tabs(self.raw(line))
+    }
+    fn raw(&self, line: u32) -> &str {
+        self.layout
+            .lines
+            .get(line as usize)
+            .map_or("", |range| &self.content[range.clone()])
+    }
+    fn on_side(&self, _side: u8, _line: u32) -> bool {
+        true
+    }
+    fn home_side(&self, _line: u32) -> u8 {
+        0
+    }
+}
+
+/// Clean code viewer with sticky line numbers, sideways scrolling or wrapped lines, the
+/// overview ruler, a caret and text selection (whose other occurrences are highlighted), and
+/// the Ctrl+F bar.
+pub fn render_clean_code(
+    ui: &mut Ui,
+    file_path: &str,
+    content: &str,
+    word_wrap: bool,
+    state: &mut CodeViewState,
+) {
     let available = ui.available_rect_before_wrap();
     let full = Rect::from_min_size(
         available.min,
@@ -265,22 +296,59 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str, word_wrap:
         |layout: &FileLayout| layout.key == key,
         || FileLayout::build(content, key, row_height),
     );
-
-    let state_id = ui.make_persistent_id(("file_view_state", file_path));
-    let (mut cursor, mut word): (Option<usize>, Option<String>) =
-        ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
+    let doc = FileDoc { content, layout: &layout };
+    if let Some(text) = state.handle_keys(ui, &doc) {
+        ui.ctx().copy_text(text);
+    }
 
     let content_w = if wrap > 0 { 0.0 } else { layout.max_len as f32 * char_w + 20.0 };
     let scroll_id = ui.make_persistent_id(("file_scroll_x", file_path));
     let max_scroll = (content_w - view_w).max(0.0);
     let scroll_area = Rect::from_x_y_ranges(full.left()..=full.left() + code_w, full.y_range());
     let stored: f32 = ui.data(|d| d.get_temp(scroll_id)).unwrap_or(0.0);
-    let mut scroll_x = (stored - wheel_scroll_x(ui, scroll_area)).clamp(0.0, max_scroll);
+    let mut scroll_x = stored - wheel_scroll_x(ui, scroll_area);
+    if wrap == 0
+        && state.reveal
+        && let Some(selection) = state.selection
+    {
+        let text = doc.text(selection.caret.line);
+        let x = text[..selection.caret.col.min(text.len())].chars().count() as f32 * char_w;
+        if x < scroll_x {
+            scroll_x = (x - 40.0).max(0.0);
+        } else if x > scroll_x + view_w - 20.0 {
+            scroll_x = x - view_w + 60.0;
+        }
+    }
+    let mut scroll_x = scroll_x.clamp(0.0, max_scroll);
     let show_slide = max_scroll > 0.0;
     let scroll_rect = Rect::from_min_size(
         full.min,
         vec2(code_w, full.height() - if show_slide { SLIDE_BAR_H } else { 0.0 }),
     );
+
+    // The Ctrl+F bar and its matches, and the occurrences of the selection.
+    let span = |line: u32| layout.line_span(line);
+    let search = |key: &MatchKey| cached_matches(&layout.find, key, || find_all(&doc, key, &span, MarkKind::FindMatch));
+    state.prefill_find(&doc);
+    let shown = state.find.key().map(|key| search(&key));
+    let mut find_step = None;
+    if state.find.open
+        && let Some(action) = find_bar(ui, ui.make_persistent_id(("file_find", file_path)), scroll_rect, state, shown.as_deref())
+    {
+        match action {
+            FindAction::Next => find_step = Some(true),
+            FindAction::Previous => find_step = Some(false),
+            FindAction::Close => {}
+        }
+    }
+    let find = state.find.key().map(|key| {
+        let list = search(&key);
+        state.follow_matches(&doc, &list, &key, find_step);
+        list
+    });
+    let occurrences = state
+        .occurrence_query(&doc)
+        .map(|key| cached_matches(&layout.occurrences, &key, || find_all(&doc, &key, &span, MarkKind::Occurrence)));
 
     let offset_id = ui.make_persistent_id(("file_ruler_offset", file_path));
     let mut area = egui::ScrollArea::vertical()
@@ -290,14 +358,84 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str, word_wrap:
     if let Some(offset) = ui.data_mut(|d| d.remove_temp::<f32>(offset_id)) {
         area = area.vertical_scroll_offset(offset);
     }
+    let text_x = |left: f32| left + gutter_w + pad - scroll_x;
     let output = ui
         .scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
             area.show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let (rect, _) = ui.allocate_exact_size(vec2(code_w, layout.height), Sense::hover());
                 let clip = ui.clip_rect();
+
+                // The pointer places the caret and selects, as in an editor.
+                let response = ui.interact(rect.intersect(clip), ui.make_persistent_id("file_text"), Sense::click_and_drag());
+                let (pointer, pressed, down, shift) = ui.input(|i| {
+                    (
+                        i.pointer.interact_pos().or(i.pointer.hover_pos()),
+                        i.pointer.primary_pressed(),
+                        i.pointer.primary_down(),
+                        i.modifiers.shift,
+                    )
+                });
+                let hit = |pos: Pos2| {
+                    let line = layout.line_at_y(pos.y - rect.top()).min(layout.lines.len().saturating_sub(1));
+                    let text = doc.text(line as u32);
+                    let code = CodeLine {
+                        text: &text,
+                        color: text_primary(),
+                        highlights: &[],
+                        x: text_x(rect.left()),
+                        top: rect.top() + layout.tops.get(line).copied().unwrap_or(0.0),
+                        wrap,
+                        caret: None,
+                    };
+                    let col = nearest_byte(ui.painter(), row_height, &code, pos);
+                    (TextPos::new(line as u32, col), pos.x < rect.left() + gutter_w)
+                };
+                if let Some(pos) = pointer.filter(|_| !layout.lines.is_empty()) {
+                    if pressed && response.hovered() {
+                        let (at, in_gutter) = hit(pos);
+                        state.press(&doc, 0, at, in_gutter, shift);
+                    } else if down && state.dragging.is_some() {
+                        state.drag_to(&doc, hit(pos).0);
+                    }
+                    if response.hovered() {
+                        let (at, in_gutter) = hit(pos);
+                        if response.triple_clicked() {
+                            state.select_line(&doc, 0, at);
+                        } else if response.double_clicked() && !in_gutter {
+                            state.select_word(&doc, 0, at);
+                        }
+                        if response.secondary_clicked() && !state.selection.is_some_and(|s| s.contains(0, at)) {
+                            state.selection = Some(TextSelection::caret(0, at));
+                        }
+                        if state.dragging.is_none() {
+                            ui.ctx().set_cursor_icon(if in_gutter { CursorIcon::Default } else { CursorIcon::Text });
+                        }
+                    }
+                }
+                if !down {
+                    state.dragging = None;
+                }
+                response.context_menu(|ui| {
+                    let selected = state.selected(&doc);
+                    if ui
+                        .add_enabled(selected.is_some(), egui::Button::new("Copy").shortcut_text("Ctrl+C"))
+                        .clicked()
+                    {
+                        if let Some(text) = selected {
+                            ui.ctx().copy_text(text);
+                        }
+                        ui.close();
+                    }
+                    if ui.add(egui::Button::new("Select All").shortcut_text("Ctrl+A")).clicked() {
+                        state.select_all(&doc);
+                        ui.close();
+                    }
+                });
+
                 let first = layout.tops.partition_point(|top| rect.top() + top + row_height < clip.top());
                 let first = first.saturating_sub(1);
+                let mut highlights = Vec::new();
                 for index in first..layout.lines.len() {
                     let top = rect.top() + layout.tops[index];
                     if top > clip.bottom() {
@@ -308,39 +446,30 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str, word_wrap:
                         pos2(rect.right(), rect.top() + layout.line_bottom(index)),
                     );
                     let paint_rect = Rect::from_min_max(row_rect.min, pos2(row_rect.right(), row_rect.bottom() + 0.5));
-                    let text = expand_tabs(&content[layout.lines[index].clone()]);
-                    let highlights: Vec<Highlight> = word
-                        .as_deref()
-                        .map(|word| {
-                            word_occurrences(&text, word)
-                                .map(|range| Highlight { range, color: occurrence_bg() })
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let line = index as u32;
+                    let text = doc.text(line);
+                    highlights.clear();
+                    line_highlights(&mut highlights, state, 0, line, text.len(), find.as_deref(), occurrences.as_deref());
+                    let caret = state.selection.filter(|s| s.caret.line == line).map(|s| s.caret.col);
                     let code = CodeLine {
                         text: &text,
                         color: text_primary(),
                         highlights: &highlights,
-                        x: rect.left() + gutter_w + pad - scroll_x,
+                        x: text_x(rect.left()),
                         top,
                         wrap,
+                        caret,
                     };
-                    let response = ui.interact(row_rect, ui.make_persistent_id(("file_line", index)), Sense::click());
-                    if response.clicked() {
-                        cursor = Some(index);
-                    }
-                    if response.double_clicked()
-                        && let Some(pos) = response.interact_pointer_pos()
-                    {
-                        word = byte_at_pos(ui.painter(), row_height, &code, pos)
-                            .and_then(|at| word_at(&text, at))
-                            .map(|range| text[range].to_string());
-                    }
 
-                    // 1. Row background
+                    // 1. Row background, framed on the caret's line when nothing is selected
                     ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, diff_code_bg());
-                    if cursor == Some(index) {
-                        ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, overlay(8));
+                    if caret.is_some() && state.selection.is_some_and(|s| s.is_empty()) {
+                        ui.painter().rect_stroke(
+                            paint_rect,
+                            CornerRadius::ZERO,
+                            Stroke::new(1.0, overlay(40)),
+                            egui::epaint::StrokeKind::Inside,
+                        );
                     }
 
                     // 2. Code text (scrolled or wrapped)
@@ -363,7 +492,7 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str, word_wrap:
                         Align2::RIGHT_CENTER,
                         (index + 1).to_string(),
                         font_editor(),
-                        if cursor == Some(index) { text_bright() } else { diff_linenum() },
+                        if caret.is_some() { text_bright() } else { diff_linenum() },
                     );
                     ui.painter().line_segment(
                         [
@@ -376,24 +505,43 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str, word_wrap:
             })
         })
         .inner;
+    let offset = output.state.clamped_offset().y;
+    let view_h = output.inner_rect.height();
+
+    let mut scroll_to = None;
+    if std::mem::take(&mut state.reveal)
+        && let Some((top, bottom)) = state.selection.and_then(|s| layout.line_span(s.caret.line))
+    {
+        scroll_to = reveal_offset(top, bottom, offset, view_h);
+    }
+    if state.dragging.is_some()
+        && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+    {
+        let inner = output.inner_rect;
+        if pos.y < inner.top() {
+            scroll_to = Some((offset - (inner.top() - pos.y).min(60.0)).max(0.0));
+        } else if pos.y > inner.bottom() {
+            scroll_to = Some(offset + (pos.y - inner.bottom()).min(60.0));
+        }
+    }
 
     let ruler_rect = Rect::from_min_max(pos2(scroll_rect.right(), full.top()), pos2(full.right(), scroll_rect.bottom()));
-    let occurrences = word.as_deref().map(|word| layout.occurrence_marks(content, word));
-    let view = RulerView {
-        content_h: output.content_size.y,
-        view_h: output.inner_rect.height(),
-        offset: output.state.clamped_offset().y,
-    };
+    let empty = MatchList::default();
+    let matches = [
+        occurrences.as_deref().unwrap_or(&empty).marks.as_slice(),
+        find.as_deref().unwrap_or(&empty).marks.as_slice(),
+    ];
+    let cursor = state
+        .selection
+        .and_then(|s| layout.line_span(s.caret.line))
+        .map(|(top, bottom)| (top + bottom) * 0.5);
+    let view = RulerView { content_h: output.content_size.y, view_h, offset };
     let ruler_id = ui.make_persistent_id(("file_ruler", file_path));
-    if let Some(offset) = overview_ruler(
-        ui,
-        ruler_id,
-        ruler_rect,
-        &view,
-        &[],
-        occurrences.as_deref().unwrap_or(&[]),
-        cursor.map(|index| layout.tops.get(index).copied().unwrap_or(0.0)..layout.line_bottom(index)),
-    ) {
+    let content = RulerContent { changes: None, matches: &matches, cursor };
+    if let Some(offset) = overview_ruler(ui, ruler_id, ruler_rect, &view, &content) {
+        scroll_to = Some(offset);
+    }
+    if let Some(offset) = scroll_to {
         ui.data_mut(|d| d.insert_temp(offset_id, offset));
         ui.ctx().request_repaint();
     }
@@ -407,10 +555,7 @@ pub fn render_clean_code(ui: &mut Ui, file_path: &str, content: &str, word_wrap:
         let track = Rect::from_min_max(pos2(gutter.right(), bar.top()), pos2(scroll_rect.right(), bar.bottom()));
         slide_bar(ui, ui.make_persistent_id(("file_slide", file_path)), track, view_w, content_w, &mut scroll_x);
     }
-    ui.data_mut(|d| {
-        d.insert_temp(scroll_id, scroll_x);
-        d.insert_temp(state_id, (cursor, word));
-    });
+    ui.data_mut(|d| d.insert_temp(scroll_id, scroll_x));
     ui.advance_cursor_after_rect(full);
 }
 

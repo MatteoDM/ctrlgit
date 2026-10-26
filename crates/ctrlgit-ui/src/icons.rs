@@ -59,6 +59,9 @@ pub enum Codicon {
     LayoutSidebarRight,
     Info,
     WordWrap,
+    Whitespace,
+    Filter,
+    Selection,
 }
 
 /// The icons are glyphs of the Phosphor icon font (regular weight, MIT), bundled with the app:
@@ -138,6 +141,9 @@ impl Codicon {
             Codicon::LayoutSidebarLeft | Codicon::LayoutSidebarRight => '\u{EC24}',
             Codicon::Info => '\u{E2CE}',
             Codicon::WordWrap => '\u{E07E}',
+            Codicon::Whitespace => '\u{E960}',
+            Codicon::Filter => '\u{E266}',
+            Codicon::Selection => '\u{E69A}',
         }
     }
 }

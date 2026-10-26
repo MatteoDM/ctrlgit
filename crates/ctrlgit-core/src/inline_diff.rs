@@ -6,8 +6,9 @@
 //! Ported from VS Code (MIT License, Copyright (c) Microsoft Corporation),
 //! `src/vs/editor/common/diff/defaultLinesDiffComputer/`: `refineDiff` in
 //! `defaultLinesDiffComputer.ts`, `heuristicSequenceOptimizations.ts`,
-//! `linesSliceCharSequence.ts` and `algorithms/dynamicProgrammingDiffing.ts`. Whitespace counts,
-//! like VS Code with `diffEditor.ignoreTrimWhitespace` off, since git's line diff counts it too.
+//! `linesSliceCharSequence.ts` and `algorithms/dynamicProgrammingDiffing.ts`. Whitespace at the
+//! start and end of lines counts unless asked otherwise, like VS Code's
+//! `diffEditor.ignoreTrimWhitespace`.
 
 use gix::diff::blob::{Algorithm, Diff, InternedInput, TokenSource};
 use std::collections::VecDeque;
@@ -26,8 +27,14 @@ pub type LineChanges = Vec<Vec<Range<usize>>>;
 
 /// The changed parts of each line of a block where the lines `old` were replaced by the lines
 /// `new`, as byte ranges of each line; an end of [`TO_LINE_END`] fills the row. Lines with no
-/// counterpart (a block only of additions or of deletions) are changed as a whole.
-pub fn inline_block_changes(old: &[&str], new: &[&str]) -> (LineChanges, LineChanges) {
+/// counterpart (a block only of additions or of deletions) are changed as a whole. With
+/// `ignore_trim_whitespace`, whitespace at the start and end of each line is left out of the
+/// comparison.
+pub fn inline_block_changes(
+    old: &[&str],
+    new: &[&str],
+    ignore_trim_whitespace: bool,
+) -> (LineChanges, LineChanges) {
     #[allow(clippy::single_range_in_vec_init)]
     let whole = |lines: &[&str]| {
         lines
@@ -38,8 +45,8 @@ pub fn inline_block_changes(old: &[&str], new: &[&str]) -> (LineChanges, LineCha
     if old.is_empty() || new.is_empty() {
         return (whole(old), whole(new));
     }
-    let s1 = Slice::new(old);
-    let s2 = Slice::new(new);
+    let s1 = Slice::new(old, ignore_trim_whitespace);
+    let s2 = Slice::new(new, ignore_trim_whitespace);
     if s1.len() + s2.len() > MAX_BLOCK_CHARS as isize {
         return (whole(old), whole(new));
     }
@@ -153,16 +160,26 @@ struct Slice {
     chars: Vec<char>,
     /// Where each line starts; the last entry is the empty line after the block.
     line_starts: Vec<isize>,
+    /// The characters of whitespace left out at the start of each line.
+    trimmed: Vec<usize>,
 }
 
 impl Slice {
-    fn new(lines: &[&str]) -> Self {
+    fn new(lines: &[&str], trim: bool) -> Self {
         let mut slice = Slice {
             chars: Vec::new(),
             line_starts: vec![0],
+            trimmed: Vec::with_capacity(lines.len()),
         };
         for line in lines {
-            slice.chars.extend(line.chars());
+            let text = if trim { line.trim() } else { line };
+            let leading = if trim {
+                line.len() - line.trim_start().len()
+            } else {
+                0
+            };
+            slice.trimmed.push(line[..leading].chars().count());
+            slice.chars.extend(text.chars());
             slice.chars.push('\n');
             slice.line_starts.push(slice.chars.len() as isize);
         }
@@ -277,12 +294,17 @@ impl Slice {
                     .nth(chars)
                     .map_or(text.len(), |(i, _)| i)
             };
+            // Positions in the line count the whitespace left out at its start, except an end
+            // right at the start of the line.
+            let lead = self.trimmed[line];
             let end = if range.end > break_at {
                 TO_LINE_END
+            } else if to == 0 {
+                byte(0)
             } else {
-                byte(to as usize)
+                byte(to as usize + lead)
             };
-            let start = byte(from);
+            let start = byte(from + lead);
             if start < end {
                 push_range(&mut out[line], start..end);
             }
@@ -789,7 +811,7 @@ mod tests {
     fn marks_the_words_that_changed() {
         let old = ["let total = price * quantity;"];
         let new = ["let total = price * amount + tax;"];
-        let (removed, added) = inline_block_changes(&old, &new);
+        let (removed, added) = inline_block_changes(&old, &new, false);
         assert_eq!(changed(&old, &removed), [["quantity"]]);
         assert_eq!(changed(&new, &added), [["amount + tax"]]);
         assert!(removed[0].iter().all(|r| r.end != TO_LINE_END));
@@ -799,7 +821,7 @@ mod tests {
     fn a_number_is_marked_as_a_whole_word() {
         let old = ["pub const RULER_W: f32 = 14.0;"];
         let new = ["pub const RULER_W: f32 = 16.0;"];
-        let (removed, added) = inline_block_changes(&old, &new);
+        let (removed, added) = inline_block_changes(&old, &new, false);
         assert_eq!(changed(&old, &removed), [["14"]]);
         assert_eq!(changed(&new, &added), [["16"]]);
     }
@@ -811,7 +833,7 @@ mod tests {
             "        let _ = save_config(&self.config);",
         ];
         let new = ["        self.toggle_sidebar();"];
-        let (removed, added) = inline_block_changes(&old, &new);
+        let (removed, added) = inline_block_changes(&old, &new, false);
         let share = |line: &str, ranges: &[Range<usize>]| {
             ranges
                 .iter()
@@ -830,28 +852,44 @@ mod tests {
         assert!(share(new[0], &added[0]) > 0.2, "{added:?}");
 
         // Nothing in common: the whole text is marked (the line breaks are the same).
-        let (removed, added) = inline_block_changes(&["alpha beta gamma"], &["one two three"]);
+        let (removed, added) =
+            inline_block_changes(&["alpha beta gamma"], &["one two three"], false);
         assert_eq!(removed, vec![vec![0..16]]);
         assert_eq!(added, vec![vec![0..13]]);
     }
 
     #[test]
+    fn whitespace_at_the_ends_can_be_left_out() {
+        let old = ["    let a = 1;"];
+        let new = ["\tlet a = 2;  "];
+        let (removed, added) = inline_block_changes(&old, &new, false);
+        // Changes one character apart are joined (`removeShortMatches`).
+        assert_eq!(changed(&old, &removed), [["    ", "1;"]]);
+        assert_eq!(changed(&new, &added), [["\t", "2;  "]]);
+        let (removed, added) = inline_block_changes(&old, &new, true);
+        assert_eq!(changed(&old, &removed), [["1"]]);
+        assert_eq!(changed(&new, &added), [["2"]]);
+        let (removed, added) = inline_block_changes(&["  same"], &["same  "], true);
+        assert_eq!((removed, added), (vec![vec![]], vec![vec![]]));
+    }
+
+    #[test]
     fn lines_without_counterpart_are_changed_as_a_whole() {
-        let (removed, added) = inline_block_changes(&["gone", "too"], &[]);
+        let (removed, added) = inline_block_changes(&["gone", "too"], &[], false);
         assert_eq!(removed, vec![vec![0..TO_LINE_END], vec![0..TO_LINE_END]]);
         assert!(added.is_empty());
-        let (removed, added) = inline_block_changes(&[], &["new"]);
+        let (removed, added) = inline_block_changes(&[], &["new"], false);
         assert!(removed.is_empty());
         assert_eq!(added, vec![vec![0..TO_LINE_END]]);
     }
 
     #[test]
     fn same_lines_have_no_changes_and_ranges_are_bytes() {
-        let (removed, added) = inline_block_changes(&["same"], &["same"]);
+        let (removed, added) = inline_block_changes(&["same"], &["same"], false);
         assert_eq!((removed, added), (vec![vec![]], vec![vec![]]));
         let old = ["è più bello"];
         let new = ["è già più bello"];
-        let (_, added) = inline_block_changes(&old, &new);
+        let (_, added) = inline_block_changes(&old, &new, false);
         assert_eq!(
             changed(&new, &added)[0]
                 .iter()
@@ -871,7 +909,7 @@ mod tests {
             .collect();
         let old: Vec<&str> = old.iter().map(String::as_str).collect();
         let new: Vec<&str> = new.iter().map(String::as_str).collect();
-        let (removed, added) = inline_block_changes(&old, &new);
+        let (removed, added) = inline_block_changes(&old, &new, false);
         assert_eq!(changed(&old, &removed)[7], ["old"]);
         assert_eq!(changed(&new, &added)[7], ["new"]);
     }

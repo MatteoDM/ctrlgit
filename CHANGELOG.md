@@ -16,10 +16,18 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - The diff viewer tints what actually changed inside replaced lines, found the way VS Code's
   diff editor finds it (one character diff over each block of replaced lines, widened to whole
   words); lines added or removed with no counterpart are tinted as a whole.
-- An overview ruler beside the diff and the file view replaces the vertical scrollbar: it marks
-  additions, deletions, the clicked line and the occurrences of a double-clicked word, and
-  clicking or dragging it scrolls.
-- Double-clicking a word in a diff or a file highlights every occurrence of it.
+- An overview ruler beside the diff and the file view replaces the vertical scrollbar, in three
+  lanes as in VS Code: removed and added lines with the part in view on the right, the caret,
+  the occurrences of the selection and the search matches on the left; clicking or dragging
+  it scrolls.
+- The diff and file views select text as an editor does (drag, Shift + arrows, double and
+  triple click, line numbers) and highlight its other occurrences; Ctrl+C copies, Ctrl+A
+  selects all. In a diff of local changes the right-click menu stages, unstages or discards
+  the lines the selection touches, and copies it.
+- Ctrl+F in a diff or a file opens a find bar (match case, whole word, regular expression,
+  "N of M", find in selection); the matches are marked in the overview ruler.
+- The diff header's ¶ button shows or hides changes that are only whitespace at the start or
+  end of lines (`ctrlgit.diff.ignoreTrimWhitespace`).
 - Word wrap in the diff and file views: header button, `Alt + Z`, and the *Word wrap* setting
   (`ctrlgit.diff.wordWrap`).
 - An encoding button in the diff and file headers reads the text again in another common
@@ -28,6 +36,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   (gitoxide) + git* or *Git only*) and the git executable: the one on `PATH`, or a custom one
   typed or picked with **Browse…** (`ctrlgit.git.useCustomExecutable`,
   `ctrlgit.git.executablePath`).
+
+### Changed
+- The commit search (toolbar **Search**, Ctrl+F outside a diff or file) works as in GitKraken:
+  it highlights the matching commits as you type and dims the others, with "N of M" and
+  Enter / Shift+Enter (or the arrows) to go through them; the funnel button keeps the old
+  behavior of showing only the matching commits of the whole history.
 
 ### Fixed
 - `Esc` in a diff with selected lines clears the selection first instead of closing the diff.

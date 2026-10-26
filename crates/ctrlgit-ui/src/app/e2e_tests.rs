@@ -74,6 +74,13 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
+/// What `git args` prints in `dir`.
+fn git_output(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git").arg("-C").arg(dir).args(args).output().expect("run git");
+    assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
 /// Two commits (`a.txt` modified and `dir/c.txt` added in the second) plus an unstaged edit,
 /// so the Compare tab has changed files and the Changes tab has a working-tree entry.
 fn fixture_repo(area: &Path) -> PathBuf {
@@ -5037,7 +5044,7 @@ fn e2e_diff_view_rereads_another_encoding_wraps_and_highlights_a_word() {
         d.key(Key::Z, Modifiers::ALT);
         assert!(!d.app.config.diff_word_wrap);
 
-        // A double click on a word highlights it; Esc clears it before closing the diff.
+        // A double click on a word selects it; Esc drops the selection before closing the diff.
         let line = d
             .texts
             .iter()
@@ -5047,10 +5054,12 @@ fn e2e_diff_view_rereads_another_encoding_wraps_and_highlights_a_word() {
             .expect("the added line");
         let char_w = line.width() / "café crème au lait".chars().count() as f32;
         d.double_click(pos2(line.left() + char_w * 7.5, line.center().y));
-        assert_eq!(d.app.inspector_state.diff_selection.word.as_deref(), Some("crème"));
+        let selection = d.app.inspector_state.diff_selection.view.selection.expect("the word is selected");
+        // "café " is 6 bytes, "crème" 6 more.
+        assert_eq!((selection.start().col, selection.end().col), (6, 12));
         d.key(Key::Escape, Modifiers::NONE);
-        assert_eq!(d.app.inspector_state.diff_selection.word, None);
-        assert!(d.app.inspector_state.selected_file.is_some(), "the first Esc only clears the word");
+        assert_eq!(d.app.inspector_state.diff_selection.view.selection, None);
+        assert!(d.app.inspector_state.selected_file.is_some(), "the first Esc only drops the selection");
     });
 }
 
@@ -5075,5 +5084,203 @@ fn e2e_file_view_reads_a_file_in_the_guessed_encoding() {
         assert_eq!(d.app.editor_file_content.as_deref(), Some(text));
         d.settle();
         assert!(d.has(text.trim_end()));
+    });
+}
+
+/// Opens the unstaged diff of `path` and waits for it to contain `marker`.
+fn open_unstaged_diff(d: &mut Driver, path: &str, marker: &str) {
+    let file = FileChange { status: "M".into(), path: path.into(), old_path: None };
+    d.app.inspector_state.selected_file = Some(file.clone());
+    d.app.inspector_state.is_working_tree = true;
+    d.app.inspector_state.is_staged = false;
+    d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+    d.run_until("the diff", |app| app.inspector_state.diff_content.as_deref().is_some_and(|t| t.contains(marker)));
+    d.settle();
+}
+
+/// Lets egui's double-click window pass, so the next click counts as a first one.
+fn pause_clicks(d: &mut Driver) {
+    for _ in 0..40 {
+        d.step(Vec::new());
+    }
+}
+
+fn text_rect(d: &Driver, text: &str) -> Rect {
+    d.texts
+        .iter()
+        .rev()
+        .find(|hit| hit.text == text)
+        .map(|hit| hit.rect)
+        .unwrap_or_else(|| panic!("no `{text}` drawn"))
+}
+
+#[test]
+fn e2e_diff_view_selects_text_searches_it_and_stages_the_selected_lines() {
+    run_isolated("e2e_diff_view_selects_text_searches_it_and_stages_the_selected_lines", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("notes.txt"), "alpha one\nbeta two\ngamma three\nalpha four\n").expect("write notes.txt");
+        git(&repo, &["add", "notes.txt"]);
+        git(&repo, &["commit", "-qm", "notes"]);
+        fs::write(repo.join("notes.txt"), "alpha one\nbeta 2\ngamma three\nalpha four\nalpha five\n").expect("edit notes.txt");
+        let mut d = Driver::open(&repo);
+        open_unstaged_diff(&mut d, "notes.txt", "+alpha five");
+        let selection = |d: &Driver| d.app.inspector_state.diff_selection.view.selection;
+
+        // A click places the caret; a double click selects a word, whose other occurrences
+        // are highlighted and marked in the ruler.
+        let gamma = text_rect(&d, "gamma three");
+        d.click(pos2(gamma.left() + 20.0, gamma.center().y));
+        let caret = selection(&d).expect("a caret");
+        assert!(caret.is_empty());
+        assert_eq!(d.app.inspector_state.diff_selection.selected_changes, 0, "a context line changes nothing");
+        assert!(!d.has("Stage Selected (1)"));
+        pause_clicks(&mut d);
+        let alpha = text_rect(&d, "alpha four");
+        d.double_click(pos2(alpha.left() + 10.0, alpha.center().y));
+        let word = selection(&d).expect("the word");
+        assert_eq!((word.start().col, word.end().col), (0, 5));
+
+        // Dragging from "beta 2" to the end of "alpha five" selects the lines between: the
+        // header and the right-click menu act on the changed ones.
+        pause_clicks(&mut d);
+        let beta = text_rect(&d, "beta 2");
+        let five = text_rect(&d, "alpha five");
+        d.drag(pos2(beta.left() + 1.0, beta.center().y), pos2(five.right() + 30.0, five.center().y));
+        let dragged = selection(&d).expect("the dragged selection");
+        assert!(dragged.end().line > dragged.start().line, "{dragged:?}");
+        assert_eq!(d.app.inspector_state.diff_selection.selected_changes, 2, "+beta 2 and +alpha five");
+        assert!(d.has("Stage Selected (2)"));
+
+        // Ctrl+F searches the diff from the caret on, as VS Code does: the selection starts
+        // at "beta 2", so the first match it goes to is "alpha four", the second of three.
+        d.key(Key::F, Modifiers::CTRL);
+        assert!(d.app.inspector_state.diff_selection.view.find.open);
+        d.type_text("alpha");
+        d.settle();
+        assert!(d.has("2 of 3"));
+        d.key(Key::Enter, Modifiers::NONE);
+        d.settle();
+        assert!(d.has("3 of 3"));
+        assert_eq!(selection(&d).map(|s| (s.start().col, s.end().col)), Some((0, 5)));
+        d.key(Key::Enter, Modifiers::NONE);
+        d.settle();
+        assert!(d.has("1 of 3"), "after the last match comes the first");
+        // Esc closes the search, then drops the selection; the diff stays open.
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(!d.app.inspector_state.diff_selection.view.find.open);
+        assert!(selection(&d).is_some());
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(selection(&d).is_none());
+        assert!(d.app.inspector_state.selected_file.is_some());
+
+        // Shift+Down extends a selection line by line; the right-click menu stages it.
+        pause_clicks(&mut d);
+        let beta = text_rect(&d, "beta 2");
+        d.click(pos2(beta.left() + 1.0, beta.center().y));
+        d.key(Key::ArrowDown, Modifiers::SHIFT);
+        let extended = selection(&d).expect("extended");
+        assert_eq!(extended.caret.line, extended.anchor.line + 1);
+        d.click_with(pos2(beta.left() + 4.0, beta.center().y), PointerButton::Secondary);
+        assert!(d.has("Copy"), "{:?}", d.visible_labels());
+        d.click_label("Stage Selected Lines (1)");
+        d.run_until("the line staged", |app| {
+            app.repo_state.as_ref().is_some_and(|repo| repo.working.staged.iter().any(|f| f.path == "notes.txt"))
+        });
+        let staged = git_output(&repo, &["diff", "--cached", "--", "notes.txt"]);
+        assert!(staged.contains("+beta 2") && !staged.contains("+alpha five"), "{staged}");
+    });
+}
+
+#[test]
+fn e2e_whitespace_toggle_hides_changes_at_line_ends() {
+    run_isolated("e2e_whitespace_toggle_hides_changes_at_line_ends", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("ws.txt"), "one\n  two\nthree\n").expect("write ws.txt");
+        git(&repo, &["add", "ws.txt"]);
+        git(&repo, &["commit", "-qm", "ws"]);
+        fs::write(repo.join("ws.txt"), "one\n    two  \nthree changed\n").expect("edit ws.txt");
+        let mut d = Driver::open(&repo);
+        open_unstaged_diff(&mut d, "ws.txt", "+three changed");
+        assert!(d.app.inspector_state.diff_content.as_deref().unwrap().contains("-  two"));
+        assert!(!d.app.config.diff_ignore_trim_whitespace);
+
+        d.click_label("Show Leading/Trailing Whitespace Differences");
+        assert!(d.app.config.diff_ignore_trim_whitespace);
+        d.run_until("the diff without whitespace changes", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|t| !t.contains("-  two") && t.contains("+three changed"))
+        });
+        d.click_label("Show Leading/Trailing Whitespace Differences");
+        assert!(!d.app.config.diff_ignore_trim_whitespace);
+        d.run_until("the whitespace changes back", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|t| t.contains("-  two"))
+        });
+    });
+}
+
+#[test]
+fn e2e_file_view_selects_and_searches_text() {
+    run_isolated("e2e_file_view_selects_and_searches_text", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("list.txt"), "apple\nbanana apple\ncherry\n").expect("write list.txt");
+        let mut d = Driver::open(&repo);
+        d.app.open_editor_file("list.txt".into());
+        d.settle();
+        let cherry = text_rect(&d, "cherry");
+        d.double_click(pos2(cherry.left() + 5.0, cherry.center().y));
+        assert_eq!(d.app.editor_view.selection.map(|s| (s.start().col, s.end().col)), Some((0, 6)));
+
+        d.key(Key::F, Modifiers::CTRL);
+        assert!(d.app.editor_view.find.open);
+        assert_eq!(d.app.editor_view.find.query, "cherry", "the search starts from the selection");
+        d.app.editor_view.find.query = "apple".into();
+        d.settle();
+        assert!(d.has("1 of 2"), "{:?}", d.visible_labels());
+        // Esc closes the search, then drops the selection, then closes the file.
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(!d.app.editor_view.find.open);
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(d.app.editor_view.selection.is_none());
+        assert!(d.app.editor_file_path.is_some());
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(d.app.editor_file_path.is_none());
+    });
+}
+
+#[test]
+fn e2e_graph_search_highlights_matching_commits_and_steps_through_them() {
+    run_isolated("e2e_graph_search_highlights_matching_commits_and_steps_through_them", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.key(Key::F, Modifiers::CTRL);
+        assert!(d.app.graph_search_open);
+        d.type_text("s");
+        d.settle();
+        // "second" and "base" both have an s: the newest is selected first.
+        assert_eq!(d.app.graph_search_hits.len(), 2);
+        assert!(d.has("1 of 2"), "{:?}", d.visible_labels());
+        let first = d.app.selected_hashes.iter().next().cloned().expect("a selected commit");
+        assert_eq!(first, d.app.graph_search_hits[0]);
+        d.click_label("Next Result (Enter, Down)");
+        assert!(d.has("2 of 2"), "current={:?}", d.app.graph_search_current);
+        assert!(d.app.selected_hashes.contains(&d.app.graph_search_hits[1]));
+        assert_eq!(d.app.graph_state.search_matches.as_ref().map(|m| m.len()), Some(2));
+
+        d.click_label("Message, author or SHA");
+        d.type_text("ec");
+        d.settle();
+        assert_eq!(d.app.graph_search_hits.len(), 1, "only \"second\" has \"sec\"");
+
+        // The filter button shows only the matching commits, read by git.
+        d.click_label("Show only matching commits (searches the whole history)");
+        assert!(d.app.graph_search_filter);
+        assert!(d.app.graph_state.search_matches.is_none());
+        d.run_until("the filtered graph", |app| {
+            !app.is_refreshing && app.repo_state.as_ref().is_some_and(|repo| repo.rows.iter().all(|r| r.subject != "base"))
+        });
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(!d.app.graph_search_open);
+        d.run_until("every commit again", |app| {
+            !app.is_refreshing && app.repo_state.as_ref().is_some_and(|repo| repo.rows.iter().any(|r| r.subject == "base"))
+        });
     });
 }

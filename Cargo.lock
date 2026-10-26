@@ -937,6 +937,7 @@ dependencies = [
  "image",
  "log",
  "open",
+ "regex",
  "rfd",
  "serde",
  "serde_json",

@@ -249,6 +249,11 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.diff.wordWrap", default = "default_false")]
     pub diff_word_wrap: bool,
 
+    /// Hide changes that are only whitespace at the start or end of lines in the diff view
+    /// (the diff header's "Show Leading/Trailing Whitespace Differences" toggle, off here).
+    #[serde(rename = "ctrlgit.diff.ignoreTrimWhitespace", default = "default_false")]
+    pub diff_ignore_trim_whitespace: bool,
+
     #[serde(
         rename = "ctrlgit.cherryPick.promptConfirmation",
         default = "default_true"
@@ -758,6 +763,7 @@ impl Default for AppConfig {
             flow_diff_collapse_unchanged: default_true(),
             diff_style: default_diff_style(),
             diff_word_wrap: default_false(),
+            diff_ignore_trim_whitespace: default_false(),
             cherry_pick_prompt_confirmation: default_true(),
             initial_load_commits: default_load_commits(),
             repository_refresh_interval_seconds: default_repository_refresh_interval_seconds(),
@@ -1037,6 +1043,7 @@ mod tests {
         assert!(config.git_in_process_reads);
         assert!(!config.git_use_custom_executable);
         assert!(!config.diff_word_wrap);
+        assert!(!config.diff_ignore_trim_whitespace);
         assert_eq!(config.git_executable_path, "");
         assert!(config.conflicts_hide_sidebar);
         assert_eq!(config.ui_theme, "dark-plus");
