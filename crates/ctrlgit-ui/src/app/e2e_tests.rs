@@ -4022,6 +4022,24 @@ fn e2e_diffs_and_refreshes_start_no_git_process() {
     });
 }
 
+/// The benchmarks read the repositories with no user or system git configuration, so their
+/// numbers compare between machines: a `diff.algorithm=histogram` in the developer's config
+/// alone makes the 100k-line diff take 8 s to read instead of 60 ms. Set
+/// `CTRLGIT_BENCH_USER_CONFIG=1` to measure with the developer's configuration.
+fn isolate_bench_config() {
+    if std::env::var_os("CTRLGIT_BENCH_USER_CONFIG").is_some() {
+        return;
+    }
+    let empty = std::env::temp_dir().join("ctrlgit_bench_empty_gitconfig");
+    fs::write(&empty, "").expect("write an empty git config");
+    // SAFETY: the first thing a benchmark does, before it starts the app and its threads; the
+    // benchmarks are run one at a time (`--ignored` with a filter).
+    unsafe {
+        std::env::set_var("GIT_CONFIG_GLOBAL", &empty);
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+    }
+}
+
 /// Frame times while moving around the graph of a large repository:
 /// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --lib bench_graph -- --ignored --nocapture`.
 #[test]
@@ -4030,6 +4048,7 @@ fn bench_graph_navigation() {
     let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
         return;
     };
+    isolate_bench_config();
     let repo = std::path::PathBuf::from(repo);
     let ctx = egui::Context::default();
     let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), CtrlGitConfig::default());
@@ -4150,6 +4169,7 @@ fn bench_compare_navigation() {
     let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
         return;
     };
+    isolate_bench_config();
     let base = std::env::var("CTRLGIT_BENCH_BASE").unwrap_or_else(|_| "HEAD~1".into());
     let repo = std::path::PathBuf::from(repo);
     let ctx = egui::Context::default();
@@ -4277,6 +4297,7 @@ fn bench_workflows() {
     let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
         return;
     };
+    isolate_bench_config();
     let repo = std::path::PathBuf::from(repo);
     let root = repo.to_string_lossy().to_string();
     let config = CtrlGitConfig::default();
@@ -4418,6 +4439,7 @@ fn bench_conflicts() {
     let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
         return;
     };
+    isolate_bench_config();
     let repo = canonical_path(&std::path::PathBuf::from(repo)).expect("canonicalize the repository");
     // Saving resolves files: every run starts from the merge stopped at all of its conflicts.
     git(&repo, &["reset", "-q", "--hard", "HEAD"]);

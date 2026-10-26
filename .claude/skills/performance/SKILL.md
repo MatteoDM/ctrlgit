@@ -69,9 +69,13 @@ somebody's repository.
   item at the top and its offset) so items above changing height don't move what is on screen
   (`compare_view::Stream`). Pad the content to the full computed height, and turn off
   `scroll.kinetic.rubber_band` when you set offsets yourself, or egui springs the view back.
-- **Long text** (diffs, files): lay the text out once — every row's top and height, the hunk
-  banners, the ruler's marks (`diff_view::DiffLayout`, `blame_view::FileLayout`), rebuilt only
-  when the text, the mode or the wrap width change — then find the first visible row by
+- **Long text** (diffs, files): parse and lay the text out once — the diff's lines as byte
+  ranges of the text (`diff_view::ParsedDiff`, nothing borrowed, so it is kept with the
+  layout instead of parsed every frame: 3 ms of a 100k-line diff's frame), every row's top and
+  height, the hunk banners, the ruler's marks (`diff_view::DiffLayout`,
+  `blame_view::FileLayout`), rebuilt only when the text, the mode or the wrap width change, and
+  shrunk to fit once built (a grown `Vec` can hold twice what it uses) — then find the first
+  visible row by
   binary search and paint only the rows inside the clip rect (`paint_rows`). What would
   otherwise be measured or searched per frame belongs to the layout: the widest line of each
   side (`widths`), side by side the nearest row with a line on each side (`prev_on_side`, for
@@ -87,6 +91,12 @@ somebody's repository.
   diff, where removed and added lines alternate: one rectangle per line, **27.8 ms per frame**
   on a 100k-line diff (5.8 ms once per lane). A shape-count test keeps it
   (`the_ruler_draws_a_few_rectangles_per_lane_however_long_the_diff`).
+- **Work found per block, not per line**: the changed-text tint is found per block of replaced
+  lines and kept per block, under a byte bound; a block too long to compare is known from its
+  lines' lengths (a lower bound of what the comparison counts) before any line is copied, and
+  is kept as one "changed as a whole" value instead of a range per line. The pointer's place in
+  the diff (`hit_test`, which lays out the line under it) is found once a frame and shared by
+  the press, the drag and the hover.
 - **Derive from a selection when it changes**: what the stage/discard actions take
   (`selected_lines`, `selected_changes`) is rebuilt only when the selection, the picked lines
   (`picked_version`) or the layout change (`selection_seen`) — Ctrl+A over a 100k-line diff is
@@ -181,7 +191,10 @@ python scripts/bench_repos.py compare <scratch>/big-compare     # 5 000 files ch
 python scripts/bench_repos.py history <scratch>/big-history     # 30 000 commits, 5 000 changes, a 100k-line diff
 ```
 
-Then, in release mode (debug is 10–50× slower and misleading):
+Then, in release mode (debug is 10–50× slower and misleading). The benchmarks run git and gix
+with no user or system configuration (`isolate_bench_config`), so the numbers compare between
+machines; `CTRLGIT_BENCH_USER_CONFIG=1` measures with yours (a `diff.algorithm=histogram` there
+alone makes the 100k-line diff take seconds to read):
 
 ```bash
 CTRLGIT_BENCH_REPO=<scratch>/big-compare cargo test --release -p ctrlgit-ui --lib bench_compare -- --ignored --nocapture
@@ -209,7 +222,10 @@ machine, after the work that introduced this skill:
 | heap after leaving Compare | 5 MB (was 235 MB) |
 | idle refresh tick, 5 000 changes / full refresh | 44 ms / 92 ms (was 222 ms / 347 ms) |
 | 100k-line diff, side by side | 7 ms per frame (was 17 ms) |
-| 100k-line diff, unified: idle / scroll frame (Linux dev machine) | 5.8 ms / 6.8 ms (was 27.8 ms / 23.4 ms with a ruler rectangle per line) |
+| 100k-line diff, unified: idle / scroll frame (Linux dev machine) | 2.3 ms / 2.7 ms (was 27.8 ms / 23.4 ms with a ruler rectangle per line, then 5.3 / 5.8 ms parsing the diff every frame) |
+| 100k-line diff, side by side: idle / scroll frame (Linux dev machine) | 2.2 ms / 2.9 ms (was 5.4 / 6.7 ms parsing the diff every frame) |
+| 100k-line diff: heap at the end of `bench_workflows` (Linux) | 33 MB (was 38.6 MB with both modes' layouts kept and grown vectors) |
+| Ctrl+F in the 100k-line diff, a key of the query (Linux) | 9 ms median (was 19.5 ms: every line's tabs expanded to search it) |
 | open a 200-line conflict until drawn | 11 ms, 0 git processes (was 360 ms, 10) |
 | Save a conflict and open the next one | 82 ms, 1 git process (was 490 ms, 16) |
 | 20 000-line conflict: idle / scroll frame | 1.3 ms / 1.6 ms (was 24 ms) |
@@ -219,14 +235,15 @@ To find where a frame goes, time `logic` and `ui` separately and bisect `ui()` w
 `Instant::now()` prints around its panels — that is how the PATH lookup was found. Remove the
 prints before committing.
 
-Known remaining costs worth attacking next: `parse_diff` runs every frame for the open diff
-(3 ms on 100k lines — cache an owned parse; it is most of the 5.8 ms above); with
-`diff.algorithm=histogram` the benchmark's 100k-line diff takes 8 s to read in process (`git
-diff` itself takes about a minute on it); `get_compare_files` still starts `git diff
---name-status` once per comparison (gix lacks git's exact rename detection here); `config_stamp`
-probes five config files on every in-process read (the conflict side labels make about eight
-reads: 7 ms here); the first frame of a very long conflict output (egui lays out the whole
-`TextEdit` once: 150 ms for 20 000 lines, then it reuses the laid-out lines).
+Known remaining costs worth attacking next: with `diff.algorithm=histogram` (in the user's
+config) the benchmark's 100k-line diff takes 8 s to read in process (`git diff` itself takes
+about a minute on it); `get_compare_files` still starts `git diff --name-status` once per
+comparison (gix lacks git's exact rename detection here); `config_stamp` probes five config
+files, and the system ones found, on every in-process read (the conflict side labels make about
+eight reads: 7 ms here); the first frame of a very long conflict output (egui lays out the whole
+`TextEdit` once: 150 ms for 20 000 lines, then it reuses the laid-out lines); a Ctrl+F query
+that matches a third of a 100k-line diff costs about 20 ms a key, twice the search, since the
+current match it selects searches for its occurrences too.
 
 ## Review checklist
 

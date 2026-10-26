@@ -4,6 +4,44 @@ Documento per una sessione nuova, senza contesto. Elenca ciò che la review degl
 ha trovato e **non** ha ancora corretto. Ogni voce dice dove, perché, come correggerla, come
 provarla e quando è fatta.
 
+## Stato (27/10/2026): voci 1–15 fatte, non committate
+
+Misure in release su `big-history` con la config git isolata (`isolate_bench_config`), HEAD
+`114e9b9` → working tree. Nessun altro benchmark peggiorato (compare, graph, conflicts ripetuti
+più volte: le differenze rientrano nel rumore).
+
+| | HEAD | dopo |
+|---|---|---|
+| diff 100k righe Unified, riposo / scroll | 5,31 / 5,82 ms | 2,31 / 2,70 ms |
+| diff 100k righe Side by side, riposo / scroll | 5,43 / 6,71 ms | 2,15 / 2,90 ms |
+| heap a fine `bench_workflows` | 38,6 MB | 33,0 MB |
+| Ctrl+F nel diff 100k, un tasto (mediana) | 19,5 ms | ~9 ms |
+| build release pulita / crate / binario | 334 s / 431 / 46,47 MB | 322 s / 406 / 46,31 MB |
+
+- 1 `ParsedDiff` posseduto dentro `DiffLayout`; `parse_diff` resta pura (costruita da lì).
+- 2 tolti `syntect`, `egui_extras`, `image` (eframe dipende già da `image` per l'icona).
+- 3a `SettingsState::system_git`; 3b percorso applicato su Enter/perdita focus; 3c il lettore
+  in-process declina se il git scelto elenca altri file di config di sistema
+  (`--show-scope`); `ConfigStamp` include i file di sistema trovati e il git scelto. Nota:
+  gix con le opzioni di default **non** interroga il git binario (`git_binary: false`): legge
+  solo la config di sistema (`/etc/gitconfig` su Unix, quella del git del PATH su Windows).
+- 4 `render_diff_content` riceve `DiffViewOptions`. 5 messaggio e pulsante "Show Whitespace
+  Changes"; il diff non si chiude se resta vuoto solo per gli spazi nascosti.
+- 6 il cambio modalità toglie il layout dell'altra; vettori `shrink_to_fit`. 7 cache inline per
+  blocco con limite in byte, blocchi troppo lunghi riconosciuti prima di copiare le righe.
+- 8 `hit_test` una volta per frame. 9 `Arc::ptr_eq`, mappa `u32`. 10 benchmark isolati
+  (`CTRLGIT_BENCH_USER_CONFIG=1` per la config utente). 11 commento spostato.
+- 12 era il **Compare** a mostrare Next prima di Previous (riga right-to-left); l'header del diff
+  era già giusto. Test sulle posizioni a schermo.
+- 13 tolti `SplitRow`/`SplitSide`/`build_split_rows`/`split_rows_in`, test riscritti su
+  `DiffLayout`. 14 USER_GUIDE corretta.
+- 15a `find_all`: query senza spazi cercata una volta sul testo intero; con spazi, solo le righe
+  che la contengono "come scritta" (spazi → `[ \t]+`). Resta ~20 ms per tasto quando la query
+  trova un terzo delle righe (la selezione del match cerca anche le sue occorrenze).
+- 15b la prima riga del grafo non è `WORKTREE`: un amend di HEAD era già visto. Il caso reale
+  era un altro branch riscritto con stesso numero di commit e stessa prima riga: chiave con
+  `graph_rows_epoch`.
+
 ## Stato di partenza
 
 - Branch `main`. Ultimo commit: `3e40d71 fix(diff): fast unified ruler, header-like hunk lines,

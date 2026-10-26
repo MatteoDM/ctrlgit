@@ -27,7 +27,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Ctrl+F in a diff or a file opens a find bar (match case, whole word, regular expression,
   "N of M", find in selection); the matches are marked in the overview ruler.
 - The diff header's ¶ button shows or hides changes that are only whitespace at the start or
-  end of lines (`ctrlgit.diff.ignoreTrimWhitespace`).
+  end of lines (`ctrlgit.diff.ignoreTrimWhitespace`); a file with only such changes says so,
+  with a button to show them.
 - The Compare tab gets the diff header's buttons that fit a stream of diffs: Previous/Next File
   (with wrap-around), whole file or changes only, and the whitespace toggle. Its changed files
   list has the Files explorer's right-click menus (Go to Diff, Copy File Path; Expand/Collapse
@@ -41,8 +42,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   encoding (Windows 1252, ISO 8859-x, Shift JIS, GBK, Big5, …) or guesses it.
 - **Settings → General → Performance** chooses the read backend (*Built-in fast reader
   (gitoxide) + git* or *Git only*) and the git executable: the one on `PATH`, or a custom one
-  typed or picked with **Browse…** (`ctrlgit.git.useCustomExecutable`,
-  `ctrlgit.git.executablePath`).
+  typed (used once confirmed with Enter) or picked with **Browse…**
+  (`ctrlgit.git.useCustomExecutable`, `ctrlgit.git.executablePath`). When the custom git reads
+  another system configuration than the built-in reader, reads go through git.
 
 ### Changed
 - The commit search (toolbar **Search**, Ctrl+F outside a diff or file) works as in GitKraken:
