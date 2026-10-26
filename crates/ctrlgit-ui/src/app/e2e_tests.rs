@@ -927,17 +927,16 @@ fn e2e_collapse_unchanged_off_shows_the_whole_file() {
         });
         d.settle();
 
-        // The diff header's button switches between the changes and the whole file, and the
-        // arrows step through the changes with wrap-around.
+        // The diff header's button switches between the changes and the whole file, the first
+        // change is focused automatically on open, and the arrows step through the changes
+        // with wrap-around.
         d.click_label("Show Full File");
         assert!(!d.app.config.flow_diff_collapse_unchanged);
         d.run_until("the whole file from the button", |app| {
             app.inspector_state.diff_content.as_deref().is_some_and(|diff| diff.contains(" line 1\n"))
         });
         d.settle();
-        d.click_label("Next Change");
-        d.settle();
-        assert_eq!(d.app.inspector_state.diff_selection.active_change, Some(0));
+        assert_eq!(d.app.inspector_state.diff_selection.active_change, Some(0), "first diff is focused automatically on open");
         d.click_label("Next Change");
         d.settle();
         assert_eq!(d.app.inspector_state.diff_selection.active_change, Some(1));

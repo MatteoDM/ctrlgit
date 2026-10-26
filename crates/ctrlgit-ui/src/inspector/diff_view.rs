@@ -24,10 +24,13 @@ pub struct DiffSelectionState {
     pub selected_changes: usize,
     /// The caret, the selected text and the Ctrl+F search.
     pub view: CodeViewState,
-    /// The change block (`0..blocks.len()`) the Previous/Next Change buttons stepped to.
+    /// The change block (`0..blocks.len()`) the Previous/Next Change buttons stepped to,
+    /// or the first change focused on open.
     pub active_change: Option<usize>,
     /// A pending Previous (`false`) or Next (`true`) Change step from the diff header.
     pub change_step: Option<bool>,
+    /// Whether the diff has focused its first change block on first display.
+    pub initial_focus: bool,
 }
 
 impl DiffSelectionState {
@@ -40,6 +43,7 @@ impl DiffSelectionState {
         self.view.dragging = None;
         self.active_change = None;
         self.change_step = None;
+        self.initial_focus = false;
     }
 
     /// Steps to the next (`forward = true`) or previous (`forward = false`) change block,
@@ -1155,6 +1159,14 @@ fn render_scrolled_diff(
         .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden);
     if let Some(offset) = ui.data_mut(|d| d.remove_temp::<f32>(offset_id)) {
         area = area.vertical_scroll_offset(offset);
+    } else if !state.initial_focus && !layout.blocks.is_empty() {
+        state.initial_focus = true;
+        state.active_change = Some(0);
+        let margin = (scroll_rect.height() * 0.25).max(2.0 * row_h);
+        let target = layout
+            .block_span(0)
+            .map_or(0.0, |(top, _)| (top - margin).max(0.0));
+        area = area.vertical_scroll_offset(target);
     }
     let mut requested_action = None;
     let output = ui
