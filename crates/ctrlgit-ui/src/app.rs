@@ -493,6 +493,10 @@ pub struct CtrlGitApp {
     pub diff_encoding: Option<&'static str>,
     /// The open diff, read as UTF-8, has bytes UTF-8 can't read (shown as U+FFFD).
     pub diff_has_invalid_utf8: bool,
+    /// When the open diff is shown without its whitespace-only changes: the diff shown, the
+    /// diff as git gave it and where each shown line is in it, so selected lines are staged,
+    /// unstaged or discarded from the real diff.
+    pub diff_whitespace_hidden: Option<(std::sync::Arc<str>, std::sync::Arc<str>, ctrlgit_core::text_diff::HiddenWhitespaceMap)>,
     /// The caret, the selection and the search of the open file.
     pub editor_view: CodeViewState,
     /// The encoding the open file was read in, and whether it has bytes it can't read.
@@ -785,6 +789,7 @@ impl CtrlGitApp {
             file_encodings: HashMap::new(),
             diff_encoding: None,
             diff_has_invalid_utf8: false,
+            diff_whitespace_hidden: None,
             editor_view: CodeViewState::default(),
             editor_encoding: ctrlgit_core::encoding::UTF8,
             editor_has_invalid_text: false,
@@ -2749,6 +2754,23 @@ impl CtrlGitApp {
         }
     }
 
+    /// The patch that stages, unstages or discards the lines selected in the open diff `diff`.
+    /// When it is shown without its whitespace-only changes, the patch is made from the diff
+    /// git gave, with the selected lines mapped back to it.
+    fn build_diff_selection_patch(&self, diff: &str, path: &str, mode: SelectedPatchMode) -> Option<String> {
+        let selected = &self.inspector_state.diff_selection.selected_lines;
+        match &self.diff_whitespace_hidden {
+            Some((shown, raw, map)) if **shown == *diff => {
+                let lines = selected
+                    .iter()
+                    .filter_map(|&(hunk, line)| map.get(hunk)?.get(line).copied().flatten())
+                    .collect();
+                build_selected_patch(raw, path, &lines, mode)
+            }
+            _ => build_selected_patch(diff, path, selected, mode),
+        }
+    }
+
     /// Shows or hides changes that are only whitespace at the start or end of lines, and reads
     /// the open diff again.
     fn toggle_trim_whitespace(&mut self) {
@@ -3816,12 +3838,16 @@ impl eframe::App for CtrlGitApp {
                 Ok(diff) => {
                     self.diff_encoding = read_in;
                     self.diff_has_invalid_utf8 = read_in.is_none() && diff.contains('\u{FFFD}');
-                    let diff = if self.config.diff_ignore_trim_whitespace && self.inspector_state.conflict_editor.is_none() {
-                        ctrlgit_core::text_diff::hide_trim_whitespace_changes(&diff)
+                    let diff: std::sync::Arc<str> = if self.config.diff_ignore_trim_whitespace && self.inspector_state.conflict_editor.is_none() {
+                        let (shown, map) = ctrlgit_core::text_diff::hide_trim_whitespace_changes_mapped(&diff);
+                        let shown: std::sync::Arc<str> = shown.into();
+                        self.diff_whitespace_hidden = Some((shown.clone(), diff.into(), map));
+                        shown
                     } else {
-                        diff
+                        self.diff_whitespace_hidden = None;
+                        diff.into()
                     };
-                    self.inspector_state.diff_content = Some(diff.into());
+                    self.inspector_state.diff_content = Some(diff);
                 }
                 Err(error) => {
                     self.inspector_state.diff_content = Some("".into());
@@ -5538,10 +5564,9 @@ impl eframe::App for CtrlGitApp {
                                 });
                             } else {
                                 // Lines read in another encoding than UTF-8 can't be staged one by one.
-                                // Hidden whitespace changes make context lines differ from the file.
+                                // With whitespace changes hidden, the lines are mapped back to the real diff.
                                 let selectable = self.inspector_state.is_working_tree
-                                    && self.diff_encoding.is_none_or(|name| name == ctrlgit_core::encoding::UTF8)
-                                    && !self.config.diff_ignore_trim_whitespace;
+                                    && self.diff_encoding.is_none_or(|name| name == ctrlgit_core::encoding::UTF8);
                                 if let Some(act) = render_diff_viewer(
                                     ui,
                                     diff,
@@ -5569,12 +5594,7 @@ impl eframe::App for CtrlGitApp {
                                     self.inspector_state.diff_selection.clear();
                                 }
                                 DiffAction::StageSelectedLines => {
-                                    let patch_opt = build_selected_patch(
-                                        diff,
-                                        &file.path,
-                                        &self.inspector_state.diff_selection.selected_lines,
-                                        SelectedPatchMode::Stage,
-                                    );
+                                    let patch_opt = self.build_diff_selection_patch(diff, &file.path, SelectedPatchMode::Stage);
                                     if let Some(patch) = patch_opt {
                                         let path = file.path.clone();
                                         self.queue_local_job(
@@ -5591,12 +5611,7 @@ impl eframe::App for CtrlGitApp {
                                     }
                                 }
                                 DiffAction::DiscardSelectedLines => {
-                                    let patch_opt = build_selected_patch(
-                                        diff,
-                                        &file.path,
-                                        &self.inspector_state.diff_selection.selected_lines,
-                                        SelectedPatchMode::Discard,
-                                    );
+                                    let patch_opt = self.build_diff_selection_patch(diff, &file.path, SelectedPatchMode::Discard);
                                     if let Some(patch) = patch_opt {
                                         self.request_destructive(DestructiveAction::DiscardSelectedPatch {
                                             file: file.clone(),
@@ -5607,12 +5622,7 @@ impl eframe::App for CtrlGitApp {
                                     }
                                 }
                                 DiffAction::UnstageSelectedLines => {
-                                    let patch_opt = build_selected_patch(
-                                        diff,
-                                        &file.path,
-                                        &self.inspector_state.diff_selection.selected_lines,
-                                        SelectedPatchMode::Unstage,
-                                    );
+                                    let patch_opt = self.build_diff_selection_patch(diff, &file.path, SelectedPatchMode::Unstage);
                                     if let Some(patch) = patch_opt {
                                         let path = file.path.clone();
                                         self.queue_local_job(

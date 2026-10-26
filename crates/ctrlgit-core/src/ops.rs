@@ -1926,6 +1926,19 @@ fn parse_hunk_header_starts(header: &str) -> (usize, usize) {
     (old_start, new_start)
 }
 
+/// The lines of a hunk with the index the diff view gives them: "\ No newline at end of file"
+/// lines take the index of the line after them, as the view leaves them out.
+fn numbered_hunk_lines(lines: &[String]) -> impl Iterator<Item = (usize, &String)> {
+    let mut next = 0usize;
+    lines.iter().map(move |line| {
+        let index = next;
+        if !line.starts_with('\\') {
+            next += 1;
+        }
+        (index, line)
+    })
+}
+
 pub fn build_selected_patch(
     diff_text: &str,
     file_path: &str,
@@ -1988,7 +2001,7 @@ pub fn build_selected_patch(
     // part of the deletion), the file remains on both sides: the patch changes it instead.
     let all_selected = |kind: char| {
         hunks_data.iter().enumerate().all(|(hunk_idx, (_, _, _, lines))| {
-            lines.iter().enumerate().all(|(line_idx, line)| {
+            numbered_hunk_lines(lines).all(|(line_idx, line)| {
                 !line.starts_with(kind) || selected_lines.contains(&(hunk_idx, line_idx))
             })
         })
@@ -2010,7 +2023,8 @@ pub fn build_selected_patch(
         let mut out_lines: Vec<String> = Vec::new();
         let mut has_changes = false;
 
-        for (line_idx, line) in lines.iter().enumerate() {
+        // Lines are numbered as the diff view numbers them: "\ No newline" lines don't count.
+        for (line_idx, line) in numbered_hunk_lines(&lines) {
             let is_sel = selected_lines.contains(&(hunk_idx, line_idx));
 
             if line.starts_with('+') {

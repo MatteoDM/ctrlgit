@@ -5198,7 +5198,7 @@ fn e2e_whitespace_toggle_hides_changes_at_line_ends() {
         fs::write(repo.join("ws.txt"), "one\n  two\nthree\n").expect("write ws.txt");
         git(&repo, &["add", "ws.txt"]);
         git(&repo, &["commit", "-qm", "ws"]);
-        fs::write(repo.join("ws.txt"), "one\n    two  \nthree changed\n").expect("edit ws.txt");
+        fs::write(repo.join("ws.txt"), "one\n    two  \nthree changed\nfour\n").expect("edit ws.txt");
         let mut d = Driver::open(&repo);
         open_unstaged_diff(&mut d, "ws.txt", "+three changed");
         assert!(d.app.inspector_state.diff_content.as_deref().unwrap().contains("-  two"));
@@ -5209,6 +5209,26 @@ fn e2e_whitespace_toggle_hides_changes_at_line_ends() {
         d.run_until("the diff without whitespace changes", |app| {
             app.inspector_state.diff_content.as_deref().is_some_and(|t| !t.contains("-  two") && t.contains("+three changed"))
         });
+        d.settle();
+
+        // Lines can still be staged: the patch is made from the real diff, without the hidden
+        // whitespace change.
+        let changed = text_rect(&d, "three changed");
+        d.click(pos2(changed.left() + 4.0, changed.center().y));
+        d.key(Key::ArrowUp, Modifiers::SHIFT);
+        assert_eq!(d.app.inspector_state.diff_selection.selected_changes, 2, "-three and +three changed");
+        assert!(d.has("Stage Selected (2)"), "{:?}", d.visible_labels());
+        d.click_label("Stage Selected (2)");
+        d.run_until("the lines staged", |app| {
+            app.repo_state.as_ref().is_some_and(|repo| repo.working.staged.iter().any(|f| f.path == "ws.txt"))
+        });
+        let staged = git_output(&repo, &["diff", "--cached", "--", "ws.txt"]);
+        assert!(staged.contains("+three changed") && !staged.contains("-  two") && !staged.contains("+four"), "{staged}");
+        d.run_until("the rest of the diff", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|t| !t.contains("+three changed") && t.contains("+four"))
+        });
+        d.settle();
+
         d.click_label("Show Leading/Trailing Whitespace Differences");
         assert!(!d.app.config.diff_ignore_trim_whitespace);
         d.run_until("the whitespace changes back", |app| {

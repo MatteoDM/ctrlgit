@@ -44,8 +44,26 @@ impl<'a> gix::diff::blob::TokenSource for Lines<'a> {
 /// text), and hunks left without changes are dropped. Line numbers stay right; the result
 /// is for reading, not for applying.
 pub fn hide_trim_whitespace_changes(diff: &str) -> String {
+    hide_trim_whitespace_changes_mapped(diff).0
+}
+
+/// For each hunk of a diff shown by [`hide_trim_whitespace_changes`], for each of its lines,
+/// the line of the original diff it is: `(hunk, line)`, counted as the diff view and
+/// `ops::build_selected_patch` count them (without `\ No newline` lines). `None` for the
+/// whitespace-only changes shown as context lines.
+pub type HiddenWhitespaceMap = Vec<Vec<Option<(usize, usize)>>>;
+
+/// A body line the diff view and the selected-lines patch count as a line of the hunk.
+fn is_counted_line(line: &str) -> bool {
+    !line.starts_with('\\') && !line.starts_with("--- ") && !line.starts_with("+++ ")
+}
+
+/// [`hide_trim_whitespace_changes`], with where each shown line comes from in `diff`, so that
+/// lines selected in what is shown can be staged, unstaged or discarded from `diff` itself.
+pub fn hide_trim_whitespace_changes_mapped(diff: &str) -> (String, HiddenWhitespaceMap) {
     let lines: Vec<&str> = diff.split_inclusive('\n').collect();
     let mut out = String::with_capacity(diff.len());
+    let mut map: HiddenWhitespaceMap = Vec::new();
     let mut at = 0;
     // Everything before the first hunk is the file header.
     while at < lines.len() && !lines[at].starts_with("@@") {
@@ -53,15 +71,28 @@ pub fn hide_trim_whitespace_changes(diff: &str) -> String {
         at += 1;
     }
     let mut kept_hunk = false;
+    let mut raw_hunk = 0usize;
     while at < lines.len() {
         // A hunk: its header, then lines up to the next header or file header.
         let header = lines[at];
         at += 1;
         let mut body = String::new();
+        let mut hunk_map: Vec<Option<(usize, usize)>> = Vec::new();
+        // The next counted line of this hunk in `diff`.
+        let mut raw_line = 0usize;
         let mut changed = false;
+        // Adds a line to the body; `raw` is its index in `diff`'s hunk, when it is one there.
+        let emit = |body: &mut String, hunk_map: &mut Vec<Option<(usize, usize)>>, text: &str, raw: Option<usize>| {
+            body.push_str(text);
+            if is_counted_line(text) {
+                hunk_map.push(raw.map(|line| (raw_hunk, line)));
+            }
+        };
         while at < lines.len() && !lines[at].starts_with("@@") && !lines[at].starts_with("diff ") {
             if !lines[at].starts_with('-') && !lines[at].starts_with('+') {
-                body.push_str(lines[at]);
+                let raw = is_counted_line(lines[at]).then_some(raw_line);
+                raw_line += usize::from(raw.is_some());
+                emit(&mut body, &mut hunk_map, lines[at], raw);
                 at += 1;
                 continue;
             }
@@ -73,31 +104,40 @@ pub fn hide_trim_whitespace_changes(diff: &str) -> String {
             while at < lines.len() && (lines[at].starts_with('+') || lines[at].starts_with('\\')) {
                 at += 1;
             }
+            // Each line's index in `diff`'s hunk.
+            let raw_index: Vec<Option<usize>> = lines[start..at]
+                .iter()
+                .map(|line| {
+                    let raw = is_counted_line(line).then_some(raw_line);
+                    raw_line += usize::from(raw.is_some());
+                    raw
+                })
+                .collect();
+            let raw_of = |index: usize| raw_index[index - start];
             let removed: Vec<&str> = lines[start..middle].iter().map(|l| l[1..].trim()).collect();
-            let added_lines: Vec<&str> = lines[middle..at].iter().filter(|l| l.starts_with('+')).copied().collect();
-            let added: Vec<&str> = added_lines.iter().map(|l| l[1..].trim()).collect();
+            let added_at: Vec<usize> = (middle..at).filter(|&i| lines[i].starts_with('+')).collect();
+            let added: Vec<&str> = added_at.iter().map(|&i| lines[i][1..].trim()).collect();
             let input = InternedInput::new(Lines(&removed), Lines(&added));
             let block = Diff::compute(Algorithm::Myers, &input);
             // Between the changes, the lines are equal once trimmed: one context line each.
-            let context = |from: usize, to: usize, body: &mut String| {
-                for line in &added_lines[from..to] {
-                    body.push(' ');
-                    body.push_str(&line[1..]);
+            let context = |from: usize, to: usize, body: &mut String, hunk_map: &mut Vec<Option<(usize, usize)>>| {
+                for &i in &added_at[from..to] {
+                    emit(body, hunk_map, &format!(" {}", &lines[i][1..]), None);
                 }
             };
             let mut new_at = 0;
             for hunk in block.hunks() {
-                context(new_at, hunk.after.start as usize, &mut body);
-                for line in &lines[start + hunk.before.start as usize..start + hunk.before.end as usize] {
-                    body.push_str(line);
+                context(new_at, hunk.after.start as usize, &mut body, &mut hunk_map);
+                for i in start + hunk.before.start as usize..start + hunk.before.end as usize {
+                    emit(&mut body, &mut hunk_map, lines[i], raw_of(i));
                 }
-                for line in &added_lines[hunk.after.start as usize..hunk.after.end as usize] {
-                    body.push_str(line);
+                for &i in &added_at[hunk.after.start as usize..hunk.after.end as usize] {
+                    emit(&mut body, &mut hunk_map, lines[i], raw_of(i));
                 }
                 changed = true;
                 new_at = hunk.after.end as usize;
             }
-            context(new_at, added.len(), &mut body);
+            context(new_at, added.len(), &mut body, &mut hunk_map);
             // "\ No newline at end of file" stays after the lines it follows.
             for line in &lines[middle..at] {
                 if line.starts_with('\\') {
@@ -105,9 +145,11 @@ pub fn hide_trim_whitespace_changes(diff: &str) -> String {
                 }
             }
         }
+        raw_hunk += 1;
         if changed {
             out.push_str(header);
             out.push_str(&body);
+            map.push(hunk_map);
             kept_hunk = true;
         }
         // A combined diff of several files: copy the next file's header.
@@ -116,7 +158,7 @@ pub fn hide_trim_whitespace_changes(diff: &str) -> String {
             at += 1;
         }
     }
-    if kept_hunk { out } else { String::new() }
+    if kept_hunk { (out, map) } else { (String::new(), Vec::new()) }
 }
 
 #[cfg(test)]
@@ -136,6 +178,15 @@ mod tests {
         // Real changes are untouched.
         let real = "@@ -1,2 +1,2 @@\n-one\n+two\n same\n\\ No newline at end of file\n";
         assert_eq!(hide_trim_whitespace_changes(real), real);
+    }
+
+    #[test]
+    fn shown_lines_map_back_to_the_lines_of_the_original_diff() {
+        let diff = "--- a/f\n+++ b/f\n@@ -1,1 +1,1 @@\n-a \n+ a\n@@ -5,4 +5,4 @@\n keep\n-    indented\n-old value\n+\tindented  \n+new value\n tail\n";
+        let (shown, map) = hide_trim_whitespace_changes_mapped(diff);
+        assert_eq!(shown, "--- a/f\n+++ b/f\n@@ -5,4 +5,4 @@\n keep\n \tindented  \n-old value\n+new value\n tail\n");
+        // The first hunk is gone; the indentation change is a context line with no change behind it.
+        assert_eq!(map, vec![vec![Some((1, 0)), None, Some((1, 2)), Some((1, 4)), Some((1, 5))]]);
     }
 
     #[test]
