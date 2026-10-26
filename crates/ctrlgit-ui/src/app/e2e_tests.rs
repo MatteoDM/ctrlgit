@@ -959,6 +959,65 @@ fn e2e_blame_settings_hide_and_reread_blame() {
 }
 
 #[test]
+fn e2e_diff_stays_where_it_is_scrolled_after_esc_and_staging() {
+    run_isolated("e2e_diff_stays_where_it_is_scrolled_after_esc_and_staging", |area| {
+        let repo = fixture_repo(area);
+        let body: String = (0..400).map(|n| format!("line {n}\n")).collect();
+        fs::write(repo.join("long.txt"), &body).expect("write long.txt");
+        git(&repo, &["add", "long.txt"]);
+        git(&repo, &["commit", "-qm", "long"]);
+        let edited: String = (0..400)
+            .map(|n| if n % 40 == 0 { format!("CHANGED {n}\n") } else { format!("line {n}\n") })
+            .collect();
+        fs::write(repo.join("long.txt"), edited).expect("edit long.txt");
+        let mut d = Driver::open(&repo);
+        let file = FileChange { status: "M".into(), path: "long.txt".into(), old_path: None };
+        d.app.inspector_state.selected_file = Some(file.clone());
+        d.app.inspector_state.is_working_tree = true;
+        d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+        d.run_until("the diff", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|diff| diff.contains("+CHANGED 360"))
+        });
+        d.settle();
+        assert!(d.has("CHANGED 0"), "the first change is in view on open");
+        d.click_label("Previous Change");
+        d.settle();
+        assert!(d.has("CHANGED 360") && !d.has("CHANGED 0"), "at the last change");
+
+        // A click places the caret; Esc drops it and the diff stays where it is.
+        d.click_label("CHANGED 360");
+        d.settle();
+        assert!(d.app.inspector_state.diff_selection.view.selection.is_some());
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert!(d.app.inspector_state.diff_selection.view.selection.is_none());
+        assert!(d.app.inspector_state.selected_file.is_some(), "the first Esc keeps the diff open");
+        assert!(d.has("CHANGED 360") && !d.has("CHANGED 0"), "Esc keeps the diff where it is");
+
+        // Staging the line under the caret reads the diff again, still at the same place.
+        d.click_label("CHANGED 360");
+        d.settle();
+        d.context_click_label("CHANGED 360");
+        d.click_label("Stage Selected Lines (1)");
+        let index = repo.clone();
+        d.run_until("the line to be staged", move |_| git_stdout(&index, &["show", ":long.txt"]).contains("CHANGED 360"));
+        d.run_until("the diff read again", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|diff| !diff.contains("+CHANGED 360"))
+        });
+        d.settle();
+        assert!(!d.has("CHANGED 0"), "staging keeps the diff where it is");
+
+        // Closing the diff frees its layout.
+        assert!(crate::inspector::diff_view::diff_layouts_kept(&d.ctx) > 0);
+        d.key(Key::Escape, Modifiers::NONE);
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert!(d.app.inspector_state.diff_content.is_none(), "Esc closed the diff");
+        assert_eq!(crate::inspector::diff_view::diff_layouts_kept(&d.ctx), 0);
+    });
+}
+
+#[test]
 fn e2e_collapse_unchanged_off_shows_the_whole_file() {
     run_isolated("e2e_collapse_unchanged_off_shows_the_whole_file", |area| {
         let repo = fixture_repo(area);

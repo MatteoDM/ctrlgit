@@ -354,9 +354,14 @@ pub fn overview_ruler(
         x0
     };
 
-    // Thousands of marks fall on a few hundred pixels: draw each pixel row once per kind.
+    // Thousands of marks fall on a few hundred pixels: draw each pixel row once per lane. Each
+    // lane joins its own marks, so kinds that alternate (a removed line, then an added one, all
+    // through a unified diff) still make a few rectangles, not one per line.
     let paint_marks = |marks: &[RulerMark]| {
-        let mut pending: Option<(f32, f32, MarkKind)> = None;
+        const REMOVED: usize = 0;
+        const ADDED: usize = 1;
+        const MATCHES: usize = 2;
+        let mut pending: [Option<(f32, f32, MarkKind)>; 3] = [None; 3];
         let flush = |(top, bottom, kind): (f32, f32, MarkKind)| {
             let fill = |(left, right): (f32, f32), top: f32, bottom: f32, color| {
                 painter.rect_filled(
@@ -368,11 +373,8 @@ pub fn overview_ruler(
             let bottom = bottom.max(top + 2.0);
             match kind {
                 MarkKind::Added => fill(added_lane, top, bottom, diff_add()),
-                MarkKind::Removed => fill(removed_lane, top, bottom, diff_del()),
-                MarkKind::Modified => {
-                    fill(removed_lane, top, bottom, diff_del());
-                    fill(added_lane, top, bottom, diff_add());
-                }
+                // A modified row is split into its removed and added lanes above.
+                MarkKind::Removed | MarkKind::Modified => fill(removed_lane, top, bottom, diff_del()),
                 // Short lines, not proportional blocks.
                 MarkKind::Occurrence => fill(
                     match_lane,
@@ -390,21 +392,30 @@ pub fn overview_ruler(
         };
         for mark in marks {
             let (top, bottom) = (to_y(mark.top).floor(), to_y(mark.bottom));
-            match pending {
-                Some((p_top, p_bottom, kind))
-                    if kind == mark.kind && top <= p_bottom.max(p_top + 2.0) =>
-                {
-                    pending = Some((p_top, p_bottom.max(bottom), kind));
-                }
-                _ => {
-                    if let Some(done) = pending.take() {
-                        flush(done);
+            let lanes: &[(usize, MarkKind)] = match mark.kind {
+                MarkKind::Removed => &[(REMOVED, MarkKind::Removed)],
+                MarkKind::Added => &[(ADDED, MarkKind::Added)],
+                MarkKind::Modified => &[(REMOVED, MarkKind::Removed), (ADDED, MarkKind::Added)],
+                MarkKind::Occurrence => &[(MATCHES, MarkKind::Occurrence)],
+                MarkKind::FindMatch => &[(MATCHES, MarkKind::FindMatch)],
+            };
+            for &(lane, kind) in lanes {
+                match pending[lane] {
+                    Some((p_top, p_bottom, p_kind))
+                        if p_kind == kind && top <= p_bottom.max(p_top + 2.0) =>
+                    {
+                        pending[lane] = Some((p_top, p_bottom.max(bottom), kind));
                     }
-                    pending = Some((top, bottom, mark.kind));
+                    _ => {
+                        if let Some(done) = pending[lane].take() {
+                            flush(done);
+                        }
+                        pending[lane] = Some((top, bottom, kind));
+                    }
                 }
             }
         }
-        if let Some(done) = pending {
+        for done in pending.into_iter().flatten() {
             flush(done);
         }
     };
@@ -618,19 +629,32 @@ pub fn encoding_picker(
     chosen
 }
 
-/// A few derived views of the documents on screen, kept between frames: at most `CAPACITY`, the
-/// least recently used one dropped first, so a long comparison doesn't keep one per file.
-pub fn cached<T: Send + Sync + 'static>(
+/// What a value kept by [`cached`] holds in memory, for the cache's bound.
+pub trait CacheSize {
+    fn heap_bytes(&self) -> usize;
+}
+
+type CacheEntries<T> = Arc<Mutex<Vec<(Id, Arc<T>)>>>;
+
+fn cache_slot(slot: &'static str) -> Id {
+    Id::unique(("code_view_cache", slot))
+}
+
+/// A few derived views of the documents on screen, kept between frames in `slot` (one per
+/// kind of view, so each view frees its own): at most `CAPACITY` of them and `MAX_BYTES`
+/// together, the least recently used one dropped first, so a long comparison doesn't keep one
+/// per file. The view's owner frees its slot with [`release_cached`] when the view closes.
+pub fn cached<T: CacheSize + Send + Sync + 'static>(
     ui: &Ui,
+    slot: &'static str,
     id: Id,
     valid: impl Fn(&T) -> bool,
     build: impl FnOnce() -> T,
 ) -> Arc<T> {
     const CAPACITY: usize = 16;
-    type Entries<T> = Arc<std::sync::Mutex<Vec<(Id, Arc<T>)>>>;
-    let slot = Id::unique(("code_view_cache", std::any::type_name::<T>()));
-    let entries: Entries<T> =
-        ui.data_mut(|d| d.get_temp_mut_or_default::<Entries<T>>(slot).clone());
+    const MAX_BYTES: usize = 64 << 20;
+    let entries: CacheEntries<T> =
+        ui.data_mut(|d| d.get_temp_mut_or_default::<CacheEntries<T>>(cache_slot(slot)).clone());
     let mut entries = entries.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(at) = entries
         .iter()
@@ -647,7 +671,24 @@ pub fn cached<T: Send + Sync + 'static>(
     if entries.len() > CAPACITY {
         entries.remove(0);
     }
+    // Only on a miss: the sizes grow a little while a view is drawn (its changed-text cache).
+    let mut bytes: usize = entries.iter().map(|(_, value)| value.heap_bytes()).sum();
+    while bytes > MAX_BYTES && entries.len() > 1 {
+        bytes -= entries.remove(0).1.heap_bytes();
+    }
     value
+}
+
+/// How many values of type `T` [`cached`] keeps in `slot`, for tests.
+#[cfg(test)]
+pub fn cached_len<T: Send + Sync + 'static>(ctx: &egui::Context, slot: &'static str) -> usize {
+    ctx.data_mut(|d| d.get_temp::<CacheEntries<T>>(cache_slot(slot)))
+        .map_or(0, |entries| entries.lock().map_or(0, |entries| entries.len()))
+}
+
+/// Frees what [`cached`] keeps in `slot` for values of type `T`.
+pub fn release_cached<T: Send + Sync + 'static>(ctx: &egui::Context, slot: &'static str) {
+    ctx.data_mut(|d| d.remove_temp::<CacheEntries<T>>(cache_slot(slot)));
 }
 
 /// A place in a document: a line (its index in the document) and a byte of its text with
@@ -1067,7 +1108,12 @@ impl CodeViewState {
 
     /// The text whose other occurrences are highlighted: the selection, when it is part of
     /// one line and not only whitespace. A selected whole word matches whole words only.
+    /// Not while the mouse is still dragging it: each move would search the whole document
+    /// again; the occurrences show when the button is released.
     pub fn occurrence_query(&self, doc: &dyn CodeDocument) -> Option<MatchKey> {
+        if self.dragging.is_some() {
+            return None;
+        }
         let selection = self
             .selection
             .filter(|s| !s.is_empty() && s.anchor.line == s.caret.line)?;
@@ -1544,6 +1590,41 @@ mod tests {
             assert_eq!(joined, text, "rows cover the text");
             assert!(rows(text, 7).iter().all(|r| r.chars().count() <= 7));
         }
+    }
+
+    struct Lines(Vec<&'static str>);
+
+    impl CodeDocument for Lines {
+        fn line_count(&self) -> u32 {
+            self.0.len() as u32
+        }
+        fn text(&self, line: u32) -> Cow<'_, str> {
+            Cow::Borrowed(self.0[line as usize])
+        }
+        fn raw(&self, line: u32) -> &str {
+            self.0[line as usize]
+        }
+        fn on_side(&self, _side: u8, _line: u32) -> bool {
+            true
+        }
+        fn home_side(&self, _line: u32) -> u8 {
+            0
+        }
+    }
+
+    #[test]
+    fn occurrences_are_looked_for_once_the_drag_ends() {
+        let doc = Lines(vec!["value = 1", "other = value"]);
+        let mut state = CodeViewState {
+            selection: Some(TextSelection { side: 0, anchor: TextPos::new(0, 0), caret: TextPos::new(0, 5) }),
+            dragging: Some(DragMode::Text),
+            ..Default::default()
+        };
+        assert_eq!(state.occurrence_query(&doc), None, "not on every move of a drag");
+        state.dragging = None;
+        let key = state.occurrence_query(&doc).expect("a query once released");
+        assert_eq!(key.query, "value");
+        assert!(key.whole_word);
     }
 
     #[test]

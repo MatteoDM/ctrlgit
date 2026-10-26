@@ -449,7 +449,7 @@ pub struct CtrlGitApp {
     pub compare_last_key: Option<(String, String)>,
     pub compare_files_filter: String,
     /// Diffs of the files in or near the view, by path (see `compare_view`).
-    pub compare_diff_cache: HashMap<String, String>,
+    pub compare_diff_cache: HashMap<String, std::sync::Arc<str>>,
     /// Bytes of diff text in `compare_diff_cache`.
     compare_diff_bytes: usize,
     compare_tx: crossbeam_channel::Sender<CompareMessage>,
@@ -496,6 +496,9 @@ pub struct CtrlGitApp {
     /// When the open diff is shown without its whitespace-only changes: the diff shown, the
     /// diff as git gave it and where each shown line is in it, so selected lines are staged,
     /// unstaged or discarded from the real diff.
+    /// Whether the diff view and the file view were open last frame: when one closes, it
+    /// frees its layouts.
+    views_open: (bool, bool),
     pub diff_whitespace_hidden: Option<(std::sync::Arc<str>, std::sync::Arc<str>, ctrlgit_core::text_diff::HiddenWhitespaceMap)>,
     /// The caret, the selection and the search of the open file.
     pub editor_view: CodeViewState,
@@ -790,6 +793,7 @@ impl CtrlGitApp {
             diff_encoding: None,
             diff_has_invalid_utf8: false,
             diff_whitespace_hidden: None,
+            views_open: (false, false),
             editor_view: CodeViewState::default(),
             editor_encoding: ctrlgit_core::encoding::UTF8,
             editor_has_invalid_text: false,
@@ -2495,7 +2499,8 @@ impl CtrlGitApp {
                     .as_ref()
                     .is_some_and(|selected| selected.path == file.path);
                 if still_selected {
-                    self.inspector_state.diff_selection.clear();
+                    // The same diff, without the lines just staged: it stays where it was.
+                    self.inspector_state.diff_selection.clear_selection();
                     self.request_file_diff(source, &file, false);
                     self.diff_close_if_empty = Some(self.diff_request_id);
                 }
@@ -2707,6 +2712,9 @@ impl CtrlGitApp {
         set_collapse_unchanged(collapse);
         self.clear_compare_diffs();
         self.reload_open_diff();
+        // The whole file or only the changes: what was on screen is elsewhere, so the diff
+        // scrolls to its first change again.
+        self.inspector_state.diff_selection.initial_focus = false;
     }
 
     /// Reads the open diff again (another context, another encoding), keeping it on screen
@@ -2734,7 +2742,7 @@ impl CtrlGitApp {
         } else {
             return;
         };
-        self.inspector_state.diff_selection.clear();
+        self.inspector_state.diff_selection.clear_selection();
         self.request_file_diff(source, &file, false);
     }
 
@@ -3816,8 +3824,16 @@ impl eframe::App for CtrlGitApp {
         if self.active_tab == AppTab::Compare {
             self.request_compare_diffs();
         } else {
-            self.release_compare_memory();
+            self.release_compare_memory(ctx);
         }
+        let views_open = (self.inspector_state.diff_content.is_some(), self.editor_file_content.is_some());
+        if self.views_open.0 && !views_open.0 {
+            crate::inspector::diff_view::release_diff_layouts(ctx);
+        }
+        if self.views_open.1 && !views_open.1 {
+            crate::inspector::blame_view::release_file_layouts(ctx);
+        }
+        self.views_open = views_open;
 
         while let Ok(message) = self.blame_rx.try_recv() {
             self.receive_blame(message);
@@ -4278,7 +4294,7 @@ impl eframe::App for CtrlGitApp {
                 && (!self.inspector_state.diff_selection.selected_lines.is_empty()
                     || self.inspector_state.diff_selection.view.selection.is_some())
             {
-                self.inspector_state.diff_selection.clear();
+                self.inspector_state.diff_selection.clear_selection();
             } else if self.inspector_state.selected_file.is_some() {
                 self.inspector_state.conflict_editor = None;
                 self.inspector_state.selected_file = None;
@@ -5612,7 +5628,7 @@ impl eframe::App for CtrlGitApp {
                         if let Some(act) = diff_action {
                             match act {
                                 DiffAction::ClearSelection => {
-                                    self.inspector_state.diff_selection.clear();
+                                    self.inspector_state.diff_selection.clear_selection();
                                 }
                                 DiffAction::StageSelectedLines => {
                                     let patch_opt = self.build_diff_selection_patch(diff, &file.path, SelectedPatchMode::Stage);

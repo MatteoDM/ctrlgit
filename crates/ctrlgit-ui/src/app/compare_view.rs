@@ -416,11 +416,12 @@ impl CtrlGitApp {
     /// Frees what the Compare tab holds once it is no longer shown: its diffs, the copies the
     /// core cache keeps of them, and the spare repository handles that read them. The files,
     /// and where the view was, stay for when the tab is shown again.
-    pub(super) fn release_compare_memory(&mut self) {
+    pub(super) fn release_compare_memory(&mut self, ctx: &egui::Context) {
         if self.compare_diff_cache.is_empty() && self.compare_diff_pending.is_empty() {
             return;
         }
         self.clear_compare_diffs();
+        crate::inspector::diff_view::release_embedded_diff_layouts(ctx);
         ctrlgit_core::git::inproc_cache::forget_compare_diffs();
         ctrlgit_core::git::inproc::release_idle_handles();
     }
@@ -538,7 +539,7 @@ impl CtrlGitApp {
                     self.compare_stream.measured[idx] = None;
                 }
                 self.compare_diff_bytes += diff.len();
-                if let Some(old) = self.compare_diff_cache.insert(path, diff) {
+                if let Some(old) = self.compare_diff_cache.insert(path, diff.into()) {
                     self.compare_diff_bytes -= old.len();
                 }
             }

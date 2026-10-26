@@ -53,9 +53,10 @@ pub fn hide_trim_whitespace_changes(diff: &str) -> String {
 /// whitespace-only changes shown as context lines.
 pub type HiddenWhitespaceMap = Vec<Vec<Option<(usize, usize)>>>;
 
-/// A body line the diff view and the selected-lines patch count as a line of the hunk.
+/// A body line the diff view and the selected-lines patch count as a line of the hunk: all
+/// but "\\ No newline at end of file" (`--- x` inside a hunk is a removed line `-- x`).
 fn is_counted_line(line: &str) -> bool {
-    !line.starts_with('\\') && !line.starts_with("--- ") && !line.starts_with("+++ ")
+    !line.starts_with('\\')
 }
 
 /// [`hide_trim_whitespace_changes`], with where each shown line comes from in `diff`, so that
@@ -187,6 +188,15 @@ mod tests {
         assert_eq!(shown, "--- a/f\n+++ b/f\n@@ -5,4 +5,4 @@\n keep\n \tindented  \n-old value\n+new value\n tail\n");
         // The first hunk is gone; the indentation change is a context line with no change behind it.
         assert_eq!(map, vec![vec![Some((1, 0)), None, Some((1, 2)), Some((1, 4)), Some((1, 5))]]);
+    }
+
+    #[test]
+    fn lines_that_look_like_file_headers_are_lines_of_the_hunk() {
+        // `--- x` and `+++ y` inside a hunk are the removed `-- x` and the added `++ y`.
+        let diff = "--- a/q.sql\n+++ b/q.sql\n@@ -1,3 +1,3 @@\n a\n--- old\n+++ new\n b\n";
+        let (shown, map) = hide_trim_whitespace_changes_mapped(diff);
+        assert_eq!(shown, diff);
+        assert_eq!(map, vec![vec![Some((0, 0)), Some((0, 1)), Some((0, 2)), Some((0, 3))]]);
     }
 
     #[test]

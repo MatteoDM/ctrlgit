@@ -1949,8 +1949,8 @@ pub fn build_selected_patch(
         return None;
     }
 
-    let mut is_new_file = diff_text.lines().any(|l| l.starts_with("--- /dev/null"));
-    let mut is_deleted_file = diff_text.lines().any(|l| l.starts_with("+++ /dev/null"));
+    let mut is_new_file = false;
+    let mut is_deleted_file = false;
 
     let mut hunks_data: Vec<(String, usize, usize, Vec<String>)> = Vec::new();
     let mut current_header = String::new();
@@ -1960,11 +1960,23 @@ pub fn build_selected_patch(
     let mut in_hunk = false;
 
     for line in diff_text.lines() {
-        if line.starts_with("diff --git")
-            || line.starts_with("index ")
-            || line.starts_with("--- ")
-            || line.starts_with("+++ ")
-        {
+        // The header (`diff --git`, `index`, `---`, `+++`) is what comes before the first
+        // `@@`; inside a hunk, `--- x` is a removed line `-- x`, as the diff view reads it.
+        if line.starts_with("diff ") {
+            if in_hunk {
+                hunks_data.push((
+                    std::mem::take(&mut current_header),
+                    current_old_start,
+                    current_new_start,
+                    std::mem::take(&mut current_lines),
+                ));
+            }
+            in_hunk = false;
+            continue;
+        }
+        if !in_hunk && !line.starts_with("@@") {
+            is_new_file |= line.starts_with("--- /dev/null");
+            is_deleted_file |= line.starts_with("+++ /dev/null");
             continue;
         }
 

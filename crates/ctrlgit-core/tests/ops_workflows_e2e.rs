@@ -1654,6 +1654,30 @@ fn some_lines_of_new_and_deleted_files_are_staged_unstaged_and_discarded() {
 }
 
 #[test]
+fn lines_that_look_like_file_headers_are_staged_and_discarded_like_the_others() {
+    use ctrlgit_core::ops::{SelectedPatchMode, build_selected_patch};
+    let area = TestArea::new("header_like_lines");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    // Removing `-- old` and adding `++ new` print as `--- old` and `+++ new` in the hunk.
+    commit_file(&repo, "q.sql", "a\n-- old\nb\n", "base");
+    fs::write(repo.join("q.sql"), "a\n++ new\nb\n-- extra\n").expect("edit file");
+    let diff = get_file_diff(root, &DiffSource::Unstaged, "q.sql", "M").expect("diff");
+    assert!(diff.contains("\n--- old\n+++ new\n"), "{diff}");
+
+    let patch = build_selected_patch(&diff, "q.sql", &selected(&[(0, 1), (0, 2)]), SelectedPatchMode::Stage)
+        .expect("patch");
+    stage_selected_patch(root, &patch).expect("stage the replaced line");
+    assert_eq!(git(&repo, &["show", ":q.sql"]), "a\n++ new\nb");
+
+    let diff = get_file_diff(root, &DiffSource::Unstaged, "q.sql", "M").expect("rest of the diff");
+    let patch = build_selected_patch(&diff, "q.sql", &selected(&[(0, 3)]), SelectedPatchMode::Discard)
+        .expect("patch");
+    discard_selected_patch(root, &patch).expect("discard the added line");
+    assert_eq!(fs::read_to_string(repo.join("q.sql")).unwrap(), "a\n++ new\nb\n");
+}
+
+#[test]
 fn a_selection_reaching_the_root_commit_compares_from_the_empty_tree() {
     let area = TestArea::new("root_compare");
     let repo = area.repo("repo");

@@ -22,7 +22,7 @@ cargo test -p ctrlgit-ui --lib app::e2e_tests       # UI flow change
 cargo test --workspace --locked
 ```
 
-It takes ~1–2 minutes after a build; run it in the background. All ~140 tests should pass. A
+It takes ~1–2 minutes after a build; run it in the background. All ~380 tests should pass. A
 failure is real: report it with the output — don't retry until green or weaken an assertion.
 `--locked` fails if `Cargo.lock` is stale: if you changed dependencies, run `cargo build` once to
 update the lockfile and commit it.

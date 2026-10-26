@@ -174,11 +174,13 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
         },
     );
 
+    let diff_text: std::sync::Arc<str> = diff.into();
+    let file_text: std::sync::Arc<str> = "fn main() {}\n".into();
     frame(&ctx, |ui| {
         assert!(
             render_diff_viewer(
                 ui,
-                diff,
+                &diff_text,
                 "src/file.rs",
                 &mut unified,
                 &mut selection,
@@ -188,12 +190,12 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             )
             .is_none()
         );
-        render_diff_content(ui, diff, "src/file.rs", DiffMode::Unified);
-        assert!(render_unified(ui, &parsed, &mut selection, true, false).is_none());
+        render_diff_content(ui, &diff_text, "src/file.rs", DiffMode::Unified);
+        assert!(render_unified(ui, &diff_text, &parsed, &mut selection, true, false).is_none());
         assert!(
             render_diff_viewer(
                 ui,
-                diff,
+                &diff_text,
                 "src/file.rs",
                 &mut split_mode,
                 &mut selection,
@@ -203,8 +205,8 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             )
             .is_none()
         );
-        render_diff_content(ui, diff, "src/file.rs", DiffMode::SideBySide);
-        render_clean_code(ui, "src/file.rs", "fn main() {}\n", false, &mut CodeViewState::default());
+        render_diff_content(ui, &diff_text, "src/file.rs", DiffMode::SideBySide);
+        render_clean_code(ui, "src/file.rs", &file_text, false, &mut CodeViewState::default());
         let heat = BlameHeat::from_config(&CtrlGitConfig::default());
         assert!(heat.is_some(), "the age heat-map is on by default");
         render_interactive_blame(ui, "src/file.rs", &blame, heat, &mut selected_commit);
@@ -213,7 +215,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                 ui,
                 "/tmp",
                 "src/file.rs",
-                "fn main() {}\n",
+                &file_text,
                 Some(&blame),
                 false,
                 true,

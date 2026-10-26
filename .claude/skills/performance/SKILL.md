@@ -69,10 +69,29 @@ somebody's repository.
   item at the top and its offset) so items above changing height don't move what is on screen
   (`compare_view::Stream`). Pad the content to the full computed height, and turn off
   `scroll.kinetic.rubber_band` when you set offsets yourself, or egui springs the view back.
-- **Long text** (diffs): skip invisible rows arithmetically, as one block of space
-  (`diff_view::visible_rows`), and build per-row data only for the visible range
-  (`split_rows_in`). Don't measure every line every frame: cache derived metrics keyed by the
-  content (`split_widths` in egui temp memory).
+- **Long text** (diffs, files): lay the text out once — every row's top and height, the hunk
+  banners, the ruler's marks (`diff_view::DiffLayout`, `blame_view::FileLayout`), rebuilt only
+  when the text, the mode or the wrap width change — then find the first visible row by
+  binary search and paint only the rows inside the clip rect (`paint_rows`). What would
+  otherwise be measured or searched per frame belongs to the layout: the widest line of each
+  side (`widths`), side by side the nearest row with a line on each side (`prev_on_side`, for
+  a pointer over a long run of additions), a file's line count (`LineCount`).
+- **Key derived data by the text, not by its address**: a freed allocation is the first one the
+  allocator hands to the next text of that size, so `(ptr, len)` keys go stale and can slice a
+  string at the wrong bytes. Keep the text in an `Arc<str>` and give the cached value a
+  `Weak<str>` of it (`DiffLayout::is_for`): while the weak is alive the address can't be
+  reused, so the same address is the same text. Data derived from a layout is keyed by its
+  `serial`.
+- **Summaries are O(pixels), not O(lines)**: the overview ruler joins its marks per pixel row
+  *in each lane separately*. Joining only consecutive marks of one kind fell apart in a unified
+  diff, where removed and added lines alternate: one rectangle per line, **27.8 ms per frame**
+  on a 100k-line diff (5.8 ms once per lane). A shape-count test keeps it
+  (`the_ruler_draws_a_few_rectangles_per_lane_however_long_the_diff`).
+- **Derive from a selection when it changes**: what the stage/discard actions take
+  (`selected_lines`, `selected_changes`) is rebuilt only when the selection, the picked lines
+  (`picked_version`) or the layout change (`selection_seen`) — Ctrl+A over a 100k-line diff is
+  100k hash inserts. Searches a selection triggers (its other occurrences) wait until the drag
+  ends instead of scanning the document on every mouse move.
 - **No per-frame allocations proportional to n**: no `to_lowercase()` of every path to filter,
   no `clone()` of the file list, no `format!` per hidden row, no `Vec` of all rows. Compute when
   the input changes and keep it (`compare_list` is rebuilt only when the comparison or the
@@ -140,11 +159,15 @@ somebody's repository.
 ## Rule 6 — every cache has a bound and an owner
 
 - A bound in bytes (not entries): `inproc_cache::CAPACITY_BYTES`, the Compare tab's
-  `DIFF_MEMORY_BUDGET` with eviction farthest from the view first.
+  `DIFF_MEMORY_BUDGET` with eviction farthest from the view first, the view layouts'
+  `code_view::cached` (16 entries and 64 MB per slot, through `CacheSize::heap_bytes`, which
+  counts the text a layout's `Weak` keeps allocated).
 - An owner that frees it when the view closes: leaving Compare calls
   `release_compare_memory` (its diffs, the core cache's copies, spare gix handles). The old
   Compare kept every diff it ever loaded (235 MB after a 5 000-file comparison, GBs on a real
-  one) until the next comparison.
+  one) until the next comparison. Each view's layouts have a slot of their own, freed when the
+  view closes: `release_diff_layouts` (the diff closes), `release_embedded_diff_layouts`
+  (leaving Compare), `release_file_layouts` (the file view closes).
 - Count duplicates: a diff in the UI cache *and* in the core cache is paid twice.
 - `HashMap::clear()` keeps the allocation; replace the map (`= HashMap::new()`) or
   `shrink_to_fit()` when freeing memory is the point.
@@ -186,6 +209,7 @@ machine, after the work that introduced this skill:
 | heap after leaving Compare | 5 MB (was 235 MB) |
 | idle refresh tick, 5 000 changes / full refresh | 44 ms / 92 ms (was 222 ms / 347 ms) |
 | 100k-line diff, side by side | 7 ms per frame (was 17 ms) |
+| 100k-line diff, unified: idle / scroll frame (Linux dev machine) | 5.8 ms / 6.8 ms (was 27.8 ms / 23.4 ms with a ruler rectangle per line) |
 | open a 200-line conflict until drawn | 11 ms, 0 git processes (was 360 ms, 10) |
 | Save a conflict and open the next one | 82 ms, 1 git process (was 490 ms, 16) |
 | 20 000-line conflict: idle / scroll frame | 1.3 ms / 1.6 ms (was 24 ms) |
@@ -196,7 +220,9 @@ To find where a frame goes, time `logic` and `ui` separately and bisect `ui()` w
 prints before committing.
 
 Known remaining costs worth attacking next: `parse_diff` runs every frame for the open diff
-(3 ms on 100k lines — cache an owned parse); `get_compare_files` still starts `git diff
+(3 ms on 100k lines — cache an owned parse; it is most of the 5.8 ms above); with
+`diff.algorithm=histogram` the benchmark's 100k-line diff takes 8 s to read in process (`git
+diff` itself takes about a minute on it); `get_compare_files` still starts `git diff
 --name-status` once per comparison (gix lacks git's exact rename detection here); `config_stamp`
 probes five config files on every in-process read (the conflict side labels make about eight
 reads: 7 ms here); the first frame of a very long conflict output (egui lays out the whole
@@ -210,5 +236,8 @@ reads: 7 ms here); the first frame of a very long conflict output (egui lays out
 - [ ] No git process per file; long path lists are batched; reads are in process.
 - [ ] New background reads are cancellable (epoch) and bounded in concurrency.
 - [ ] New caches have a byte bound, an eviction order and an owner that frees them.
+- [ ] Cached data is tied to its text (`Arc` + `Weak`), never to a bare pointer and length.
+- [ ] Summaries of the whole document (the ruler) cost O(pixels); state derived from the
+      selection is rebuilt only when it changes.
 - [ ] Benchmarked in release on the large repositories when the change touches a hot path,
       before and after, and no benchmark or behavior got worse (Rule 0).

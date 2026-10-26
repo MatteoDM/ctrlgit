@@ -65,8 +65,10 @@ interchangeable, with no difference the user could see.
   and reproducing it is a cost (code, time, extra fallbacks to `git`) with no benefit. Say which
   part and where it is dropped. For a diff: the lines before the first hunk (`diff --git`,
   modes, `index`, `---`/`+++` paths), skipped by `parse_diff` in `inspector/diff_view.rs` and by
-  `build_selected_patch` in `ops.rs`, which only checks for `--- /dev/null`; everything from the
-  first `@@` on, and that marker, must be git's. If a new use starts reading a dropped part, it
+  `build_selected_patch` in `ops.rs`, which only reads `--- /dev/null` / `+++ /dev/null` there;
+  everything from the first `@@` on, and that marker, must be git's. Inside a hunk `--- x` is
+  the removed line `-- x`, not a header: a parser of diffs treats header lines as such only
+  before a file's first `@@` (a `diff ` line starts the next file). If a new use starts reading a dropped part, it
   becomes observable: reproduce it or decline.
 - **The setting always wins.** With `ctrlgit.git.inProcessReads` off or `CTRLGIT_NO_INPROC=1`,
   nothing gix produced reaches the user. The caller checks `inproc::enabled()` first; every gix

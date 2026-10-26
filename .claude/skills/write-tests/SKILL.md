@@ -105,7 +105,10 @@ fn e2e_<area>_<behaviour>() {
 
 Component-level UI tests that don't need the whole app (e.g. `tests/conflict_editor_e2e.rs`)
 render one widget with `egui::Context::run_ui` / `ctx.run` and synthetic `RawInput`, then inspect
-the emitted `Shape::Text` to check what is visible. Pure helpers (lane layout, patch building, ref
+the emitted `Shape::Text` to check what is visible. A per-frame cost gets a test of the same
+kind that counts the shapes a long document emits, so it stays O(visible)
+(`unified_view_draws_only_the_rows_in_view`,
+`the_ruler_draws_a_few_rectangles_per_lane_however_long_the_diff` in `diff_view.rs`). Pure helpers (lane layout, patch building, ref
 ranking) get plain unit tests in the module's `mod tests`.
 
 ## Running

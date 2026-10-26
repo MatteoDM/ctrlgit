@@ -34,6 +34,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Folder, Copy Folder Path), and a file's header collapses it or copies its path.
 - Word wrap in the diff and file views: header button, `Alt + Z`, and the *Word wrap* setting
   (`ctrlgit.diff.wordWrap`).
+- A diff opens scrolled to its first change, and the diff header gets Previous/Next Change
+  arrows (with wrap-around) and a button that switches between the changes and the whole file
+  (the *Collapse unchanged regions* setting).
 - An encoding button in the diff and file headers reads the text again in another common
   encoding (Windows 1252, ISO 8859-x, Shift JIS, GBK, Big5, …) or guesses it.
 - **Settings → General → Performance** chooses the read backend (*Built-in fast reader
@@ -48,6 +51,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   behavior of showing only the matching commits of the whole history.
 
 ### Fixed
+- A removed line starting with `-- ` or an added one starting with `++ ` (an SQL or Lua
+  comment, say) was missing from the diff, and staging, unstaging or discarding selected lines
+  in its hunk failed with "patch does not apply".
 - `Esc` in a diff with selected lines clears the selection first instead of closing the diff.
 - A file opened from **Files** that isn't valid UTF-8 shows its own bytes instead of the
   committed version.

@@ -32,7 +32,7 @@ pub confirm_hard_reset: bool,
 ## 2. Settings page (`crates/ctrlgit-ui/src/settings.rs`)
 
 Categories are `SettingsCategory` (General, Appearance, Git & Identity, Graph View,
-Submodules & Worktrees, Diff & Blame, Confirmations, Shortcuts). Each has a
+Submodules & Worktrees, Diff & Blame, Editor, Confirmations, Shortcuts). Each has a
 `render_<category>_section(ui, config, ..., filter: Option<&str>) -> bool` that returns whether
 something changed; the caller saves the config when it is `true`. Add the row inside the right
 section:
@@ -50,7 +50,12 @@ changed |= setting_toggle_row(
   search for, add them — the Settings search box uses that list.
 - Use the existing row builders (`card_frame`, `setting_toggle_row`, `setting_slider_row`,
   `setting_u32_slider_row`, `setting_text_row`) instead of raw widgets, so spacing and colours
-  stay consistent.
+  stay consistent. A setting whose controls sit under its title (radio buttons, a path with
+  **Browse…**) starts with `setting_label` and says what it resolves to with `setting_status`
+  (see `render_git_executable_row`).
+- Anything that checks the value against the system (a file exists, a program is on PATH) is
+  a filesystem probe: do it when the value changes and keep the answer
+  (`SettingsState::git_executable_check`), never on every frame (`performance` skill).
 - `modals/preferences.rs` is a smaller quick-preferences modal; add the option there too only if
   it belongs with the few it already shows.
 - Layout values the user drags (column widths, sidebar width) are written from the panel code

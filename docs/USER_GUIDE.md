@@ -113,29 +113,27 @@ Local tags are yellow badges in the graph and rows under **TAGS** in the sidebar
 ## 4. Diff Viewer & Line-Level Partial Staging
 
 ### Split & Unified Diff Modes
-Toggle between **Side-by-Side (Split)** and **Unified** modes using the buttons in the diff header; the choice is the *Default Diff Presentation* setting and is kept after a restart. The diff viewer renders 5 lines of surrounding context (`-U5`), or the whole file when *Collapse unchanged regions* is off, and provides code syntax highlighting.
+Toggle between **Side-by-Side (Split)** and **Unified** modes using the buttons in the diff header; the choice is the *Default Diff Presentation* setting and is kept after a restart. The diff viewer renders 5 lines of surrounding context (`-U5`), or the whole file when *Collapse unchanged regions* is off; the header's expand button (*Show Full File* / *Show Changes Only*) switches between the two and remembers it. A diff opens scrolled to its first change; the header's arrows (*Previous Change*, *Next Change*) step from one block of changed lines to the next, wrapping around at the ends. The diff stays where it is when you drop the selection or stage, unstage or discard some of its lines.
 
 ### Changed Words, Overview Ruler, Word Wrap and Encoding
 - **Changed words**: inside replaced lines, what actually changed gets a darker tint within the red and green rows, in both modes, as in VS Code: each block of removed lines is compared character by character with the added lines after it, and the changes are widened to whole words. A change that runs on into the next line fills the rest of the row, so lines with little in common come out almost entirely dark; lines added or removed with nothing replacing them are dark as a whole.
 - **Overview ruler**: the strip at the right of the diff (and of a file opened from **Files**) replaces the scrollbar, in three lanes as in VS Code's diff editor. On the right, one lane of removed lines (red) and one of added lines (green) over the whole file, with the part in view as a light box across both: click anywhere to jump there, drag the box to scroll. On the left, the caret's line as a short green line, the other occurrences of the selected text as short grey lines and the Ctrl+F matches as orange ones.
 - **Selecting text**: click to place the caret, drag (or `Shift` + arrows, `Home`, `End`) to select, double-click a word, triple-click or click a line number for the whole line; `Ctrl+C` copies, `Ctrl+A` selects everything. The other occurrences of the selected text are highlighted (whole words for a selected word). In a diff of local changes the right-click menu stages, unstages or discards the lines the selection touches (marked in the gutter), and the header's buttons do the same; *Copy* and *Select All* are there in every diff. `Esc` drops the selection (a second `Esc` closes the diff).
 - **Find (Ctrl+F)**: a find bar at the top right of the diff or file, filled with the selected text: *Match Case*, *Match Whole Word*, *Use Regular Expression*, "3 of 12", previous/next (`Shift+Enter`/`Enter`), *Find in Selection*, close (`Esc`). The caret moves to each match; all of them are highlighted and marked in the ruler.
-- **Whitespace**: the ¶ button (*Show Leading/Trailing Whitespace Differences*, on by default) hides, when turned off, the changes that are only whitespace at the start or end of lines, as VS Code does; staging single lines then waits until it is on again.
+- **Whitespace**: the ¶ button (*Show Leading/Trailing Whitespace Differences*, on by default) hides, when turned off, the changes that are only whitespace at the start or end of lines, as VS Code does; selected lines are still staged, unstaged or discarded, from the diff with those changes.
 - **Word wrap**: the wrap button in the diff and file headers (or `Alt + Z`) wraps long lines instead of scrolling sideways; it is the *Word wrap* setting and is kept after a restart.
 - **Encoding**: the button next to it shows the encoding the text was read in (`UTF-8` unless you pick another; amber when some bytes aren't valid UTF-8). Click it to read the diff or file again in another common encoding, or **Guess encoding** to detect it from the bytes. The choice is remembered per file until the app closes. Staging single lines needs the diff in UTF-8.
 
-### Drag-to-Select Line Ranges
+### Selecting Lines to Stage
 1. Open any uncommitted file from the **WIP** row or stage inspector.
-2. Position the mouse cursor over a diff line.
-3. Hold the **left mouse button** and drag across the lines you wish to select.
-4. The selected lines highlight in soft blue.
+2. Select the lines as text: drag across them, extend with `Shift` + arrows, or click (and drag over) the line numbers.
+3. `Ctrl + Click` adds or removes single lines, which needn't be next to each other.
+4. The lines the actions take are marked in the gutter.
 
 ### Partial Staging and Discarding
 With lines selected:
-- **Floating Action Pill**: An interactive pill appears directly above your selection offering:
-  - **"➕ Stage Selected Lines"**
-  - **"🗑 Discard Selected Lines"**
-- **Right-Click Context Menu**: Right-click anywhere in the selected range to trigger the same actions.
+- **Diff header buttons**: **Stage Selected (N)** and **Discard Selected (N)**, or **Unstage Selected (N)** in a staged diff, where N counts the added and removed lines selected.
+- **Right-Click Context Menu**: Right-click anywhere in the selection to trigger the same actions.
 - **How it works under the hood**:
   CtrlGit constructs an in-memory unified patch preserving the exact line offset headers and executes:
   - `git apply --cached` (for staging selected lines without affecting unselected lines)

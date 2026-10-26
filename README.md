@@ -47,12 +47,11 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
 - **In-place Merge Conflict Editor**: Working Changes marks conflicted files with a cyan `C`; selecting one opens side-by-side current/incoming panels with line and whole-side selection, a conflict navigator, editable output, protected manual edits, save-and-stage, external-editor actions, and confirmed merge abort.
 
 ### 📝 Diff Viewer & Selective Partial Line Staging
-- **Unified & Side-by-Side (Split) Diff Modes**: Seamless switching (remembered as the default) with syntax highlighting and 5 lines of surrounding context (`-U5`), or the whole file with *Collapse unchanged regions* off.
-- **Drag-to-Select Line Ranges**: Hold the left mouse button and drag across diff lines to select precise contiguous ranges (highlighted in soft blue `rgba(50, 110, 175, 0.45)`).
+- **Unified & Side-by-Side (Split) Diff Modes**: Seamless switching (remembered as the default) with 5 lines of surrounding context (`-U5`), or the whole file from the header button (*Collapse unchanged regions*); the changed words of replaced lines are tinted. A diff opens at its first change, and the header's arrows step to the previous or next one.
+- **Select Lines Like Text**: drag, `Shift` + arrows, double or triple click, or click line numbers; `Ctrl + Click` picks single lines.
 - **Stage & Discard Selected Changes**:
-  - Context menu on selected lines: **"➕ Stage Selected Lines"** and **"🗑 Discard Selected Lines"**.
-  - Floating pill actions above the selection for single-click execution.
-  - Generates bidirectional unified patches applied via `git apply --cached` (for staging) or `git apply --reverse` (for discarding) directly to the working directory.
+  - Right-click menu on the selection: **Stage Selected Lines**, **Discard Selected Lines** (or **Unstage Selected Lines** in a staged diff), and the same buttons in the diff header.
+  - Generates unified patches applied via `git apply --cached` (for staging) or `git apply --reverse` (for discarding) directly to the working directory.
 - **Hierarchical File Tree & Flat File List**: Toggle between directory tree structure and flat file list in the stage inspector, with whole-row directory expanding and collapse/expand all shortcuts.
 - **Multi-Commit Selection Inspector**: `Ctrl + Click` multiple commits to view the aggregated diff and unified file impact across ranges.
 - **File Blame Tab**: Line-by-line blame viewer displaying author, date, commit SHA, and quick navigation to ancestral commits.

@@ -2,12 +2,12 @@ use crate::app::render_tab_item;
 use crate::icons::*;
 use crate::theme::*;
 use crate::inspector::code_view::*;
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::borrow::Cow;
 use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::types::{BlameLine, FileBlameResult};
 use std::ops::Range;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 
 /// How the file view shows text: wrapped or not, and the encoding it was read in.
 pub struct TextOptions<'a> {
@@ -32,7 +32,7 @@ pub fn render_file_editor_view(
     ui: &mut Ui,
     repo_root: &str,
     file_path: &str,
-    content: &str,
+    content: &Arc<str>,
     blame_result: Option<&FileBlameResult>,
     is_blame_active: bool,
     blame_allowed: bool,
@@ -45,7 +45,7 @@ pub fn render_file_editor_view(
     view_state: &mut CodeViewState,
 ) -> Option<String> {
     let full_path = std::path::Path::new(repo_root).join(file_path);
-    let total_lines = content.lines().count();
+    let total_lines = line_count(ui, content);
     let mut external_open_error = None;
 
     ui.vertical(|ui| {
@@ -185,10 +185,48 @@ pub fn render_file_editor_view(
     external_open_error
 }
 
+/// The cache slot of the file view's layouts and line counts.
+const FILE_SLOT: &str = "file_layouts";
+
+/// Frees the layouts of the file view (and the texts they hold); call it when it closes.
+pub fn release_file_layouts(ctx: &egui::Context) {
+    release_cached::<FileLayout>(ctx, FILE_SLOT);
+    release_cached::<LineCount>(ctx, FILE_SLOT);
+}
+
+/// How many lines a text has, counted once per text rather than on every frame.
+struct LineCount {
+    source: Weak<str>,
+    source_len: usize,
+    lines: usize,
+}
+
+impl CacheSize for LineCount {
+    fn heap_bytes(&self) -> usize {
+        self.source_len
+    }
+}
+
+fn line_count(ui: &Ui, content: &Arc<str>) -> usize {
+    let count = cached(
+        ui,
+        FILE_SLOT,
+        Id::unique(("file_line_count", Arc::as_ptr(content) as *const u8 as usize)),
+        |count: &LineCount| std::ptr::addr_eq(count.source.as_ptr(), Arc::as_ptr(content)),
+        || LineCount { source: Arc::downgrade(content), source_len: content.len(), lines: content.lines().count() },
+    );
+    count.lines
+}
+
 /// Where each line of a file sits once long lines wrap. Built once per text and width, so a
 /// frame costs what is on screen.
 struct FileLayout {
-    key: (usize, usize, usize, u32, usize),
+    /// The wrap width in columns, the row height and the tab size it was built for.
+    key: (usize, u32, usize),
+    /// The text it was built from. Holding it keeps the text's memory from being reused by
+    /// another file, so the same address means the same text.
+    source: Weak<str>,
+    source_len: usize,
     /// Each line's bytes in the text, without its line ending.
     lines: Vec<Range<usize>>,
     tops: Vec<f32>,
@@ -201,10 +239,12 @@ struct FileLayout {
 }
 
 impl FileLayout {
-    fn build(content: &str, key: (usize, usize, usize, u32, usize), row_h: f32) -> Self {
-        let wrap = key.2;
+    fn build(content: &Arc<str>, key: (usize, u32, usize), row_h: f32) -> Self {
+        let wrap = key.0;
         let mut layout = FileLayout {
             key,
+            source: Arc::downgrade(content),
+            source_len: content.len(),
             lines: Vec::new(),
             tops: Vec::new(),
             height: 0.0,
@@ -225,6 +265,11 @@ impl FileLayout {
         layout
     }
 
+    /// Whether it is the layout of `content` built for `key`.
+    fn is_for(&self, content: &Arc<str>, key: (usize, u32, usize)) -> bool {
+        self.key == key && std::ptr::addr_eq(self.source.as_ptr(), Arc::as_ptr(content))
+    }
+
     fn line_bottom(&self, index: usize) -> f32 {
         self.tops.get(index + 1).copied().unwrap_or(self.height)
     }
@@ -237,6 +282,26 @@ impl FileLayout {
     /// The line at `y` in the content.
     fn line_at_y(&self, y: f32) -> usize {
         self.tops.partition_point(|top| *top <= y).saturating_sub(1)
+    }
+}
+
+impl CacheSize for FileLayout {
+    fn heap_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let matches = |cache: &MatchCache| {
+            cache.lock().ok().and_then(|found| {
+                found.as_ref().map(|(_, list)| {
+                    list.hits.capacity() * size_of::<(u32, Range<usize>)>() + list.marks.capacity() * size_of::<RulerMark>()
+                })
+            })
+            .unwrap_or(0)
+        };
+        // The text counts: holding `source` keeps its memory once the view has let it go.
+        self.source_len
+            + self.lines.capacity() * size_of::<Range<usize>>()
+            + self.tops.capacity() * size_of::<f32>()
+            + matches(&self.find)
+            + matches(&self.occurrences)
     }
 }
 
@@ -273,7 +338,7 @@ impl CodeDocument for FileDoc<'_> {
 pub fn render_clean_code(
     ui: &mut Ui,
     file_path: &str,
-    content: &str,
+    content: &Arc<str>,
     word_wrap: bool,
     state: &mut CodeViewState,
 ) {
@@ -289,11 +354,12 @@ pub fn render_clean_code(
     let code_w = full.width() - RULER_W;
     let view_w = (code_w - gutter_w - pad - 6.0).max(10.0);
     let wrap = if word_wrap { wrap_columns(view_w, char_w) } else { 0 };
-    let key = (content.as_ptr() as usize, content.len(), wrap, row_height.to_bits(), editor_tab_size());
+    let key = (wrap, row_height.to_bits(), editor_tab_size());
     let layout = cached(
         ui,
+        FILE_SLOT,
         ui.make_persistent_id(("file_layout", file_path)),
-        |layout: &FileLayout| layout.key == key,
+        |layout: &FileLayout| layout.is_for(content, key),
         || FileLayout::build(content, key, row_height),
     );
     let doc = FileDoc { content, layout: &layout };
