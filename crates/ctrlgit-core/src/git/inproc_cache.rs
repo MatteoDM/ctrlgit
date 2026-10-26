@@ -2,8 +2,9 @@
 //! commits named by full object ids. Clicking back to a commit or a file seen before, or one
 //! the prefetch already read, then costs nothing.
 //!
-//! Entries are kept per repository and dropped when its or the user's git configuration
-//! changes (a diff driver, `diff.algorithm`, ...), and the least recently used go first once
+//! Entries are kept per repository and dropped when its, the user's or the system's git
+//! configuration changes (a diff driver, `diff.algorithm`, ...) or another `git` is chosen in
+//! Settings, and the least recently used go first once
 //! the cache holds [`CAPACITY_BYTES`]. Each entry remembers whether it was read in process or
 //! with `git` and is only served in the same mode, so turning in-process reads off (the
 //! setting or `CTRLGIT_NO_INPROC`) never shows a result gitoxide produced.
@@ -66,7 +67,7 @@ struct Entry {
 
 #[derive(Default)]
 struct Repo {
-    stamp: Vec<Option<SystemTime>>,
+    stamp: crate::git::inproc::ConfigStamp,
     entries: HashMap<Key, Entry>,
 }
 

@@ -1917,6 +1917,39 @@ fn e2e_settings_choose_a_custom_git_executable() {
 }
 
 #[test]
+fn e2e_settings_a_custom_git_path_is_used_once_confirmed() {
+    run_isolated("e2e_settings_a_custom_git_path_is_used_once_confirmed", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let system_git = ctrlgit_core::git::exec::find_system_git().expect("git on PATH");
+
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.click_label("Custom");
+        d.settle();
+        d.click_label(if cfg!(windows) { r"C:\Program Files\Git\cmd\git.exe" } else { "/usr/local/bin/git" });
+        let typed = system_git.to_string_lossy().to_string();
+        let (partial, rest) = typed.split_at(typed.len() / 2);
+        d.type_text(partial);
+        d.settle();
+        assert_eq!(d.app.settings_state.git_executable_input, partial);
+        assert_eq!(d.app.config.git_executable_path, "", "not used while typed");
+        assert_eq!(ctrlgit_core::git::exec::find_git().expect("git"), system_git);
+        assert_eq!(ctrlgit_core::config::load_config().git_executable_path, "", "not saved");
+
+        d.type_text(rest);
+        d.settle();
+        assert!(d.has(&format!("Press Enter to run {typed}")), "{:?}", d.visible_labels());
+        assert_eq!(d.app.config.git_executable_path, "");
+        d.key(Key::Enter, Modifiers::NONE);
+        d.settle();
+        assert_eq!(d.app.config.git_executable_path, typed);
+        assert_eq!(ctrlgit_core::config::load_config().git_executable_path, typed, "saved");
+        assert_eq!(ctrlgit_core::git::exec::find_git().expect("git"), system_git);
+        assert!(d.has(&format!("Will run {typed}")), "{:?}", d.visible_labels());
+    });
+}
+
+#[test]
 fn e2e_settings_editor_sets_autocrlf_for_the_repository() {
     run_isolated("e2e_settings_editor_sets_autocrlf_for_the_repository", |area| {
         let repo = fixture_repo(area);

@@ -127,6 +127,9 @@ pub struct SettingsState {
     /// Whether the custom git path names a file, checked when the path changes rather than
     /// every frame: `(path, is_file)`.
     pub git_executable_check: Option<(String, bool)>,
+    /// The git on PATH, looked up the first time the page shows it rather than every frame
+    /// (a PATH search; core keeps only a found one).
+    pub system_git: Option<Option<std::path::PathBuf>>,
     pub initialized: bool,
 }
 
@@ -151,6 +154,7 @@ impl Default for SettingsState {
             git_executable_input: String::new(),
             request_git_executable_picker: false,
             git_executable_check: None,
+            system_git: None,
             initialized: false,
         }
     }
@@ -1344,7 +1348,6 @@ fn render_general_section(
     changed
 }
 
-/// Presets with their install status, the editable command, and what it resolves to.
 /// Read backend: the built-in gitoxide reader for reads with git for the rest, or git for all.
 fn render_git_backend_row(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
     let mut changed = false;
@@ -1401,7 +1404,10 @@ fn render_git_executable_row(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mu
             let edit = egui::TextEdit::singleline(&mut state.git_executable_input)
                 .hint_text(if cfg!(windows) { r"C:\Program Files\Git\cmd\git.exe" } else { "/usr/local/bin/git" })
                 .desired_width((ui.available_width() - 90.0).clamp(160.0, 480.0));
-            if ui.add(edit).changed() {
+            let response = ui.add(edit);
+            // Used once confirmed (Enter, or the field left), not at every key: git commands
+            // in the background would run a half-typed path.
+            if !response.has_focus() && state.git_executable_input != config.git_executable_path {
                 config.git_executable_path = state.git_executable_input.clone();
                 changed = true;
             }
@@ -1413,7 +1419,8 @@ fn render_git_executable_row(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mu
                 state.request_git_executable_picker = true;
             }
         });
-        let path = config.git_executable_path.trim();
+        let path = state.git_executable_input.trim();
+        let pending = path != config.git_executable_path.trim();
         if path.is_empty() {
             setting_status(ui, false, "No path yet: the git on PATH is used");
         } else {
@@ -1421,17 +1428,20 @@ fn render_git_executable_row(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mu
             if state.git_executable_check.as_ref().is_none_or(|(checked, _)| checked != path) {
                 state.git_executable_check = Some((path.to_string(), std::path::Path::new(path).is_file()));
             }
-            if state.git_executable_check.as_ref().is_some_and(|(_, is_file)| *is_file) {
-                setting_status(ui, true, &format!("Will run {path}"));
-            } else {
-                setting_status(ui, false, "No file at this path: git commands will fail");
+            let is_file = state.git_executable_check.as_ref().is_some_and(|(_, is_file)| *is_file);
+            match (is_file, pending) {
+                (true, false) => setting_status(ui, true, &format!("Will run {path}")),
+                (true, true) => setting_status(ui, true, &format!("Press Enter to run {path}")),
+                (false, _) => setting_status(ui, false, "No file at this path: git commands will fail"),
             }
         }
     } else {
-        // Resolved once per run, so this costs nothing after the first frame.
-        match ctrlgit_core::git::exec::find_system_git() {
-            Ok(path) => setting_status(ui, true, &format!("Will run {}", path.display())),
-            Err(_) => setting_status(ui, false, "git was not found on PATH"),
+        let system_git = state
+            .system_git
+            .get_or_insert_with(|| ctrlgit_core::git::exec::find_system_git().ok());
+        match system_git {
+            Some(path) => setting_status(ui, true, &format!("Will run {}", path.display())),
+            None => setting_status(ui, false, "git was not found on PATH"),
         }
     }
     ui.add_space(6.0);
@@ -1461,6 +1471,7 @@ fn setting_status(ui: &mut Ui, ok: bool, text: &str) {
     });
 }
 
+/// Presets with their install status, the editable command, and what it resolves to.
 fn render_merge_tool_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) -> bool {
     let mut changed = false;
     card_frame(
@@ -2516,6 +2527,35 @@ fn render_key_chips(ui: &mut Ui, keys_str: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_git_on_path_is_looked_up_once_not_every_frame() {
+        let ctx = egui::Context::default();
+        let mut config = CtrlGitConfig::default();
+        let mut state = SettingsState::default();
+        let mut frame = |state: &mut SettingsState| {
+            let mut texts = Vec::new();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                render_git_executable_row(ui, &mut config, state);
+            });
+            output.textures_delta.clear();
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    texts.push(text.galley.text().to_string());
+                }
+            }
+            texts
+        };
+        frame(&mut state);
+        let found = state.system_git.clone().expect("looked up on the first frame");
+        assert_eq!(found, ctrlgit_core::git::exec::find_system_git().ok());
+        // What the page shows comes from that answer from then on: say git went missing.
+        state.system_git = Some(None);
+        for _ in 0..3 {
+            let texts = frame(&mut state);
+            assert!(texts.iter().any(|t| t == "git was not found on PATH"), "{texts:?}");
+        }
+    }
 
     #[test]
     fn test_settings_categories_coverage() {

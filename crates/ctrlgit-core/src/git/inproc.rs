@@ -15,7 +15,7 @@ use gix::bstr::{BStr, ByteSlice};
 use gix::diff::blob::unified_diff::{ConsumeHunk, ContextSize, DiffLineKind, HunkHeader};
 use gix::diff::blob::{Diff, UnifiedDiff, platform::prepare_diff::Operation};
 use gix::objs::tree::{EntryKind, EntryMode};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -65,9 +65,11 @@ const OBJECT_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const IDLE_HANDLES: usize = 3;
 
 struct Pooled {
-    stamp: Vec<Option<std::time::SystemTime>>,
+    stamp: ConfigStamp,
     shared: gix::ThreadSafeRepository,
     idle: Vec<gix::Repository>,
+    /// The system configuration files it read (see [`system_config_files`]).
+    system_files: BTreeSet<PathBuf>,
 }
 
 static REPOS: OnceLock<Mutex<HashMap<PathBuf, Pooled>>> = OnceLock::new();
@@ -77,7 +79,7 @@ static REPOS: OnceLock<Mutex<HashMap<PathBuf, Pooled>>> = OnceLock::new();
 pub(crate) struct Repo {
     repo: Option<gix::Repository>,
     key: PathBuf,
-    stamp: Vec<Option<std::time::SystemTime>>,
+    stamp: ConfigStamp,
 }
 
 impl std::ops::Deref for Repo {
@@ -110,28 +112,42 @@ impl Drop for Repo {
 /// Opens `root` once and reuses it: opening reads every configuration file, and a handle that
 /// served the previous click still holds the objects and delta bases the next one needs.
 /// Objects written later (commits, fetches) are still found, since the object database rescans
-/// its packs when an object is missing. A change to the repository's or the user's
-/// configuration (say `core.autocrlf` from Settings) opens it again.
+/// its packs when an object is missing. A change to the repository's, the user's or the
+/// system's configuration (say `core.autocrlf` from Settings), or another git chosen in
+/// Settings, opens it again.
+///
+/// When git commands run a `git` chosen in Settings that reads other system configuration
+/// files than the reader does (another installation, with a `diff.algorithm` of its own), the
+/// reader declines and git answers.
 pub(crate) fn open(root: &str) -> InprocResult<Repo> {
     require_enabled()?;
     let key = PathBuf::from(root);
-    let stamp = config_stamp(&key);
+    let mut stamp = config_stamp(&key);
+    let chosen_git_files = chosen_git_system_files()?;
     let mut repos = REPOS.get_or_init(Default::default).lock().map_err(err)?;
     let pooled = match repos.get_mut(&key) {
         Some(pooled) if pooled.stamp == stamp => pooled,
         _ => {
             let shared = gix::ThreadSafeRepository::open(&key).map_err(err)?;
+            let (paths, system_files) = system_config_files(&shared.to_thread_local());
+            if learn_system_config_paths(paths) {
+                stamp = config_stamp(&key);
+            }
             repos.insert(
                 key.clone(),
                 Pooled {
                     stamp: stamp.clone(),
                     shared,
                     idle: Vec::new(),
+                    system_files,
                 },
             );
             repos.get_mut(&key).expect("just inserted")
         }
     };
+    if chosen_git_files.is_some_and(|files| files != pooled.system_files) {
+        return Err("the git chosen in Settings reads other system configuration".into());
+    }
     let repo = match pooled.idle.pop() {
         Some(repo) => repo,
         None => {
@@ -168,9 +184,18 @@ pub fn release_idle_handles() {
     }
 }
 
-/// Modification times of the configuration files git reads for `root`: the repository's own
-/// and the user's global ones.
-pub(crate) fn config_stamp(root: &std::path::Path) -> Vec<Option<std::time::SystemTime>> {
+/// What the configuration git reads for a repository depends on: the modification times of
+/// its files, and the `git` chosen in Settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ConfigStamp {
+    files: Vec<Option<std::time::SystemTime>>,
+    git: Option<PathBuf>,
+}
+
+/// The configuration `root` is read with: the modification times of the repository's own,
+/// the user's global and the system's configuration files (those found so far), and the `git`
+/// chosen in Settings.
+pub(crate) fn config_stamp(root: &std::path::Path) -> ConfigStamp {
     let mut files = Vec::new();
     if let Some(dirs) = crate::git::gitdir::resolve_git_dirs(root) {
         files.push(dirs.common_dir.join("config"));
@@ -186,10 +211,117 @@ pub(crate) fn config_stamp(root: &std::path::Path) -> Vec<Option<std::time::Syst
             std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
         files.push(xdg.join("git").join("config"));
     }
-    files
-        .iter()
-        .map(|file| std::fs::metadata(file).and_then(|m| m.modified()).ok())
-        .collect()
+    if let Ok(paths) = SYSTEM_CONFIG_PATHS.lock() {
+        files.extend(paths.iter().cloned());
+    }
+    ConfigStamp {
+        files: files
+            .iter()
+            .map(|file| std::fs::metadata(file).and_then(|m| m.modified()).ok())
+            .collect(),
+        git: crate::git::exec::custom_git_executable(),
+    }
+}
+
+/// The system configuration files the reader found opening a repository. [`config_stamp`]
+/// watches them without asking where they are (on Windows, gix asks the `git` on PATH).
+static SYSTEM_CONFIG_PATHS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Adds `paths` to [`SYSTEM_CONFIG_PATHS`]; whether any was new.
+fn learn_system_config_paths(paths: Vec<PathBuf>) -> bool {
+    let Ok(mut known) = SYSTEM_CONFIG_PATHS.lock() else {
+        return false;
+    };
+    let before = known.len();
+    for path in paths {
+        if !known.contains(&path) {
+            known.push(path);
+        }
+    }
+    known.len() != before
+}
+
+/// The system (and installation) configuration files `repo` read, and those of them with at
+/// least one value, canonical, as `git config --show-scope` would list them.
+fn system_config_files(repo: &gix::Repository) -> (Vec<PathBuf>, BTreeSet<PathBuf>) {
+    use gix::config::Source;
+    let (mut paths, mut with_values) = (Vec::new(), BTreeSet::new());
+    for section in repo.config_snapshot().plumbing().sections() {
+        let meta = section.meta();
+        let Some(path) = meta.path.as_deref() else {
+            continue;
+        };
+        if !matches!(meta.source, Source::System | Source::GitInstallation) {
+            continue;
+        }
+        if !paths.iter().any(|known: &PathBuf| known == path) {
+            paths.push(path.to_path_buf());
+        }
+        if section.value_names().next().is_some() {
+            with_values.insert(canonical(path));
+        }
+    }
+    (paths, with_values)
+}
+
+fn canonical(path: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The system configuration files the `git` chosen in Settings reads, when one is chosen and
+/// it is not the one on PATH. Asked once per choice: one `git config` process.
+fn chosen_git_system_files() -> InprocResult<Option<BTreeSet<PathBuf>>> {
+    type Answer = InprocResult<Option<BTreeSet<PathBuf>>>;
+    static ASKED: Mutex<Option<(PathBuf, Answer)>> = Mutex::new(None);
+    let Some(git) = crate::git::exec::custom_git_executable() else {
+        return Ok(None);
+    };
+    let mut asked = ASKED.lock().map_err(err)?;
+    if let Some((asked_git, answer)) = asked.as_ref()
+        && *asked_git == git
+    {
+        return answer.clone();
+    }
+    let answer = ask_system_files(&git);
+    *asked = Some((git, answer.clone()));
+    answer
+}
+
+/// What `git` lists as its system-wide configuration files: the scopes other than the user's,
+/// the repository's and the command line's (`unknown` is Apple's installation file).
+fn ask_system_files(git: &std::path::Path) -> InprocResult<Option<BTreeSet<PathBuf>>> {
+    if crate::git::exec::find_system_git().is_ok_and(|system| canonical(&system) == canonical(git)) {
+        return Ok(None);
+    }
+    let null = if cfg!(windows) { "nul" } else { "/dev/null" };
+    let mut cmd = std::process::Command::new(git);
+    crate::git::exec::hide_console_window(&mut cmd);
+    let output = cmd
+        .args(["config", "-lz", "--show-origin", "--show-scope", "--name-only"])
+        .current_dir(std::env::temp_dir())
+        .env("GIT_CONFIG_GLOBAL", null)
+        .env("GIT_DIR", null)
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map_err(err)?;
+    // Exits with 1 when there is nothing to list.
+    if !output.status.success() && !(output.status.code() == Some(1) && output.stdout.is_empty()) {
+        return Err(format!("{} config --show-scope failed", git.display()));
+    }
+    let mut fields = output.stdout.split(|byte| *byte == 0);
+    let mut files = BTreeSet::new();
+    while let (Some(scope), Some(origin), Some(_name)) = (fields.next(), fields.next(), fields.next()) {
+        if matches!(scope, b"global" | b"local" | b"worktree" | b"command") {
+            continue;
+        }
+        if let Some(path) = origin.strip_prefix(b"file:") {
+            files.insert(canonical(&gix::path::from_bstr(path.as_bstr()).map_err(err)?));
+        }
+    }
+    Ok(Some(files))
 }
 
 pub(crate) fn lossy(bytes: &BStr) -> String {

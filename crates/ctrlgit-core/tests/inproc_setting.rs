@@ -401,3 +401,90 @@ fn external_diff_drivers_give_the_same_diff_in_every_view_and_mode() {
     inproc::set_enabled(true);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A `git` chosen in Settings that reads another system configuration than the in-process
+/// reader (another installation) gets its own results: the reader declines, and nothing it
+/// read or cached for the `git` on PATH is served.
+#[cfg(unix)]
+#[test]
+fn a_chosen_git_with_another_system_configuration_answers_the_reads() {
+    use ctrlgit_core::git::exec::{find_system_git, set_git_executable};
+    use std::os::unix::fs::PermissionsExt;
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir =
+        std::env::temp_dir().join(format!("ctrlgit_inproc_system_git_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let repo = dir.join("repo");
+    fs::create_dir_all(&repo).expect("create repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    for (key, value) in [
+        ("user.name", "CtrlGit Test"),
+        ("user.email", "ctrlgit-test@example.invalid"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        git(&repo, &["config", key, value]);
+    }
+    if !git_status_ok(&repo, &["config", "--get", "diff.suppressBlankEmpty"]).is_empty() {
+        eprintln!("skipped: diff.suppressBlankEmpty is set outside the system configuration");
+        return;
+    }
+    fs::write(repo.join("s.txt"), "a\n\nb\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "first"]);
+    fs::write(repo.join("s.txt"), "a\n\nc\n").unwrap();
+    git(&repo, &["commit", "-qam", "second"]);
+    let root = repo.to_str().unwrap();
+    let source = DiffSource::Commit {
+        hash: git(&repo, &["rev-parse", "HEAD"]),
+        parent: Some(git(&repo, &["rev-parse", "HEAD~1"])),
+    };
+
+    // Another installation: its system configuration prints blank context lines bare.
+    let system_config = dir.join("gitconfig");
+    fs::write(&system_config, "[diff]\n\tsuppressBlankEmpty = true\n").unwrap();
+    let system_git = find_system_git().expect("git on PATH");
+    let wrapper = dir.join("other-git");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nGIT_CONFIG_SYSTEM='{}' exec '{}' \"$@\"\n",
+            system_config.display(),
+            system_git.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let blank_context = |diff: &str| diff.lines().any(|line| line == " ");
+    let bare_blank = |diff: &str| diff.lines().any(str::is_empty);
+
+    // The git on PATH, chosen by its path: read in process.
+    inproc::set_enabled(true);
+    set_git_executable(Some(&system_git));
+    clear_git_command_log();
+    let diff = get_file_diff(root, &source, "s.txt", "M").unwrap();
+    assert!(blank_context(&diff) && !bare_blank(&diff), "{diff}");
+    assert!(!ran(&["diff"]), "{:?}", get_git_command_log());
+
+    // The other installation: git reads it, with its configuration.
+    set_git_executable(Some(&wrapper));
+    clear_git_command_log();
+    let diff = get_file_diff(root, &source, "s.txt", "M").unwrap();
+    assert!(bare_blank(&diff) && !blank_context(&diff), "{diff}");
+    assert!(ran(&["diff"]), "{:?}", get_git_command_log());
+
+    set_git_executable(None);
+    let diff = get_file_diff(root, &source, "s.txt", "M").unwrap();
+    assert!(blank_context(&diff), "{diff}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The output of a `git` command that may fail (a config key that is not set).
+fn git_status_ok(dir: &PathBuf, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("run git");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}

@@ -147,6 +147,11 @@ pub fn set_git_executable(path: Option<&Path>) {
     }
 }
 
+/// The `git` executable chosen in Settings, if one is.
+pub fn custom_git_executable() -> Option<PathBuf> {
+    GIT_OVERRIDE.read().ok().and_then(|current| current.clone())
+}
+
 /// Finds the `git` on PATH using the `which` crate, ignoring the one chosen in Settings.
 pub fn find_system_git() -> AppResult<PathBuf> {
     // Searching PATH (with PATHEXT on Windows) costs file system lookups on every git call;
