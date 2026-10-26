@@ -365,6 +365,19 @@ impl Driver {
         self.settle();
     }
 
+    fn ctrl_click(&mut self, pos: Pos2) {
+        self.step(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            self.step(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::CTRL,
+            }]);
+        }
+        self.settle();
+    }
+
     fn double_click(&mut self, pos: Pos2) {
         self.step(vec![Event::PointerMoved(pos)]);
         for pressed in [true, false, true, false] {
@@ -883,8 +896,11 @@ fn e2e_collapse_unchanged_off_shows_the_whole_file() {
         fs::write(repo.join("long.txt"), &body).expect("write long.txt");
         git(&repo, &["add", "long.txt"]);
         git(&repo, &["commit", "-qm", "long"]);
-        fs::write(repo.join("long.txt"), body.replace("line 20\n", "line twenty\n"))
-            .expect("edit long.txt");
+        fs::write(
+            repo.join("long.txt"),
+            body.replace("line 20\n", "line twenty\n").replace("line 35\n", "line thirty-five\n"),
+        )
+        .expect("edit long.txt");
         let mut d = Driver::open(&repo);
         let file = FileChange {
             status: "M".into(),
@@ -906,7 +922,36 @@ fn e2e_collapse_unchanged_off_shows_the_whole_file() {
         });
         assert!(d.app.inspector_state.diff_content.as_deref().unwrap().contains(" line 40\n"));
         d.app.config.flow_diff_collapse_unchanged = true;
+        d.run_until("the changes only", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|diff| !diff.contains(" line 1\n"))
+        });
         d.settle();
+
+        // The diff header's button switches between the changes and the whole file, and the
+        // arrows step through the changes with wrap-around.
+        d.click_label("Show Full File");
+        assert!(!d.app.config.flow_diff_collapse_unchanged);
+        d.run_until("the whole file from the button", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|diff| diff.contains(" line 1\n"))
+        });
+        d.settle();
+        d.click_label("Next Change");
+        d.settle();
+        assert_eq!(d.app.inspector_state.diff_selection.active_change, Some(0));
+        d.click_label("Next Change");
+        d.settle();
+        assert_eq!(d.app.inspector_state.diff_selection.active_change, Some(1));
+        d.click_label("Next Change");
+        d.settle();
+        assert_eq!(d.app.inspector_state.diff_selection.active_change, Some(0), "wraps around to the first change");
+        d.click_label("Previous Change");
+        d.settle();
+        assert_eq!(d.app.inspector_state.diff_selection.active_change, Some(1), "wraps around to the last change");
+        d.click_label("Show Changes Only");
+        assert!(d.app.config.flow_diff_collapse_unchanged);
+        d.run_until("the changes only again", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|diff| !diff.contains(" line 1\n"))
+        });
     });
 }
 
@@ -5172,6 +5217,19 @@ fn e2e_diff_view_selects_text_searches_it_and_stages_the_selected_lines() {
         d.key(Key::Escape, Modifiers::NONE);
         assert!(selection(&d).is_none());
         assert!(d.app.inspector_state.selected_file.is_some());
+
+        // Ctrl+click toggles non-contiguous lines for staging/discarding.
+        pause_clicks(&mut d);
+        let beta = text_rect(&d, "beta 2");
+        let five = text_rect(&d, "alpha five");
+        d.ctrl_click(pos2(beta.left() + 4.0, beta.center().y));
+        assert_eq!(d.app.inspector_state.diff_selection.selected_changes, 1);
+        d.ctrl_click(pos2(five.left() + 4.0, five.center().y));
+        assert_eq!(d.app.inspector_state.diff_selection.selected_changes, 2, "both non-contiguous lines selected");
+        d.ctrl_click(pos2(five.left() + 4.0, five.center().y));
+        assert_eq!(d.app.inspector_state.diff_selection.selected_changes, 1, "Ctrl+click again deselects the line");
+        d.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(d.app.inspector_state.diff_selection.selected_changes, 0);
 
         // Shift+Down extends a selection line by line; the right-click menu stages it.
         pause_clicks(&mut d);

@@ -2779,6 +2779,14 @@ impl CtrlGitApp {
         self.reload_open_diff();
     }
 
+    /// Switches the diff between the changes with a few lines around them and the whole file,
+    /// and remembers it ("Collapse unchanged regions"); the open diff is read again.
+    fn toggle_collapse_unchanged(&mut self) {
+        self.config.flow_diff_collapse_unchanged = !self.config.flow_diff_collapse_unchanged;
+        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.apply_diff_context_setting();
+    }
+
     /// Turns word wrap in the diff and file views on or off, and remembers it.
     fn toggle_word_wrap(&mut self) {
         self.config.diff_word_wrap = !self.config.diff_word_wrap;
@@ -5460,7 +5468,7 @@ impl eframe::App for CtrlGitApp {
                             // What the actions would change: the selected added and removed lines.
                             let sel_count = self.inspector_state.diff_selection.selected_changes;
                             let has_selection = is_working_tree && sel_count > 0;
-                            let right_w: f32 = (if has_selection { 660.0_f32 } else { 330.0_f32 }).min((total_w - 120.0).max(330.0));
+                            let right_w: f32 = (if has_selection { 740.0_f32 } else { 410.0_f32 }).min((total_w - 120.0).max(410.0));
                             let left_w = (total_w - right_w - 10.0).max(60.0);
 
                             ui.horizontal(|ui| {
@@ -5488,8 +5496,20 @@ impl eframe::App for CtrlGitApp {
                                         self.set_diff_mode(DiffMode::Unified);
                                     }
                                     ui.separator();
+                                    if codicon_icon_button(ui, Codicon::ArrowDown, 14.0, "Next Change").clicked() {
+                                        self.inspector_state.diff_selection.step_change(true);
+                                    }
+                                    if codicon_icon_button(ui, Codicon::ArrowUp, 14.0, "Previous Change").clicked() {
+                                        self.inspector_state.diff_selection.step_change(false);
+                                    }
+                                    ui.separator();
                                     if codicon_icon_toggle_button(ui, Codicon::WordWrap, 14.0, self.config.diff_word_wrap, "Word Wrap (Alt+Z)").clicked() {
                                         self.toggle_word_wrap();
+                                    }
+                                    let full_file = !self.config.flow_diff_collapse_unchanged;
+                                    let full_file_tip = if full_file { "Show Changes Only" } else { "Show Full File" };
+                                    if codicon_icon_toggle_button(ui, Codicon::ExpandAll, 14.0, full_file, full_file_tip).clicked() {
+                                        self.toggle_collapse_unchanged();
                                     }
                                     let show_whitespace = !self.config.diff_ignore_trim_whitespace;
                                     if codicon_icon_toggle_button(ui, Codicon::Whitespace, 14.0, show_whitespace, "Show Leading/Trailing Whitespace Differences").clicked() {

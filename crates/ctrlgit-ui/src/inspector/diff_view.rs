@@ -15,22 +15,37 @@ pub enum DiffMode {
 
 #[derive(Debug, Clone, Default)]
 pub struct DiffSelectionState {
-    /// The lines (hunk, line) the text selection touches, which the stage, unstage and
-    /// discard actions take; only in a working-tree diff.
+    /// The lines (hunk, line) the text selection or Ctrl+click multi-selection touches, which
+    /// the stage, unstage and discard actions take; only in a working-tree diff.
     pub selected_lines: HashSet<(usize, usize)>,
+    /// Lines toggled individually with Ctrl+click in a working-tree diff.
+    pub picked_lines: HashSet<(usize, usize)>,
     /// How many of them are added or removed lines (what the actions change).
     pub selected_changes: usize,
     /// The caret, the selected text and the Ctrl+F search.
     pub view: CodeViewState,
+    /// The change block (`0..blocks.len()`) the Previous/Next Change buttons stepped to.
+    pub active_change: Option<usize>,
+    /// A pending Previous (`false`) or Next (`true`) Change step from the diff header.
+    pub change_step: Option<bool>,
 }
 
 impl DiffSelectionState {
     /// Drops the selection (and the caret); the search stays.
     pub fn clear(&mut self) {
         self.selected_lines.clear();
+        self.picked_lines.clear();
         self.selected_changes = 0;
         self.view.selection = None;
         self.view.dragging = None;
+        self.active_change = None;
+        self.change_step = None;
+    }
+
+    /// Steps to the next (`forward = true`) or previous (`forward = false`) change block,
+    /// wrapping around at the ends of the file.
+    pub fn step_change(&mut self, forward: bool) {
+        self.change_step = Some(forward);
     }
 }
 
@@ -455,6 +470,20 @@ impl DiffLayout {
         let row = self.rows.get(*self.line_row.get(index as usize)? as usize)?;
         Some((row.top, row.top + row.height))
     }
+
+    /// Where change block `index` sits in the content: its first and last row's top and bottom.
+    fn block_span(&self, index: usize) -> Option<(f32, f32)> {
+        let (removed, added) = self.blocks.get(index)?;
+        let (top, mut bottom) = self.line_span(removed.start)?;
+        for last in [removed.end.checked_sub(1), added.end.checked_sub(1)].into_iter().flatten() {
+            if last >= removed.start
+                && let Some((_, b)) = self.line_span(last)
+            {
+                bottom = bottom.max(b);
+            }
+        }
+        Some((top, bottom))
+    }
 }
 
 /// One column of code: where it is on screen, its gutter, and how its text scrolls or wraps.
@@ -644,19 +673,46 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
     if view.interactive {
         let content = Rect::from_min_size(pos2(view.left, view.top), vec2(view.width, layout.height));
         let response = ui.interact(content.intersect(clip), ui.make_persistent_id("diff_text"), Sense::click_and_drag());
-        let (pointer, pressed, down, shift) = ui.input(|i| {
+        let (pointer, pressed, down, shift, ctrl) = ui.input(|i| {
+            let ev_mods = i.raw.events.iter().find_map(|e| match e {
+                egui::Event::PointerButton { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            });
+            let mods = ev_mods.unwrap_or(i.modifiers);
             (
                 i.pointer.interact_pos().or(i.pointer.hover_pos()),
                 i.pointer.primary_pressed(),
                 i.pointer.primary_down(),
-                i.modifiers.shift,
+                mods.shift || i.modifiers.shift,
+                mods.command || mods.ctrl || i.modifiers.command || i.modifiers.ctrl,
             )
         });
         let doc = view.doc;
         if let Some(pos) = pointer {
             if pressed && response.hovered() {
                 if let Some(hit) = hit_test(ui, view, pos, None) {
-                    state.view.press(doc, hit.side, hit.at, hit.in_gutter, shift);
+                    if view.selectable && ctrl {
+                        if state.picked_lines.is_empty()
+                            && let Some(sel) = state.view.selection
+                        {
+                            state.picked_lines = touched_lines(doc, &sel);
+                        }
+                        let key = layout.line_at(hit.at.line as usize);
+                        if !state.picked_lines.remove(&key) {
+                            state.picked_lines.insert(key);
+                            state.view.selection = Some(TextSelection::caret(hit.side, hit.at));
+                        } else if state.picked_lines.is_empty() {
+                            state.view.selection = None;
+                        }
+                        state.view.dragging = None;
+                    } else {
+                        if !shift {
+                            state.picked_lines.clear();
+                        }
+                        state.view.press(doc, hit.side, hit.at, hit.in_gutter, shift);
+                    }
+                    let block = layout.block_of.get(hit.at.line as usize).copied().unwrap_or(NO_LINE);
+                    state.active_change = (block != NO_LINE).then_some(block as usize);
                 }
             } else if down
                 && let Some(selection) = state.view.selection.filter(|_| state.view.dragging.is_some())
@@ -665,16 +721,25 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                 state.view.drag_to(doc, hit.at);
             }
             if let Some(hit) = hit_test(ui, view, pos, None).filter(|_| response.hovered()) {
-                if response.triple_clicked() {
-                    state.view.select_line(doc, hit.side, hit.at);
-                } else if response.double_clicked() && !hit.in_gutter {
-                    state.view.select_word(doc, hit.side, hit.at);
+                if !ctrl {
+                    if response.triple_clicked() {
+                        state.view.select_line(doc, hit.side, hit.at);
+                    } else if response.double_clicked() && !hit.in_gutter {
+                        state.view.select_word(doc, hit.side, hit.at);
+                    }
                 }
-                if response.secondary_clicked() && !state.view.selection.is_some_and(|s| s.contains(hit.side, hit.at)) {
+                if response.secondary_clicked()
+                    && state.picked_lines.is_empty()
+                    && !state.view.selection.is_some_and(|s| s.contains(hit.side, hit.at))
+                {
                     state.view.selection = Some(TextSelection::caret(hit.side, hit.at));
                 }
                 if state.view.dragging.is_none() {
-                    ui.ctx().set_cursor_icon(if hit.in_gutter { CursorIcon::Default } else { CursorIcon::Text });
+                    ui.ctx().set_cursor_icon(if hit.in_gutter || (view.selectable && ctrl) {
+                        CursorIcon::Default
+                    } else {
+                        CursorIcon::Text
+                    });
                 }
             }
         }
@@ -682,7 +747,14 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
             state.view.dragging = None;
         }
         if view.selectable {
-            state.selected_lines = state.view.selection.map(|s| touched_lines(doc, &s)).unwrap_or_default();
+            if state.picked_lines.is_empty() {
+                state.selected_lines = state.view.selection.map(|s| touched_lines(doc, &s)).unwrap_or_default();
+            } else {
+                state.selected_lines = state.picked_lines.clone();
+                if let Some(sel) = state.view.selection.filter(|s| !s.is_empty()) {
+                    state.selected_lines.extend(touched_lines(doc, &sel));
+                }
+            }
             state.selected_changes = state
                 .selected_lines
                 .iter()
@@ -812,6 +884,15 @@ fn diff_cell(
     };
 
     ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, code_bg);
+    if view.selectable && state.picked_lines.contains(&key) {
+        ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, selection_bg().linear_multiply(0.45));
+        ui.painter().rect_stroke(
+            paint_rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, selection_border()),
+            egui::epaint::StrokeKind::Inside,
+        );
+    }
     let hovered = view.interactive
         && state.view.dragging.is_none()
         && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p));
@@ -819,7 +900,7 @@ fn diff_cell(
         ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, overlay(6));
     }
     // The caret's line, when nothing is selected, gets a frame (VS Code's line highlight).
-    if caret.is_some() && selection.is_some_and(|s| s.is_empty()) {
+    if caret.is_some() && selection.is_some_and(|s| s.is_empty()) && !state.picked_lines.contains(&key) {
         ui.painter().rect_stroke(
             paint_rect,
             CornerRadius::ZERO,
@@ -934,7 +1015,7 @@ fn selection_menu(
             state.view.select_all(view.doc);
             ui.close();
         }
-        if state.view.selection.is_some_and(|s| !s.is_empty()) {
+        if state.view.selection.is_some_and(|s| !s.is_empty()) || !state.picked_lines.is_empty() {
             ui.separator();
             if ui.button("Deselect (Esc)").clicked() {
                 *requested_action = Some(DiffAction::ClearSelection);
@@ -1099,9 +1180,56 @@ fn render_scrolled_diff(
     let offset = output.state.clamped_offset().y;
     let view_h = output.inner_rect.height();
 
-    // Keep the caret in view after the keyboard or the search moved it, and scroll while a
-    // selection is dragged past the top or the bottom.
+    // Keep the caret in view after the keyboard or the search moved it, step between change
+    // blocks from the header arrows (wrapping around), and scroll while a selection is dragged
+    // past the top or the bottom.
     let mut scroll_to = None;
+    if state.active_change.is_some_and(|i| i >= layout.blocks.len()) {
+        state.active_change = None;
+    }
+    if let Some(forward) = state.change_step.take()
+        && !layout.blocks.is_empty()
+    {
+        let count = layout.blocks.len();
+        let margin = (view_h * 0.25).max(2.0 * row_h);
+        let desired_offset = |index: usize| {
+            layout
+                .block_span(index)
+                .map_or(0.0, |(top, _)| (top - margin).max(0.0))
+        };
+        let next = if let Some(current) = state.active_change {
+            if forward {
+                (current + 1) % count
+            } else {
+                (current + count - 1) % count
+            }
+        } else if let Some(sel) = state.view.selection {
+            let line = if forward { sel.end().line } else { sel.start().line };
+            let block = layout.block_of.get(line as usize).copied().unwrap_or(NO_LINE);
+            if block != NO_LINE {
+                let b = block as usize;
+                if forward { (b + 1) % count } else { (b + count - 1) % count }
+            } else {
+                let after = layout.blocks.partition_point(|(rem, _)| rem.start <= line);
+                if forward {
+                    after % count
+                } else {
+                    (after + count - 1) % count
+                }
+            }
+        } else if forward {
+            (0..count)
+                .find(|&i| desired_offset(i) > offset + 1.0)
+                .unwrap_or(0)
+        } else {
+            (0..count)
+                .rev()
+                .find(|&i| desired_offset(i) + 1.0 < offset)
+                .unwrap_or(count - 1)
+        };
+        state.active_change = Some(next);
+        scroll_to = Some(desired_offset(next));
+    }
     if std::mem::take(&mut state.view.reveal)
         && let Some((top, bottom)) = state.view.selection.and_then(|s| layout.line_span(s.caret.line))
     {
@@ -1123,6 +1251,7 @@ fn render_scrolled_diff(
         .view
         .selection
         .and_then(|s| layout.line_span(s.caret.line))
+        .or_else(|| state.active_change.and_then(|b| layout.block_span(b)))
         .map(|(top, bottom)| (top + bottom) * 0.5);
     let empty = MatchList::default();
     let matches = [
