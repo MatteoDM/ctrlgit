@@ -18,9 +18,10 @@ use std::ops::Range;
 /// row, as VS Code's `shouldFillLineOnLineBreak` does.
 pub const TO_LINE_END: usize = usize::MAX;
 
-/// Blocks longer than this, in characters, are not compared: they are shown as changed as a
+/// Blocks longer than this, in characters (each line's, with its line break, trimmed when
+/// whitespace at the ends is ignored), are not compared: they are shown as changed as a
 /// whole, as VS Code shows a comparison that ran out of time.
-const MAX_BLOCK_CHARS: usize = 20_000;
+pub const MAX_BLOCK_CHARS: usize = 20_000;
 
 /// The changed parts of each line of one side of a block, as byte ranges of the line.
 pub type LineChanges = Vec<Vec<Range<usize>>>;

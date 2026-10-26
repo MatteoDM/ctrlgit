@@ -150,14 +150,18 @@ fn read_diffs(state: &Mutex<QueueState>, tx: &Sender<CompareMessage>, repaint: &
         };
         let mut diff = get_compare_change_diff(&job.root, &job.base, &job.target, &file)
             .unwrap_or_default();
+        let mut whitespace_only = false;
         if job.hide_trim_whitespace {
-            diff = ctrlgit_core::text_diff::hide_trim_whitespace_changes(&diff);
+            let shown = ctrlgit_core::text_diff::hide_trim_whitespace_changes(&diff);
+            whitespace_only = shown.trim().is_empty() && !diff.trim().is_empty();
+            diff = shown;
         }
         let message = CompareMessage::Diff {
             epoch: job.epoch,
             root: job.root.clone(),
             path: path.clone(),
             diff,
+            whitespace_only,
         };
         let sent = tx.send(message).is_ok();
         if let Ok(mut state) = state.lock() {
@@ -407,6 +411,7 @@ impl CtrlGitApp {
         self.compare_diff_pending.clear();
         self.compare_diff_wanted.clear();
         self.compare_diff_cache = HashMap::new();
+        self.compare_whitespace_only = HashSet::new();
         self.compare_diff_bytes = 0;
         let files = self.compare_files.len();
         self.compare_stream.measured = vec![None; files];
@@ -529,9 +534,15 @@ impl CtrlGitApp {
                 root,
                 path,
                 diff,
+                whitespace_only,
             } => {
                 if epoch != self.compare_diff_epoch || root != self.repo_root {
                     return;
+                }
+                if whitespace_only {
+                    self.compare_whitespace_only.insert(path.clone());
+                } else {
+                    self.compare_whitespace_only.remove(&path);
                 }
                 self.compare_diff_pending.remove(&path);
                 if let Some(&idx) = self.compare_index.get(&path) {
@@ -575,6 +586,7 @@ impl CtrlGitApp {
             }
             if let Some(diff) = self.compare_diff_cache.remove(&path) {
                 self.compare_diff_bytes -= diff.len();
+                self.compare_whitespace_only.remove(&path);
             }
         }
         self.compare_diff_cache.shrink_to_fit();
@@ -773,11 +785,13 @@ impl CtrlGitApp {
                     self.set_diff_mode(DiffMode::Unified);
                 }
                 ui.separator();
-                if codicon_icon_button(ui, Codicon::ArrowUp, 14.0, "Previous File").clicked() {
-                    self.compare_step_file(false);
-                }
+                // Laid out right to left: Previous shows on the left of Next, as in the diff
+                // header and VS Code.
                 if codicon_icon_button(ui, Codicon::ArrowDown, 14.0, "Next File").clicked() {
                     self.compare_step_file(true);
+                }
+                if codicon_icon_button(ui, Codicon::ArrowUp, 14.0, "Previous File").clicked() {
+                    self.compare_step_file(false);
                 }
                 ui.separator();
                 let full_file = !self.config.flow_diff_collapse_unchanged;
@@ -958,7 +972,14 @@ impl CtrlGitApp {
                 return;
             }
             match self.compare_diff_cache.get(file_path) {
-                Some(diff) => render_diff_content(ui, diff, file_path, mode),
+                Some(diff) => {
+                    let options = DiffViewOptions {
+                        word_wrap: false,
+                        ignore_trim_whitespace: self.config.diff_ignore_trim_whitespace,
+                        whitespace_only_hidden: self.compare_whitespace_only.contains(file_path),
+                    };
+                    render_diff_content(ui, diff, file_path, mode, options);
+                }
                 None => {
                     let (rect, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), LOADING_H), Sense::hover());

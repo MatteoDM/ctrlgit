@@ -19,7 +19,7 @@ use ctrlgit_ui::inspector::blame_view::{
 };
 use ctrlgit_ui::inspector::conflict_merge::{ConflictEditorState, render_conflict_merge};
 use ctrlgit_ui::inspector::diff_view::{
-    DiffMode, DiffSelectionState, DiffViewOptions, build_split_rows, parse_diff, render_diff_content,
+    DiffMode, DiffSelectionState, DiffViewOptions, diff_content_heights, parse_diff, render_diff_content,
     render_diff_viewer, render_unified,
 };
 use ctrlgit_ui::inspector::file_tree::{
@@ -126,8 +126,8 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
     let diff = "diff --git a/file.rs b/file.rs\nindex abc..def 100644\n--- a/file.rs\n+++ b/file.rs\n@@ -1,2 +1,2 @@\n keep\n-old\n+new\n";
     let parsed = parse_diff(diff);
     assert_eq!(parsed.len(), 1);
-    let split = build_split_rows(0, &parsed[0].lines);
-    assert_eq!(split.len(), 2);
+    assert_eq!(parsed[0].lines.len(), 3);
+    assert_eq!(diff_content_heights(diff).0, 4.0 + 24.0 + 2.0 + 3.0 * ctrlgit_ui::theme::editor_row_height());
     let mut selection = DiffSelectionState::default();
     let mut unified = DiffMode::Unified;
     let mut split_mode = DiffMode::SideBySide;
@@ -190,8 +190,8 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             )
             .is_none()
         );
-        render_diff_content(ui, &diff_text, "src/file.rs", DiffMode::Unified);
-        assert!(render_unified(ui, &diff_text, &parsed, &mut selection, true, false).is_none());
+        render_diff_content(ui, &diff_text, "src/file.rs", DiffMode::Unified, DiffViewOptions::default());
+        assert!(render_unified(ui, &diff_text, &mut selection, true, false, false).is_none());
         assert!(
             render_diff_viewer(
                 ui,
@@ -201,11 +201,11 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                 &mut selection,
                 false,
                 true,
-                DiffViewOptions { word_wrap: true, ignore_trim_whitespace: true },
+                DiffViewOptions { word_wrap: true, ignore_trim_whitespace: true, ..Default::default() },
             )
             .is_none()
         );
-        render_diff_content(ui, &diff_text, "src/file.rs", DiffMode::SideBySide);
+        render_diff_content(ui, &diff_text, "src/file.rs", DiffMode::SideBySide, DiffViewOptions::default());
         render_clean_code(ui, "src/file.rs", &file_text, false, &mut CodeViewState::default());
         let heat = BlameHeat::from_config(&CtrlGitConfig::default());
         assert!(heat.is_some(), "the age heat-map is on by default");

@@ -303,6 +303,8 @@ enum CompareMessage {
         root: String,
         path: String,
         diff: String,
+        /// Empty only because its whitespace changes at the ends of lines are hidden.
+        whitespace_only: bool,
     },
 }
 
@@ -450,6 +452,9 @@ pub struct CtrlGitApp {
     pub compare_files_filter: String,
     /// Diffs of the files in or near the view, by path (see `compare_view`).
     pub compare_diff_cache: HashMap<String, std::sync::Arc<str>>,
+    /// The paths in `compare_diff_cache` whose diff is empty only because its whitespace
+    /// changes at the ends of lines are hidden.
+    compare_whitespace_only: HashSet<String>,
     /// Bytes of diff text in `compare_diff_cache`.
     compare_diff_bytes: usize,
     compare_tx: crossbeam_channel::Sender<CompareMessage>,
@@ -767,6 +772,7 @@ impl CtrlGitApp {
             compare_last_key: None,
             compare_files_filter: String::new(),
             compare_diff_cache: HashMap::new(),
+            compare_whitespace_only: HashSet::new(),
             compare_diff_bytes: 0,
             compare_queue: compare_view::DiffQueue::new(compare_tx.clone(), ctx.clone()),
             compare_tx,
@@ -2765,13 +2771,15 @@ impl CtrlGitApp {
     /// The patch that stages, unstages or discards the lines selected in the open diff `diff`.
     /// When it is shown without its whitespace-only changes, the patch is made from the diff
     /// git gave, with the selected lines mapped back to it.
-    fn build_diff_selection_patch(&self, diff: &str, path: &str, mode: SelectedPatchMode) -> Option<String> {
+    fn build_diff_selection_patch(&self, diff: &std::sync::Arc<str>, path: &str, mode: SelectedPatchMode) -> Option<String> {
         let selected = &self.inspector_state.diff_selection.selected_lines;
         match &self.diff_whitespace_hidden {
-            Some((shown, raw, map)) if **shown == *diff => {
+            // The text shown is the one read without them (the same allocation, not a copy).
+            Some((shown, raw, map)) if std::sync::Arc::ptr_eq(shown, diff) => {
                 let lines = selected
                     .iter()
                     .filter_map(|&(hunk, line)| map.get(hunk)?.get(line).copied().flatten())
+                    .map(|(hunk, line)| (hunk as usize, line as usize))
                     .collect();
                 build_selected_patch(raw, path, &lines, mode)
             }
@@ -5513,6 +5521,7 @@ impl eframe::App for CtrlGitApp {
                                         self.set_diff_mode(DiffMode::Unified);
                                     }
                                     ui.separator();
+                                    // Right to left: Previous shows on the left of Next.
                                     if codicon_icon_button(ui, Codicon::ArrowDown, 14.0, "Next Change").clicked() {
                                         self.inspector_state.diff_selection.step_change(true);
                                     }
@@ -5615,6 +5624,9 @@ impl eframe::App for CtrlGitApp {
                                     DiffViewOptions {
                                         word_wrap: self.config.diff_word_wrap,
                                         ignore_trim_whitespace: self.config.diff_ignore_trim_whitespace,
+                                        whitespace_only_hidden: self.diff_whitespace_hidden.as_ref().is_some_and(|(shown, raw, _)| {
+                                            shown.trim().is_empty() && !raw.trim().is_empty()
+                                        }),
                                     },
                                 ) {
                                     diff_action = Some(act);
@@ -5629,6 +5641,9 @@ impl eframe::App for CtrlGitApp {
                             match act {
                                 DiffAction::ClearSelection => {
                                     self.inspector_state.diff_selection.clear_selection();
+                                }
+                                DiffAction::ShowWhitespaceChanges => {
+                                    self.toggle_trim_whitespace();
                                 }
                                 DiffAction::StageSelectedLines => {
                                     let patch_opt = self.build_diff_selection_patch(diff, &file.path, SelectedPatchMode::Stage);

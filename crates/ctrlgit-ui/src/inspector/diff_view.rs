@@ -1,6 +1,6 @@
 use super::code_view::*;
 use crate::theme::*;
-use ctrlgit_core::inline_diff::{TO_LINE_END, inline_block_changes};
+use ctrlgit_core::inline_diff::{MAX_BLOCK_CHARS, TO_LINE_END, inline_block_changes};
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -72,6 +72,8 @@ pub enum DiffAction {
     DiscardSelectedLines,
     UnstageSelectedLines,
     ClearSelection,
+    /// Show the changes of whitespace at the start and end of lines again.
+    ShowWhitespaceChanges,
 }
 
 /// How the diff view shows the diff.
@@ -81,6 +83,18 @@ pub struct DiffViewOptions {
     /// Leave whitespace at the start and end of lines out of the changed-text tint (the diff
     /// itself was already read without those changes).
     pub ignore_trim_whitespace: bool,
+    /// The diff is empty only because its changes of whitespace at the start and end of lines
+    /// are hidden.
+    pub whitespace_only_hidden: bool,
+}
+
+/// What an empty diff shows instead of its lines.
+fn empty_diff_message(options: DiffViewOptions) -> &'static str {
+    if options.whitespace_only_hidden {
+        "Only whitespace changes at the start or end of lines (hidden)."
+    } else {
+        "Binary file or no differences."
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -95,22 +109,25 @@ pub fn render_diff_viewer(
     options: DiffViewOptions,
 ) -> Option<DiffAction> {
     if diff_text.trim().is_empty() {
+        let mut show_whitespace = false;
         ui.vertical_centered(|ui| {
             ui.add_space(40.0);
             ui.label(
-                egui::RichText::new("Binary file or no differences.")
+                egui::RichText::new(empty_diff_message(options))
                     .font(font_heading())
                     .color(text_dim()),
             );
+            if options.whitespace_only_hidden {
+                ui.add_space(8.0);
+                show_whitespace = ui.button("Show Whitespace Changes").clicked();
+            }
         });
-        return None;
+        return show_whitespace.then_some(DiffAction::ShowWhitespaceChanges);
     }
 
-    let hunks = parse_diff(diff_text);
     render_scrolled_diff(
         ui,
         diff_text,
-        &hunks,
         file_path,
         *mode == DiffMode::SideBySide,
         selection_state,
@@ -120,12 +137,15 @@ pub fn render_diff_viewer(
     )
 }
 
-pub fn render_diff_content(ui: &mut Ui, diff_text: &Arc<str>, file_path: &str, mode: DiffMode) {
+/// A diff drawn into the surrounding layout (the Compare tab's stream), which scrolls it, with
+/// `options` as in the diff view (lines don't wrap).
+pub fn render_diff_content(ui: &mut Ui, diff_text: &Arc<str>, file_path: &str, mode: DiffMode, options: DiffViewOptions) {
+    let ignore_trim_whitespace = options.ignore_trim_whitespace;
     if diff_text.trim().is_empty() {
         ui.vertical_centered(|ui| {
             ui.add_space(10.0);
             ui.label(
-                egui::RichText::new("Binary file or no differences.")
+                egui::RichText::new(empty_diff_message(options))
                     .font(font_body())
                     .color(text_dim()),
             );
@@ -133,14 +153,13 @@ pub fn render_diff_content(ui: &mut Ui, diff_text: &Arc<str>, file_path: &str, m
         return;
     }
 
-    let hunks = parse_diff(diff_text);
     let mut dummy_sel = DiffSelectionState::default();
     match mode {
         DiffMode::Unified => {
-            let _ = render_unified(ui, diff_text, &hunks, &mut dummy_sel, false, false);
+            let _ = render_unified(ui, diff_text, &mut dummy_sel, false, false, ignore_trim_whitespace);
         }
         DiffMode::SideBySide => {
-            render_side_by_side_embedded(ui, diff_text, &hunks, file_path);
+            render_side_by_side_embedded(ui, diff_text, file_path, ignore_trim_whitespace);
         }
     }
 }
@@ -149,16 +168,18 @@ pub fn render_diff_content(ui: &mut Ui, diff_text: &Arc<str>, file_path: &str, m
 /// by side). Side by side leaves out its horizontal slide bar, which depends on the width.
 pub fn diff_content_heights(diff_text: &str) -> (f32, f32) {
     if diff_text.trim().is_empty() {
-        // "Binary file or no differences." under 10 points of space.
+        // The empty diff's message under 10 points of space.
         return (28.0, 28.0);
     }
     let row = editor_row_height();
     let (mut unified, mut split) = (0.0, 0.0);
-    for (idx, hunk) in parse_diff(diff_text).iter().enumerate() {
+    let parsed = ParsedDiff::parse(diff_text);
+    for idx in 0..parsed.hunks.len() {
         // Space above the banner, the banner and the space under it, as the renderers add them.
         let banner = if idx > 0 { 10.0 } else { 4.0 } + 24.0 + 2.0;
-        unified += banner + hunk.lines.len() as f32 * row;
-        split += banner + split_row_count(&hunk.lines) as f32 * row;
+        let lines = parsed.hunk_lines(idx);
+        unified += banner + lines.len() as f32 * row;
+        split += banner + split_row_count(lines) as f32 * row;
     }
     (unified, split)
 }
@@ -168,6 +189,7 @@ pub struct ParsedHunk<'a> {
     pub lines: Vec<DiffLine<'a>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffLine<'a> {
     Context {
         old_num: usize,
@@ -184,70 +206,149 @@ pub enum DiffLine<'a> {
     },
 }
 
+/// The hunks of `diff_text` and their lines, borrowing the text.
 pub fn parse_diff(diff_text: &str) -> Vec<ParsedHunk<'_>> {
-    let mut hunks = Vec::new();
-    let mut current_hunk: Option<ParsedHunk<'_>> = None;
-    let mut old_line = 0;
-    let mut new_line = 0;
+    let parsed = ParsedDiff::parse(diff_text);
+    (0..parsed.hunks.len())
+        .map(|hunk| ParsedHunk {
+            header: parsed.header(diff_text, hunk),
+            lines: parsed.hunk_lines(hunk).iter().map(|span| span.line(diff_text)).collect(),
+        })
+        .collect()
+}
 
-    for line in diff_text.lines() {
-        // A file's header ends the hunk before it; its lines until the next `@@` are skipped
-        // below. Inside a hunk every line is the file's, `--- x` (a removed `-- x`) included.
-        if line.starts_with("diff ") {
-            if let Some(h) = current_hunk.take() {
-                hunks.push(h);
-            }
-            continue;
-        }
-        if line.starts_with('\\') {
-            continue;
-        }
+/// What a line of a hunk is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineKind {
+    Context,
+    Add,
+    Del,
+}
 
-        if line.starts_with("@@") {
-            if let Some(h) = current_hunk.take() {
-                hunks.push(h);
+/// A line of a parsed diff: its kind, its numbers and where its text (after the `+`, `-` or
+/// ` `) is in the diff.
+#[derive(Debug, Clone, Copy)]
+struct LineSpan {
+    kind: LineKind,
+    old_num: u32,
+    new_num: u32,
+    start: u32,
+    end: u32,
+}
+
+impl LineSpan {
+    fn line(self, text: &str) -> DiffLine<'_> {
+        let line = &text[self.start as usize..self.end as usize];
+        let (old_num, new_num) = (self.old_num as usize, self.new_num as usize);
+        match self.kind {
+            LineKind::Context => DiffLine::Context { old_num, new_num, text: line },
+            LineKind::Add => DiffLine::Add { new_num, text: line },
+            LineKind::Del => DiffLine::Del { old_num, text: line },
+        }
+    }
+
+    /// Its text without the line break, as drawn.
+    fn text(self, text: &str) -> &str {
+        text[self.start as usize..self.end as usize].trim_end_matches(['\r', '\n'])
+    }
+}
+
+/// A hunk of a parsed diff: where its `@@` line is in the diff, and its lines among all the
+/// lines.
+#[derive(Debug, Clone)]
+struct HunkSpan {
+    header: Range<u32>,
+    lines: Range<u32>,
+}
+
+/// A diff's hunks and lines as positions in its text instead of borrowed strings, so it is
+/// parsed once per text and kept with its layout rather than parsed again every frame. Parsing
+/// stops at 4 GiB of text.
+#[derive(Debug, Default)]
+struct ParsedDiff {
+    hunks: Vec<HunkSpan>,
+    lines: Vec<LineSpan>,
+}
+
+impl ParsedDiff {
+    fn parse(diff_text: &str) -> Self {
+        let mut parsed = ParsedDiff::default();
+        let mut in_hunk = false;
+        let mut old_line = 0usize;
+        let mut new_line = 0usize;
+        let number = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let mut at = 0usize;
+        for piece in diff_text.split_inclusive('\n') {
+            let start = at;
+            at += piece.len();
+            if at > u32::MAX as usize {
+                break;
             }
-            parse_hunk_numbers(line, &mut old_line, &mut new_line);
-            current_hunk = Some(ParsedHunk {
-                header: line,
-                lines: Vec::new(),
-            });
-        } else if let Some(ref mut hunk) = current_hunk {
-            if line.starts_with('+') {
+            // As `str::lines`: without the `\n`, or the `\r\n`.
+            let line = piece.strip_suffix('\n').map_or(piece, |l| l.strip_suffix('\r').unwrap_or(l));
+            let span = |from: usize| (start + from) as u32..(start + line.len()) as u32;
+            // A file's header ends the hunk before it; its lines until the next `@@` are skipped
+            // below. Inside a hunk every line is the file's, `--- x` (a removed `-- x`) included.
+            if line.starts_with("diff ") {
+                in_hunk = false;
+                continue;
+            }
+            if line.starts_with('\\') {
+                continue;
+            }
+            if line.starts_with("@@") {
+                parse_hunk_numbers(line, &mut old_line, &mut new_line);
+                let first = parsed.lines.len() as u32;
+                parsed.hunks.push(HunkSpan { header: span(0), lines: first..first });
+                in_hunk = true;
+                continue;
+            }
+            if !in_hunk {
+                continue;
+            }
+            let (kind, from) = if line.starts_with('+') {
                 new_line += 1;
-                hunk.lines.push(DiffLine::Add {
-                    new_num: new_line,
-                    text: &line[1..],
-                });
+                (LineKind::Add, 1)
             } else if line.starts_with('-') {
                 old_line += 1;
-                hunk.lines.push(DiffLine::Del {
-                    old_num: old_line,
-                    text: &line[1..],
-                });
+                (LineKind::Del, 1)
             } else {
                 old_line += 1;
                 new_line += 1;
-                let text = if line.starts_with(' ') {
-                    &line[1..]
-                } else {
-                    line
-                };
-                hunk.lines.push(DiffLine::Context {
-                    old_num: old_line,
-                    new_num: new_line,
-                    text,
-                });
+                (LineKind::Context, usize::from(line.starts_with(' ')))
+            };
+            let text = span(from);
+            parsed.lines.push(LineSpan {
+                kind,
+                old_num: number(old_line),
+                new_num: number(new_line),
+                start: text.start,
+                end: text.end,
+            });
+            if let Some(hunk) = parsed.hunks.last_mut() {
+                hunk.lines.end = parsed.lines.len() as u32;
             }
         }
+        // Kept as long as the layout: without the room a growing vector leaves (up to half).
+        parsed.lines.shrink_to_fit();
+        parsed.hunks.shrink_to_fit();
+        parsed
     }
-    if let Some(h) = current_hunk {
-        hunks.push(h);
+
+    fn header<'t>(&self, text: &'t str, hunk: usize) -> &'t str {
+        let range = &self.hunks[hunk].header;
+        &text[range.start as usize..range.end as usize]
     }
-    hunks
+
+    fn hunk_lines(&self, hunk: usize) -> &[LineSpan] {
+        let range = &self.hunks[hunk].lines;
+        &self.lines[range.start as usize..range.end as usize]
+    }
+
+    fn heap_bytes(&self) -> usize {
+        self.hunks.capacity() * std::mem::size_of::<HunkSpan>() + self.lines.capacity() * std::mem::size_of::<LineSpan>()
+    }
 }
-
-
 
 /// A side of a row with no line.
 const NO_LINE: u32 = u32::MAX;
@@ -299,6 +400,62 @@ struct LayoutRow {
     height: f32,
 }
 
+/// Bytes the changed parts of a layout's blocks may take before they are found again.
+const INLINE_CACHE_BYTES: usize = 8 << 20;
+
+/// The changed parts of a block's lines, in their text with tabs expanded; an end of
+/// `TO_LINE_END` fills the rest of the row.
+enum BlockChanges {
+    /// Every line changed as a whole: a block with nothing on one side, or too long to compare.
+    Whole,
+    /// Per removed line, and per added line.
+    Lines(Box<[Box<[Range<usize>]>]>, Box<[Box<[Range<usize>]>]>),
+}
+
+impl BlockChanges {
+    fn heap_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let side = |lines: &[Box<[Range<usize>]>]| {
+            lines.iter().map(|ranges| size_of::<Box<[Range<usize>]>>() + ranges.len() * size_of::<Range<usize>>()).sum::<usize>()
+        };
+        match self {
+            BlockChanges::Whole => 0,
+            BlockChanges::Lines(old, new) => side(old) + side(new),
+        }
+    }
+}
+
+/// What [`DiffLayout::inline_ranges`] keeps: the blocks found so far, and their bytes.
+#[derive(Default)]
+struct InlineCache {
+    blocks: HashMap<u32, Arc<BlockChanges>>,
+    bytes: usize,
+}
+
+/// The changed parts of one line (removed: side 0, added: side 1, `at` within its block).
+#[derive(Default)]
+struct InlineRanges {
+    block: Option<Arc<BlockChanges>>,
+    side: u8,
+    at: usize,
+}
+
+impl std::ops::Deref for InlineRanges {
+    type Target = [Range<usize>];
+    fn deref(&self) -> &[Range<usize>] {
+        #[allow(clippy::single_range_in_vec_init)]
+        const WHOLE: &[Range<usize>] = &[0..TO_LINE_END];
+        match self.block.as_deref() {
+            None => &[],
+            Some(BlockChanges::Whole) => WHOLE,
+            Some(BlockChanges::Lines(old, new)) => {
+                let lines = if self.side == 0 { old } else { new };
+                lines.get(self.at).map_or(&[], |ranges| ranges)
+            }
+        }
+    }
+}
+
 /// Where every row of a diff sits once long lines wrap, and what the overview ruler shows.
 /// Built once per diff, width and mode, so a frame costs what is on screen.
 struct DiffLayout {
@@ -309,12 +466,12 @@ struct DiffLayout {
     source_len: usize,
     /// Unique among the layouts built, for what is derived from one (the selected lines).
     serial: u64,
+    /// The hunks and lines of the text, parsed once with the layout.
+    parsed: ParsedDiff,
     /// The longest line of the left and of the right side, in characters with tabs expanded.
     widths: (usize, usize),
     banner_tops: Vec<f32>,
     rows: Vec<LayoutRow>,
-    /// The position of each hunk's first line among all the lines.
-    line_base: Vec<u32>,
     /// The row of each line, by its position among all the lines.
     line_row: Vec<u32>,
     /// The block of changed lines each line belongs to (`NO_LINE` for context lines): the
@@ -328,27 +485,26 @@ struct DiffLayout {
     /// over a side with no line. Empty in a unified layout, whose rows all have a line.
     prev_on_side: Vec<[u32; 2]>,
     first_on_side: [u32; 2],
-    /// The changed parts of the lines drawn so far, in their text with tabs expanded; an end
-    /// of `TO_LINE_END` fills the rest of the row.
-    inline: Mutex<HashMap<u32, Arc<[Range<usize>]>>>,
+    /// The changed parts of the lines of the blocks drawn so far, by block.
+    inline: Mutex<InlineCache>,
     /// The last Ctrl+F search and the last occurrences of the selection.
     find: MatchCache,
     occurrences: MatchCache,
 }
 
 impl DiffLayout {
-    fn build(text: &Arc<str>, hunks: &[ParsedHunk], key: LayoutKey, row_h: f32) -> Self {
+    fn build(text: &Arc<str>, key: LayoutKey, row_h: f32) -> Self {
         static NEXT_SERIAL: AtomicU64 = AtomicU64::new(0);
-        let total = hunks.iter().map(|h| h.lines.len()).sum::<usize>();
+        let parsed = ParsedDiff::parse(text);
+        let total = parsed.lines.len();
         let mut layout = DiffLayout {
             key,
             source: Arc::downgrade(text),
             source_len: text.len(),
             serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
-            widths: line_widths(hunks),
-            banner_tops: Vec::with_capacity(hunks.len()),
+            widths: line_widths(text, &parsed.lines),
+            banner_tops: Vec::with_capacity(parsed.hunks.len()),
             rows: Vec::with_capacity(total),
-            line_base: Vec::with_capacity(hunks.len()),
             line_row: vec![NO_LINE; total],
             block_of: vec![NO_LINE; total],
             blocks: Vec::new(),
@@ -356,37 +512,38 @@ impl DiffLayout {
             changes: Vec::new(),
             prev_on_side: Vec::new(),
             first_on_side: [NO_LINE; 2],
-            inline: Mutex::new(HashMap::new()),
+            inline: Mutex::new(InlineCache::default()),
             find: Mutex::new(None),
             occurrences: Mutex::new(None),
+            parsed: ParsedDiff::default(),
         };
         let mut y = 0.0;
-        let mut base = 0u32;
-        for (h, hunk) in hunks.iter().enumerate() {
+        for (h, hunk) in parsed.hunks.iter().enumerate() {
             y += if h > 0 { BANNER_GAP } else { FIRST_BANNER_GAP };
             layout.banner_tops.push(y);
             y += BANNER_H + BANNER_BOTTOM_GAP;
-            layout.line_base.push(base);
+            let base = hunk.lines.start;
+            let lines = parsed.hunk_lines(h);
             let rows_of = |line: Option<usize>, cols: usize| {
                 line.map_or(1, |i| match cols {
                     0 => 1,
-                    cols => wrapped_row_count(&expand_tabs(line_text(&hunk.lines[i])), cols),
+                    cols => wrapped_row_count(&expand_tabs(lines[i].text(text)), cols),
                 })
             };
             // Each run of removed lines and the added lines right after it is one block, as in
             // VS Code; added lines with no removed ones before them are a block of their own.
             let mut at = 0;
-            while at < hunk.lines.len() {
-                if matches!(hunk.lines[at], DiffLine::Context { .. }) {
+            while at < lines.len() {
+                if lines[at].kind == LineKind::Context {
                     at += 1;
                     continue;
                 }
                 let start = at;
-                while at < hunk.lines.len() && matches!(hunk.lines[at], DiffLine::Del { .. }) {
+                while at < lines.len() && lines[at].kind == LineKind::Del {
                     at += 1;
                 }
                 let middle = at;
-                while at < hunk.lines.len() && matches!(hunk.lines[at], DiffLine::Add { .. }) {
+                while at < lines.len() && lines[at].kind == LineKind::Add {
                     at += 1;
                 }
                 let index = layout.blocks.len() as u32;
@@ -400,15 +557,9 @@ impl DiffLayout {
                 for line in left.iter().chain(right.iter()) {
                     layout.line_row[base as usize + line] = index;
                 }
-                let is = |line: Option<usize>, add: bool| {
-                    line.is_some_and(|i| match hunk.lines[i] {
-                        DiffLine::Add { .. } => add,
-                        DiffLine::Del { .. } => !add,
-                        DiffLine::Context { .. } => false,
-                    })
-                };
-                let removed = is(left, false) || is(right, false);
-                let added = is(left, true) || is(right, true);
+                let is = |line: Option<usize>, kind: LineKind| line.is_some_and(|i| lines[i].kind == kind);
+                let removed = is(left, LineKind::Del) || is(right, LineKind::Del);
+                let added = is(left, LineKind::Add) || is(right, LineKind::Add);
                 let kind = match (removed, added) {
                     (true, true) => Some(MarkKind::Modified),
                     (true, false) => Some(MarkKind::Removed),
@@ -428,18 +579,21 @@ impl DiffLayout {
                 y += height;
             };
             if key.split {
-                walk_split_rows(&hunk.lines, usize::MAX, |_, left, right| {
+                walk_split_rows(lines, |left, right| {
                     let rows = rows_of(left, key.wrap.0).max(rows_of(right, key.wrap.1));
                     push_row(&mut layout, left, right, rows);
                 });
             } else {
-                for line in 0..hunk.lines.len() {
+                for line in 0..lines.len() {
                     push_row(&mut layout, Some(line), None, rows_of(Some(line), key.wrap.0));
                 }
             }
-            base += hunk.lines.len() as u32;
         }
         layout.height = y;
+        layout.parsed = parsed;
+        layout.rows.shrink_to_fit();
+        layout.blocks.shrink_to_fit();
+        layout.changes.shrink_to_fit();
         if key.split {
             let mut last = [NO_LINE; 2];
             layout.prev_on_side = Vec::with_capacity(layout.rows.len());
@@ -465,13 +619,24 @@ impl DiffLayout {
 
     /// The line at position `index` among all the lines.
     fn line_at(&self, index: usize) -> (usize, usize) {
-        let hunk = self.line_base.partition_point(|base| *base as usize <= index).saturating_sub(1);
-        (hunk, index - self.line_base.get(hunk).map_or(0, |b| *b as usize))
+        let hunks = &self.parsed.hunks;
+        let hunk = hunks.partition_point(|h| h.lines.start as usize <= index).saturating_sub(1);
+        (hunk, index - hunks.get(hunk).map_or(0, |h| h.lines.start as usize))
+    }
+
+    /// The position among all the lines of the first line of `hunk`.
+    fn hunk_base(&self, hunk: usize) -> u32 {
+        self.parsed.hunks[hunk].lines.start
+    }
+
+    /// The line at position `index` among all the lines.
+    fn span(&self, index: u32) -> LineSpan {
+        self.parsed.lines[index as usize]
     }
 
     #[cfg(test)]
     fn position(&self, (hunk, line): (usize, usize)) -> Option<usize> {
-        self.line_base.get(hunk).map(|base| *base as usize + line)
+        self.parsed.hunks.get(hunk).map(|h| h.lines.start as usize + line)
     }
 
     #[cfg(test)]
@@ -480,35 +645,59 @@ impl DiffLayout {
         self.rows.get(row as usize)
     }
 
-    /// The parts of line `index` that changed, found over its whole block of changed lines
-    /// the first time one of them is drawn.
-    fn inline_ranges(&self, hunks: &[ParsedHunk], index: u32) -> Arc<[Range<usize>]> {
+    /// The parts of line `index` of `text` that changed, found over its whole block of changed
+    /// lines the first time one of them is drawn.
+    fn inline_ranges(&self, text: &str, index: u32) -> InlineRanges {
+        let block = self.block_of[index as usize];
+        let Some((removed, added)) = self.blocks.get(block as usize).cloned() else {
+            return InlineRanges::default();
+        };
+        let (side, at) = if removed.contains(&index) {
+            (0, (index - removed.start) as usize)
+        } else {
+            (1, (index - added.start) as usize)
+        };
         let mut cache = self.inline.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(found) = cache.get(&index) {
-            return found.clone();
+        if let Some(found) = cache.blocks.get(&block) {
+            return InlineRanges { block: Some(found.clone()), side, at };
         }
-        if cache.len() > 50_000 {
-            cache.clear();
+        let changes = Arc::new(self.block_changes(text, removed, added));
+        let bytes = changes.heap_bytes();
+        if cache.bytes + bytes > INLINE_CACHE_BYTES {
+            *cache = InlineCache::default();
         }
-        let Some((removed, added)) = self.blocks.get(self.block_of[index as usize] as usize).cloned() else {
-            return Arc::from([]);
-        };
+        cache.bytes += bytes;
+        cache.blocks.insert(block, changes.clone());
+        InlineRanges { block: Some(changes), side, at }
+    }
+
+    /// The changed parts of the removed and the added lines of a block. A block with nothing
+    /// on one side, or too long to compare, is changed as a whole: known before any of its
+    /// lines is copied.
+    fn block_changes(&self, text: &str, removed: Range<u32>, added: Range<u32>) -> BlockChanges {
+        let trim = self.key.ignore_trim_whitespace;
+        if removed.is_empty() || added.is_empty() {
+            return BlockChanges::Whole;
+        }
+        // At least the characters the comparison counts: tabs only grow when expanded, and
+        // trimming the expanded line leaves the inner tabs at a character or more.
+        let mut chars = 0;
+        for index in removed.clone().chain(added.clone()) {
+            let line = self.span(index).text(text);
+            chars += if trim { line.trim() } else { line }.chars().count() + 1;
+            if chars > MAX_BLOCK_CHARS {
+                return BlockChanges::Whole;
+            }
+        }
         let texts = |lines: Range<u32>| -> Vec<String> {
-            lines
-                .map(|at| {
-                    let (h, l) = self.line_at(at as usize);
-                    expand_tabs(line_text(&hunks[h].lines[l])).into_owned()
-                })
-                .collect()
+            lines.map(|index| expand_tabs(self.span(index).text(text)).into_owned()).collect()
         };
-        let (old, new) = (texts(removed.clone()), texts(added.clone()));
+        let (old, new) = (texts(removed), texts(added));
         let old: Vec<&str> = old.iter().map(String::as_str).collect();
         let new: Vec<&str> = new.iter().map(String::as_str).collect();
-        let (old_changes, new_changes) = inline_block_changes(&old, &new, self.key.ignore_trim_whitespace);
-        for (at, ranges) in removed.zip(old_changes).chain(added.zip(new_changes)) {
-            cache.insert(at, ranges.into());
-        }
-        cache.get(&index).cloned().unwrap_or_else(|| Arc::from([]))
+        let (old_changes, new_changes) = inline_block_changes(&old, &new, trim);
+        let ranges = |lines: Vec<Vec<Range<usize>>>| lines.into_iter().map(Vec::into_boxed_slice).collect();
+        BlockChanges::Lines(ranges(old_changes), ranges(new_changes))
     }
 
     /// Where line `index` sits in the content: its row's top and bottom.
@@ -557,9 +746,7 @@ impl CacheSize for DiffLayout {
         use std::mem::size_of;
         // The text counts: holding `source` keeps its memory once the view has let it go.
         let text = self.source_len;
-        let inline = self.inline.lock().map_or(0, |cache| {
-            cache.values().map(|ranges| 32 + ranges.len() * size_of::<Range<usize>>()).sum::<usize>()
-        });
+        let inline = self.inline.lock().map_or(0, |cache| cache.bytes + cache.blocks.capacity() * 16);
         let matches = |cache: &MatchCache| {
             cache.lock().ok().and_then(|found| {
                 found.as_ref().map(|(_, list)| {
@@ -569,10 +756,11 @@ impl CacheSize for DiffLayout {
             .unwrap_or(0)
         };
         text + inline
+            + self.parsed.heap_bytes()
             + matches(&self.find)
             + matches(&self.occurrences)
             + self.rows.capacity() * size_of::<LayoutRow>()
-            + (self.line_row.capacity() + self.block_of.capacity() + self.line_base.capacity()) * size_of::<u32>()
+            + (self.line_row.capacity() + self.block_of.capacity()) * size_of::<u32>()
             + self.banner_tops.capacity() * size_of::<f32>()
             + self.blocks.capacity() * size_of::<(Range<u32>, Range<u32>)>()
             + self.changes.capacity() * size_of::<RulerMark>()
@@ -617,38 +805,37 @@ impl Column {
 
 /// The diff as the caret, the selection and the search see it: every line in order, the
 /// removed ones only on the left side and the added ones only on the right, side by side.
-struct DiffDoc<'a, 'h> {
-    hunks: &'a [ParsedHunk<'h>],
+struct DiffDoc<'a> {
+    text: &'a str,
     layout: &'a DiffLayout,
     split: bool,
 }
 
-impl DiffDoc<'_, '_> {
-    fn line(&self, index: u32) -> &DiffLine<'_> {
-        let (hunk, line) = self.layout.line_at(index as usize);
-        &self.hunks[hunk].lines[line]
+impl DiffDoc<'_> {
+    fn kind(&self, index: u32) -> LineKind {
+        self.layout.span(index).kind
     }
 }
 
-impl CodeDocument for DiffDoc<'_, '_> {
+impl CodeDocument for DiffDoc<'_> {
     fn line_count(&self) -> u32 {
         self.layout.line_row.len() as u32
     }
     fn text(&self, line: u32) -> Cow<'_, str> {
-        expand_tabs(line_text(self.line(line)))
+        expand_tabs(self.raw(line))
     }
     fn raw(&self, line: u32) -> &str {
-        line_text(self.line(line))
+        self.layout.span(line).text(self.text)
     }
     fn on_side(&self, side: u8, line: u32) -> bool {
-        match (self.split, side, self.line(line)) {
+        match (self.split, side, self.kind(line)) {
             (false, ..) => true,
-            (true, 0, DiffLine::Add { .. }) | (true, 1, DiffLine::Del { .. }) => false,
+            (true, 0, LineKind::Add) | (true, 1, LineKind::Del) => false,
             _ => true,
         }
     }
     fn home_side(&self, line: u32) -> u8 {
-        u8::from(self.split && matches!(self.line(line), DiffLine::Add { .. }))
+        u8::from(self.split && self.kind(line) == LineKind::Add)
     }
 }
 
@@ -669,8 +856,8 @@ fn touched_lines(doc: &DiffDoc, selection: &TextSelection) -> HashSet<(usize, us
 
 /// What `paint_rows` draws: the diff, its layout, where its content starts on screen and its
 /// columns.
-struct RowsView<'a, 'h> {
-    doc: &'a DiffDoc<'a, 'h>,
+struct RowsView<'a> {
+    doc: &'a DiffDoc<'a>,
     top: f32,
     left: f32,
     width: f32,
@@ -708,7 +895,7 @@ fn hit_test(ui: &Ui, view: &RowsView, pos: Pos2, side: Option<u8>) -> Option<Hit
     let index = layout.rows.partition_point(|r| r.top + r.height <= y).min(layout.rows.len() - 1);
     let line_of = |row: &LayoutRow| {
         let line = if side == 1 { row.right } else { row.left };
-        (line != NO_LINE).then(|| layout.line_base[row.hunk as usize] + line)
+        (line != NO_LINE).then(|| layout.hunk_base(row.hunk as usize) + line)
     };
     let in_gutter = pos.x < column.left + column.gutter;
     let row = &layout.rows[index];
@@ -754,7 +941,7 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
     let layout = view.doc.layout;
     let mut requested_action = None;
 
-    for (hunk, top) in view.doc.hunks.iter().zip(&layout.banner_tops) {
+    for (hunk, top) in layout.banner_tops.iter().enumerate() {
         let rect = Rect::from_min_size(pos2(view.left, view.top + top), vec2(view.width, BANNER_H));
         if !rect.intersects(clip) {
             continue;
@@ -769,7 +956,7 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
         ui.painter().with_clip_rect(rect.intersect(clip)).text(
             pos2(rect.left() + 10.0, rect.center().y),
             Align2::LEFT_CENTER,
-            hunk.header,
+            layout.parsed.header(view.doc.text, hunk),
             font_editor(),
             hunk_text(),
         );
@@ -794,8 +981,11 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
         });
         let doc = view.doc;
         if let Some(pos) = pointer {
+            // Where the pointer is, found once a frame (each lookup lays out the line under
+            // it); a drag keeps to its side, which is found again only when it is the other.
+            let hovered = response.hovered().then(|| hit_test(ui, view, pos, None)).flatten();
             if pressed && response.hovered() {
-                if let Some(hit) = hit_test(ui, view, pos, None) {
+                if let Some(hit) = &hovered {
                     if view.selectable && ctrl {
                         if state.picked_lines.is_empty()
                             && let Some(sel) = state.view.selection
@@ -823,11 +1013,14 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                 }
             } else if down
                 && let Some(selection) = state.view.selection.filter(|_| state.view.dragging.is_some())
-                && let Some(hit) = hit_test(ui, view, pos, Some(selection.side))
+                && let Some(at) = match &hovered {
+                    Some(hit) if hit.side == selection.side => Some(hit.at),
+                    _ => hit_test(ui, view, pos, Some(selection.side)).map(|hit| hit.at),
+                }
             {
-                state.view.drag_to(doc, hit.at);
+                state.view.drag_to(doc, at);
             }
-            if let Some(hit) = hit_test(ui, view, pos, None).filter(|_| response.hovered()) {
+            if let Some(hit) = hovered {
                 if !ctrl {
                     if response.triple_clicked() {
                         state.view.select_line(doc, hit.side, hit.at);
@@ -869,7 +1062,7 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
             state.selected_changes = state
                 .selected_lines
                 .iter()
-                .filter(|&&(h, l)| matches!(doc.hunks[h].lines[l], DiffLine::Add { .. } | DiffLine::Del { .. }))
+                .filter(|&&(h, l)| doc.kind(layout.hunk_base(h) + l as u32) != LineKind::Context)
                 .count();
         }
         selection_menu(&response, view, state, &mut requested_action);
@@ -946,8 +1139,8 @@ fn diff_cell(
     }
     let key = (hunk as usize, line as usize);
     let layout = view.doc.layout;
-    let index = layout.line_base[key.0] + line;
-    let diff_line = &view.doc.hunks[key.0].lines[key.1];
+    let index = layout.hunk_base(key.0) + line;
+    let diff_line = layout.span(index).line(view.doc.text);
     let is_selected = view.selectable && state.selected_lines.contains(&key);
 
     let (gutter_bg, code_bg, stripe, text_color, word_bg) = match diff_line {
@@ -968,11 +1161,11 @@ fn diff_cell(
         DiffLine::Context { .. } => (diff_gutter_bg(), diff_code_bg(), None, text_primary(), Color32::TRANSPARENT),
     };
 
-    let text = expand_tabs(line_text(diff_line));
+    let text = expand_tabs(line_text(&diff_line));
     let mut highlights = Vec::new();
     let mut code_bg = code_bg;
     if !matches!(diff_line, DiffLine::Context { .. }) {
-        let ranges = layout.inline_ranges(view.doc.hunks, index);
+        let ranges = layout.inline_ranges(view.doc.text, index);
         if ranges.first().is_some_and(|r| r.start == 0 && r.end == TO_LINE_END) {
             // Changed as a whole (no line on the other side): the whole row takes the tint.
             code_bg = word_bg;
@@ -1040,7 +1233,7 @@ fn diff_cell(
     let number = |ui: &Ui, x: f32, n: usize| {
         ui.painter().text(pos2(rect.left() + x, first_row_y), Align2::RIGHT_CENTER, n.to_string(), font_editor(), number_color);
     };
-    let (sign, sign_x) = match (diff_line, side) {
+    let (sign, sign_x) = match (&diff_line, side) {
         (DiffLine::Add { new_num, .. }, Side::Unified) => {
             number(ui, 80.0, *new_num);
             ("+", 88.0)
@@ -1143,7 +1336,6 @@ fn selection_menu(
 fn render_scrolled_diff(
     ui: &mut Ui,
     text: &Arc<str>,
-    hunks: &[ParsedHunk],
     file_path: &str,
     split: bool,
     state: &mut DiffSelectionState,
@@ -1187,14 +1379,24 @@ fn render_scrolled_diff(
         tab: editor_tab_size(),
         ignore_trim_whitespace: options.ignore_trim_whitespace,
     };
+    let mut built = false;
     let layout = cached(
         ui,
         DIFF_SLOT,
         ui.make_persistent_id(("diff_layout", mode, file_path)),
         |layout: &DiffLayout| layout.is_for(text, &key),
-        || DiffLayout::build(text, hunks, key, row_h),
+        || {
+            built = true;
+            DiffLayout::build(text, key, row_h)
+        },
     );
-    let doc = DiffDoc { hunks, layout: &layout, split };
+    if built {
+        // Switching modes builds the other layout again (a few ms on 100k lines) rather than
+        // keeping both of a long diff.
+        let other = if split { "unified" } else { "split" };
+        forget_cached::<DiffLayout>(ui.ctx(), DIFF_SLOT, ui.make_persistent_id(("diff_layout", other, file_path)));
+    }
+    let doc = DiffDoc { text, layout: &layout, split };
 
     // The keyboard moves the caret before anything is drawn.
     if let Some(text) = state.view.handle_keys(ui, &doc) {
@@ -1459,10 +1661,10 @@ fn paint_slide_bars(ui: &mut Ui, bar: Rect, columns: &mut [Column], file_path: &
 pub fn render_unified(
     ui: &mut Ui,
     text: &Arc<str>,
-    hunks: &[ParsedHunk],
     selection_state: &mut DiffSelectionState,
     is_working_tree: bool,
     is_staged: bool,
+    ignore_trim_whitespace: bool,
 ) -> Option<DiffAction> {
     let row_h = editor_row_height();
     let char_w = char_width(ui);
@@ -1471,15 +1673,22 @@ pub fn render_unified(
         wrap: (0, 0),
         row_h: row_h.to_bits(),
         tab: editor_tab_size(),
-        ignore_trim_whitespace: false,
+        ignore_trim_whitespace,
     };
+    let mut built = false;
     let layout = cached(
         ui,
         EMBEDDED_SLOT,
-        Id::unique(("embedded_diff_layout", Arc::as_ptr(text) as *const u8 as usize)),
+        embedded_layout_id(text, false),
         |layout: &DiffLayout| layout.is_for(text, &key),
-        || DiffLayout::build(text, hunks, key, row_h),
+        || {
+            built = true;
+            DiffLayout::build(text, key, row_h)
+        },
     );
+    if built {
+        forget_cached::<DiffLayout>(ui.ctx(), EMBEDDED_SLOT, embedded_layout_id(text, true));
+    }
     let (left_len, right_len) = layout.widths;
     let view = ui.clip_rect();
     let start = ui.cursor().min;
@@ -1488,7 +1697,7 @@ pub fn render_unified(
     let mut column = Column::new(view.left(), view.width(), UNIFIED_GUTTER, 14.0);
     column.scroll_x = view.left() - start.x;
     let columns = [column];
-    let doc = DiffDoc { hunks, layout: &layout, split: false };
+    let doc = DiffDoc { text, layout: &layout, split: false };
     let rows = RowsView {
         doc: &doc,
         top: rect.top(),
@@ -1504,9 +1713,14 @@ pub fn render_unified(
     paint_rows(ui, &rows, selection_state)
 }
 
+/// The cache id of the Compare stream's layout of `text`, unified or side by side.
+fn embedded_layout_id(text: &Arc<str>, split: bool) -> Id {
+    Id::unique(("embedded_diff_layout", Arc::as_ptr(text) as *const u8 as usize, split))
+}
+
 /// A side-by-side diff drawn into the surrounding layout (the Compare tab's stream), with a
 /// slide bar under it when a side is wider than its column.
-fn render_side_by_side_embedded(ui: &mut Ui, text: &Arc<str>, hunks: &[ParsedHunk], file_path: &str) {
+fn render_side_by_side_embedded(ui: &mut Ui, text: &Arc<str>, file_path: &str, ignore_trim_whitespace: bool) {
     let avail_w = ui.available_width().max(300.0);
     let row_h = editor_row_height();
     let char_w = char_width(ui);
@@ -1515,15 +1729,22 @@ fn render_side_by_side_embedded(ui: &mut Ui, text: &Arc<str>, hunks: &[ParsedHun
         wrap: (0, 0),
         row_h: row_h.to_bits(),
         tab: editor_tab_size(),
-        ignore_trim_whitespace: false,
+        ignore_trim_whitespace,
     };
+    let mut built = false;
     let layout = cached(
         ui,
         EMBEDDED_SLOT,
-        Id::unique(("embedded_diff_layout", Arc::as_ptr(text) as *const u8 as usize, true)),
+        embedded_layout_id(text, true),
         |layout: &DiffLayout| layout.is_for(text, &key),
-        || DiffLayout::build(text, hunks, key, row_h),
+        || {
+            built = true;
+            DiffLayout::build(text, key, row_h)
+        },
     );
+    if built {
+        forget_cached::<DiffLayout>(ui.ctx(), EMBEDDED_SLOT, embedded_layout_id(text, false));
+    }
     let split_id = ui.make_persistent_id(("embedded_split_ratio", file_path));
     let ratio: f32 = ui.data(|d| d.get_temp(split_id)).unwrap_or(0.5);
     let start = ui.cursor().min;
@@ -1547,7 +1768,7 @@ fn render_side_by_side_embedded(ui: &mut Ui, text: &Arc<str>, hunks: &[ParsedHun
 
     let (rect, _) = ui.allocate_exact_size(vec2(avail_w, layout.height), Sense::hover());
     let mut dummy_sel = DiffSelectionState::default();
-    let doc = DiffDoc { hunks, layout: &layout, split: true };
+    let doc = DiffDoc { text, layout: &layout, split: true };
     let rows = RowsView {
         doc: &doc,
         top: rect.top(),
@@ -1568,111 +1789,40 @@ fn render_side_by_side_embedded(ui: &mut Ui, text: &Arc<str>, hunks: &[ParsedHun
     }
 }
 
-pub struct SplitSide<'a> {
-    pub num: usize,
-    pub text: &'a str,
-    pub is_change: bool,
-    pub hunk_idx: usize,
-    pub line_idx: usize,
-}
-
-pub struct SplitRow<'a> {
-    pub left: Option<SplitSide<'a>>,
-    pub right: Option<SplitSide<'a>>,
-}
-
-pub fn build_split_rows<'a>(hunk_idx: usize, lines: &[DiffLine<'a>]) -> Vec<SplitRow<'a>> {
-    split_rows_in(hunk_idx, lines, 0..usize::MAX)
-}
-
-/// The rows `rows` of what `build_split_rows` gives for a hunk, without building the others:
-/// a hunk of a hundred thousand lines costs what is on screen.
-pub fn split_rows_in<'a>(
-    hunk_idx: usize,
-    lines: &[DiffLine<'a>],
-    rows: std::ops::Range<usize>,
-) -> Vec<SplitRow<'a>> {
-    let side = |line_idx: usize| -> SplitSide<'a> {
-        let (num, text, is_change) = match lines[line_idx] {
-            DiffLine::Context { new_num, text, .. } => (new_num, text, false),
-            DiffLine::Add { new_num, text } => (new_num, text, true),
-            DiffLine::Del { old_num, text } => (old_num, text, true),
-        };
-        SplitSide {
-            num,
-            text,
-            is_change,
-            hunk_idx,
-            line_idx,
-        }
-    };
-    let mut out = Vec::new();
-    walk_split_rows(lines, rows.end, |row, left, right| {
-        if rows.contains(&row) {
-            let left = left.map(|idx| match lines[idx] {
-                DiffLine::Context { old_num, .. } => SplitSide {
-                    num: old_num,
-                    ..side(idx)
-                },
-                _ => side(idx),
-            });
-            out.push(SplitRow {
-                left,
-                right: right.map(side),
-            });
-        }
-    });
-    out
-}
-
-/// How many rows `build_split_rows` gives for a hunk, without building them.
-pub fn split_row_count(lines: &[DiffLine]) -> usize {
+/// How many side-by-side rows a hunk's lines take.
+fn split_row_count(lines: &[LineSpan]) -> usize {
     let mut count = 0;
-    walk_split_rows(lines, usize::MAX, |_, _, _| count += 1);
+    walk_split_rows(lines, |_, _| count += 1);
     count
 }
 
 /// Pairs a hunk's lines into side-by-side rows: a context line on both sides, a run of
-/// deletions next to the run of additions after it. Calls `row(index, left line, right line)`
-/// for each row before `stop`.
-fn walk_split_rows(
-    lines: &[DiffLine],
-    stop: usize,
-    mut row: impl FnMut(usize, Option<usize>, Option<usize>),
-) {
-    let (mut idx, mut next) = (0, 0);
-    while idx < lines.len() && next < stop {
-        match lines[idx] {
-            DiffLine::Context { .. } => {
-                row(next, Some(idx), Some(idx));
-                next += 1;
+/// deletions next to the run of additions after it. Calls `row(left line, right line)` for
+/// each row.
+fn walk_split_rows(lines: &[LineSpan], mut row: impl FnMut(Option<usize>, Option<usize>)) {
+    let mut idx = 0;
+    while idx < lines.len() {
+        match lines[idx].kind {
+            LineKind::Context => {
+                row(Some(idx), Some(idx));
                 idx += 1;
             }
-            DiffLine::Add { .. } => {
-                row(next, None, Some(idx));
-                next += 1;
+            LineKind::Add => {
+                row(None, Some(idx));
                 idx += 1;
             }
-            DiffLine::Del { .. } => {
+            LineKind::Del => {
                 let dels = idx;
-                while idx < lines.len() && matches!(lines[idx], DiffLine::Del { .. }) {
+                while idx < lines.len() && lines[idx].kind == LineKind::Del {
                     idx += 1;
                 }
                 let adds = idx;
-                while idx < lines.len() && matches!(lines[idx], DiffLine::Add { .. }) {
+                while idx < lines.len() && lines[idx].kind == LineKind::Add {
                     idx += 1;
                 }
                 let (del_count, add_count) = (adds - dels, idx - adds);
                 for k in 0..del_count.max(add_count) {
-                    if next >= stop {
-                        break;
-                    }
-                    row(
-                        next,
-                        (k < del_count).then_some(dels + k),
-                        (k < add_count).then_some(adds + k),
-                    );
-                    next += 1;
+                    row((k < del_count).then_some(dels + k), (k < add_count).then_some(adds + k));
                 }
             }
         }
@@ -1682,17 +1832,17 @@ fn walk_split_rows(
 /// The longest line on each side of a side-by-side diff, in characters with tabs expanded.
 /// Measuring every line is the costliest part of laying out a long diff, so it is done once,
 /// with the layout.
-fn line_widths(hunks: &[ParsedHunk]) -> (usize, usize) {
+fn line_widths(text: &str, lines: &[LineSpan]) -> (usize, usize) {
     let (mut left, mut right) = (20, 20);
-    for line in hunks.iter().flat_map(|h| &h.lines) {
-        match line {
-            DiffLine::Context { text, .. } => {
-                let len = expanded_len(text);
+    for line in lines {
+        let len = expanded_len(&text[line.start as usize..line.end as usize]);
+        match line.kind {
+            LineKind::Context => {
                 left = left.max(len);
                 right = right.max(len);
             }
-            DiffLine::Del { text, .. } => left = left.max(expanded_len(text)),
-            DiffLine::Add { text, .. } => right = right.max(expanded_len(text)),
+            LineKind::Del => left = left.max(len),
+            LineKind::Add => right = right.max(len),
         }
     }
     (left, right)
@@ -1814,6 +1964,48 @@ mod tests {
     }
 
     #[test]
+    fn the_compare_stream_leaves_whitespace_at_the_ends_out_of_the_tint_when_asked() {
+        // The indentation changed and a word: with whitespace at the ends ignored, only the
+        // word is tinted, as in the diff view.
+        let diff: Arc<str> = "@@ -1 +1 @@\n-    let x = old;\n+        let x = new;\n".into();
+        let leftmost_tint = |mode, ignore_trim_whitespace| {
+            let ctx = egui::Context::default();
+            let options = DiffViewOptions { ignore_trim_whitespace, ..Default::default() };
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                render_diff_content(ui, &diff, "f.rs", mode, options);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.fill == diff_add_word_bg() => Some(rect.rect.left()),
+                    _ => None,
+                })
+                .fold(f32::INFINITY, f32::min)
+        };
+        for mode in [DiffMode::Unified, DiffMode::SideBySide] {
+            let (counted, ignored) = (leftmost_tint(mode, false), leftmost_tint(mode, true));
+            assert!(counted.is_finite() && ignored.is_finite(), "{mode:?}: the change is tinted");
+            assert!(ignored > counted + 20.0, "{mode:?}: the indentation is not tinted ({ignored} vs {counted})");
+        }
+    }
+
+    #[test]
+    fn switching_modes_keeps_one_layout_of_the_diff() {
+        let diff: Arc<str> = "@@ -1,2 +1,2 @@\n-old\n+new\n same\n".into();
+        let ctx = egui::Context::default();
+        let mut selection = DiffSelectionState::default();
+        for mut mode in [DiffMode::Unified, DiffMode::SideBySide, DiffMode::Unified] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                render_diff_viewer(ui, &diff, "f.rs", &mut mode, &mut selection, false, false, DiffViewOptions::default());
+            });
+            output.textures_delta.clear();
+            assert_eq!(diff_layouts_kept(&ctx), 1, "{mode:?}");
+        }
+    }
+
+    #[test]
     fn occurrences_of_the_chosen_word_are_highlighted() {
         let diff = "@@ -1,3 +1,3 @@\n value = 1\n-other = value\n+other = value + 1\n";
         // "value" selected on the first line: its other occurrences are highlighted.
@@ -1879,7 +2071,7 @@ mod tests {
         let diff = "@@ -1,2 +1,2 @@\n-old\n+new\n same\n";
         let key = LayoutKey { split: false, wrap: (0, 0), row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: false };
         let a: Arc<str> = diff.into();
-        let layout = DiffLayout::build(&a, &parse_diff(&a), key, 22.0);
+        let layout = DiffLayout::build(&a, key, 22.0);
         assert!(layout.is_for(&a, &key));
         assert!(!layout.is_for(&a, &LayoutKey { split: true, ..key }));
         let b: Arc<str> = diff.into();
@@ -1895,13 +2087,13 @@ mod tests {
         let diff = "@@ -1,1 +1,6 @@\n+a\n+b\n same\n+c\n+d\n+e\n";
         let text: Arc<str> = diff.into();
         let key = LayoutKey { split: true, wrap: (0, 0), row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: false };
-        let layout = DiffLayout::build(&text, &parse_diff(&text), key, 22.0);
+        let layout = DiffLayout::build(&text, key, 22.0);
         assert_eq!(layout.first_on_side, [2, 0]);
         let left: Vec<u32> = layout.prev_on_side.iter().map(|prev| prev[0]).collect();
         assert_eq!(left, [NO_LINE, NO_LINE, 2, 2, 2, 2]);
         let right: Vec<u32> = layout.prev_on_side.iter().map(|prev| prev[1]).collect();
         assert_eq!(right, [0, 1, 2, 3, 4, 5]);
-        let unified = DiffLayout::build(&text, &parse_diff(&text), LayoutKey { split: false, ..key }, 22.0);
+        let unified = DiffLayout::build(&text, LayoutKey { split: false, ..key }, 22.0);
         assert!(unified.prev_on_side.is_empty(), "every unified row has a line");
     }
 
@@ -1910,7 +2102,6 @@ mod tests {
         let long = "word ".repeat(60);
         let diff = format!("@@ -1,2 +1,2 @@\n-{long}\n+{long}x\n same\n");
         let text: Arc<str> = diff.as_str().into();
-        let hunks = parse_diff(&text);
         let key = |split, wrap| LayoutKey {
             split,
             wrap,
@@ -1918,9 +2109,9 @@ mod tests {
             tab: 4,
             ignore_trim_whitespace: false,
         };
-        let flat = DiffLayout::build(&text, &hunks, key(false, (0, 0)), 22.0);
+        let flat = DiffLayout::build(&text, key(false, (0, 0)), 22.0);
         assert_eq!(flat.height, 4.0 + 26.0 + 3.0 * 22.0);
-        let wrapped = DiffLayout::build(&text, &hunks, key(false, (40, 40)), 22.0);
+        let wrapped = DiffLayout::build(&text, key(false, (40, 40)), 22.0);
         // 300 characters at 40 a row: 8 rows each for the two long lines.
         assert_eq!(wrapped.rows[0].height, 8.0 * 22.0);
         assert_eq!(wrapped.rows[2].height, 22.0);
@@ -1931,12 +2122,12 @@ mod tests {
         );
 
         // Side by side, the two lines share a row as tall as the taller one.
-        let split = DiffLayout::build(&text, &hunks, key(true, (40, 20)), 22.0);
+        let split = DiffLayout::build(&text, key(true, (40, 20)), 22.0);
         assert_eq!(split.rows.len(), 2);
         assert_eq!(split.rows[0].height, 16.0 * 22.0);
         assert_eq!(split.changes[0].kind, MarkKind::Modified);
         assert_eq!(split.row_of((0, 1)).map(|row| row.top), Some(30.0), "the added line is on the first row");
-        let doc = DiffDoc { hunks: &hunks, layout: &split, split: true };
+        let doc = DiffDoc { text: &text, layout: &split, split: true };
         let key = MatchKey { query: "same".into(), match_case: true, whole_word: false, regex: false, scope: None };
         let found = find_all(&doc, &key, &|line| split.line_span(line), MarkKind::Occurrence);
         assert_eq!(found.hits, vec![(2, 0..4)]);
@@ -1959,6 +2150,25 @@ mod tests {
         assert_eq!(hunks[1].lines.len(), 1, "the header of r.txt is not part of q.sql's hunk");
     }
 
+    /// The lines (as `(text, old or new number)`) on the left and the right of each row of a
+    /// side-by-side layout.
+    fn split_sides(text: &Arc<str>) -> Vec<[Option<(String, usize)>; 2]> {
+        let key = LayoutKey { split: true, wrap: (0, 0), row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: false };
+        let layout = DiffLayout::build(text, key, 22.0);
+        let side = |row: &LayoutRow, line: u32, left: bool| {
+            (line != NO_LINE).then(|| {
+                let line = layout.span(layout.hunk_base(row.hunk as usize) + line).line(text);
+                let number = match line {
+                    DiffLine::Context { old_num, .. } if left => old_num,
+                    DiffLine::Context { new_num, .. } | DiffLine::Add { new_num, .. } => new_num,
+                    DiffLine::Del { old_num, .. } => old_num,
+                };
+                (line_text(&line).to_string(), number)
+            })
+        };
+        layout.rows.iter().map(|row| [side(row, row.left, true), side(row, row.right, false)]).collect()
+    }
+
     #[test]
     fn test_parse_diff_and_split_rows() {
         let diff = r#"diff --git a/src/main.rs b/src/main.rs
@@ -1976,84 +2186,113 @@ index 1234567..89abcdef 100644
         let hunks = parse_diff(diff);
         assert_eq!(hunks.len(), 1);
         assert_eq!(hunks[0].lines.len(), 5);
+        assert_eq!(hunks[0].header, "@@ -1,4 +1,5 @@");
 
-        let split_rows = build_split_rows(0, &hunks[0].lines);
-        assert_eq!(split_rows.len(), 4);
-
-        // Row 0: Context `fn main() {`
-        assert!(split_rows[0].left.is_some());
-        assert!(split_rows[0].right.is_some());
-        assert_eq!(split_rows[0].left.as_ref().unwrap().is_change, false);
-
-        // Row 1: Modified line (old_var on left, new_var on right)
-        assert!(split_rows[1].left.is_some());
-        assert!(split_rows[1].right.is_some());
-        assert_eq!(split_rows[1].left.as_ref().unwrap().is_change, true);
-        assert_eq!(split_rows[1].right.as_ref().unwrap().is_change, true);
-        assert_eq!(
-            split_rows[1].left.as_ref().unwrap().text,
-            "    let old_var = 42;"
-        );
-        assert_eq!(
-            split_rows[1].right.as_ref().unwrap().text,
-            "    let new_var = 100;"
-        );
-
-        // Row 2: Addition (extra_line on right, empty on left)
-        assert!(split_rows[2].left.is_none());
-        assert!(split_rows[2].right.is_some());
-        assert_eq!(split_rows[2].right.as_ref().unwrap().is_change, true);
-        assert!(
-            split_rows[2]
-                .right
-                .as_ref()
-                .unwrap()
-                .text
-                .contains("horizontal scrolling")
-        );
-
-        // Row 3: Context `}`
-        assert!(split_rows[3].left.is_some());
-        assert!(split_rows[3].right.is_some());
-        assert_eq!(split_rows[3].left.as_ref().unwrap().is_change, false);
+        let rows = split_sides(&Arc::from(diff));
+        assert_eq!(rows.len(), 4);
+        let line = |text: &str, number: usize| Some((text.to_string(), number));
+        // A context line on both sides, with its old and new numbers.
+        assert_eq!(rows[0], [line("fn main() {", 1), line("fn main() {", 1)]);
+        // The removed line next to the added one that replaces it.
+        assert_eq!(rows[1], [line("    let old_var = 42;", 2), line("    let new_var = 100;", 2)]);
+        // An addition with nothing on the left.
+        assert!(rows[2][0].is_none());
+        assert!(rows[2][1].as_ref().is_some_and(|(text, n)| text.contains("horizontal scrolling") && *n == 3));
+        assert_eq!(rows[3], [line("}", 3), line("}", 4)]);
     }
 
     #[test]
     fn test_side_by_side_metrics_and_column_bounds() {
-        let diff = r#"@@ -1,2 +1,2 @@
--short
-+	let very_long_line_with_tabs = "this is a long string that definitely overflows regular column bounds and needs horizontal scrolling!";
-"#;
+        let diff = "@@ -1,2 +1,2 @@\n-short\n+\tlet very_long_line_with_tabs = \"this is a long string that definitely overflows regular column bounds and needs horizontal scrolling!\";\n";
+        let text: Arc<str> = diff.into();
+        assert_eq!(split_sides(&text).len(), 1);
+        let key = LayoutKey { split: true, wrap: (0, 0), row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: false };
+        let (left, right) = DiffLayout::build(&text, key, 22.0).widths;
+        // At least 20 characters, and the tab expanded on the right.
+        assert_eq!(left, 20);
+        assert_eq!(right, 4 + "let very_long_line_with_tabs = \"this is a long string that definitely overflows regular column bounds and needs horizontal scrolling!\";".len());
+    }
+
+    #[test]
+    fn the_parse_keeps_line_breaks_numbers_and_the_last_line() {
+        // CRLF line breaks, a "no newline" marker, a context line with no leading space, and a
+        // last line with no line break.
+        let diff = "@@ -10,3 +20,3 @@\r\n ctx\r\n-old\r\n\\ No newline at end of file\r\n\r\n+new";
         let hunks = parse_diff(diff);
-        let split_rows = build_split_rows(0, &hunks[0].lines);
-        assert_eq!(split_rows.len(), 1);
+        assert_eq!(hunks[0].header, "@@ -10,3 +20,3 @@");
+        assert_eq!(
+            hunks[0].lines,
+            [
+                DiffLine::Context { old_num: 10, new_num: 20, text: "ctx" },
+                DiffLine::Del { old_num: 11, text: "old" },
+                DiffLine::Context { old_num: 12, new_num: 21, text: "" },
+                DiffLine::Add { new_num: 22, text: "new" },
+            ]
+        );
+    }
 
-        let left_max_len = split_rows
-            .iter()
-            .filter_map(|r| r.left.as_ref().map(|l| l.text.replace('\t', "    ").len()))
-            .max()
-            .unwrap_or(0);
-        let right_max_len = split_rows
-            .iter()
-            .filter_map(|r| r.right.as_ref().map(|l| l.text.replace('\t', "    ").len()))
-            .max()
-            .unwrap_or(0);
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn a_block_too_long_to_compare_is_changed_as_a_whole_without_copying_its_lines() {
+        // 30 000 characters replaced: past the comparison's limit, so each line is changed
+        // as a whole, as `inline_block_changes` would answer; the block keeps no ranges.
+        let mut diff = String::from("@@ -1,600 +1,600 @@\n");
+        for i in 0..300 {
+            diff.push_str(&format!("-{}{i}\n", "a".repeat(49)));
+        }
+        for i in 0..300 {
+            diff.push_str(&format!("+{}{i}\n", "b".repeat(49)));
+        }
+        let text: Arc<str> = diff.into();
+        let key = LayoutKey { split: false, wrap: (0, 0), row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: false };
+        let layout = DiffLayout::build(&text, key, 22.0);
+        assert_eq!(&*layout.inline_ranges(&text, 5), &[0..TO_LINE_END]);
+        assert_eq!(&*layout.inline_ranges(&text, 450), &[0..TO_LINE_END]);
+        let cache = layout.inline.lock().unwrap();
+        assert!(matches!(cache.blocks.get(&0).map(|b| &**b), Some(BlockChanges::Whole)));
+        assert_eq!(cache.bytes, 0);
+        drop(cache);
 
-        assert_eq!(left_max_len, 5); // "short"
-        assert!(right_max_len > 100); // Expanded tab + long string
+        // A short block is compared, once for all of its lines.
+        let text: Arc<str> = "@@ -1,2 +1,2 @@\n-let a = 1;\n-let b = 2;\n+let a = 1;\n+let b = 3;\n".into();
+        let layout = DiffLayout::build(&text, key, 22.0);
+        let old = ["let a = 1;", "let b = 2;"];
+        let new = ["let a = 1;", "let b = 3;"];
+        let (removed, added) = inline_block_changes(&old, &new, false);
+        for (index, expected) in removed.iter().chain(&added).enumerate() {
+            assert_eq!(&*layout.inline_ranges(&text, index as u32), expected.as_slice(), "line {index}");
+        }
+        assert_eq!(layout.inline.lock().unwrap().blocks.len(), 1);
+    }
 
-        let gutter_w: f32 = 58.0;
-        let col_w: f32 = 300.0;
-        let left_code_avail_w = (col_w - gutter_w - 16.0).max(10.0);
-        let right_code_avail_w = (col_w - gutter_w - 16.0).max(10.0);
-
-        let left_max_code_w = left_max_len as f32 * 7.8 + 20.0;
-        let right_max_code_w = right_max_len as f32 * 7.8 + 20.0;
-
-        let left_max_scroll = (left_max_code_w - left_code_avail_w).max(0.0);
-        let right_max_scroll = (right_max_code_w - right_code_avail_w).max(0.0);
-
-        assert_eq!(left_max_scroll, 0.0); // Left doesn't overflow
-        assert!(right_max_scroll > 500.0); // Right overflows and needs slide
+    #[test]
+    fn the_size_check_agrees_with_the_comparison_near_the_limit() {
+        // Blocks just under and just over the limit, with tabs (wider once expanded) and with
+        // whitespace at the ends (not counted when ignored): the same answer as comparing them.
+        let key = |trim| LayoutKey { split: false, wrap: (0, 0), row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: trim };
+        // "x\ty" is 4 characters with its line break as written, 6 expanded: over the limit
+        // from 1 539 pairs of lines, by its length as written only from 2 223.
+        let cases = [("x\ty", 1_500), ("x\ty", 1_600), ("x\ty", 2_300), ("  word  ", 1_000), ("  word  ", 1_600), ("ab", 2_800), ("ab", 2_900)];
+        for (line, count) in cases {
+            for trim in [false, true] {
+                let mut diff = format!("@@ -1,{count} +1,{count} @@\n");
+                for _ in 0..count {
+                    diff.push_str(&format!("-{line}\n"));
+                }
+                for _ in 0..count {
+                    diff.push_str(&format!("+{line}z\n"));
+                }
+                let text: Arc<str> = diff.into();
+                let layout = DiffLayout::build(&text, key(trim), 22.0);
+                let expanded = |l: &str| expand_tabs(l).into_owned();
+                let old = vec![expanded(line); count];
+                let new = vec![expanded(&format!("{line}z")); count];
+                let old: Vec<&str> = old.iter().map(String::as_str).collect();
+                let new: Vec<&str> = new.iter().map(String::as_str).collect();
+                let (removed, added) = inline_block_changes(&old, &new, trim);
+                assert_eq!(&*layout.inline_ranges(&text, 0), removed[0].as_slice(), "{line:?} x{count}, trim {trim}");
+                assert_eq!(&*layout.inline_ranges(&text, count as u32), added[0].as_slice(), "{line:?} x{count}, trim {trim}");
+            }
+        }
     }
 }

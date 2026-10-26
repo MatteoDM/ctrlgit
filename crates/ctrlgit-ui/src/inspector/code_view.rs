@@ -686,6 +686,13 @@ pub fn cached_len<T: Send + Sync + 'static>(ctx: &egui::Context, slot: &'static 
         .map_or(0, |entries| entries.lock().map_or(0, |entries| entries.len()))
 }
 
+/// Drops the value [`cached`] keeps in `slot` under `id`, if any.
+pub fn forget_cached<T: Send + Sync + 'static>(ctx: &egui::Context, slot: &'static str, id: Id) {
+    if let Some(entries) = ctx.data_mut(|d| d.get_temp::<CacheEntries<T>>(cache_slot(slot))) {
+        entries.lock().unwrap_or_else(|e| e.into_inner()).retain(|(key, _)| *key != id);
+    }
+}
+
 /// Frees what [`cached`] keeps in `slot` for values of type `T`.
 pub fn release_cached<T: Send + Sync + 'static>(ctx: &egui::Context, slot: &'static str) {
     ctx.data_mut(|d| d.remove_temp::<CacheEntries<T>>(cache_slot(slot)));

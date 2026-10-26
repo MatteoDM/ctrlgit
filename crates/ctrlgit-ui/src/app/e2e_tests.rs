@@ -5457,6 +5457,71 @@ fn e2e_whitespace_toggle_hides_changes_at_line_ends() {
 }
 
 #[test]
+fn e2e_a_diff_of_only_hidden_whitespace_changes_says_so() {
+    run_isolated("e2e_a_diff_of_only_hidden_whitespace_changes_says_so", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("ind.txt"), "a\n  b\nc\n").expect("write ind.txt");
+        git(&repo, &["add", "ind.txt"]);
+        git(&repo, &["commit", "-qm", "ind"]);
+        fs::write(repo.join("ind.txt"), "a\n    b\nc\n").expect("indent ind.txt");
+        git(&repo, &["commit", "-qam", "indent"]);
+        fs::write(repo.join("ind.txt"), "a\n\tb\nc\n").expect("indent ind.txt again");
+        let hidden = "Only whitespace changes at the start or end of lines (hidden).";
+        let mut d = Driver::open(&repo);
+        d.app.config.diff_ignore_trim_whitespace = true;
+
+        // The diff view: not "no differences", and a button to show them.
+        let file = FileChange { status: "M".into(), path: "ind.txt".into(), old_path: None };
+        d.app.inspector_state.selected_file = Some(file.clone());
+        d.app.inspector_state.is_working_tree = true;
+        d.app.inspector_state.is_staged = false;
+        d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+        d.run_until("the diff", |app| !app.diff_loading && app.diff_whitespace_hidden.is_some());
+        d.settle();
+        assert_eq!(d.app.inspector_state.diff_content.as_deref(), Some(""));
+        assert!(d.has(hidden), "{:?}", d.visible_labels());
+        assert!(!d.has("Binary file or no differences."));
+        d.click_label("Show Whitespace Changes");
+        assert!(!d.app.config.diff_ignore_trim_whitespace);
+        d.run_until("the whitespace change", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|t| t.contains("+\tb"))
+        });
+        d.settle();
+        assert!(!d.has(hidden));
+
+        // The Compare stream, for the commit that only indented the file.
+        d.app.config.diff_ignore_trim_whitespace = true;
+        d.app.inspector_state.selected_file = None;
+        d.settle();
+        open_compare(&mut d);
+        assert_eq!(d.app.compare_diff_cache.get("ind.txt").map(|diff| diff.len()), Some(0));
+        assert!(d.has(hidden), "{:?}", d.visible_labels());
+        d.click_label("Show Leading/Trailing Whitespace Differences");
+        wait_for_compare(&mut d);
+        assert!(!d.has(hidden), "{:?}", d.visible_labels());
+    });
+}
+
+#[test]
+fn e2e_previous_comes_before_next_in_the_diff_and_compare_headers() {
+    run_isolated("e2e_previous_comes_before_next_in_the_diff_and_compare_headers", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let x_of = |d: &Driver, label: &str| {
+            let found = d.widget_matches(label);
+            assert_eq!(found.len(), 1, "{label}: {:?}", d.visible_labels());
+            found[0].center.x
+        };
+        open_unstaged_diff(&mut d, "dir/b.txt", "+");
+        assert!(x_of(&d, "Previous Change") < x_of(&d, "Next Change"), "the diff header, as VS Code");
+        d.app.inspector_state.selected_file = None;
+        d.settle();
+        open_compare(&mut d);
+        assert!(x_of(&d, "Previous File") < x_of(&d, "Next File"), "the Compare bar");
+    });
+}
+
+#[test]
 fn e2e_file_view_selects_and_searches_text() {
     run_isolated("e2e_file_view_selects_and_searches_text", |area| {
         let repo = fixture_repo(area);
