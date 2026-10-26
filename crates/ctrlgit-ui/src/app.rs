@@ -602,6 +602,8 @@ pub struct CtrlGitApp {
     pub export_settings_pick_rx: crossbeam_channel::Receiver<PathBuf>,
     pub import_settings_pick_tx: crossbeam_channel::Sender<PathBuf>,
     pub import_settings_pick_rx: crossbeam_channel::Receiver<PathBuf>,
+    pub git_executable_pick_tx: crossbeam_channel::Sender<PathBuf>,
+    pub git_executable_pick_rx: crossbeam_channel::Receiver<PathBuf>,
 }
 
 impl CtrlGitApp {
@@ -616,6 +618,9 @@ impl CtrlGitApp {
         config: CtrlGitConfig,
     ) -> Self {
         configure_theme(ctx);
+        // Before the first refresh below, so it already runs the chosen git and reader.
+        ctrlgit_core::git::exec::set_git_executable(config.custom_git_executable());
+        ctrlgit_core::git::inproc::set_enabled(config.git_in_process_reads);
         let initial_zoom = normalize_zoom_factor(config.ui_zoom_factor);
         ctx.set_zoom_factor(initial_zoom);
         let limit = config.initial_load_commits as usize;
@@ -676,6 +681,7 @@ impl CtrlGitApp {
         let (clone_res_tx, clone_res_rx) = unbounded();
         let (export_settings_pick_tx, export_settings_pick_rx) = unbounded();
         let (import_settings_pick_tx, import_settings_pick_rx) = unbounded();
+        let (git_executable_pick_tx, git_executable_pick_rx) = unbounded();
 
         let clone_dir = if !config.clone_default_folder.trim().is_empty() {
             Some(PathBuf::from(config.clone_default_folder.trim()))
@@ -834,6 +840,8 @@ impl CtrlGitApp {
             export_settings_pick_rx,
             import_settings_pick_tx,
             import_settings_pick_rx,
+            git_executable_pick_tx,
+            git_executable_pick_rx,
         };
 
         if !root_str.is_empty() {
@@ -3400,6 +3408,7 @@ impl eframe::App for CtrlGitApp {
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         self.handle_close_request(ctx, close_requested);
         ctrlgit_core::git::inproc::set_enabled(self.config.git_in_process_reads);
+        ctrlgit_core::git::exec::set_git_executable(self.config.custom_git_executable());
         // The Settings page and the diff toolbar both change the diff style.
         self.inspector_state.diff_mode = diff_mode_of(&self.config.diff_style);
         self.apply_blame_settings();
@@ -3824,6 +3833,15 @@ impl eframe::App for CtrlGitApp {
             } else {
                 self.set_status(format!("Exported settings to {}", path.display()));
             }
+            ctx.request_repaint();
+        }
+
+        while let Ok(path) = self.git_executable_pick_rx.try_recv() {
+            let chosen = path.to_string_lossy().to_string();
+            self.settings_state.git_executable_input = chosen.clone();
+            self.config.git_use_custom_executable = true;
+            self.config.git_executable_path = chosen;
+            let _ = ctrlgit_core::config::save_config(&self.config);
             ctx.request_repaint();
         }
 
@@ -5832,6 +5850,19 @@ impl eframe::App for CtrlGitApp {
                 "ctrlgit-settings.json",
                 "Export CtrlGit Settings",
             );
+        }
+        if self.settings_state.request_git_executable_picker {
+            self.settings_state.request_git_executable_picker = false;
+            let start = std::path::Path::new(self.config.git_executable_path.trim())
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| {
+                    ctrlgit_core::git::exec::find_system_git()
+                        .ok()
+                        .and_then(|git| git.parent().map(std::path::Path::to_path_buf))
+                });
+            spawn_safe_file_dialog(self.git_executable_pick_tx.clone(), start, "Select Git Executable");
         }
         if self.settings_state.request_import_settings_picker {
             self.settings_state.request_import_settings_picker = false;

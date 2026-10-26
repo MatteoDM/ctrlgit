@@ -249,7 +249,9 @@ pub fn prepare_merge_files(root: &str, path: &str) -> AppResult<MergeFiles> {
         let target = dir.join(format!("{stem}.{label}{ext}"));
         let content = match stages.get(&stage) {
             Some((_, object_id)) => {
-                let output = std::process::Command::new("git")
+                let mut cmd = std::process::Command::new(crate::git::exec::find_git()?);
+                crate::git::exec::hide_console_window(&mut cmd);
+                let output = cmd
                     .args(["cat-file", "blob", object_id])
                     .current_dir(root)
                     .output()?;

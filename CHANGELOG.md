@@ -12,6 +12,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **Settings → General → Performance** chooses the read backend (*Built-in fast reader
+  (gitoxide) + git* or *Git only*) and the git executable: the one on `PATH`, or a custom one
+  typed or picked with **Browse…** (`ctrlgit.git.useCustomExecutable`,
+  `ctrlgit.git.executablePath`).
+
 ### Fixed
 - Renamed files show as `old → new`, their diff compares the file with its old name instead of
   showing every line as added, and **Unstage** or **Discard** of a staged rename puts the old

@@ -133,8 +133,22 @@ pub fn hide_console_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
-/// Finds the `git` executable on the host system using the `which` crate.
-pub fn find_git() -> AppResult<PathBuf> {
+/// The `git` executable chosen in Settings, used instead of the one on PATH when set.
+static GIT_OVERRIDE: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Uses `path` for every git command from now on, or the `git` on PATH when `None`. Cheap to
+/// call every frame: it only takes the write lock when the choice changes.
+pub fn set_git_executable(path: Option<&Path>) {
+    if GIT_OVERRIDE.read().is_ok_and(|current| current.as_deref() == path) {
+        return;
+    }
+    if let Ok(mut current) = GIT_OVERRIDE.write() {
+        *current = path.map(Path::to_path_buf);
+    }
+}
+
+/// Finds the `git` on PATH using the `which` crate, ignoring the one chosen in Settings.
+pub fn find_system_git() -> AppResult<PathBuf> {
     // Searching PATH (with PATHEXT on Windows) costs file system lookups on every git call;
     // the location doesn't change while the app runs, so it is resolved once.
     static GIT_BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -144,6 +158,14 @@ pub fn find_git() -> AppResult<PathBuf> {
     let path = which::which("git")
         .map_err(|e| AppError::GitError(format!("Git executable not found in PATH: {}", e)))?;
     Ok(GIT_BIN.get_or_init(|| path).clone())
+}
+
+/// The `git` executable to run: the one chosen in Settings, else the one on PATH.
+pub fn find_git() -> AppResult<PathBuf> {
+    if let Some(path) = GIT_OVERRIDE.read().ok().and_then(|current| current.clone()) {
+        return Ok(path);
+    }
+    find_system_git()
 }
 
 /// Executes a git command in the given repository path.

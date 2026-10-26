@@ -1677,13 +1677,62 @@ fn e2e_settings_turn_off_the_built_in_reader() {
         assert!(ctrlgit_core::git::inproc::enabled());
 
         d.key(Key::Comma, Modifiers::CTRL);
-        d.click_label("Built-in fast reader");
+        d.click_label("Git only");
         assert!(!d.app.config.git_in_process_reads);
         d.settle();
         assert!(
             !ctrlgit_core::git::inproc::enabled(),
             "reads go through git once the setting is off"
         );
+
+        d.click_label("Built-in fast reader (gitoxide) + git");
+        d.settle();
+        assert!(d.app.config.git_in_process_reads);
+        assert!(ctrlgit_core::git::inproc::enabled());
+    });
+}
+
+#[test]
+fn e2e_settings_choose_a_custom_git_executable() {
+    run_isolated("e2e_settings_choose_a_custom_git_executable", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let system_git = ctrlgit_core::git::exec::find_system_git().expect("git on PATH");
+
+        d.key(Key::Comma, Modifiers::CTRL);
+        assert!(!d.app.config.git_use_custom_executable);
+        assert!(d.has(&format!("Will run {}", system_git.display())));
+
+        d.click_label("Custom");
+        assert!(d.app.config.git_use_custom_executable);
+        d.settle();
+        assert!(d.has("No path yet: the git on PATH is used"));
+        assert_eq!(ctrlgit_core::git::exec::find_git().expect("git"), system_git);
+
+        // What the Browse… dialog sends back.
+        let missing = area.join("no-such-git");
+        d.app.git_executable_pick_tx.send(missing.clone()).unwrap();
+        d.settle();
+        assert_eq!(d.app.config.git_executable_path, missing.to_string_lossy());
+        assert_eq!(d.app.settings_state.git_executable_input, missing.to_string_lossy());
+        assert_eq!(
+            ctrlgit_core::config::load_config().git_executable_path,
+            missing.to_string_lossy(),
+            "saved"
+        );
+        assert!(d.has("No file at this path: git commands will fail"));
+        assert_eq!(ctrlgit_core::git::exec::find_git().expect("git"), missing);
+        assert!(
+            ctrlgit_core::git_exec(&repo, &["status"]).is_err(),
+            "git commands run the chosen executable"
+        );
+
+        d.click_label("System git (PATH)");
+        d.settle();
+        assert!(!d.app.config.git_use_custom_executable);
+        assert_eq!(d.app.config.git_executable_path, missing.to_string_lossy(), "kept for later");
+        assert_eq!(ctrlgit_core::git::exec::find_git().expect("git"), system_git);
+        assert!(ctrlgit_core::git_exec(&repo, &["status"]).is_ok());
     });
 }
 

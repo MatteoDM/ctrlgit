@@ -122,6 +122,11 @@ pub struct SettingsState {
     pub request_clone_folder_picker: bool,
     pub request_export_settings_picker: bool,
     pub request_import_settings_picker: bool,
+    pub git_executable_input: String,
+    pub request_git_executable_picker: bool,
+    /// Whether the custom git path names a file, checked when the path changes rather than
+    /// every frame: `(path, is_file)`.
+    pub git_executable_check: Option<(String, bool)>,
     pub initialized: bool,
 }
 
@@ -143,6 +148,9 @@ impl Default for SettingsState {
             request_clone_folder_picker: false,
             request_export_settings_picker: false,
             request_import_settings_picker: false,
+            git_executable_input: String::new(),
+            request_git_executable_picker: false,
+            git_executable_check: None,
             initialized: false,
         }
     }
@@ -154,6 +162,7 @@ impl SettingsState {
         self.editor_command_input = config.editor_command.clone();
         self.merge_tool_input = config.merge_tool_command.clone();
         self.merge_tool_detected = None;
+        self.git_executable_input = config.git_executable_path.clone();
     }
 
     pub fn export_settings_to_path(
@@ -435,6 +444,7 @@ pub fn render_settings_content(
         state.clone_folder_input = config.clone_default_folder.clone();
         state.editor_command_input = config.editor_command.clone();
         state.merge_tool_input = config.merge_tool_command.clone();
+        state.git_executable_input = config.git_executable_path.clone();
         state.merge_tools_installed = MERGE_TOOL_PRESETS
             .iter()
             .map(|preset| merge_tool_program(preset.command).is_some())
@@ -901,21 +911,19 @@ fn render_general_section(
 
     if matches_filter(
         filter,
-        &["performance", "speed", "fast", "gix", "gitoxide", "in-process", "windows", "antivirus"],
+        &[
+            "performance", "speed", "fast", "gix", "gitoxide", "in-process", "windows", "antivirus",
+            "backend", "git executable", "git path", "binary", "browse",
+        ],
     ) {
         card_frame(
             ui,
             "Performance",
-            "How CtrlGit reads your repository",
+            "How CtrlGit reads your repository and which git it runs",
             |ui| {
-                changed |= setting_toggle_row(
-                    ui,
-                    "Built-in fast reader",
-                    "Read the history, branches, status, commit details and diffs inside CtrlGit instead of starting \
-                     git for each. Same results, much faster where every git command is slow (e.g. Windows with \
-                     antivirus). Turn off to use git for everything.",
-                    &mut config.git_in_process_reads,
-                );
+                changed |= render_git_backend_row(ui, config);
+                ui.add_space(4.0);
+                changed |= render_git_executable_row(ui, config, state);
             },
         );
     }
@@ -1337,6 +1345,122 @@ fn render_general_section(
 }
 
 /// Presets with their install status, the editable command, and what it resolves to.
+/// Read backend: the built-in gitoxide reader for reads with git for the rest, or git for all.
+fn render_git_backend_row(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
+    let mut changed = false;
+    setting_label(
+        ui,
+        "Read backend",
+        "The built-in reader reads the history, branches, status, commit details and diffs inside \
+         CtrlGit instead of starting git for each: same results, much faster where every git command \
+         is slow (e.g. Windows with antivirus). Writes always run git.",
+    );
+    ui.horizontal(|ui| {
+        for (value, label, hover) in [
+            (true, "Built-in fast reader (gitoxide) + git", "Reads in process, everything else through git"),
+            (false, "Git only", "Start git for every read and write, like the command line"),
+        ] {
+            if ui
+                .radio_value(&mut config.git_in_process_reads, value, label)
+                .on_hover_text(hover)
+                .changed()
+            {
+                changed = true;
+            }
+        }
+    });
+    ui.add_space(6.0);
+    changed
+}
+
+/// Which `git` CtrlGit starts: the one on PATH, or one picked by the user.
+fn render_git_executable_row(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) -> bool {
+    let mut changed = false;
+    setting_label(
+        ui,
+        "Git executable",
+        "The git program CtrlGit starts for every command that is not read in process",
+    );
+    ui.horizontal(|ui| {
+        for (value, label, hover) in [
+            (false, "System git (PATH)", "Use the git found on PATH"),
+            (true, "Custom", "Use the git executable chosen below"),
+        ] {
+            if ui
+                .radio_value(&mut config.git_use_custom_executable, value, label)
+                .on_hover_text(hover)
+                .changed()
+            {
+                changed = true;
+            }
+        }
+    });
+
+    if config.git_use_custom_executable {
+        ui.horizontal(|ui| {
+            let edit = egui::TextEdit::singleline(&mut state.git_executable_input)
+                .hint_text(if cfg!(windows) { r"C:\Program Files\Git\cmd\git.exe" } else { "/usr/local/bin/git" })
+                .desired_width((ui.available_width() - 90.0).clamp(160.0, 480.0));
+            if ui.add(edit).changed() {
+                config.git_executable_path = state.git_executable_input.clone();
+                changed = true;
+            }
+            if ui
+                .button("Browse…")
+                .on_hover_text("Choose the git executable with the system file dialog")
+                .clicked()
+            {
+                state.request_git_executable_picker = true;
+            }
+        });
+        let path = config.git_executable_path.trim();
+        if path.is_empty() {
+            setting_status(ui, false, "No path yet: the git on PATH is used");
+        } else {
+            // One file system probe per edit, not per frame.
+            if state.git_executable_check.as_ref().is_none_or(|(checked, _)| checked != path) {
+                state.git_executable_check = Some((path.to_string(), std::path::Path::new(path).is_file()));
+            }
+            if state.git_executable_check.as_ref().is_some_and(|(_, is_file)| *is_file) {
+                setting_status(ui, true, &format!("Will run {path}"));
+            } else {
+                setting_status(ui, false, "No file at this path: git commands will fail");
+            }
+        }
+    } else {
+        // Resolved once per run, so this costs nothing after the first frame.
+        match ctrlgit_core::git::exec::find_system_git() {
+            Ok(path) => setting_status(ui, true, &format!("Will run {}", path.display())),
+            Err(_) => setting_status(ui, false, "git was not found on PATH"),
+        }
+    }
+    ui.add_space(6.0);
+    changed
+}
+
+/// A setting's title and description on their own lines, for rows whose controls sit below.
+fn setting_label(ui: &mut Ui, title: &str, desc: &str) {
+    ui.label(
+        egui::RichText::new(title)
+            .font(font_body())
+            .strong()
+            .color(text_primary()),
+    );
+    ui.label(egui::RichText::new(desc).font(font_small()).color(text_muted()));
+    ui.add_space(2.0);
+}
+
+/// A small ✓ or ⚠ line under a setting, saying what it resolves to.
+fn setting_status(ui: &mut Ui, ok: bool, text: &str) {
+    let (icon, color) = if ok { (Codicon::Check, success()) } else { (Codicon::Warning, warning()) };
+    ui.horizontal(|ui| {
+        ui.add_space(4.0);
+        let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+        paint_codicon(ui.painter(), icon_rect, icon, color);
+        ui.label(egui::RichText::new(text).font(font_small()).color(color));
+    });
+}
+
 fn render_merge_tool_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) -> bool {
     let mut changed = false;
     card_frame(

@@ -338,12 +338,16 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.editor.tabSize": 4,
   "ctrlgit.editor.lineEnding": "auto",
   "ctrlgit.git.inProcessReads": true,
+  "ctrlgit.git.useCustomExecutable": false,
+  "ctrlgit.git.executablePath": "",
   "ctrlgit.mergeTool.command": "code --wait --merge $LOCAL $REMOTE $BASE $MERGED",
   "ctrlgit.confirm.hardReset": true,
   "ctrlgit.confirm.discardAll": true
 }
 ```
 `ctrlgit.ui.theme` is one of `dark-plus` (default), `github-dark`, `one-dark`, `dracula`, `monokai`, `nord`, `gruvbox-dark`, `catppuccin-mocha`, `tokyo-night`, `solarized-dark`, `matrix`, `minghie`, `github-light`, or `custom` for the colors in `ctrlgit.ui.customTheme` (`#rrggbb` by key: `background`, `panel`, `raised`, `hover`, `selection`, `border`, `codeBackground`, `text`, `mutedText`, `brightText`, `accent`, `info`, `success`, `warning`, `danger`, `highlight`, `conflict`, `added`, `removed`, and `lanes`: `classic`, `rainbow` or `green` for the graph's lane colors; a missing key keeps the Dark+ value). The theme does not follow the operating system's light or dark mode.
+
+`ctrlgit.git.inProcessReads` reads the history, branches, status, commit details and diffs in process with gitoxide (`false` starts `git` for everything). CtrlGit runs the `git` found on `PATH`, or the executable in `ctrlgit.git.executablePath` when `ctrlgit.git.useCustomExecutable` is `true`.
 
 The external terminal is detected automatically (on Linux `xdg-terminal-exec`, then common emulators such as `kitty`, `alacritty`, `wezterm`, `foot`, `ptyxis`, `gnome-terminal`, `konsole` and `xterm`; Windows Terminal or `cmd.exe` on Windows, Terminal.app on macOS).
 

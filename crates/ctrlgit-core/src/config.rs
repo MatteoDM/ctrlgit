@@ -188,6 +188,15 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.git.inProcessReads", default = "default_true")]
     pub git_in_process_reads: bool,
 
+    /// Run the `git` at `git_executable_path` instead of the one found on PATH.
+    #[serde(rename = "ctrlgit.git.useCustomExecutable", default = "default_false")]
+    pub git_use_custom_executable: bool,
+
+    /// The `git` executable used when `git_use_custom_executable` is on; kept when it is off so
+    /// switching back restores it.
+    #[serde(rename = "ctrlgit.git.executablePath", default)]
+    pub git_executable_path: String,
+
     #[serde(rename = "ctrlgit.graph.branchLabelColors", default = "default_true")]
     pub graph_branch_label_colors: bool,
 
@@ -376,6 +385,13 @@ impl AppConfig {
             "custom-3" => &self.custom_theme_3,
             _ => &self.custom_theme_colors,
         }
+    }
+
+    /// The `git` executable chosen in Settings, or `None` to use the one on PATH (also when the
+    /// custom option is on but no path was given yet).
+    pub fn custom_git_executable(&self) -> Option<&Path> {
+        let path = self.git_executable_path.trim();
+        (self.git_use_custom_executable && !path.is_empty()).then(|| Path::new(path))
     }
 
     /// Clamps numeric settings to safe bounds, normalizes enum strings and repository paths,
@@ -721,6 +737,8 @@ impl Default for AppConfig {
             editor_tab_size: default_editor_tab_size(),
             editor_line_ending: default_editor_line_ending(),
             git_in_process_reads: true,
+            git_use_custom_executable: default_false(),
+            git_executable_path: String::new(),
             merge_tool_command: String::new(),
             auto_open_in_editor: default_false(),
             graph_branch_label_colors: default_true(),
@@ -1012,11 +1030,28 @@ mod tests {
         assert_eq!(config.editor_tab_size, 4);
         assert_eq!(config.editor_line_ending, "auto");
         assert!(config.git_in_process_reads);
+        assert!(!config.git_use_custom_executable);
+        assert_eq!(config.git_executable_path, "");
         assert!(config.conflicts_hide_sidebar);
         assert_eq!(config.ui_theme, "dark-plus");
         assert!(config.custom_theme_colors.is_empty());
         assert!(config.custom_theme_2.is_empty());
         assert!(config.custom_theme_3.is_empty());
+    }
+
+    #[test]
+    fn a_custom_git_executable_is_used_only_when_chosen_and_given() {
+        let mut config = AppConfig::default();
+        assert_eq!(config.custom_git_executable(), None);
+
+        config.git_executable_path = " /opt/git/bin/git ".to_string();
+        assert_eq!(config.custom_git_executable(), None, "kept but off");
+
+        config.git_use_custom_executable = true;
+        assert_eq!(config.custom_git_executable(), Some(Path::new("/opt/git/bin/git")));
+
+        config.git_executable_path = "  ".to_string();
+        assert_eq!(config.custom_git_executable(), None, "no path yet: the one on PATH");
     }
 
     #[test]
