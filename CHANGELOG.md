@@ -28,6 +28,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   "N of M", find in selection); the matches are marked in the overview ruler.
 - The diff header's ¶ button shows or hides changes that are only whitespace at the start or
   end of lines (`ctrlgit.diff.ignoreTrimWhitespace`).
+- The Compare tab gets the diff header's buttons that fit a stream of diffs: Previous/Next File
+  (with wrap-around), whole file or changes only, and the whitespace toggle. Its changed files
+  list has the Files explorer's right-click menus (Go to Diff, Copy File Path; Expand/Collapse
+  Folder, Copy Folder Path), and a file's header collapses it or copies its path.
 - Word wrap in the diff and file views: header button, `Alt + Z`, and the *Word wrap* setting
   (`ctrlgit.diff.wordWrap`).
 - An encoding button in the diff and file headers reads the text again in another common

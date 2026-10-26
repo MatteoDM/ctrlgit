@@ -2772,10 +2772,11 @@ impl CtrlGitApp {
     }
 
     /// Shows or hides changes that are only whitespace at the start or end of lines, and reads
-    /// the open diff again.
+    /// the open diff and the Compare diffs again.
     fn toggle_trim_whitespace(&mut self) {
         self.config.diff_ignore_trim_whitespace = !self.config.diff_ignore_trim_whitespace;
         let _ = ctrlgit_core::config::save_config(&self.config);
+        self.clear_compare_diffs();
         self.reload_open_diff();
     }
 

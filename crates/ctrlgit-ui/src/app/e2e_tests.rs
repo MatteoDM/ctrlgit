@@ -707,6 +707,76 @@ fn e2e_compare_flat_rows_select_files() {
     });
 }
 
+/// The Compare tab has the diff header's buttons that apply to a stream of read-only diffs:
+/// stepping through the files, the whole file or the changes only, and whitespace changes at
+/// line ends; and the file list has the explorer's context menus.
+#[test]
+fn e2e_compare_steps_files_and_toggles_whole_file_and_whitespace() {
+    run_isolated("e2e_compare_steps_files_and_toggles_whole_file_and_whitespace", |area| {
+        let repo = fixture_repo(area);
+        let lines: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        fs::write(repo.join("dir/ws.txt"), format!("  pad\n{lines}")).expect("write ws.txt");
+        git(&repo, &["add", "dir/ws.txt"]);
+        git(&repo, &["commit", "-qm", "ws"]);
+        fs::write(repo.join("dir/ws.txt"), format!("    pad  \n{}", lines.replace("line 20", "line twenty")))
+            .expect("edit ws.txt");
+        fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").expect("edit a.txt");
+        git(&repo, &["add", "a.txt", "dir/ws.txt"]);
+        git(&repo, &["commit", "-qm", "edit"]);
+        let mut d = Driver::open(&repo);
+        d.app.config.flow_diff_collapse_unchanged = true;
+        open_compare(&mut d);
+        let ws_diff = |app: &CtrlGitApp| app.compare_diff_cache.get("dir/ws.txt").cloned().unwrap_or_default();
+        assert!(ws_diff(&d.app).contains("-  pad") && !ws_diff(&d.app).contains(" line 10\n"), "{}", ws_diff(&d.app));
+
+        // Previous/Next File step through the stream with wrap-around.
+        let selected = |app: &CtrlGitApp| app.compare_selected_file.as_ref().map(|f| f.path.clone());
+        assert_eq!(selected(&d.app).as_deref(), Some("a.txt"));
+        d.click_label("Next File");
+        assert_eq!(selected(&d.app).as_deref(), Some("dir/ws.txt"));
+        d.settle();
+        d.click_label("Next File");
+        assert_eq!(selected(&d.app).as_deref(), Some("a.txt"), "wraps around to the first file");
+        d.settle();
+        d.click_label("Previous File");
+        assert_eq!(selected(&d.app).as_deref(), Some("dir/ws.txt"), "wraps around to the last file");
+
+        // The whole file, read again for every file of the stream.
+        d.click_label("Show Full File");
+        assert!(!d.app.config.flow_diff_collapse_unchanged);
+        wait_for_compare(&mut d);
+        assert!(ws_diff(&d.app).contains(" line 10\n"), "{}", ws_diff(&d.app));
+        d.click_label("Show Changes Only");
+        assert!(d.app.config.flow_diff_collapse_unchanged);
+        wait_for_compare(&mut d);
+        assert!(!ws_diff(&d.app).contains(" line 10\n"));
+
+        // Whitespace changes at line ends hidden, then shown again.
+        d.click_label("Show Leading/Trailing Whitespace Differences");
+        assert!(d.app.config.diff_ignore_trim_whitespace);
+        wait_for_compare(&mut d);
+        assert!(!ws_diff(&d.app).contains("-  pad") && ws_diff(&d.app).contains("+line twenty"), "{}", ws_diff(&d.app));
+        d.click_label("Show Leading/Trailing Whitespace Differences");
+        assert!(!d.app.config.diff_ignore_trim_whitespace);
+        wait_for_compare(&mut d);
+        assert!(ws_diff(&d.app).contains("-  pad"));
+
+        // The file list's context menus, as in the Files explorer.
+        d.context_click_label("ws.txt");
+        assert!(d.has("Copy File Path"), "{:?}", d.visible_labels());
+        d.click_label("Go to Diff");
+        assert_eq!(selected(&d.app).as_deref(), Some("dir/ws.txt"));
+        d.context_click_label("dir");
+        assert!(d.has("Copy Folder Path"), "{:?}", d.visible_labels());
+        d.click_label("Collapse Folder");
+        assert!(d.app.compare_closed_folders.contains("dir"));
+        assert!(!d.has("ws.txt"), "{:?}", d.visible_labels());
+        d.context_click_label("dir");
+        d.click_label("Expand Folder");
+        assert!(!d.app.compare_closed_folders.contains("dir"));
+    });
+}
+
 /// A comparison of many files reads only the diffs in view, jumps to a file far down the list,
 /// and frees its diffs when the tab is left.
 #[test]

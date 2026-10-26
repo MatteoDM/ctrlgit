@@ -42,6 +42,8 @@ struct DiffJob {
     target: String,
     /// The old name of each renamed file among the ones wanted, to diff it against.
     renamed_from: HashMap<String, String>,
+    /// Leave out changes that are only whitespace at the start or end of lines.
+    hide_trim_whitespace: bool,
 }
 
 #[derive(Default)]
@@ -146,8 +148,11 @@ fn read_diffs(state: &Mutex<QueueState>, tx: &Sender<CompareMessage>, repaint: &
             path: path.clone(),
             old_path: job.renamed_from.get(&path).cloned(),
         };
-        let diff = get_compare_change_diff(&job.root, &job.base, &job.target, &file)
+        let mut diff = get_compare_change_diff(&job.root, &job.base, &job.target, &file)
             .unwrap_or_default();
+        if job.hide_trim_whitespace {
+            diff = ctrlgit_core::text_diff::hide_trim_whitespace_changes(&diff);
+        }
         let message = CompareMessage::Diff {
             epoch: job.epoch,
             root: job.root.clone(),
@@ -447,6 +452,7 @@ impl CtrlGitApp {
             base,
             target,
             renamed_from,
+            hide_trim_whitespace: self.config.diff_ignore_trim_whitespace,
         };
         self.compare_diff_pending = self.compare_queue.replace(job, wanted);
     }
@@ -458,6 +464,26 @@ impl CtrlGitApp {
         if let Some(&idx) = self.compare_index.get(&file.path) {
             self.compare_stream.jump = Some(idx);
         }
+    }
+
+    /// Brings the next (`forward`) or previous file of the stream to the top, wrapping around
+    /// at the ends. It steps from the selected file while it is in view, else from the file at
+    /// the top of the view.
+    pub(super) fn compare_step_file(&mut self, forward: bool) {
+        let count = self.compare_files.len();
+        if count == 0 {
+            return;
+        }
+        let shown = self.compare_stream.shown.clone();
+        let current = self
+            .compare_selected_file
+            .as_ref()
+            .and_then(|file| self.compare_index.get(&file.path).copied())
+            .filter(|idx| shown.contains(idx))
+            .unwrap_or(shown.start.min(count - 1));
+        let next = if forward { (current + 1) % count } else { (current + count - 1) % count };
+        let file = self.compare_files[next].clone();
+        self.compare_jump_to(&file);
     }
 
     pub(super) fn receive_compare(&mut self, message: CompareMessage) {
@@ -746,6 +772,31 @@ impl CtrlGitApp {
                     self.set_diff_mode(DiffMode::Unified);
                 }
                 ui.separator();
+                if codicon_icon_button(ui, Codicon::ArrowUp, 14.0, "Previous File").clicked() {
+                    self.compare_step_file(false);
+                }
+                if codicon_icon_button(ui, Codicon::ArrowDown, 14.0, "Next File").clicked() {
+                    self.compare_step_file(true);
+                }
+                ui.separator();
+                let full_file = !self.config.flow_diff_collapse_unchanged;
+                let full_file_tip = if full_file { "Show Changes Only" } else { "Show Full File" };
+                if codicon_icon_toggle_button(ui, Codicon::ExpandAll, 14.0, full_file, full_file_tip).clicked() {
+                    self.toggle_collapse_unchanged();
+                }
+                let show_whitespace = !self.config.diff_ignore_trim_whitespace;
+                if codicon_icon_toggle_button(
+                    ui,
+                    Codicon::Whitespace,
+                    14.0,
+                    show_whitespace,
+                    "Show Leading/Trailing Whitespace Differences",
+                )
+                .clicked()
+                {
+                    self.toggle_trim_whitespace();
+                }
+                ui.separator();
                 if ui
                     .button(egui::RichText::new("Collapse All").font(font_small()))
                     .clicked()
@@ -889,6 +940,17 @@ impl CtrlGitApp {
                 h_rect.right().min(ui.clip_rect().right()) - 8.0 - (h_rect.left() + 48.0),
             );
             toggle = h_resp.clicked();
+            h_resp.context_menu(|ui| {
+                if ui.button(if is_collapsed { "Expand File" } else { "Collapse File" }).clicked() {
+                    toggle = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Copy File Path").clicked() {
+                    ui.ctx().copy_text(file_path.to_string());
+                    ui.close();
+                }
+            });
 
             if is_collapsed {
                 ui.add_space(COLLAPSED_GAP);
@@ -987,14 +1049,27 @@ impl CtrlGitApp {
                                 depth,
                             } => {
                                 let open = !self.compare_closed_folders.contains(path);
-                                if paint_folder_row(ui, name, *files, *depth, open) {
+                                let resp = paint_folder_row(ui, name, *files, *depth, open);
+                                if resp.clicked() {
                                     folder_to_toggle = Some(path.clone());
                                 }
+                                resp.context_menu(|ui| {
+                                    if ui.button(if open { "Collapse Folder" } else { "Expand Folder" }).clicked() {
+                                        folder_to_toggle = Some(path.clone());
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button("Copy Folder Path").clicked() {
+                                        ui.ctx().copy_text(path.clone());
+                                        ui.close();
+                                    }
+                                });
                             }
                             ListRow::File { idx, name, depth } => {
                                 let file = &self.compare_files[*idx];
                                 let selected = active_path.as_deref() == Some(file.path.as_str());
-                                if paint_file_row(ui, name, &file.status, *depth, selected) {
+                                let resp = paint_file_row(ui, name, &file.status, *depth, selected);
+                                if file_row_menu(&resp, file) {
                                     file_to_select = Some(file.clone());
                                 }
                             }
@@ -1010,7 +1085,8 @@ impl CtrlGitApp {
                     for &idx in &matched[range] {
                         let file = &self.compare_files[idx];
                         let selected = active_path.as_deref() == Some(file.path.as_str());
-                        if paint_file_row(ui, &file.display_path(), &file.status, 0, selected) {
+                        let resp = paint_file_row(ui, &file.display_path(), &file.status, 0, selected);
+                        if file_row_menu(&resp, file) {
                             file_to_select = Some(file.clone());
                         }
                     }
@@ -1032,8 +1108,8 @@ impl CtrlGitApp {
     }
 }
 
-/// A folder row of the changed files tree; true when clicked.
-fn paint_folder_row(ui: &mut egui::Ui, name: &str, files: usize, depth: usize, open: bool) -> bool {
+/// A folder row of the changed files tree.
+fn paint_folder_row(ui: &mut egui::Ui, name: &str, files: usize, depth: usize, open: bool) -> egui::Response {
     let (row_rect, resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW_H), Sense::click());
     if resp.hovered() {
@@ -1073,11 +1149,11 @@ fn paint_folder_row(ui: &mut egui::Ui, name: &str, files: usize, depth: usize, o
         font_small(),
         text_muted(),
     );
-    resp.clicked()
+    resp
 }
 
-/// A file row of the changed files list; true when clicked.
-fn paint_file_row(ui: &mut egui::Ui, name: &str, status: &str, depth: usize, selected: bool) -> bool {
+/// A file row of the changed files list.
+fn paint_file_row(ui: &mut egui::Ui, name: &str, status: &str, depth: usize, selected: bool) -> egui::Response {
     let (row_rect, resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW_H), Sense::click());
     if selected {
@@ -1109,5 +1185,22 @@ fn paint_file_row(ui: &mut egui::Ui, name: &str, status: &str, depth: usize, sel
         font_small(),
         if selected { text_bright() } else { text_primary() },
     );
-    resp.clicked()
+    resp
+}
+
+/// A file row's right-click menu; true when the row was clicked or "Go to Diff" chosen.
+fn file_row_menu(resp: &egui::Response, file: &FileChange) -> bool {
+    let mut open = resp.clicked();
+    resp.context_menu(|ui| {
+        if ui.button("Go to Diff").clicked() {
+            open = true;
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Copy File Path").clicked() {
+            ui.ctx().copy_text(file.path.clone());
+            ui.close();
+        }
+    });
+    open
 }
