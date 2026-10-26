@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-10-27
+
 ### Added
 - The diff viewer tints what actually changed inside replaced lines, found the way VS Code's
   diff editor finds it (one character diff over each block of replaced lines, widened to whole
@@ -51,6 +53,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   it highlights the matching commits as you type and dims the others, with "N of M" and
   Enter / Shift+Enter (or the arrows) to go through them; the funnel button keeps the old
   behavior of showing only the matching commits of the whole history.
+- A refresh no longer reads the HEAD reflog nor the remote's URL, which nothing used.
 
 ### Fixed
 - A removed line starting with `-- ` or an added one starting with `++ ` (an SQL or Lua
@@ -84,9 +87,6 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Path*, *Mark resolved*); a right-click on a conflict no longer opens it.
 - **Save Stash** in the Stash Changes dialog runs in the background instead of freezing the
   window.
-
-### Changed
-- A refresh no longer reads the HEAD reflog nor the remote's URL, which nothing used.
 
 ## [0.7.1] - 2026-10-25
 
@@ -496,7 +496,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.5.0...v0.6.0
