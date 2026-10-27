@@ -53,9 +53,13 @@ reusing each commit's tree, not with `rebase` (which re-merges). Test:
 
 **Hooks.** Repository hooks run as they would with git. When CtrlGit points `core.hooksPath`
 somewhere, the directory is private to the user (`git::exec::no_hooks_dir`), never a shared
-`/tmp` path. Test: `the_empty_hooks_directory_is_private`. *(Exception still in place, pending
-a decision: rebase, cherry-pick and revert skip hooks for JIRA-style commit hooks — audit
-item 7, `replaying_commits_does_not_run_commit_hooks`.)*
+`/tmp` path. Test: `the_empty_hooks_directory_is_private`. Rebase, cherry-pick and revert run
+hooks too (git runs `prepare-commit-msg` on replayed commits, `commit-msg` on a continued
+cherry-pick); skipping them is the user's choice — the opt-in
+`ctrlgit.git.skipHooksWhenReplaying`, or **Continue without hooks**
+(`ops::continue_operation_without_hooks`) once a hook stopped a replay. Tests:
+`replaying_commits_runs_the_hooks_as_git_does_and_can_skip_them`,
+`e2e_a_rebase_stopped_by_a_hook_continues_without_hooks`.
 
 **Commit messages.** A message typed in the GUI is never lost to a refused commit: the commit
 job carries it (`JobFollowUp::Commit`) and puts it back when git fails (a hook, no identity).

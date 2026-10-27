@@ -204,6 +204,32 @@ pub fn render_operation_panel(
                 if skip.clicked() {
                     action = Some(InspectorAction::SkipOperation(kind.to_string()));
                 }
+                // A repository hook (prepare-commit-msg on the detached HEAD, commit-msg on
+                // another branch's issue id) can stop the replay: git leaves no conflict, and
+                // Continue would stop the same way.
+                if !ctrlgit_core::git::exec::skip_hooks_when_replaying() {
+                    let can_continue = conflicts.is_empty() && !state.operation_summary.trim().is_empty();
+                    let without = ui
+                        .add_enabled(
+                            can_continue,
+                            egui::Button::new(
+                                egui::RichText::new("Continue without hooks").font(font_small()).color(text_dim()),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text(
+                            "Continue this once without the repository's hooks, when a hook stopped it \
+                             (for good: Settings → Git & Identity → Skip hooks when replaying commits)",
+                        );
+                    if without.clicked() {
+                        let message = Some(full_message(&state.operation_summary, &state.operation_description));
+                        action = Some(InspectorAction::ContinueOperation {
+                            kind: kind.to_string(),
+                            message,
+                            skip_hooks: true,
+                        });
+                    }
+                }
                 ui.add_space(4.0);
             }
             let spacing = ui.spacing().item_spacing.x;
@@ -222,6 +248,7 @@ pub fn render_operation_panel(
                     action = Some(InspectorAction::ContinueOperation {
                         kind: kind.to_string(),
                         message,
+                        skip_hooks: false,
                     });
                 }
                 let abort_label = format!("Abort {}", title.split(' ').next().unwrap_or("Operation"));

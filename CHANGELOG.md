@@ -67,6 +67,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   or p, and `[fix` found nothing. It is now plain text.
 
 ### Changed
+- Rebase, cherry-pick and revert run the repository's hooks, as git does; they used to skip
+  them all. When a hook stops a replay (one that needs a branch name, or the branch's issue
+  id), the conflicts panel offers *Continue without hooks*; *Skip hooks when replaying
+  commits* (`ctrlgit.git.skipHooksWhenReplaying`, off by default) skips them every time.
 - Submodules are no longer updated (`git submodule update --init --recursive`) after every
   checkout, which cloned submodules left out on purpose and detached the HEAD of submodules
   being worked on. As in git, they follow `submodule.recurse`; *Update submodules after

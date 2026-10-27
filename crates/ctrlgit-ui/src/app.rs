@@ -653,6 +653,7 @@ impl CtrlGitApp {
         // Before the first refresh below, so it already runs the chosen git and reader.
         ctrlgit_core::git::exec::set_git_executable(config.custom_git_executable());
         ctrlgit_core::git::inproc::set_enabled(config.git_in_process_reads);
+        ctrlgit_core::git::exec::set_skip_hooks_when_replaying(config.git_skip_hooks_when_replaying);
         let initial_zoom = normalize_zoom_factor(config.ui_zoom_factor);
         ctx.set_zoom_factor(initial_zoom);
         let limit = config.initial_load_commits as usize;
@@ -1506,7 +1507,7 @@ impl CtrlGitApp {
                                     } else {
                                         format!("{summary}\n\n{desc}")
                                     };
-                                    self.continue_operation(kind, Some(message));
+                                    self.continue_operation(kind, Some(message), false);
                                 } else {
                                     self.show_operation_panel();
                                     self.set_status("Enter a commit summary in the panel to continue");
@@ -1817,7 +1818,7 @@ impl CtrlGitApp {
     }
 
     /// Finishes the in-progress merge, rebase, cherry-pick or revert from the conflicts panel.
-    fn continue_operation(&mut self, kind: String, message: Option<String>) {
+    fn continue_operation(&mut self, kind: String, message: Option<String>, skip_hooks: bool) {
         let label = match kind.as_str() {
             "merge" => "Commit merge",
             "rebase" => "Continue rebase",
@@ -1829,7 +1830,12 @@ impl CtrlGitApp {
         self.inspector_state.diff_content = None;
         self.inspector_state.operation_message_key = None;
         self.run_git_action_async(label, move |root| {
-            continue_operation(&root, &kind, message.as_deref()).map_err(|error| error.to_string())
+            let result = if skip_hooks {
+                continue_operation_without_hooks(&root, &kind, message.as_deref())
+            } else {
+                continue_operation(&root, &kind, message.as_deref())
+            };
+            result.map_err(|error| error.to_string())
         });
     }
 
@@ -3701,6 +3707,7 @@ impl eframe::App for CtrlGitApp {
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         self.handle_close_request(ctx, close_requested);
         ctrlgit_core::git::inproc::set_enabled(self.config.git_in_process_reads);
+        ctrlgit_core::git::exec::set_skip_hooks_when_replaying(self.config.git_skip_hooks_when_replaying);
         ctrlgit_core::git::exec::set_git_executable(self.config.custom_git_executable());
         // The Settings page and the diff toolbar both change the diff style.
         self.inspector_state.diff_mode = diff_mode_of(&self.config.diff_style);
@@ -4089,6 +4096,15 @@ impl eframe::App for CtrlGitApp {
                     "Nothing is left to commit once the conflicts were resolved: skip this commit, or abort"
                         .to_string(),
                 ),
+                Err(error)
+                    if label.starts_with("Continue ")
+                        && !ctrlgit_core::git::exec::skip_hooks_when_replaying()
+                        && get_unresolved_conflict_paths(&self.repo_root).is_ok_and(|paths| paths.is_empty()) =>
+                {
+                    Some(format!(
+                        "{label} failed: {error} — if a repository hook stopped it, use Continue without hooks"
+                    ))
+                }
                 Err(error) => Some(format!("{} failed: {}", label, error)),
             };
             self.status_after_refresh = status;
@@ -5282,8 +5298,8 @@ impl eframe::App for CtrlGitApp {
                                         InspectorAction::SelectConflictFile(file) => {
                                             self.open_conflict_file(file);
                                         }
-                                        InspectorAction::ContinueOperation { kind, message } => {
-                                            self.continue_operation(kind, message);
+                                        InspectorAction::ContinueOperation { kind, message, skip_hooks } => {
+                                            self.continue_operation(kind, message, skip_hooks);
                                         }
                                         InspectorAction::SkipOperation(operation) => {
                                             let commit = self

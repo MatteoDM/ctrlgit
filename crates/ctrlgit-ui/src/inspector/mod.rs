@@ -33,7 +33,8 @@ pub enum InspectorAction {
     /// Select this commit in the graph (a parent clicked in the commit details).
     SelectCommit(String),
     /// Finish the in-progress operation; `message` is the merge commit message.
-    ContinueOperation { kind: String, message: Option<String> },
+    /// `skip_hooks`: this once without the repository's hooks, after one stopped the replay.
+    ContinueOperation { kind: String, message: Option<String>, skip_hooks: bool },
     /// Skip the commit the rebase, cherry-pick or revert stopped at.
     SkipOperation(String),
     AbortOperation(String),

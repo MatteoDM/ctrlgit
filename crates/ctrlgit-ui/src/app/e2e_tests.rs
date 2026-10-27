@@ -3679,6 +3679,45 @@ fn e2e_rebase_in_progress_shows_a_bar_to_resolve_or_abort_it() {
 }
 
 #[test]
+fn e2e_a_rebase_stopped_by_a_hook_continues_without_hooks() {
+    run_isolated("e2e_a_rebase_stopped_by_a_hook_continues_without_hooks", |area| {
+        // Hooks run as with git, so a prepare-commit-msg hook that needs a branch name stops a
+        // rebase (detached HEAD) with no conflict to resolve; the panel offers to go on once
+        // without them.
+        let repo = fixture_repo(area);
+        git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+        git(&repo, &["checkout", "-q", "-b", "topic", "HEAD~1"]);
+        fs::write(repo.join("t.txt"), "t\n").expect("write t.txt");
+        git(&repo, &["add", "t.txt"]);
+        git(&repo, &["commit", "-qm", "topic work"]);
+        let hook = repo.join(".git/hooks/prepare-commit-msg");
+        fs::write(&hook, "#!/bin/sh\ngit symbolic-ref -q HEAD >/dev/null || { echo 'No branch name' >&2; exit 1; }\n")
+            .expect("write hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("make hook executable");
+        }
+        assert!(!Command::new("git").args(["rebase", "main"]).current_dir(&repo).output().unwrap().status.success());
+
+        let mut d = Driver::open(&repo);
+        d.run_until("the rebase to be detected", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.operation.as_deref() == Some("rebase"))
+        });
+        d.settle();
+        assert!(d.has("Continue without hooks"), "{:?}", d.visible_labels());
+        d.click_label("Continue without hooks");
+        d.run_until("the rebase to finish", |app| {
+            !app.git_action_running
+                && !app.is_refreshing
+                && app.repo_state.as_ref().is_some_and(|r| r.operation.is_none())
+        });
+        assert_eq!(git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(), "topic work");
+        assert_eq!(git_stdout(&repo, &["log", "-1", "--format=%s", "HEAD~1"]).trim(), "second");
+    });
+}
+
+#[test]
 fn e2e_tools_live_in_the_action_bar_and_the_commit_header_does_not_overlap() {
     run_isolated(
         "e2e_tools_live_in_the_action_bar_and_the_commit_header_does_not_overlap",

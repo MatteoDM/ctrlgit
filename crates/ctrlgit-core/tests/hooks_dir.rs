@@ -57,6 +57,8 @@ fn the_empty_hooks_directory_is_private() {
     commit(&repo, "c.txt", "main");
     git(&repo, &["checkout", "-q", "feature"]);
 
+    // Only "Skip hooks when replaying commits" points core.hooksPath at the empty folder.
+    ctrlgit_core::git::exec::set_skip_hooks_when_replaying(true);
     ctrlgit_core::ops::rebase(repo.to_str().expect("UTF-8"), "main", None).expect("rebase");
     assert!(!marker.exists(), "a hook planted in the shared temporary directory ran");
 

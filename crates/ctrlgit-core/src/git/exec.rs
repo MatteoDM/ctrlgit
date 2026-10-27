@@ -251,7 +251,7 @@ fn git_exec_raw<S: AsRef<str>>(
     let mut cmd = Command::new(&git_bin);
     hide_console_window(&mut cmd);
     cmd.current_dir(repo_path);
-    if let Some(dir) = str_args.first().filter(|first| replays_commits(first)).and_then(|_| no_hooks_dir()) {
+    if let Some(dir) = str_args.first().filter(|first| skip_hooks_when_replaying() && replays_commits(first)).and_then(|_| no_hooks_dir()) {
         cmd.arg("-c").arg(format!("core.hooksPath={}", dir.display()));
     }
     cmd.args(&str_args);
@@ -347,11 +347,23 @@ fn git_exec_raw<S: AsRef<str>>(
     }
 }
 
-/// Commands that recreate commits that already exist. Their messages were written and checked
-/// when the commits were made, so the repository's hooks do not run again: commit hooks usually
-/// read the branch name, which a rebase's detached HEAD does not have, or compare it with the
-/// message (a JIRA id), which a commit picked from another branch never matches. Either way the
-/// replay stops on every commit and `--continue` fails the same way.
+static SKIP_HOOKS_WHEN_REPLAYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Follows the "Skip hooks when replaying commits" setting (`ctrlgit.git.skipHooksWhenReplaying`,
+/// off by default): when on, rebase, cherry-pick and revert run without the repository's hooks.
+/// Off, they run every hook git runs, as from a terminal.
+pub fn set_skip_hooks_when_replaying(skip: bool) {
+    SKIP_HOOKS_WHEN_REPLAYING.store(skip, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn skip_hooks_when_replaying() -> bool {
+    SKIP_HOOKS_WHEN_REPLAYING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Commands that recreate commits that already exist, whose hooks the setting above can skip:
+/// commit hooks that read the branch name stop a rebase (its HEAD is detached), and ones that
+/// compare the message with the branch's issue id (JIRA) stop a commit picked from another
+/// branch, on every commit.
 fn replays_commits(cmd: &str) -> bool {
     matches!(cmd, "rebase" | "cherry-pick" | "revert")
 }

@@ -1723,7 +1723,7 @@ fn render_appearance_section(
 
 fn render_git_identity_section(
     ui: &mut Ui,
-    _config: &mut CtrlGitConfig,
+    config: &mut CtrlGitConfig,
     state: &mut SettingsState,
     repo_root: &str,
     filter: Option<&str>,
@@ -1812,6 +1812,25 @@ fn render_git_identity_section(
                         changed = true;
                     }
                 });
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &["hooks", "hook", "no-verify", "rebase", "cherry-pick", "revert", "jira", "commit-msg"],
+    ) {
+        card_frame(
+            ui,
+            "Git Hooks",
+            "The repository's hooks run as they do with git",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Skip hooks when replaying commits",
+                    "Run rebase, cherry-pick and revert without the repository's hooks, for hooks that fail on a detached HEAD or on another branch's issue id. A replay a hook stopped can also go on once with Continue without hooks",
+                    &mut config.git_skip_hooks_when_replaying,
+                );
             },
         );
     }

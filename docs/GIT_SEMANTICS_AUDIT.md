@@ -1,8 +1,8 @@
 # Audit di aderenza a Git: cosa fa CtrlGit rispetto a cosa si aspetta un utente professionale
 
 Audit del 2026-10-27, sul commit `cf88e2b` (dopo *fix(diff): stage selected lines in their place*).
-Stato delle correzioni aggiornato dopo il commit `140c02e` (punti 1–6) e il successivo (punti 8–13,
-18, 22).
+Stato delle correzioni aggiornato dopo il commit `140c02e` (punti 1–6), `5acad5a` (punti 8–13,
+18, 22) e il successivo (punto 7).
 
 Lo scopo è diverso da `CODEBASE_AUDIT_TODO.md`: non cerca bug interni, ma i punti in cui CtrlGit
 **fa una cosa diversa da quella che farebbe `git`** o da quella che un utente abituato a VS Code,
@@ -39,8 +39,8 @@ Le regole emerse da questo audit sono raccolte nella skill di progetto
 | 3 | **Corretto** — "Force with Lease" verifica che la punta conosciuta del remoto sia stata contenuta dal branch locale (la punta o il suo reflog, come `--force-if-includes`, ma con qualsiasi versione di git) e passa `--force-with-lease=<ref>:<sha>` esplicito; altrimenti rifiuta dicendo quanti commit cancellerebbe. Un push rifiutato per *non-fast-forward / fetch first* apre il dialogo **Push Rejected** con *Pull* come azione principale e *Force Push…* come secondo passo; un `[remote rejected]` (hook, branch protetto) mostra solo l'errore. Push con `LC_ALL=C` perché il rifiuto sia riconosciuto in ogni lingua | `force_with_lease_refuses_after_a_background_fetch`, `force_with_lease_refuses_when_the_remote_moved_since_the_last_fetch`, `force_with_lease_pushes_a_rewritten_branch_nobody_else_touched` (`tests/test_push_ops.rs`), `only_non_fast_forward_rejections_offer_pull_or_force`, `e2e_a_rejected_push_offers_pull_before_force` |
 | 4 | **Corretto** — nuova `ops::discard_unstaged_files` (`git restore --worktree` per i file tracciati, `git clean -fd` per gli altri) usata dal Discard della lista Unstaged; la conferma dice che lo stage resta. `discard_files` (ritorno a `HEAD`) resta per chi lo chiede esplicitamente | `discard_unstaged_keeps_the_staged_part`, `discard_unstaged_works_before_the_first_commit` (`tests/ops_workflows_e2e.rs`), `e2e_discard_from_the_unstaged_list_keeps_what_is_staged` |
 | 5 | **Corretto** — il commit modificato e i suoi discendenti fino a HEAD (`rev-list --ancestry-path`) vengono riscritti oggetto per oggetto: stesso tree, stesso autore, messaggio copiato byte per byte (solo quello del commit modificato cambia), parent rimappati, committer aggiornato come in un rebase, firme GPG tolte (firmavano il contenuto vecchio), `mergetag` tenuti. Gli id sono calcolati in processo (SHA-1) e scritti con un solo `git hash-object --stdin-paths`, verificando che git dia gli stessi id; per SHA-256 un `hash-object` per commit. Poi `update-ref` con voce `reword: …` nel reflog. Indice e working tree non vengono toccati (niente più `--autostash`); rifiutato durante un'operazione in corso | `reword_keeps_every_tree_across_an_ours_merge`, `reword_keeps_a_merge_resolved_by_hand_and_the_uncommitted_changes`, `reword_keeps_the_raw_message_of_the_other_commits`, `reword_works_in_a_sha256_repository` (`tests/ops_workflows_e2e.rs`), `a_rewritten_commit_drops_its_signature_and_keeps_merged_tags` (`ops.rs`) |
-| 6 | **Corretto** — `git::exec::no_hooks_dir` è `/dev/null` su Unix (non è una cartella, nessuno può metterci hook); altrove una cartella nuova del processo, creata con `create_dir` sotto un nome che non esisteva. Il punto 7 (hook disattivati di default) resta aperto | `the_empty_hooks_directory_is_private` (`tests/hooks_dir.rs`, file a sé perché imposta `TMPDIR`) |
-| 7 | **Aperto, da decidere** — togliere l'override cambierebbe un comportamento voluto: `core.hooksPath` vuoto per rebase, cherry-pick e revert è stato introdotto per hook aziendali (stile JIRA) che falliscono sull'HEAD staccato di un rebase o sull'id del ticket di un commit preso da un altro branch, ed è protetto da `replaying_commits_does_not_run_commit_hooks`. Il reword non passa più da `rebase` (punto 5), quindi non ne dipende più. Serve una scelta: default che segue git con opzione "salta gli hook", o default attuale reso esplicito nelle impostazioni | — |
+| 6 | **Corretto** — `git::exec::no_hooks_dir` è `/dev/null` su Unix (non è una cartella, nessuno può metterci hook); altrove una cartella nuova del processo, creata con `create_dir` sotto un nome che non esisteva. Dal punto 7 serve solo quando l'utente sceglie di saltare gli hook | `the_empty_hooks_directory_is_private` (`tests/hooks_dir.rs`, file a sé perché imposta `TMPDIR`) |
+| 7 | **Corretto** — scelta dell'utente: gli hook girano come con git. L'override di `core.hooksPath` vale solo con la nuova impostazione `ctrlgit.git.skipHooksWhenReplaying` (default spenta, *Settings → Git & Identity → Skip hooks when replaying commits*), letta da `git::exec::set_skip_hooks_when_replaying`. Quando un hook ferma un rebase, cherry-pick o revert, il pannello dei conflitti offre **Continue without hooks** (`ops::continue_operation_without_hooks`, `-c core.hooksPath=<no_hooks_dir>` solo per quel `--continue`) e la barra di stato lo suggerisce se un Continue fallisce senza conflitti. Verificato con git 2.56 e gli hook stile JIRA: il rebase si ferma su `prepare-commit-msg` (HEAD staccato), il cherry-pick pulito passa, `cherry-pick --continue` esegue `commit-msg`. Il reword non passa da `rebase` (punto 5) e non esegue hook | `replaying_commits_runs_the_hooks_as_git_does_and_can_skip_them` (sostituisce `replaying_commits_does_not_run_commit_hooks`), `e2e_a_rebase_stopped_by_a_hook_continues_without_hooks`, `the_empty_hooks_directory_is_private` (ora con l'impostazione accesa) |
 | 8 | **Corretto** — un solo `ops::PullMode` (impostazione `ctrlgit.pull.mode`, default *As configured in Git*) usato da toolbar, menu del branch, *Repository → Pull* e dal dialogo *Push Rejected*. `pull_args` non passa `--rebase`/`--no-rebase` quando git ha `pull.rebase`, `pull.ff` o `branch.<name>.rebase`; senza configurazione passa `--no-rebase` (il default di git, senza l'errore di git ≥ 2.33 sui branch divergenti); la modalità *Rebase* diventa `--rebase=merges` se git è configurato così. Le etichette dicono cosa fa il pull ("Pull", "Pull (merge)", "Pull (rebase)", "Pull (fast-forward only)"). `ctrlgit.pull.rebase` non è più letto | `pull_follows_the_git_configuration_unless_a_mode_is_chosen` (`tests/pull_config.rs`, file a sé perché isola la configurazione globale), `e2e_fetch_button_arrow_chooses_the_default_operation` |
 | 9 | **Corretto** — il commit porta con sé `JobFollowUp::Commit` con summary e descrizione; se git lo rifiuta il messaggio torna nel box (in coda a quello che è stato scritto nel frattempo, se c'è) | `e2e_a_refused_commit_keeps_its_message` |
 | 10 | **Corretto** — spuntare *Amend* riempie il box vuoto con il messaggio di `HEAD` (summary e descrizione); toglierla lo svuota se non è stato modificato; un avviso dice se il commit è già su un remoto. Dopo un amend riuscito la casella si toglie | `e2e_amend_starts_from_the_last_message_and_warns_when_pushed` |
@@ -51,7 +51,7 @@ Le regole emerse da questo audit sono raccolte nella skill di progetto
 | 22 | **Corretto** — il manuale dice doppio click sui badge in entrambi i punti | — |
 | 14–17, 19–21, 23 | Aperti. Il punto 14 è risolto solo per il push (gira con `LC_ALL=C`) | — |
 
-Per i punti 1–6, 9 e 18 il test di regressione è stato verificato due volte: fallisce con il
+Per i punti 1–7, 9 e 18 il test di regressione è stato verificato due volte: fallisce con il
 comportamento vecchio, passa con quello nuovo. Per 8, 10, 11, 12 e 13 il test esercita un'API o
 un comportamento che prima non esisteva (`PullMode`, il messaggio di `checkout`, il precompilato
 dell'amend, `update_submodules_after_checkout`, `oldest_first`), quindi con il codice vecchio non
@@ -69,7 +69,7 @@ compila o fallisce per costruzione; non è stato rieseguito su quel codice.
 | [4](#4-discard-dalla-lista-unstaged-cancella-anche-lo-staged) | Critico | Discard dalla lista Unstaged cancella anche lo staged | Riprodotto → **Corretto** |
 | [5](#5-reword-di-un-commit-vecchio-può-cambiare-il-contenuto-della-storia) | Critico | Reword di un commit vecchio cambia il contenuto | Riprodotto → **Corretto** |
 | [6](#6-sicurezza-cartella-hook-vuota-condivisa-in-tmp) | Critico (sicurezza) | Cartella hook "vuota" condivisa in `/tmp` | Riprodotto → **Corretto** |
-| [7](#7-hook-disattivati-su-rebase-cherry-pick-e-revert) | Alto | Hook disattivati su rebase, cherry-pick e revert | Verificato sul codice |
+| [7](#7-hook-disattivati-su-rebase-cherry-pick-e-revert) | Alto | Hook disattivati su rebase, cherry-pick e revert | Verificato sul codice → **Corretto** |
 | [8](#8-pull-tre-punti-di-ingresso-tre-comportamenti) | Alto | Pull: tre punti di ingresso, tre comportamenti | Verificato sul codice → **Corretto** |
 | [9](#9-il-messaggio-di-commit-si-perde-se-il-commit-fallisce) | Alto | Messaggio di commit perso se il commit fallisce | Verificato sul codice → **Corretto** |
 | [10](#10-amend-non-precompila-il-messaggio-e-non-avvisa-se-pubblicato) | Alto | Amend non precompila il messaggio e non avvisa | Verificato sul codice → **Corretto** |
@@ -88,8 +88,7 @@ compila o fallisce per costruzione; non è stato rieseguito su quel codice.
 | [23](#23-lacuna-nessun-git_askpass) | Lacuna | Nessun `GIT_ASKPASS` | Verificato sul codice |
 
 Ordine di intervento consigliato: 1 → 2 → 4 → 3 → 6 → 5, poi 9, 8, 7, 12, 10, 11 e il resto.
-Fatti: 1–6, 8–13, 18, 22. Restano il 7 (richiede una decisione, vedi la tabella sopra), 14–17,
-19–21 e 23.
+Fatti: 1–13, 18, 22. Restano 14–17, 19–21 e 23.
 I primi quattro sono quelli in cui un'azione normale dell'utente perde lavoro senza che se ne
 accorga.
 

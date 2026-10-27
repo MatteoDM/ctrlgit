@@ -1447,7 +1447,9 @@ fn install_jira_hooks(repo: &Path) {
 }
 
 #[test]
-fn replaying_commits_does_not_run_commit_hooks() {
+fn replaying_commits_runs_the_hooks_as_git_does_and_can_skip_them() {
+    use ctrlgit_core::git::exec::set_skip_hooks_when_replaying;
+    use ctrlgit_core::ops::{continue_operation, continue_operation_without_hooks};
     let area = TestArea::new("replay_hooks");
     let repo = area.repo("repo");
     commit_file(&repo, "a.txt", "a\n", "base");
@@ -1457,6 +1459,8 @@ fn replaying_commits_does_not_run_commit_hooks() {
     git(&repo, &["checkout", "-q", "-b", "fix/GEN-2", "main"]);
     let other = commit_file(&repo, "d.txt", "d\n", "GEN-2: fix from another issue");
     let conflicting = commit_file(&repo, "c.txt", "theirs\n", "GEN-2: touches c");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "m.txt", "m\n", "main moves on");
     git(&repo, &["checkout", "-q", "feature/GEN-1"]);
     install_jira_hooks(&repo);
     // The hooks do apply to a commit made on the branch.
@@ -1465,22 +1469,44 @@ fn replaying_commits_does_not_run_commit_hooks() {
     assert!(!git_output(&repo, &["commit", "-qm", "no issue id"]).status.success(), "the hook is active");
     git(&repo, &["reset", "-q", "--hard"]);
 
-    // Rewording an older commit replays the later ones on a detached HEAD.
+    // Rewording rewrites the commits without replaying them: no hook is involved.
     reword_commit(root(&repo), &first, "GEN-1: first, reworded").expect("reword despite the hooks");
     assert_eq!(git(&repo, &["log", "-1", "--format=%s", "HEAD~1"]), "GEN-1: first, reworded");
     assert_eq!(git(&repo, &["branch", "--show-current"]), "feature/GEN-1");
 
-    // A commit picked from another issue's branch keeps its own id.
-    cherry_pick(root(&repo), &other).expect("cherry-pick despite the commit-msg hook");
+    // As with git, a rebase runs prepare-commit-msg, which fails on the detached HEAD. They used
+    // to be skipped for every rebase (docs/GIT_SEMANTICS_AUDIT.md, 7).
+    rebase(root(&repo), "main", None).expect_err("the hook stops the rebase");
+    assert!(ctrlgit_core::git::gitdir::detect_operation(&repo).is_some(), "the rebase is in progress");
+    continue_operation(root(&repo), "rebase", None).expect_err("the hook stops it again");
+    continue_operation_without_hooks(root(&repo), "rebase", None).expect("continue without the hooks");
+    assert!(ctrlgit_core::git::gitdir::detect_operation(&repo).is_none(), "the rebase finished");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "feature/GEN-1");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s", "HEAD~2"]), "main moves on");
+
+    // A clean cherry-pick runs no commit-msg hook in git either.
+    cherry_pick(root(&repo), &other).expect("cherry-pick");
     assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "GEN-2: fix from another issue");
 
-    // After a conflict, continuing commits the resolution without the hooks too.
+    // Continuing after a conflict runs commit-msg, which rejects the other issue's id.
     cherry_pick(root(&repo), &conflicting).expect_err("conflicts in c.txt");
     fs::write(repo.join("c.txt"), "resolved\n").unwrap();
     git(&repo, &["add", "c.txt"]);
-    ctrlgit_core::ops::continue_operation(root(&repo), "cherry-pick", None).expect("continue the cherry-pick");
+    continue_operation(root(&repo), "cherry-pick", None).expect_err("commit-msg rejects GEN-2");
+    continue_operation_without_hooks(root(&repo), "cherry-pick", None).expect("continue without the hooks");
     assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "GEN-2: touches c");
     assert_eq!(status(&repo), "");
+
+    // With the setting on, replays skip the hooks from the start. (Process-wide: the other
+    // tests of this binary install no hooks, so it changes nothing for them.)
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "n.txt", "n\n", "main again");
+    git(&repo, &["checkout", "-q", "feature/GEN-1"]);
+    set_skip_hooks_when_replaying(true);
+    let result = rebase(root(&repo), "main", None);
+    set_skip_hooks_when_replaying(false);
+    result.expect("rebase without the hooks");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "feature/GEN-1");
 }
 
 #[test]

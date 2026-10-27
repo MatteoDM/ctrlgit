@@ -861,6 +861,20 @@ pub fn get_merge_side_labels(root: &str) -> (String, String) {
 /// `message` replaces the message of the commit being replayed: git reads it from
 /// `rebase-merge/message` (rebase) or `MERGE_MSG` (cherry-pick, revert) when continuing.
 pub fn continue_operation(root: &str, kind: &str, message: Option<&str>) -> AppResult<()> {
+    continue_operation_with(root, kind, message, false)
+}
+
+/// Continues a rebase, cherry-pick or revert that a repository hook stopped (`prepare-commit-msg`
+/// on a rebase's detached HEAD, `commit-msg` on another branch's issue id), this once without
+/// the hooks.
+pub fn continue_operation_without_hooks(root: &str, kind: &str, message: Option<&str>) -> AppResult<()> {
+    if !matches!(kind, "rebase" | "cherry-pick" | "revert") {
+        return Err(AppError::GitError(format!("A {kind} is not continued without hooks.")));
+    }
+    continue_operation_with(root, kind, message, true)
+}
+
+fn continue_operation_with(root: &str, kind: &str, message: Option<&str>, skip_hooks: bool) -> AppResult<()> {
     let no_editor = [("GIT_EDITOR", "true")];
     if let (Some(message), true) = (
         message.map(str::trim).filter(|message| !message.is_empty()),
@@ -888,7 +902,19 @@ pub fn continue_operation(root: &str, kind: &str, message: Option<&str>) -> AppR
             }
         },
         "rebase" | "cherry-pick" | "revert" => {
-            let result = git_exec_env(root, &[kind, "--continue"], &no_editor);
+            let hooks_path = if skip_hooks {
+                let dir = crate::git::exec::no_hooks_dir()
+                    .ok_or_else(|| AppError::GitError("Could not create an empty hooks folder.".to_string()))?;
+                Some(format!("core.hooksPath={}", dir.display()))
+            } else {
+                None
+            };
+            let mut args: Vec<&str> = match &hooks_path {
+                Some(hooks_path) => vec!["-c", hooks_path.as_str()],
+                None => Vec::new(),
+            };
+            args.extend([kind, "--continue"]);
+            let result = git_exec_env(root, &args, &no_editor);
             if kind == "rebase" {
                 crate::interactive_rebase::clean_rebase_work_dir(root);
             }
