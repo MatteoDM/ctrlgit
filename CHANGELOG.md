@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-10-27
+
 ### Changed
 - Syntax colours of long files and diffs come several times sooner: the first lines are
   coloured within about a tenth of a second, and a document of more than 1,000 lines is
@@ -658,7 +660,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.7.0...v0.7.1
