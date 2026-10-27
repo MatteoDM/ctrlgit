@@ -619,11 +619,14 @@ fn terminal_launcher_receives_the_requested_repository_directory() {
     open_terminal(&std::env::var(TEST_ROOT).expect("isolated repository path"))
         .expect("launch terminal test stub");
     let marker = PathBuf::from(std::env::var_os(MARKER_PATH).expect("terminal marker path"));
+    // The launcher creates the marker before `pwd` writes into it, so wait for content.
+    let written =
+        |marker: &PathBuf| fs::read_to_string(marker).is_ok_and(|text| !text.trim().is_empty());
     let deadline = SystemTime::now() + std::time::Duration::from_secs(2);
-    while !marker.exists() && SystemTime::now() < deadline {
+    while !written(&marker) && SystemTime::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    assert!(marker.exists(), "terminal launcher should run");
+    assert!(written(&marker), "terminal launcher should run");
 }
 
 #[test]
