@@ -12,7 +12,9 @@ pub mod panel_kit;
 use crate::icons::*;
 use crate::inspector::conflict_merge::ConflictEditorState;
 use crate::inspector::diff_view::{DiffMode, DiffSelectionState};
-use crate::inspector::file_tree::{TreeNode, render_tree_node, render_working_tree_node};
+use crate::inspector::file_tree::{
+    FileRowAction, TreeNode, render_commit_tree_node, render_tree_node, render_working_tree_node,
+};
 use crate::buttons::*;
 use crate::theme::*;
 use egui::{Align2, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -31,6 +33,8 @@ pub enum InspectorAction {
     /// The Amend box was ticked or unticked: the app fills in or takes back the last message.
     AmendToggled(bool),
     RewordCommitPrompt { hash: String },
+    /// Bring one file of the stash shown back into the working tree, the stash kept.
+    ApplyStashFile(FileChange),
     CopyHash(String),
     /// Select this commit in the graph (a parent clicked in the commit details).
     SelectCommit(String),
@@ -558,6 +562,7 @@ pub fn render_inspector(
             ui.add_space(4.0);
 
             let selected_path = state.selected_file.as_ref().map(|f| f.path.as_str());
+            let is_stash = repo.stashes.iter().any(|stash| stash.hash == d.hash);
 
             // Files display (takes full available vertical space in right inspector)
             egui::ScrollArea::vertical()
@@ -574,8 +579,8 @@ pub fn render_inspector(
                         }
                         if let Some(ref tree) = state.cached_commit_tree {
                             for node in tree.values() {
-                                if let Some(file) = render_tree_node(ui, node, selected_path) {
-                                    requested_action = Some(InspectorAction::SelectFile(file));
+                                if let Some(action) = render_commit_tree_node(ui, node, selected_path, is_stash) {
+                                    requested_action = Some(action.into());
                                 }
                             }
                         }
@@ -584,8 +589,8 @@ pub fn render_inspector(
                             // Its folders can share names with the changed files' ones.
                             ui.push_id("stash_untracked_tree", |ui| {
                                 for node in tree.values() {
-                                    if let Some(file) = render_tree_node(ui, node, selected_path) {
-                                        requested_action = Some(InspectorAction::SelectFile(file));
+                                    if let Some(action) = render_commit_tree_node(ui, node, selected_path, is_stash) {
+                                        requested_action = Some(action.into());
                                     }
                                 }
                             });
@@ -593,15 +598,15 @@ pub fn render_inspector(
                     } else {
                         let selected = state.selected_file.as_ref();
                         for file in &d.files {
-                            if commit_file_row(ui, file, selected) {
-                                requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                            if let Some(action) = commit_file_row(ui, file, selected, is_stash) {
+                                requested_action = Some(action.into());
                             }
                         }
                         if let Some(untracked) = &d.untracked {
                             untracked_files_heading(ui, d);
                             for file in &untracked.files {
-                                if commit_file_row(ui, file, selected) {
-                                    requested_action = Some(InspectorAction::SelectFile(file.clone()));
+                                if let Some(action) = commit_file_row(ui, file, selected, is_stash) {
+                                    requested_action = Some(action.into());
                                 }
                             }
                         }
@@ -1591,11 +1596,20 @@ pub fn render_inspector(
     requested_action
 }
 
-/// One file of the commit details' flat list; returns whether it was clicked (or opened from
-/// its menu).
-fn commit_file_row(ui: &mut Ui, file: &FileChange, selected: Option<&FileChange>) -> bool {
+impl From<FileRowAction> for InspectorAction {
+    fn from(action: FileRowAction) -> Self {
+        match action {
+            FileRowAction::Open(file) => InspectorAction::SelectFile(file),
+            FileRowAction::ApplyFromStash(file) => InspectorAction::ApplyStashFile(file),
+        }
+    }
+}
+
+/// One file of the commit details' flat list, `stash` when the commit is a stash; returns what
+/// a click or its menu asked for.
+fn commit_file_row(ui: &mut Ui, file: &FileChange, selected: Option<&FileChange>, stash: bool) -> Option<FileRowAction> {
     if panel_kit::skip_offscreen_row(ui, 20.0) {
-        return false;
+        return None;
     }
     // The status too: a stash can list a path among its changes and its untracked files.
     let is_selected = selected.is_some_and(|s| s.path == file.path && s.status == file.status);
@@ -1625,19 +1639,9 @@ fn commit_file_row(ui: &mut Ui, file: &FileChange, selected: Option<&FileChange>
         font_small(),
         text_color,
     );
-    let mut open = resp.clicked();
-    resp.context_menu(|ui| {
-        if ui.button("Open in CtrlGit").clicked() {
-            open = true;
-            ui.close();
-        }
-        ui.separator();
-        if ui.button("Copy File Path").clicked() {
-            ui.ctx().copy_text(file.path.clone());
-            ui.close();
-        }
-    });
-    open
+    let mut action = resp.clicked().then(|| FileRowAction::Open(file.clone()));
+    resp.context_menu(|ui| file_tree::commit_file_menu(ui, file, stash, &mut action));
+    action
 }
 
 /// Heading above a stash's untracked files (saved by `git stash -u` in its third parent), which

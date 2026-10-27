@@ -202,7 +202,17 @@ pub fn git_exec_stdin_bytes<P: AsRef<Path>, S: AsRef<str>>(
     args: &[S],
     stdin_data: &str,
 ) -> AppResult<Vec<u8>> {
+    git_exec_raw(repo_path.as_ref(), args, Some(stdin_data.as_bytes()), &[], true)
+}
+
+/// [`git_exec_stdin`] passing standard input as bytes: a patch whose files may not be UTF-8.
+pub fn git_exec_stdin_raw<P: AsRef<Path>, S: AsRef<str>>(
+    repo_path: P,
+    args: &[S],
+    stdin_data: &[u8],
+) -> AppResult<String> {
     git_exec_raw(repo_path.as_ref(), args, Some(stdin_data), &[], true)
+        .map(|stdout| String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 /// Executes a git command with extra environment variables, e.g. to forbid credential prompts.
@@ -239,7 +249,7 @@ fn git_exec_internal<S: AsRef<str>>(
     stdin_data: Option<&str>,
     envs: &[(&str, &str)],
 ) -> AppResult<String> {
-    git_exec_raw(repo_path, args, stdin_data, envs, true)
+    git_exec_raw(repo_path, args, stdin_data.map(str::as_bytes), envs, true)
         .map(|stdout| String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
@@ -248,7 +258,7 @@ fn git_exec_internal<S: AsRef<str>>(
 fn git_exec_raw<S: AsRef<str>>(
     repo_path: &Path,
     args: &[S],
-    stdin_data: Option<&str>,
+    stdin_data: Option<&[u8]>,
     envs: &[(&str, &str)],
     prompts: bool,
 ) -> AppResult<Vec<u8>> {
@@ -308,7 +318,7 @@ fn git_exec_raw<S: AsRef<str>>(
 
     if let Some(input) = stdin_data {
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(input.as_bytes());
+            let _ = stdin.write_all(input);
         }
     }
 

@@ -1,4 +1,5 @@
-use ctrlgit_core::ops::{stash_pop, stash_push};
+use ctrlgit_core::ops::{stash_apply_file, stash_pop, stash_push};
+use ctrlgit_core::types::FileChange;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -109,4 +110,88 @@ fn stash_push_reports_success_without_creating_a_stash() {
     .expect_err("a no-op stash must not report success");
 
     assert!(error.to_string().contains("did not create a stash"));
+}
+
+fn change(status: &str, path: &str) -> FileChange {
+    FileChange { status: status.into(), path: path.into(), old_path: None }
+}
+
+/// A stash of a modified, an added and an untracked file, the working tree clean again.
+fn repo_with_stash() -> (TestRepo, String) {
+    let repo = initialized_repo();
+    std::fs::write(repo.path().join("other.txt"), "other base\n").expect("write other file");
+    git(repo.path(), &["add", "other.txt"]);
+    git(repo.path(), &["commit", "-qm", "other"]);
+    std::fs::write(repo.path().join("tracked.txt"), "stashed\n").expect("modify tracked file");
+    std::fs::write(repo.path().join("other.txt"), "other stashed\n").expect("modify other file");
+    std::fs::write(repo.path().join("added.txt"), "added\n").expect("write added file");
+    git(repo.path(), &["add", "added.txt"]);
+    std::fs::write(repo.path().join("[u]*.txt"), "untracked\n").expect("write untracked file");
+    git(repo.path(), &["stash", "push", "-u", "-q", "-m", "work"]);
+    let stash = git(repo.path(), &["rev-parse", "stash@{0}"]).trim().to_string();
+    (repo, stash)
+}
+
+#[test]
+fn stash_apply_file_brings_back_one_file_and_keeps_the_stash() {
+    let (repo, stash) = repo_with_stash();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+
+    let conflicts = stash_apply_file(root, &stash, &change("M", "tracked.txt"), false).expect("apply one file");
+
+    assert!(!conflicts);
+    assert_eq!(std::fs::read_to_string(repo.path().join("tracked.txt")).unwrap(), "stashed\n");
+    // Only that file, left unstaged as `git stash apply` leaves it.
+    assert_eq!(git(repo.path(), &["status", "--porcelain"]), " M tracked.txt\n");
+    assert_eq!(git(repo.path(), &["rev-parse", "stash@{0}"]).trim(), stash);
+    assert_eq!(git(repo.path(), &["stash", "list"]).lines().count(), 1);
+}
+
+#[test]
+fn stash_apply_file_refuses_local_changes_in_the_way() {
+    let (repo, stash) = repo_with_stash();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+    std::fs::write(repo.path().join("tracked.txt"), "base\nlocal\n").expect("change tracked file");
+
+    let conflicts = stash_apply_file(root, &stash, &change("M", "tracked.txt"), false);
+
+    // The stash replaces a line the local change kept: no three-way merge over local changes.
+    let error = conflicts.expect_err("a change on the same lines does not apply");
+    assert!(error.to_string().contains("tracked.txt"), "{error}");
+    assert_eq!(std::fs::read_to_string(repo.path().join("tracked.txt")).unwrap(), "base\nlocal\n");
+}
+
+#[test]
+fn stash_apply_file_leaves_a_conflict_against_a_newer_commit() {
+    let (repo, stash) = repo_with_stash();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+    std::fs::write(repo.path().join("tracked.txt"), "committed\n").expect("change tracked file");
+    git(repo.path(), &["commit", "-qam", "newer"]);
+
+    let conflicts = stash_apply_file(root, &stash, &change("M", "tracked.txt"), false).expect("merge in three ways");
+
+    assert!(conflicts);
+    assert!(git(repo.path(), &["status", "--porcelain"]).contains("UU tracked.txt"));
+    let content = std::fs::read_to_string(repo.path().join("tracked.txt")).unwrap();
+    assert!(content.contains("committed") && content.contains("stashed"), "{content}");
+    assert_eq!(git(repo.path(), &["stash", "list"]).lines().count(), 1);
+}
+
+#[test]
+fn stash_apply_file_restores_added_and_untracked_files() {
+    let (repo, stash) = repo_with_stash();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+
+    stash_apply_file(root, &stash, &change("A", "added.txt"), false).expect("apply added file");
+    // A name with glob characters names that file only.
+    stash_apply_file(root, &stash, &change("A", "[u]*.txt"), true).expect("apply untracked file");
+
+    let status = git(repo.path(), &["status", "--porcelain"]);
+    assert!(status.contains("A  added.txt"), "{status}");
+    assert!(status.contains("?? \"[u]*.txt\"") || status.contains("?? [u]*.txt"), "{status}");
+    assert_eq!(std::fs::read_to_string(repo.path().join("[u]*.txt")).unwrap(), "untracked\n");
+    assert!(!status.contains("tracked.txt\n") && !status.contains("other.txt"), "{status}");
+
+    // Already there: git refuses to overwrite it.
+    assert!(stash_apply_file(root, &stash, &change("A", "[u]*.txt"), true).is_err());
 }

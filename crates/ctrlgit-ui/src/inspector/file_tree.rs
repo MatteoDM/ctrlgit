@@ -315,11 +315,53 @@ pub(crate) fn paint_file_icon(painter: &egui::Painter, rect: egui::Rect, filenam
     paint_codicon(painter, rect, Codicon::File, icon_color);
 }
 
+/// What a file of a commit's (or a stash's) list asks for.
+pub enum FileRowAction {
+    Open(FileChange),
+    /// Bring this file of the stash back into the working tree, the stash kept.
+    ApplyFromStash(FileChange),
+}
+
+/// The right-click menu of a file in a commit's list; `stash` adds what applies to a stash.
+pub(crate) fn commit_file_menu(ui: &mut Ui, file: &FileChange, stash: bool, action: &mut Option<FileRowAction>) {
+    if ui.button("Open in CtrlGit").clicked() {
+        *action = Some(FileRowAction::Open(file.clone()));
+        ui.close();
+    }
+    if stash
+        && ui
+            .button("Apply This File from Stash")
+            .on_hover_text("Brings this file's stashed changes back into the working tree; the stash stays as it is")
+            .clicked()
+    {
+        *action = Some(FileRowAction::ApplyFromStash(file.clone()));
+        ui.close();
+    }
+    ui.separator();
+    if ui.button("Copy File Path").clicked() {
+        ui.ctx().copy_text(file.path.clone());
+        ui.close();
+    }
+}
+
 pub fn render_tree_node(
     ui: &mut Ui,
     node: &TreeNode,
     selected_file_path: Option<&str>,
 ) -> Option<FileChange> {
+    match render_commit_tree_node(ui, node, selected_file_path, false) {
+        Some(FileRowAction::Open(file)) => Some(file),
+        _ => None,
+    }
+}
+
+/// [`render_tree_node`] for a commit's files, `stash` when the commit is a stash.
+pub fn render_commit_tree_node(
+    ui: &mut Ui,
+    node: &TreeNode,
+    selected_file_path: Option<&str>,
+    stash: bool,
+) -> Option<FileRowAction> {
     let mut selected = None;
 
     match node {
@@ -377,7 +419,7 @@ pub fn render_tree_node(
 
                 collapsing_resp.body(|ui| {
                     for child in children.values() {
-                        if let Some(f) = render_tree_node(ui, child, selected_file_path) {
+                        if let Some(f) = render_commit_tree_node(ui, child, selected_file_path, stash) {
                             selected = Some(f);
                         }
                     }
@@ -438,19 +480,9 @@ pub fn render_tree_node(
                 None => resp,
             };
             if resp.clicked() {
-                selected = Some(file.clone());
+                selected = Some(FileRowAction::Open(file.clone()));
             }
-            resp.context_menu(|ui| {
-                if ui.button("Open in CtrlGit").clicked() {
-                    selected = Some(file.clone());
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Copy File Path").clicked() {
-                    ui.ctx().copy_text(file.path.clone());
-                    ui.close();
-                }
-            });
+            resp.context_menu(|ui| commit_file_menu(ui, file, stash, &mut selected));
         }
     }
 

@@ -2398,6 +2398,49 @@ fn e2e_stash_of_only_untracked_files_lists_shows_and_applies_them() {
 }
 
 #[test]
+fn e2e_stash_file_menu_applies_one_file_and_keeps_the_stash() {
+    run_isolated(
+        "e2e_stash_file_menu_applies_one_file_and_keeps_the_stash",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").expect("edit a.txt");
+            git(&repo, &["stash", "push", "-q", "-m", "two files"]);
+            fs::write(repo.join("scratch.txt"), "scratch\n").expect("write an unrelated change");
+            let stash = git_stdout(&repo, &["rev-parse", "stash@{0}"]).trim().to_string();
+
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.stashes_open = true);
+            d.click_label("Stash stash@{0}");
+            d.run_until("the stash detail to load", |app| {
+                app.commit_detail.as_ref().is_some_and(|detail| detail.hash == stash)
+            });
+            d.settle();
+
+            d.context_click_label("b.txt");
+            d.click_label("Apply This File from Stash");
+            d.run_until("the file to be applied", |app| app.local_jobs_pending == 0);
+
+            assert_eq!(fs::read_to_string(repo.join("dir/b.txt")).unwrap(), "bee changed\n");
+            assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "one\ntwo\n");
+            assert_eq!(git_stdout(&repo, &["rev-parse", "stash@{0}"]).trim(), stash);
+            // The stash stays selected, so its other files can follow.
+            d.settle();
+            assert!(d.app.commit_detail.as_ref().is_some_and(|detail| detail.hash == stash));
+
+            // A commit's files have no such entry.
+            d.key(Key::Escape, Modifiers::NONE);
+            d.click_label("second");
+            d.run_until("the commit detail to load", |app| {
+                app.commit_detail.as_ref().is_some_and(|detail| detail.subject == "second")
+            });
+            d.settle();
+            d.context_click_label("a.txt");
+            assert!(d.has("Copy File Path"), "labels: {:?}", d.visible_labels());
+            assert!(!d.has("Apply This File from Stash"), "labels: {:?}", d.visible_labels());
+        },
+    );
+}
+
+#[test]
 fn e2e_clear_all_stashes_asks_before_removing_everything() {
     run_isolated(
         "e2e_clear_all_stashes_asks_before_removing_everything",

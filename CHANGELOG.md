@@ -13,6 +13,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **Apply This File from Stash** in the right-click menu of a stash's files: brings back only
+  that file's changes (or untracked file) and keeps the stash, merging in three ways when the
+  file has changed since.
 - **Interface Font Size** (*Settings → Appearance*, `ctrlgit.ui.fontSize`, 10–18 px, default
   13): the text of toolbars, lists, panels and menus apart from the code's (*Editor → Font
   size*), to balance the two; the zoom still scales both.

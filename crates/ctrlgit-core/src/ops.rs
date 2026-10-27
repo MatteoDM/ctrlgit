@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::git::exec::{git_exec, git_exec_bytes, git_exec_env, git_exec_stdin};
+use crate::git::exec::{git_exec, git_exec_bytes, git_exec_env, git_exec_stdin, git_exec_stdin_raw};
 use crate::git::parse::*;
 use crate::types::*;
 use std::path::Path;
@@ -1723,6 +1723,58 @@ pub fn stash_apply(root: &str, ref_name: &str) -> AppResult<()> {
 pub fn stash_pop(root: &str, ref_name: &str) -> AppResult<()> {
     git_exec(root, &["stash", "pop", ref_name])?;
     Ok(())
+}
+
+/// Brings one file of a stash back into the working tree, as `git stash apply` does for every
+/// file, and leaves the stash as it is (GitKraken's "Apply stash for this file"). `stash` is the
+/// stash's commit; `untracked` says the file is one of its untracked files (`git stash -u`, in
+/// its third parent). A file the stash added is added to the index again, as `git stash apply`
+/// does. When the change does not apply to the file as it is now, git merges it in three ways
+/// (`git apply --3way`) and may leave the file in conflict. Returns whether it did.
+pub fn stash_apply_file(root: &str, stash: &str, file: &FileChange, untracked: bool) -> AppResult<bool> {
+    // Plumbing: the patch git apply reads, whatever the user's diff settings (prefixes, external
+    // diffs). A rename is its old path's deletion and its new path's creation.
+    let (from, to) = (format!("{stash}^1"), format!("{stash}^3"));
+    let mut args = vec!["diff-tree", "-p", "--binary", "--full-index", "--no-commit-id", "--no-renames"];
+    if untracked {
+        args.extend(["--root", to.as_str()]);
+    } else {
+        args.extend([from.as_str(), stash]);
+    }
+    let pathspecs: Vec<String> = std::iter::once(file.path.as_str())
+        .chain(file.old_path.as_deref())
+        .map(|path| format!(":(literal){path}"))
+        .collect();
+    args.push("--");
+    args.extend(pathspecs.iter().map(String::as_str));
+    let patch = git_exec_bytes(root, &args)?;
+    if patch.is_empty() {
+        return Err(AppError::GitError(format!("'{}' has no changes in this stash", file.path)));
+    }
+
+    let added = !untracked && file.status.starts_with('A');
+    let apply: &[&str] = if added { &["apply", "--index", "-"] } else { &["apply", "-"] };
+    let Err(error) = git_exec_stdin_raw(root, apply, &patch) else {
+        return Ok(false);
+    };
+    // A new file has nothing to merge with: it already exists, or the index differs.
+    if added || untracked {
+        return Err(error);
+    }
+    match git_exec_stdin_raw(root, &["apply", "--3way", "-"], &patch) {
+        Ok(_) => Ok(false),
+        Err(merge_error) => {
+            let unmerged = git_exec(root, &["ls-files", "--unmerged", "--", &pathspecs[0]])?;
+            if unmerged.trim().is_empty() {
+                Err(AppError::GitError(format!(
+                    "The stashed changes of '{}' do not apply to the file as it is now. {merge_error}",
+                    file.path
+                )))
+            } else {
+                Ok(true)
+            }
+        }
+    }
 }
 
 /// The newest stash's commit, empty when there is none: `git stash list -1 --format=%H`.

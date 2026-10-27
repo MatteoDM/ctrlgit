@@ -2925,6 +2925,21 @@ impl CtrlGitApp {
         }
     }
 
+    /// Brings one file of the stash shown back into the working tree and keeps the stash, which
+    /// stays selected so more of its files can follow.
+    fn apply_stash_file(&mut self, file: FileChange) {
+        let Some(detail) = self.commit_detail.as_ref() else { return };
+        let stash = detail.hash.clone();
+        let untracked = detail.is_untracked_file(&file);
+        self.queue_local_job(&format!("Applying '{}' from stash", file.path), None, move |root| {
+            match stash_apply_file(root, &stash, &file, untracked) {
+                Ok(false) => Ok(format!("Applied '{}' from stash", file.path)),
+                Ok(true) => Ok(format!("Applied '{}' from stash with conflicts to resolve", file.path)),
+                Err(e) => Err(format!("Apply file from stash failed: {e}")),
+            }
+        });
+    }
+
     /// Ticking Amend fills an empty message box with the last commit's message, which Amend
     /// would otherwise replace with whatever is typed, and notes whether that commit is already
     /// pushed. Unticking takes the message back out if it was not edited.
@@ -5847,6 +5862,7 @@ impl eframe::App for CtrlGitApp {
                                             self.graph_state.scroll_to_hash = Some(hash.clone());
                                             self.select_commit_in_graph(hash);
                                         }
+                                        InspectorAction::ApplyStashFile(file) => self.apply_stash_file(file),
                                         InspectorAction::CopyHash(hash) => {
                                             ui.ctx().copy_text(hash.clone());
                                             self.set_status(format!("Copied {}", hash));
