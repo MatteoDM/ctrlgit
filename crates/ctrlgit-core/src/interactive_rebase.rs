@@ -1,5 +1,6 @@
 //! Interactive rebases planned in the UI: replaying selected commits on top of HEAD with a new
-//! order, messages, squashes and drops (an interactive cherry-pick), or rewriting the current
+//! order, messages, squashes, fixups, stops to edit, commands and drops (an interactive
+//! cherry-pick), or rewriting the current
 //! branch from a base the same way. Both run as one `git rebase -i` with a todo list written by
 //! CtrlGit, so a conflict stops the rebase like any other and is resolved, continued or aborted
 //! from the operation banner.
@@ -17,6 +18,10 @@ pub enum RebaseAction {
     Reword,
     /// Combine it with the commit applied before it, keeping both messages.
     Squash,
+    /// Combine it with the commit applied before it, keeping only that commit's message.
+    Fixup,
+    /// Pick it and stop there, so it can be amended or split; Continue goes on.
+    Edit,
     Drop,
 }
 
@@ -26,6 +31,8 @@ impl RebaseAction {
             RebaseAction::Pick => "Pick",
             RebaseAction::Reword => "Reword",
             RebaseAction::Squash => "Squash",
+            RebaseAction::Fixup => "Fixup",
+            RebaseAction::Edit => "Edit",
             RebaseAction::Drop => "Drop",
         }
     }
@@ -38,6 +45,25 @@ pub struct PlanStep {
     pub action: RebaseAction,
     /// The new message of a reworded commit; ignored for the other actions.
     pub message: Option<String>,
+    /// A shell command run once this commit is applied (`exec`), as git runs it: a failure
+    /// stops the rebase there.
+    #[serde(default)]
+    pub exec: Option<String>,
+}
+
+impl RebaseAction {
+    /// Squash and fixup combine a commit with the one applied before it.
+    pub fn melds(self) -> bool {
+        matches!(self, RebaseAction::Squash | RebaseAction::Fixup)
+    }
+}
+
+/// How an interactive rebase that ran without an error ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RebaseOutcome {
+    Finished,
+    /// Stopped at an `edit` step: the commit (short hash) can be amended, then continued.
+    StoppedToEdit(String),
 }
 
 /// Where the steps are replayed.
@@ -202,14 +228,17 @@ pub fn validate_rebase_steps(steps: &[PlanStep], target: &RebaseTarget) -> Optio
     if kept.is_empty() && *target == RebaseTarget::OntoHead {
         return Some("Every commit is dropped: there is nothing to cherry-pick.".to_string());
     }
-    if kept
-        .first()
-        .is_some_and(|step| step.action == RebaseAction::Squash)
-    {
+    if kept.first().is_some_and(|step| step.action.melds()) {
         return Some(
-            "The oldest commit cannot be squashed: there is no earlier commit to combine it with."
+            "The oldest commit cannot be squashed or fixed up: there is no earlier commit to combine it with."
                 .to_string(),
         );
+    }
+    if kept
+        .iter()
+        .any(|step| step.exec.as_deref().is_some_and(|command| command.contains(['\n', '\r'])))
+    {
+        return Some("A command to run must fit on one line.".to_string());
     }
     if kept.iter().any(|step| {
         step.action == RebaseAction::Reword
@@ -238,6 +267,8 @@ fn build_todo(steps: &[PlanStep], message_dir: &Path) -> AppResult<String> {
         match step.action {
             RebaseAction::Pick => todo.push_str(&format!("pick {}\n", step.hash)),
             RebaseAction::Squash => todo.push_str(&format!("squash {}\n", step.hash)),
+            RebaseAction::Fixup => todo.push_str(&format!("fixup {}\n", step.hash)),
+            RebaseAction::Edit => todo.push_str(&format!("edit {}\n", step.hash)),
             RebaseAction::Drop => todo.push_str(&format!("drop {}\n", step.hash)),
             RebaseAction::Reword => {
                 let file = message_dir.join(format!("message-{index}"));
@@ -249,6 +280,11 @@ fn build_todo(steps: &[PlanStep], message_dir: &Path) -> AppResult<String> {
                     shell_quote(&file)
                 ));
             }
+        }
+        if step.action != RebaseAction::Drop
+            && let Some(command) = step.exec.as_deref().map(str::trim).filter(|c| !c.is_empty())
+        {
+            todo.push_str(&format!("exec {command}\n"));
         }
     }
     if todo.is_empty() {
@@ -276,12 +312,13 @@ pub fn clean_rebase_work_dir(root: &str) {
 }
 
 /// Runs `steps` as one interactive rebase. Uncommitted changes are stashed meanwhile. When a
-/// commit conflicts the rebase stops there, in progress, and the error says so.
+/// commit conflicts, or a command fails, the rebase stops there, in progress, and the error
+/// says so; at an `edit` step it stops without an error, as git does.
 pub fn run_interactive_rebase(
     root: &str,
     target: &RebaseTarget,
     steps: &[PlanStep],
-) -> AppResult<()> {
+) -> AppResult<RebaseOutcome> {
     if let Some(problem) = validate_rebase_steps(steps, target) {
         return Err(AppError::General(problem));
     }
@@ -316,19 +353,29 @@ pub fn run_interactive_rebase(
             ("GIT_EDITOR", "true"),
         ],
     );
+    let in_progress =
+        || crate::git::gitdir::detect_operation(Path::new(root)).as_deref() == Some("rebase");
     match result {
+        // Stopped at an `edit`: the message files stay for the `exec` lines still to run.
+        Ok(_) if in_progress() => {
+            let head = git_exec(root, &["rev-parse", "--short", "HEAD"])
+                .map(|hash| hash.trim().to_string())
+                .unwrap_or_default();
+            Ok(RebaseOutcome::StoppedToEdit(head))
+        }
         Ok(_) => {
             let _ = std::fs::remove_dir_all(&work_dir);
-            Ok(())
+            Ok(RebaseOutcome::Finished)
         }
         // The message files stay: the remaining `exec` lines read them on continue.
-        Err(error)
-            if crate::git::gitdir::detect_operation(Path::new(root)).as_deref()
-                == Some("rebase") =>
-        {
-            Err(AppError::GitError(format!(
-                "The rebase stopped on a conflict; resolve it and continue, or abort. {error}"
-            )))
+        Err(error) if in_progress() => {
+            let conflicts = git_exec(root, &["diff", "--name-only", "--diff-filter=U"])
+                .is_ok_and(|paths| !paths.trim().is_empty());
+            Err(AppError::GitError(if conflicts {
+                format!("The rebase stopped on a conflict; resolve it and continue, or abort. {error}")
+            } else {
+                format!("The rebase stopped; fix what made it stop and continue, or abort. {error}")
+            }))
         }
         Err(error) => {
             let _ = std::fs::remove_dir_all(&work_dir);
@@ -346,6 +393,7 @@ mod tests {
             hash: hash.into(),
             action,
             message: message.map(Into::into),
+            exec: None,
         }
     }
 

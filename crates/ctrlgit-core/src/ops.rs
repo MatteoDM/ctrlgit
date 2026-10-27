@@ -118,6 +118,72 @@ pub fn pull(root: &str, mode: PullMode, autostash: bool) -> AppResult<()> {
     Ok(())
 }
 
+/// `git pull <remote> <branch>`: what `mode` says, with `remote`'s `branch` instead of the
+/// upstream. The upstream is left as it is.
+pub fn pull_from(
+    root: &str,
+    mode: PullMode,
+    autostash: bool,
+    remote: &str,
+    branch: &str,
+) -> AppResult<()> {
+    let (remote, branch) = (remote.trim(), branch.trim());
+    if remote.is_empty() || branch.is_empty() {
+        return Err(AppError::General("Choose a remote and a branch to pull from.".to_string()));
+    }
+    if remote.starts_with('-') || branch.starts_with('-') {
+        return Err(AppError::General(format!("'{remote} {branch}' is not a remote branch.")));
+    }
+    let mut args = pull_args(root, mode, autostash);
+    args.push(remote.to_string());
+    args.push(branch.to_string());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+/// Whether a failed `git push` is git refusing to guess where to push: with `push.default`
+/// `simple` (git's default) the upstream's name must be the branch's, and here it isn't.
+/// Messages are in English (`git::exec::english_messages`).
+pub fn is_upstream_name_mismatch(error: &str) -> bool {
+    error.contains("upstream branch of your current branch does not match")
+}
+
+/// `git push [--set-upstream] <remote> refs/heads/<branch>:refs/heads/<remote_branch>`: the
+/// current branch sent to a branch the user named, which may have another name, as
+/// `git push origin HEAD:main` does. With `set_upstream` it becomes the branch's upstream.
+pub fn push_to(
+    root: &str,
+    remote: &str,
+    remote_branch: &str,
+    set_upstream: bool,
+) -> AppResult<()> {
+    let branch = git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map_err(|_| {
+            AppError::GitError(
+                "Cannot push from detached HEAD; check out a local branch first.".to_string(),
+            )
+        })?
+        .trim()
+        .to_string();
+    let (remote, remote_branch) = (remote.trim(), remote_branch.trim());
+    let remote_branch = remote_branch.strip_prefix("refs/heads/").unwrap_or(remote_branch);
+    if remote.is_empty() || remote.starts_with('-') {
+        return Err(AppError::General("Choose a remote to push to.".to_string()));
+    }
+    if git_exec(root, &["check-ref-format", "--branch", remote_branch]).is_err() || remote_branch.starts_with('-') {
+        return Err(AppError::General(format!("'{remote_branch}' is not a valid branch name.")));
+    }
+    let refspec = format!("refs/heads/{branch}:refs/heads/{remote_branch}");
+    let mut args = vec!["push"];
+    if set_upstream {
+        args.push("--set-upstream");
+    }
+    args.extend([remote, refspec.as_str()]);
+    git_exec(root, &args)?;
+    Ok(())
+}
+
 pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
     let with_lease = matches!(force, Some("forceWithLease") | Some("--force-with-lease"));
     let mut force_args: Vec<String> = Vec::new();

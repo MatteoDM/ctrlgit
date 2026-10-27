@@ -2,8 +2,10 @@
 
 Audit del 2026-10-27, sul commit `cf88e2b` (dopo *fix(diff): stage selected lines in their place*).
 Stato delle correzioni aggiornato dopo il commit `140c02e` (punti 1–6), `5acad5a` (punti 8–13,
-18, 22), `8da65cc` (punto 7), `e259a38` (punti 14–17 e 19–21) e il successivo (punto 23). Tutti i punti
-sono corretti.
+18, 22), `8da65cc` (punto 7), `e259a38` (punti 14–17 e 19–21), `601a53e` (punto 23) e il
+successivo (punti 24–26, le *altre funzioni attese* trasformate in punti). Tutti i punti sono
+corretti. Le richieste di interfaccia (diff, editor, cronologia dei file) sono in
+`docs/UX_AUDIT.md`.
 
 Lo scopo è diverso da `CODEBASE_AUDIT_TODO.md`: non cerca bug interni, ma i punti in cui CtrlGit
 **fa una cosa diversa da quella che farebbe `git`** o da quella che un utente abituato a VS Code,
@@ -57,6 +59,9 @@ Le regole emerse da questo audit sono raccolte nella skill di progetto
 | 19 | **Corretto** — nuova `ops::push_remote` (quella del push senza upstream: `branch.<name>.pushRemote`, `remote.pushDefault`, `branch.<name>.remote`, `origin`, l'unico remoto) e `ops::tag_remote`; `push_tag` la usa e restituisce il remoto, `delete_remote_tag` la usa con remoto vuoto, il dialogo di cancellazione lo nomina, `delete_remote_branch` non ripiega più su `origin`. Con più remoti, nessuno `origin` e nessuna configurazione, l'errore chiede di impostare `remote.pushDefault` invece di indovinare. Le voci di menu non dicono più *origin* | `tags_go_to_the_remote_the_branch_pushes_to` (`tests/ops_workflows_e2e.rs`) |
 | 20 | **Corretto** — `file_diff_cli_bytes` propaga l'errore (per un file non tracciato, quello di `--no-index` se anche il ripiego è vuoto); il pannello del diff mostra *Git could not show the changes of this file.* con il messaggio di git (`CtrlGitApp::diff_error`). L'errore nascondeva un caso: il diff rispetto a `HEAD` su un branch senza commit (`git diff HEAD` dà *bad revision*) era vuoto; ora è rispetto all'albero vuoto, e il lettore integrato lo lascia a git | `a_diff_git_cannot_give_is_an_error_not_an_empty_diff` (`tests/ops_workflows_e2e.rs`), `e2e_a_diff_git_cannot_give_is_shown_as_an_error` |
 | 21 | **Corretto** — `ops::patch_path` scrive le intestazioni `---`/`+++` tra virgolette in stile C (`\t`, `\n`, `\"`, `\\`, ottale per gli altri caratteri di controllo) quando servono, come git | `lines_of_a_file_with_a_tab_in_its_name_are_staged` (solo Unix: Windows non ammette tabulazioni nei nomi; prova anche `\` e `"`), `paths_git_would_quote_are_quoted_in_patch_headers` (`ops.rs`) |
+| 24 | **Corretto** — `RebaseAction::Fixup` (`fixup <hash>`) ed `RebaseAction::Edit` (`edit <hash>`), `PlanStep::exec` (una riga `exec <comando>` dopo il commit, anche dopo un reword: prima l'`exec` che cambia il messaggio, poi quello dell'utente). Fixup e squash non sono permessi sul commit più vecchio tenuto (`RebaseAction::melds`); un comando su più righe è rifiutato. `run_interactive_rebase` restituisce `RebaseOutcome`: `edit` ferma `git rebase -i` con esito 0, il rebase resta in corso e la barra di stato dice *Stopped at abc1234 to edit it* invece di *completed*; i file dei messaggi restano per gli `exec` che mancano. Un `exec` che fallisce ferma il rebase con un messaggio che non parla di conflitti. Editor: tasti `E`, `F`, `X` (*+ exec*) | `interactive_rebase_fixes_up_stops_to_edit_and_runs_commands` (`tests/ops_workflows_e2e.rs`), `fixup_edit_and_a_command_are_chosen_with_the_keyboard` (`rebase_editor.rs`), `e2e_rebase_editor_stops_at_a_commit_to_edit` |
+| 25 | **Corretto** — `ops::push_to` (`git push [--set-upstream] <remote> refs/heads/<branch>:refs/heads/<target>`, nome validato con `check-ref-format --branch`) e `ops::pull_from` (`pull_args` del `PullMode` scelto + `<remote> <branch>`; l'upstream non cambia). Dialoghi **Push To…** (menu *Repository* e clic destro su Push) e **Pull From…** (menu *Repository*), con il remoto da una lista e il branch scritto o scelto tra quelli noti del remoto | `a_branch_whose_upstream_has_another_name_is_pushed_where_the_user_says`, `pull_from_brings_the_branch_the_user_picks` (`tests/test_push_ops.rs`) |
+| 26 | **Corretto** — CtrlGit non passa `push.default`: lascia decidere git. Quando `git push` rifiuta con *The upstream branch of your current branch does not match the name of your current branch* (`ops::is_upstream_name_mismatch`, messaggi in inglese dal punto 14) si apre **Where to Push?**: *Push to the upstream, origin/main* (`git push origin HEAD:main`, l'upstream resta) o *Push to origin/feature and make it the upstream*. Con `push.default` `upstream`, `current` o `matching` git non rifiuta e il dialogo non compare | `a_branch_whose_upstream_has_another_name_is_pushed_where_the_user_says` (`tests/test_push_ops.rs`), `e2e_a_push_git_refuses_for_the_upstream_name_asks_where_to_push` |
 | 23 | **Corretto** — askpass completo (`ctrlgit_core::askpass`). L'eseguibile di CtrlGit è `GIT_ASKPASS` e `SSH_ASKPASS` (con `SSH_ASKPASS_REQUIRE=force`) per i comandi avviati dall'utente: avviato da git o ssh con `CTRLGIT_ASKPASS_SOCKET`, `main` esegue `askpass::run_as_askpass` invece della finestra e passa la domanda alla finestra che ha avviato git. Socket privato: su Unix un socket in una cartella nuova `0700` sotto `XDG_RUNTIME_DIR` (o la cartella temporanea), rimossa alla chiusura; su Windows una porta TCP di loopback. In entrambi i casi un token casuale di 256 bit, confrontato in tempo costante. Dialogo (`askpass_dialog.rs`) per utente e password HTTPS, passphrase SSH e chiave di un host sconosciuto (impronta da verificare, *Trust and Connect*; Esc risponde `no`, altrimenti ssh ripeterebbe la domanda), conferme `SSH_ASKPASS_PROMPT=confirm`; i messaggi `none` (tocca la chiave) vanno nella barra di stato. Niente nel log: né domande né risposte nel log dei comandi o di debug, campo mascherato, risposte sovrascritte una volta inviate, cronologia di annullamento di egui tolta alla chiusura. Il fetch in background e la lettura dei tag remoti passano da `git_exec_without_prompts` (`GIT_ASKPASS` vuoto, `SSH_ASKPASS_REQUIRE=never`, `GCM_INTERACTIVE=never`, e su Unix `setsid` perché ssh non raggiunga il terminale da cui CtrlGit è partita); così anche ogni git avviato dal thread della UI, che aspetterebbe sé stesso | `an_https_remote_asks_the_user_name_and_password_in_ctrlgit`, `the_background_fetch_and_the_answering_thread_never_ask`, `ssh_asks_the_passphrase_of_a_key_in_ctrlgit` (solo Unix), `only_the_holder_of_the_token_is_answered` (`apps/ctrlgit/tests/askpass.rs`, con il vero eseguibile), `questions_are_read_from_what_git_and_ssh_ask`, `a_declined_ssh_question_is_answered_no_and_a_declined_confirmation_fails` (`askpass.rs`), `e2e_git_and_ssh_questions_are_answered_in_a_dialog` |
 
 Per i punti 1–7, 9, 14, 16, 17, 18, 20 e 21 il test di regressione è stato verificato due
@@ -99,9 +104,12 @@ campo; provato anche a mano, nella finestra vera, contro un remoto HTTP con pass
 | [21](#21-stage-di-righe-su-path-che-git-quota) | Basso | Stage di righe su path che git mette tra virgolette | Riprodotto → **Corretto** |
 | [22](#22-manuale-contraddittorio-sul-click-dei-badge) | Basso | Manuale contraddittorio sul click dei badge | Verificato → **Corretto** |
 | [23](#23-lacuna-nessun-git_askpass) | Lacuna | Nessun `GIT_ASKPASS` | Verificato sul codice → **Corretto** |
+| [24](#24-lacuna-rebase-interattivo-senza-fixup-edit-ed-exec) | Lacuna | Rebase interattivo senza `fixup`, `edit` ed `exec` | Verificato sul codice → **Corretto** |
+| [25](#25-lacuna-pull-e-push-senza-scelta-del-remoto-e-del-branch) | Lacuna | Pull e push senza scelta del remoto e del branch | Verificato sul codice → **Corretto** |
+| [26](#26-push-con-un-upstream-di-nome-diverso) | Basso | Push con un upstream di nome diverso fallisce | Riprodotto (git) → **Corretto** |
 
 Ordine di intervento consigliato: 1 → 2 → 4 → 3 → 6 → 5, poi 9, 8, 7, 12, 10, 11 e il resto.
-Fatti: 1–23.
+Fatti: 1–26.
 I primi quattro sono quelli in cui un'azione normale dell'utente perde lavoro senza che se ne
 accorga.
 
@@ -916,14 +924,51 @@ noti: un OpenSSH anteriore alla 8.4 (senza `SSH_ASKPASS_REQUIRE`) usa l'askpass 
 resta in `XDG_RUNTIME_DIR` (svuotata al logout); niente casella *ricorda*: per non essere
 richiesti si configura un credential helper o `ssh-agent`.
 
-### Altre funzioni attese
+### 24. Lacuna: rebase interattivo senza `fixup`, `edit` ed `exec`
 
-- Rebase interattivo: mancano `fixup`, `edit` (fermarsi su un commit per modificarlo) ed `exec`.
-  `fixup` in particolare è d'uso quotidiano.
-- ~~Revert di un merge con scelta della mainline~~: fatto con il punto 15.
-- Pull e push con scelta del remoto e del branch di destinazione.
-- `git push` con un upstream di nome diverso dal branch locale fallisce con `push.default=simple`
-  (default di git): proporre `git push <remote> HEAD:<upstream>`.
+**Dove**: `crates/ctrlgit-core/src/interactive_rebase.rs` (`RebaseAction`: solo pick, reword,
+squash, drop), `crates/ctrlgit-ui/src/rebase_editor.rs`.
+
+`fixup` (squash senza tenere il messaggio, il compagno di `git commit --fixup`) è d'uso
+quotidiano; `edit` serve a fermarsi su un commit per correggerlo o dividerlo; `exec` a provare
+ogni commit (`exec cargo test`). VS Code (con GitLens), GitKraken e Fork li offrono tutti e tre.
+
+Dettaglio di git da rispettare: con `edit` `git rebase -i` **esce con 0** e lascia il rebase in
+corso. Il vecchio `run_interactive_rebase` trattava un esito 0 come "finito" e cancellava i file
+dei messaggi che gli `exec` dei reword ancora da applicare leggono.
+
+**Correzione applicata**: vedi la tabella. Un `fixup` si fonde col commit applicato subito prima
+nella lista — se quel commit è uno creato da un `exec`, si fonde con quello, come in git.
+
+### 25. Lacuna: pull e push senza scelta del remoto e del branch
+
+**Dove**: `ops::pull`, `ops::push`: sempre verso l'upstream (o, senza upstream, il remoto di
+`push_remote` con lo stesso nome).
+
+Un fork con `origin` e `upstream`, o un branch da pubblicare con un altro nome, richiedevano il
+terminale. **Correzione applicata**: *Push To…* e *Pull From…* (vedi la tabella).
+
+### 26. Push con un upstream di nome diverso
+
+**Dove**: `ops::push` con upstream presente: `git push` senza argomenti.
+
+**Riproduzione** (git 2.56):
+
+```bash
+git checkout -b feature --track origin/main   # come "Create branch" da origin/main
+git commit -qam work
+git push
+# fatal: The upstream branch of your current branch does not match
+# the name of your current branch.  To push to the upstream branch
+# on the remote, use
+#     git push origin HEAD:main
+```
+
+CtrlGit mostrava questo errore nella barra di stato, senza un modo di andare avanti dalla GUI.
+VS Code in questo caso chiede dove pubblicare; GitKraken spinge verso l'upstream.
+
+**Correzione applicata**: CtrlGit non forza `push.default` (la configurazione dell'utente vince):
+riconosce il rifiuto di git e chiede, con le due strade che git stesso suggerisce.
 
 ---
 

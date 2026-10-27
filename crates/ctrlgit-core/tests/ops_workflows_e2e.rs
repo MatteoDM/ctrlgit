@@ -18,8 +18,8 @@ use ctrlgit_core::ops::{
     worktree_lock, worktree_prune, worktree_remove, worktree_unlock,
 };
 use ctrlgit_core::interactive_rebase::{
-    PlanStep, RebaseAction, RebaseTarget, branch_rebase_plan, cherry_pick_plan,
-    run_interactive_rebase,
+    PlanStep, RebaseAction, RebaseOutcome, RebaseTarget, branch_rebase_plan, cherry_pick_plan,
+    run_interactive_rebase, validate_rebase_steps,
 };
 use ctrlgit_core::repo::assemble_repo_state;
 use ctrlgit_core::{DiffSource, git_exec};
@@ -714,6 +714,7 @@ fn history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo() {
             hash: plan[0].hash.clone(),
             action: RebaseAction::Reword,
             message: Some("reworded cherry-pick".into()),
+            exec: None,
         }],
     )
     .expect("apply interactive pick actions");
@@ -1537,6 +1538,7 @@ fn step(hash: &str, action: RebaseAction, message: Option<&str>) -> PlanStep {
         hash: hash.to_string(),
         action,
         message: message.map(Into::into),
+        exec: None,
     }
 }
 
@@ -2259,6 +2261,7 @@ fn messages_typed_in_the_app_keep_their_lines_starting_with_hash() {
             hash: commit.hash.clone(),
             action: if commit.hash == first { RebaseAction::Reword } else { RebaseAction::Pick },
             message: (commit.hash == first).then(|| "Reworded again\n\n## Notes\n#789".to_string()),
+            exec: None,
         })
         .collect();
     run_interactive_rebase(root, &RebaseTarget::Branch { base }, &steps).expect("interactive reword");
@@ -2320,4 +2323,63 @@ fn lines_of_a_file_with_a_tab_in_its_name_are_staged() {
         stage_selected_patch(root, &patch).unwrap_or_else(|error| panic!("{name}: {error}\n{patch}"));
         assert_eq!(git(&repo, &["show", &format!(":{name}")]), "one\ntwo\nthree", "{name}");
     }
+}
+
+#[test]
+fn interactive_rebase_fixes_up_stops_to_edit_and_runs_commands() {
+    // `fixup`, `edit` and `exec` were missing from the rebase editor
+    // (docs/GIT_SEMANTICS_AUDIT.md, 24). git's own todo list is the reference.
+    let area = TestArea::new("interactive_fixup_edit_exec");
+    let repo = area.repo("steps");
+    let root_commit = commit_file(&repo, "a.txt", "a\n", "root");
+    let feature = commit_file(&repo, "b.txt", "b\n", "feature");
+    let typo = commit_file(&repo, "b.txt", "b fixed\n", "fixup! feature");
+    let later = commit_file(&repo, "c.txt", "c\n", "later");
+
+    let (base, plan) = branch_rebase_plan(root(&repo), std::slice::from_ref(&feature)).expect("plan");
+    assert_eq!(base.as_deref(), Some(root_commit.as_str()));
+    assert_eq!(plan.len(), 3);
+    // The command runs after the fixup: the fixup melds into the commit right before it.
+    let mut fixup = step(&typo, RebaseAction::Fixup, None);
+    fixup.exec = Some("echo ran > ran.txt && git add ran.txt && git commit -qm 'from exec'".to_string());
+    let outcome = run_interactive_rebase(
+        root(&repo),
+        &RebaseTarget::Branch { base },
+        &[step(&feature, RebaseAction::Edit, None), fixup, step(&later, RebaseAction::Pick, None)],
+    )
+    .expect("the rebase stops to edit, without an error");
+    let RebaseOutcome::StoppedToEdit(at) = outcome else { panic!("{outcome:?}") };
+    assert!(feature.starts_with(&at), "stopped at the commit to edit: {at}");
+    let detect_operation = |repo: &Path| ctrlgit_core::git::gitdir::detect_operation(repo);
+    assert_eq!(detect_operation(&repo).as_deref(), Some("rebase"));
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "feature");
+
+    // The commit is amended while stopped, then the rest of the plan runs.
+    fs::write(repo.join("notes.txt"), "added while stopped\n").unwrap();
+    git(&repo, &["add", "notes.txt"]);
+    git(&repo, &["commit", "-q", "--amend", "--no-edit"]);
+    rebase_continue(root(&repo)).expect("continue");
+    assert_eq!(detect_operation(&repo), None);
+    assert_eq!(
+        git(&repo, &["log", "--format=%s"]),
+        "later\nfrom exec\nfeature\nroot",
+        "the fixup melded into the commit before it, keeping that message; exec ran after its commit"
+    );
+    assert_eq!(git(&repo, &["show", "HEAD~2:b.txt"]), "b fixed");
+    assert_eq!(git(&repo, &["show", "HEAD~2:notes.txt"]), "added while stopped");
+    assert!(repo.join("ran.txt").exists());
+
+    // A command that fails stops the rebase, and says it is not a conflict.
+    let (base, plan) = branch_rebase_plan(root(&repo), &[git(&repo, &["rev-parse", "HEAD"])]).expect("plan");
+    let mut failing = step(&plan[0].hash, RebaseAction::Pick, None);
+    failing.exec = Some("exit 3".to_string());
+    let error = run_interactive_rebase(root(&repo), &RebaseTarget::Branch { base }, &[failing]).expect_err("exec fails");
+    assert!(error.to_string().contains("fix what made it stop"), "{error}");
+    assert_eq!(detect_operation(&repo).as_deref(), Some("rebase"));
+    rebase_abort(root(&repo)).unwrap();
+
+    let multi = PlanStep { exec: Some("echo a\necho b".into()), ..step(&later, RebaseAction::Pick, None) };
+    assert!(validate_rebase_steps(&[multi], &RebaseTarget::OntoHead).is_some());
+    let fixup_first = [step(&later, RebaseAction::Fixup, None)];
+    assert!(validate_rebase_steps(&fixup_first, &RebaseTarget::OntoHead).is_some());
 }

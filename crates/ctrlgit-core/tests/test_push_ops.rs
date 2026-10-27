@@ -241,3 +241,53 @@ fn undoing_a_pushed_commit_says_it_needs_a_force_push() {
     let message = ctrlgit_core::ops::undo(team.me.to_str().unwrap()).expect("undo");
     assert!(message.contains("is already on origin/main"), "{message}");
 }
+
+#[test]
+fn a_branch_whose_upstream_has_another_name_is_pushed_where_the_user_says() {
+    // `git push` refuses with push.default=simple (git's default): CtrlGit recognises the
+    // refusal and pushes to the branch the user picks (docs/GIT_SEMANTICS_AUDIT.md, 26).
+    let team = team("upstream_name");
+    let me = team.me.to_str().unwrap();
+    git(&team.me, &["config", "push.default", "simple"]);
+    git(&team.me, &["checkout", "-q", "-b", "feature", "--track", "origin/main"]);
+    std::fs::write(team.me.join("f.txt"), "feature\n").expect("write");
+    git(&team.me, &["commit", "-qam", "feature work"]);
+
+    let error = push(me, None).expect_err("git refuses to guess");
+    assert!(ctrlgit_core::ops::is_upstream_name_mismatch(&error.to_string()), "{error}");
+    assert_eq!(remote_log(&team), "base", "nothing was pushed");
+
+    // To the upstream, as `git push origin HEAD:main`: the upstream stays.
+    ctrlgit_core::ops::push_to(me, "origin", "main", false).expect("push to the upstream");
+    assert_eq!(remote_log(&team), "feature work\nbase");
+    assert_eq!(git(&team.me, &["rev-parse", "--abbrev-ref", "@{upstream}"]), "origin/main");
+
+    // To a branch of its own name, which becomes the upstream when asked.
+    std::fs::write(team.me.join("f.txt"), "more\n").expect("write");
+    git(&team.me, &["commit", "-qam", "more work"]);
+    ctrlgit_core::ops::push_to(me, "origin", "feature", true).expect("push to a new branch");
+    assert_eq!(git(&team.origin, &["log", "--format=%s", "-1", "feature"]), "more work");
+    assert_eq!(git(&team.me, &["rev-parse", "--abbrev-ref", "@{upstream}"]), "origin/feature");
+    assert_eq!(remote_log(&team), "feature work\nbase", "main did not move");
+
+    let error = ctrlgit_core::ops::push_to(me, "origin", "bad..name", false).expect_err("invalid");
+    assert!(error.to_string().contains("not a valid branch name"), "{error}");
+}
+
+#[test]
+fn pull_from_brings_the_branch_the_user_picks() {
+    let team = team("pull_from");
+    let me = team.me.to_str().unwrap();
+    git(&team.other, &["checkout", "-q", "-b", "topic"]);
+    std::fs::write(team.other.join("topic.txt"), "topic\n").expect("write");
+    git(&team.other, &["add", "."]);
+    git(&team.other, &["commit", "-qm", "topic work"]);
+    git(&team.other, &["push", "-q", "origin", "topic"]);
+
+    ctrlgit_core::ops::pull_from(me, ctrlgit_core::ops::PullMode::Merge, false, "origin", "topic")
+        .expect("pull another branch");
+    assert_eq!(git(&team.me, &["log", "--format=%s", "-1"]), "topic work");
+    assert_eq!(git(&team.me, &["rev-parse", "--abbrev-ref", "@{upstream}"]), "origin/main", "the upstream stays");
+    ctrlgit_core::ops::pull_from(me, ctrlgit_core::ops::PullMode::Merge, false, "origin", "--all")
+        .expect_err("an option is not a branch");
+}

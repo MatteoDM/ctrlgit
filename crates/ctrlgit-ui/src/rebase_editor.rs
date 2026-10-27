@@ -1,6 +1,7 @@
 //! The interactive rebase editor, shown in place of the graph: one row per commit with its
-//! action (pick, reword, squash, drop), reordered by dragging or with the keyboard, and the new
-//! message of each reworded commit edited in place.
+//! action (pick, reword, edit, squash, fixup, drop) and an optional command run after it
+//! (`exec`), reordered by dragging or with the keyboard, and the new message of each reworded
+//! commit edited in place.
 
 use crate::inspector::commit_info::avatar;
 use crate::theme::*;
@@ -8,10 +9,12 @@ use ctrlgit_core::interactive_rebase::{PlanCommit, PlanStep, RebaseAction, Rebas
 use egui::{Color32, CornerRadius, Key, Modifiers, RichText, Sense, Stroke, vec2};
 use std::collections::HashSet;
 
-const ACTIONS: [RebaseAction; 4] = [
+const ACTIONS: [RebaseAction; 6] = [
     RebaseAction::Pick,
     RebaseAction::Reword,
+    RebaseAction::Edit,
     RebaseAction::Squash,
+    RebaseAction::Fixup,
     RebaseAction::Drop,
 ];
 
@@ -36,6 +39,10 @@ pub struct RebaseEditorRow {
     pub action: RebaseAction,
     /// The message a reworded commit gets.
     pub message: String,
+    /// A command run once the commit is applied (`exec`); empty for none.
+    pub exec: String,
+    /// The command box is shown (it stays while empty, until closed).
+    pub exec_open: bool,
 }
 
 pub struct RebaseEditorState {
@@ -46,6 +53,7 @@ pub struct RebaseEditorState {
     pub selected: usize,
     dragging: Option<usize>,
     focus_message: Option<usize>,
+    focus_exec: Option<usize>,
     /// A message box had the keyboard focus in the last frame.
     editing_message: bool,
     /// Where each row was drawn in the last frame.
@@ -70,6 +78,8 @@ impl RebaseEditorState {
                     RebaseAction::Pick
                 },
                 message: commit.message.clone(),
+                exec: String::new(),
+                exec_open: false,
                 commit,
             })
             .collect();
@@ -83,6 +93,7 @@ impl RebaseEditorState {
             selected: first_reword.unwrap_or(0),
             dragging: None,
             focus_message: first_reword,
+            focus_exec: None,
             editing_message: false,
             row_rects: Vec::new(),
         }
@@ -104,6 +115,7 @@ impl RebaseEditorState {
                 hash: row.commit.hash.clone(),
                 action: row.action,
                 message: (row.action == RebaseAction::Reword).then(|| row.message.clone()),
+                exec: Some(row.exec.trim().to_string()).filter(|c| !c.is_empty()),
             })
             .collect()
     }
@@ -115,6 +127,7 @@ impl RebaseEditorState {
                 row.commit.hash != original.commit.hash
                     || row.action != original.action
                     || row.message != original.message
+                    || row.exec.trim() != original.exec.trim()
             })
     }
 
@@ -123,8 +136,20 @@ impl RebaseEditorState {
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
     }
 
+    /// Shows or hides the command run after row `index`; hiding it drops the command.
+    pub fn toggle_exec(&mut self, index: usize) {
+        if let Some(row) = self.rows.get_mut(index) {
+            row.exec_open = !row.exec_open;
+            if row.exec_open {
+                self.focus_exec = Some(index);
+            } else {
+                row.exec.clear();
+            }
+        }
+    }
+
     pub fn set_action(&mut self, index: usize, action: RebaseAction) {
-        if action == RebaseAction::Squash && !self.can_squash(index) {
+        if action.melds() && !self.can_squash(index) {
             return;
         }
         if let Some(row) = self.rows.get_mut(index) {
@@ -150,9 +175,9 @@ impl RebaseEditorState {
         let row = self.rows.remove(from);
         self.rows.insert(to, row);
         self.selected = to;
-        // A squash that ended up with nothing below it becomes a pick.
+        // A squash or fixup that ended up with nothing below it becomes a pick.
         for index in 0..self.rows.len() {
-            if self.rows[index].action == RebaseAction::Squash && !self.can_squash(index) {
+            if self.rows[index].action.melds() && !self.can_squash(index) {
                 self.rows[index].action = RebaseAction::Pick;
             }
         }
@@ -177,7 +202,8 @@ fn action_color(action: RebaseAction) -> Color32 {
     match action {
         RebaseAction::Pick => success(),
         RebaseAction::Reword => warning(),
-        RebaseAction::Squash => purple(),
+        RebaseAction::Edit => info(),
+        RebaseAction::Squash | RebaseAction::Fixup => purple(),
         RebaseAction::Drop => danger(),
     }
 }
@@ -321,7 +347,7 @@ pub fn render_rebase_editor(
             let cmd = command_key();
             ui.label(
                 RichText::new(format!(
-                    "P Pick   R Reword   S Squash   D Drop   {cmd}+↑ Move Up   {cmd}+↓ Move Down   Drag a row to reorder"
+                    "P Pick   R Reword   E Edit   S Squash   F Fixup   D Drop   X Run command after   {cmd}+↑ Move Up   {cmd}+↓ Move Down   Drag a row to reorder"
                 ))
                 .font(font_small())
                 .color(text_secondary()),
@@ -370,12 +396,17 @@ fn handle_keys(
             for (key, action) in [
                 (Key::P, RebaseAction::Pick),
                 (Key::R, RebaseAction::Reword),
+                (Key::E, RebaseAction::Edit),
                 (Key::S, RebaseAction::Squash),
+                (Key::F, RebaseAction::Fixup),
                 (Key::D, RebaseAction::Drop),
             ] {
                 if input.consume_key(Modifiers::NONE, key) {
                     state.set_action(selected, action);
                 }
+            }
+            if input.consume_key(Modifiers::NONE, Key::X) {
+                state.toggle_exec(selected);
             }
         }
     });
@@ -385,7 +416,6 @@ fn handle_keys(
 fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) -> egui::Rect {
     let selected = state.selected == index;
     let can_squash = state.can_squash(index);
-    let squashed_into_below = state.rows[index].action == RebaseAction::Squash;
     let row = &state.rows[index];
     let action = row.action;
     let fill = if selected {
@@ -396,6 +426,7 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
         bg_primary()
     };
     let mut new_action = None;
+    let mut toggle_exec = false;
     let mut select = false;
     let focus_message = state.focus_message == Some(index);
 
@@ -428,7 +459,7 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
                                 .width(88.0)
                                 .show_ui(ui, |ui| {
                                     for option in ACTIONS {
-                                        let enabled = option != RebaseAction::Squash || can_squash;
+                                        let enabled = !option.melds() || can_squash;
                                         let button = egui::Button::selectable(
                                             action == option,
                                             RichText::new(option.label())
@@ -460,7 +491,7 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
                     );
                     let (prefix, color) = match action {
                         RebaseAction::Drop => ("", text_dim()),
-                        RebaseAction::Squash => ("↳ ", text_secondary()),
+                        RebaseAction::Squash | RebaseAction::Fixup => ("↳ ", text_secondary()),
                         _ if selected => ("", text_bright()),
                         _ => ("", text_primary()),
                     };
@@ -470,12 +501,38 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
                     if action == RebaseAction::Drop {
                         subject = subject.strikethrough();
                     }
-                    let subject = ui.add(egui::Label::new(subject).truncate().selectable(false));
-                    if squashed_into_below {
-                        subject.on_hover_text(
-                            "Combined with the commit below; both messages are kept",
-                        );
-                    }
+                    // The command toggle first, on the right, so a long subject is shortened.
+                    let exec_open = row.exec_open;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let toggle = egui::Button::new(
+                            RichText::new(if exec_open { "− exec" } else { "+ exec" })
+                                .font(font_small())
+                                .color(if exec_open { info() } else { text_muted() }),
+                        )
+                        .frame(false);
+                        if ui
+                            .add(toggle)
+                            .on_hover_text("Run a shell command once this commit is applied (X); the rebase stops if it fails")
+                            .clicked()
+                        {
+                            toggle_exec = true;
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let subject = ui.add(egui::Label::new(subject).truncate().selectable(false));
+                            match action {
+                                RebaseAction::Squash => {
+                                    subject.on_hover_text("Combined with the commit below; both messages are kept");
+                                }
+                                RebaseAction::Fixup => {
+                                    subject.on_hover_text("Combined with the commit below, whose message is kept");
+                                }
+                                RebaseAction::Edit => {
+                                    subject.on_hover_text("The rebase stops after this commit so you can amend it; then Continue");
+                                }
+                                _ => {}
+                            }
+                        });
+                    });
                 });
             });
     });
@@ -521,8 +578,44 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
                 }
             });
     }
+    if state.rows[index].exec_open {
+        egui::Frame::new()
+            .fill(fill)
+            .inner_margin(egui::Margin {
+                left: 40,
+                right: 8,
+                top: 0,
+                bottom: 6,
+            })
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("exec").font(font_code()).color(info()));
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut state.rows[index].exec)
+                            .id_salt(("rebase_exec", index))
+                            .font(font_code())
+                            .hint_text("command run after this commit, e.g. cargo test")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if state.focus_exec == Some(index) {
+                        edit.request_focus();
+                        state.focus_exec = None;
+                    }
+                    if edit.gained_focus() {
+                        select = true;
+                    }
+                    if edit.has_focus() {
+                        state.editing_message = true;
+                    }
+                });
+            });
+    }
     ui.add_space(2.0);
 
+    if toggle_exec {
+        state.selected = index;
+        state.toggle_exec(index);
+    }
     if select {
         state.selected = index;
     }
@@ -745,6 +838,32 @@ mod tests {
         press(&ctx, &mut state, Key::ArrowDown, Modifiers::NONE);
         press(&ctx, &mut state, Key::R, Modifiers::NONE);
         assert_eq!(state.rows[2].action, RebaseAction::Reword);
+    }
+
+    #[test]
+    fn fixup_edit_and_a_command_are_chosen_with_the_keyboard() {
+        let ctx = egui::Context::default();
+        let mut state = editor(&[]);
+        press(&ctx, &mut state, Key::F, Modifiers::NONE);
+        assert_eq!(state.rows[0].action, RebaseAction::Fixup);
+        press(&ctx, &mut state, Key::ArrowDown, Modifiers::NONE);
+        press(&ctx, &mut state, Key::ArrowDown, Modifiers::NONE);
+        // The oldest commit has nothing below it to be fixed up into.
+        press(&ctx, &mut state, Key::F, Modifiers::NONE);
+        assert_eq!(state.rows[2].action, RebaseAction::Pick);
+        press(&ctx, &mut state, Key::E, Modifiers::NONE);
+        assert_eq!(state.rows[2].action, RebaseAction::Edit);
+        press(&ctx, &mut state, Key::X, Modifiers::NONE);
+        assert!(state.rows[2].exec_open);
+        state.rows[2].exec = " make test ".into();
+        let steps = state.steps();
+        assert_eq!(steps[0].action, RebaseAction::Edit);
+        assert_eq!(steps[0].exec.as_deref(), Some("make test"));
+        assert_eq!(steps[2].action, RebaseAction::Fixup);
+        assert!(state.is_modified());
+        // Moving the fixup to the bottom turns it into a pick.
+        state.move_row(0, 2);
+        assert_eq!(state.rows[2].action, RebaseAction::Pick);
     }
 
     #[test]

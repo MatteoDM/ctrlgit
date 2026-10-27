@@ -13,6 +13,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- The interactive rebase editor has **Edit** (`E`: stop at a commit to amend it, then
+  Continue), **Fixup** (`F`: combine with the commit below, keeping its message) and a command
+  run after any commit (**+ exec**, `X`), as in `git rebase -i`.
+- **Push To…** and **Pull From…**: push the current branch to a remote branch you name (another
+  name included, optionally making it the upstream), or pull a branch of any remote without
+  changing the upstream.
 - Git and SSH can ask you what they need while they run, in a CtrlGit dialog: the user name
   and password (or token) of an HTTPS remote without a credential helper, the passphrase of an
   SSH key not loaded in `ssh-agent`, and whether to trust an SSH host met for the first time
@@ -21,6 +27,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   is skipped until you fetch, pull or push yourself.
 
 ### Fixed
+- Pushing a branch whose upstream has another name (a `feature` branch created from
+  `origin/main`) failed with git's *upstream branch ... does not match* error. CtrlGit now asks
+  where to push: to the upstream, or to a branch of the same name that becomes the upstream.
 - Staging, unstaging or discarding some of the lines of a block of modified lines put them in
   the wrong place: staging the first of two modified lines left the index with the old second
   line before the new first one. A removed line and the added line beside it now stay

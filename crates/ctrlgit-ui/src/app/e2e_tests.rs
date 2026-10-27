@@ -1099,7 +1099,7 @@ fn e2e_cherry_pick_without_prompt_applies_right_away() {
         d.app.config.cherry_pick_prompt_confirmation = false;
         d.app.open_cherry_pick_editor(std::slice::from_ref(&second));
         assert!(d.app.rebase_editor.is_none(), "no editor when the prompt is off");
-        d.run_until("the cherry-pick", |app| !app.git_action_running);
+        d.run_until("the cherry-pick", |app| !app.git_action_running && app.local_jobs_pending == 0);
         assert_eq!(
             fs::read_to_string(repo.join("a.txt")).expect("read a.txt"),
             "one\ntwo\n"
@@ -1774,6 +1774,46 @@ fn e2e_a_rejected_push_offers_pull_before_force() {
         d.run_until("the pull", |app| app.local_jobs_pending == 0 && app.prompt_modal.is_none());
         assert!(git_stdout(&me, &["log", "--format=%s"]).contains("colleague work"));
         assert_eq!(git_stdout(&origin, &["log", "--format=%s", "main"]), "colleague work\nbase\n");
+    });
+}
+
+#[test]
+fn e2e_a_push_git_refuses_for_the_upstream_name_asks_where_to_push() {
+    run_isolated("e2e_a_push_git_refuses_for_the_upstream_name_asks_where_to_push", |area| {
+        // A branch created from origin/main tracks it: `git push` refuses with
+        // push.default=simple, and used to end in an error (docs/GIT_SEMANTICS_AUDIT.md, 26).
+        let origin = area.join("origin.git");
+        git(area, &["init", "--bare", "-q", "-b", "main", origin.to_str().expect("UTF-8")]);
+        let me = area.join("me");
+        git(area, &["clone", "-q", origin.to_str().expect("UTF-8"), me.to_str().expect("UTF-8")]);
+        git(&me, &["config", "user.name", "me"]);
+        git(&me, &["config", "user.email", "e2e@example.invalid"]);
+        git(&me, &["config", "core.autocrlf", "false"]);
+        git(&me, &["config", "push.default", "simple"]);
+        fs::write(me.join("a.txt"), "base\n").expect("write");
+        git(&me, &["add", "."]);
+        git(&me, &["commit", "-qm", "base"]);
+        git(&me, &["push", "-q", "-u", "origin", "main"]);
+        git(&me, &["checkout", "-q", "-b", "feature", "--track", "origin/main"]);
+        fs::write(me.join("a.txt"), "feature\n").expect("write");
+        git(&me, &["commit", "-qam", "feature work"]);
+        fs::write(me.join("scratch.txt"), "untracked\n").expect("write");
+        let me = canonical_path(&me).expect("canonical");
+
+        let mut d = Driver::open(&me);
+        d.click_label("Push ↑1");
+        d.run_until("git to refuse and the dialog to open", |app| {
+            matches!(app.prompt_modal, Some(PromptModal::PushTo { upstream: Some(_), .. }))
+        });
+        d.settle();
+        assert!(d.has("Push to the upstream, origin/main"), "{:?}", d.visible_labels());
+        d.click_label("Push to origin/feature and make it the upstream");
+        d.settle();
+        d.click_label("Push to origin/feature");
+        d.run_until("the push", |app| app.local_jobs_pending == 0 && app.prompt_modal.is_none());
+        assert_eq!(git_stdout(&origin, &["log", "--format=%s", "-1", "feature"]), "feature work\n");
+        assert_eq!(git_stdout(&origin, &["log", "--format=%s", "main"]), "base\n");
+        assert_eq!(git_stdout(&me, &["rev-parse", "--abbrev-ref", "@{upstream}"]), "origin/feature\n");
     });
 }
 
@@ -3988,7 +4028,7 @@ fn e2e_rebase_editor_rewords_several_selected_commits() {
         d.key(Key::A, Modifiers::COMMAND);
         d.type_text("second, reworded");
         d.click_label("Start Rebase");
-        d.run_until("the rebase to finish", |app| app.rebase_editor.is_none() && !app.git_action_running);
+        d.run_until("the rebase to finish", |app| app.rebase_editor.is_none() && !app.git_action_running && app.local_jobs_pending == 0);
 
         assert_eq!(git_stdout(&repo, &["log", "--format=%s"]).trim(), "second, reworded\nbase");
         assert_eq!(
@@ -3996,6 +4036,29 @@ fn e2e_rebase_editor_rewords_several_selected_commits() {
             "bee changed\n",
             "uncommitted changes are kept"
         );
+    });
+}
+
+#[test]
+fn e2e_rebase_editor_stops_at_a_commit_to_edit() {
+    run_isolated("e2e_rebase_editor_stops_at_a_commit_to_edit", |area| {
+        // `edit` stops the rebase without an error, as git does; the status bar says so
+        // instead of "completed" (docs/GIT_SEMANTICS_AUDIT.md, 24).
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        d.app.selected_hashes = [head].into_iter().collect();
+        d.context_click_label("second");
+        d.click_label("Interactive rebase from here...");
+        d.target("Start Rebase").expect("the editor is shown");
+        d.key(Key::E, Modifiers::NONE);
+        d.settle();
+        assert_eq!(d.app.rebase_editor.as_ref().unwrap().steps()[0].action, ctrlgit_core::RebaseAction::Edit);
+        d.click_label("Start Rebase");
+        d.run_until("the rebase to stop", |app| app.rebase_editor.is_none() && app.local_jobs_pending == 0);
+        let status = d.app.status_message.as_ref().map(|(text, _)| text.clone()).unwrap_or_default();
+        assert!(status.starts_with("Stopped at"), "{status}");
+        assert_eq!(ctrlgit_core::git::gitdir::detect_operation(&repo).as_deref(), Some("rebase"));
     });
 }
 
@@ -4027,7 +4090,7 @@ fn e2e_rebase_editor_cherry_picks_selected_commits_dropping_one() {
             Some(ctrlgit_core::RebaseAction::Drop)
         );
         d.click_label("Start Cherry-Pick");
-        d.run_until("the cherry-pick to finish", |app| app.rebase_editor.is_none() && !app.git_action_running);
+        d.run_until("the cherry-pick to finish", |app| app.rebase_editor.is_none() && !app.git_action_running && app.local_jobs_pending == 0);
 
         assert_eq!(git_stdout(&repo, &["log", "--format=%s", "main"]).trim(), "topic one\nsecond\nbase");
         assert_eq!(git_stdout(&repo, &["symbolic-ref", "--short", "HEAD"]).trim(), "main");

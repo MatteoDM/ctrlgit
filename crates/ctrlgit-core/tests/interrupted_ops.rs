@@ -160,6 +160,7 @@ fn reword(hash: &str) -> PlanStep {
         hash: hash.to_string(),
         action: RebaseAction::Reword,
         message: Some("reworded".to_string()),
+        exec: None,
     }
 }
 

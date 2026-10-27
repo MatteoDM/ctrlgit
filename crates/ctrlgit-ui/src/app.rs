@@ -2,7 +2,7 @@ use crossbeam_channel::{Receiver, unbounded};
 use ctrlgit_core::config::{CtrlGitConfig, load_config};
 use ctrlgit_core::git::discover::canonical_path;
 use ctrlgit_core::git_exec;
-use ctrlgit_core::interactive_rebase::{branch_rebase_plan, cherry_pick_plan, run_interactive_rebase};
+use ctrlgit_core::interactive_rebase::{RebaseOutcome, branch_rebase_plan, cherry_pick_plan, run_interactive_rebase};
 use ctrlgit_core::mergetool::{MergeToolOutcome, effective_merge_tool, merge_tool_name, run_merge_tool};
 use ctrlgit_core::ops::*;
 use ctrlgit_core::prefetch::{PrefetchTask, prefetch};
@@ -120,6 +120,26 @@ pub enum PromptModal {
     /// force push only as a second, explicit choice. `pull` is the configured pull mode and
     /// autostash.
     PushRejected {
+        branch: String,
+        pull: (PullMode, bool),
+    },
+    /// The current branch pushed to a remote branch the user names (`git push <remote>
+    /// <branch>:<target>`). `upstream` is the upstream's branch when git refused a plain push
+    /// because its name differs from the branch's (`push.default=simple`).
+    PushTo {
+        branch: String,
+        remotes: Vec<String>,
+        remote: String,
+        target: String,
+        set_upstream: bool,
+        upstream: Option<String>,
+    },
+    /// `git pull <remote> <branch>` with the configured pull mode, instead of the upstream.
+    /// `branches` are the remote-tracking branches, as `remote/name`.
+    PullFrom {
+        remotes: Vec<String>,
+        branches: Vec<String>,
+        remote: String,
         branch: String,
         pull: (PullMode, bool),
     },
@@ -1001,6 +1021,71 @@ impl CtrlGitApp {
         (PullMode::from_setting(&self.config.pull_mode), self.config.pull_autostash)
     }
 
+    /// Opens Push To for the current branch. `refused` is set when git refused a plain push
+    /// because the upstream has another name: the upstream is offered first.
+    fn open_push_to(&mut self, refused: bool) {
+        let Some(repo) = self.repo_state.as_ref() else { return };
+        let Some(branch) = repo.branches.iter().find(|b| b.current) else {
+            self.set_status("Check out a branch to push it");
+            return;
+        };
+        let upstream = branch
+            .upstream
+            .as_ref()
+            .and_then(|u| split_remote_branch(&repo.remotes, &u.name));
+        let (remote, target) = match &upstream {
+            Some((remote, name)) => (remote.clone(), name.clone()),
+            None => (
+                repo.remotes
+                    .iter()
+                    .find(|r| *r == "origin")
+                    .or(repo.remotes.first())
+                    .cloned()
+                    .unwrap_or_default(),
+                branch.name.clone(),
+            ),
+        };
+        self.prompt_modal = Some(PromptModal::PushTo {
+            branch: branch.name.clone(),
+            remotes: repo.remotes.clone(),
+            remote,
+            target,
+            set_upstream: branch.upstream.is_none(),
+            upstream: if refused { upstream.map(|(_, name)| name) } else { None },
+        });
+    }
+
+    /// Opens Pull From, starting from the upstream of the current branch.
+    fn open_pull_from(&mut self) {
+        let Some(repo) = self.repo_state.as_ref() else { return };
+        if repo.remotes.is_empty() {
+            self.set_status("No remote is configured");
+            return;
+        }
+        let upstream = repo
+            .branches
+            .iter()
+            .find(|b| b.current)
+            .and_then(|b| b.upstream.as_ref())
+            .and_then(|u| split_remote_branch(&repo.remotes, &u.name));
+        let (remote, branch) = upstream.unwrap_or_else(|| {
+            let remote = repo.remotes.iter().find(|r| *r == "origin").unwrap_or(&repo.remotes[0]).clone();
+            (remote, String::new())
+        });
+        self.prompt_modal = Some(PromptModal::PullFrom {
+            remotes: repo.remotes.clone(),
+            branches: repo
+                .remote_branches
+                .iter()
+                .map(|b| b.name.clone())
+                .filter(|name| !name.ends_with("/HEAD"))
+                .collect(),
+            remote,
+            branch,
+            pull: self.configured_pull(),
+        });
+    }
+
     /// Width of the primary tab strip, mirroring the tabs `render_primary_tabs` lays out.
     fn primary_tabs_width(&self, ui: &egui::Ui) -> f32 {
         let mut widths = vec![
@@ -1704,6 +1789,10 @@ impl CtrlGitApp {
                         });
                     }
                     push_button.context_menu(|ui| {
+                        if ui.button("Push To…").clicked() {
+                            self.open_push_to(false);
+                            ui.close();
+                        }
                         if ui.button("Force Push…").clicked() {
                             let branch = self
                                 .repo_state
@@ -2251,8 +2340,12 @@ impl CtrlGitApp {
             RebaseEditorKind::CherryPick { .. } => "Interactive cherry-pick",
             RebaseEditorKind::Branch { .. } => "Interactive rebase",
         };
-        self.run_git_action_async(label, move |root| {
-            run_interactive_rebase(&root, &target, &steps).map_err(|error| error.to_string())
+        self.queue_local_job(label, None, move |root| match run_interactive_rebase(root, &target, &steps) {
+            Ok(RebaseOutcome::Finished) => Ok(format!("{label} completed")),
+            Ok(RebaseOutcome::StoppedToEdit(commit)) => Ok(format!(
+                "Stopped at {commit} to edit it: amend the commit (or commit more), then Continue"
+            )),
+            Err(error) => Err(format!("{label} failed: {error}")),
         });
     }
 
@@ -4221,6 +4314,10 @@ impl eframe::App for CtrlGitApp {
                     });
                     None
                 }
+                Err(error) if label == "Push" && is_upstream_name_mismatch(&error) => {
+                    self.open_push_to(true);
+                    None
+                }
                 Err(_error)
                     if label == "Continue rebase"
                         && get_unresolved_conflict_paths(&self.repo_root)
@@ -4660,6 +4757,14 @@ impl eframe::App for CtrlGitApp {
                                 }
                                 if ui.button("Push").clicked() {
                                     self.run_git_action_async("Push", |root| push(&root, None).map_err(|e| e.to_string()));
+                                    ui.close();
+                                }
+                                if ui.button("Pull From…").on_hover_text("Pull a branch of a remote other than the upstream").clicked() {
+                                    self.open_pull_from();
+                                    ui.close();
+                                }
+                                if ui.button("Push To…").on_hover_text("Push the current branch to a remote branch you choose").clicked() {
+                                    self.open_push_to(false);
                                     ui.close();
                                 }
                                 ui.separator();
@@ -6694,6 +6799,9 @@ fn render_prompt_modal(
             PromptModal::LockWorktree { .. } => "Lock Worktree",
             PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
             PromptModal::PushRejected { .. } => "Push Rejected",
+            PromptModal::PushTo { upstream: Some(_), .. } => "Where to Push?",
+            PromptModal::PushTo { .. } => "Push To",
+            PromptModal::PullFrom { .. } => "Pull From",
             PromptModal::AbortOperationConfirm { operation } => match operation.as_str() {
                 "rebase" => "Abort Rebase",
                 "cherry-pick" => "Abort Cherry-pick",
@@ -7243,6 +7351,135 @@ fn render_prompt_modal(
                                         branch: branch.clone(),
                                         reason: "The remote has commits your branch doesn't have. A force push deletes them from the remote.".to_string(),
                                     });
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::PushTo { branch, remotes, remote, target, set_upstream, upstream } => {
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            close = true;
+                        }
+                        if let Some(upstream) = upstream.as_ref() {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "The upstream of '{branch}' is '{remote}/{upstream}', which has another name, so git does not guess where to push (push.default is 'simple')."
+                                ))
+                                .color(text_primary()),
+                            );
+                            ui.add_space(6.0);
+                            let to_upstream = *target == *upstream;
+                            if ui.radio(to_upstream, format!("Push to the upstream, {remote}/{upstream}")).clicked() {
+                                *target = upstream.clone();
+                                *set_upstream = false;
+                            }
+                            let same_name = *target == *branch;
+                            if ui.radio(same_name, format!("Push to {remote}/{branch} and make it the upstream")).clicked() {
+                                *target = branch.clone();
+                                *set_upstream = true;
+                            }
+                            ui.add_space(8.0);
+                        } else {
+                            ui.label(egui::RichText::new(format!("Push '{branch}' to:")).color(text_primary()));
+                            ui.add_space(6.0);
+                        }
+                        egui::Grid::new("push_to_grid").num_columns(2).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
+                            ui.label("Remote");
+                            egui::ComboBox::from_id_salt("push_to_remote")
+                                .selected_text(remote.as_str())
+                                .width(260.0)
+                                .show_ui(ui, |ui| {
+                                    for name in remotes.iter() {
+                                        ui.selectable_value(remote, name.clone(), name);
+                                    }
+                                });
+                            ui.end_row();
+                            ui.label("Branch");
+                            let field = ui.add(egui::TextEdit::singleline(target).desired_width(260.0));
+                            if focus_now && upstream.is_none() {
+                                field.request_focus();
+                            }
+                            ui.end_row();
+                        });
+                        ui.add_space(4.0);
+                        ui.checkbox(set_upstream, format!("Make it the upstream of '{branch}'"));
+                        ui.add_space(12.0);
+                        let ready = !remote.trim().is_empty() && !target.trim().is_empty();
+                        let enter = ready && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel (Esc)").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let push_label = format!("Push to {}/{}", remote, target.trim());
+                                if ui.add_enabled(ready, solid_button(push_label.clone(), Tone::Accent)).clicked() || enter {
+                                    let (remote, target, set_upstream) = (remote.clone(), target.trim().to_string(), *set_upstream);
+                                    *run = DialogRun::job(queue(push_label, None, move |root| {
+                                        push_to(root, &remote, &target, set_upstream)
+                                            .map(|()| format!("Pushed to {remote}/{target}"))
+                                            .map_err(|e| format!("Push to {remote}/{target} failed: {e}"))
+                                    }));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::PullFrom { remotes, branches, remote, branch, pull: (pull_mode, autostash) } => {
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            close = true;
+                        }
+                        ui.label(
+                            egui::RichText::new(format!("{} from a branch of a remote; the upstream stays as it is.", pull_mode.label()))
+                                .color(text_primary()),
+                        );
+                        ui.add_space(6.0);
+                        let prefix = format!("{remote}/");
+                        let on_remote: Vec<&str> = branches.iter().filter_map(|b| b.strip_prefix(prefix.as_str())).collect();
+                        egui::Grid::new("pull_from_grid").num_columns(2).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
+                            ui.label("Remote");
+                            egui::ComboBox::from_id_salt("pull_from_remote")
+                                .selected_text(remote.as_str())
+                                .width(260.0)
+                                .show_ui(ui, |ui| {
+                                    for name in remotes.iter() {
+                                        ui.selectable_value(remote, name.clone(), name);
+                                    }
+                                });
+                            ui.end_row();
+                            ui.label("Branch");
+                            ui.horizontal(|ui| {
+                                ui.add(egui::TextEdit::singleline(branch).desired_width(232.0));
+                                ui.add_enabled_ui(!on_remote.is_empty(), |ui| {
+                                    egui::ComboBox::from_id_salt("pull_from_branch")
+                                        .selected_text("")
+                                        .width(20.0)
+                                        .show_ui(ui, |ui| {
+                                            for name in &on_remote {
+                                                if ui.selectable_label(*branch == *name, *name).clicked() {
+                                                    *branch = name.to_string();
+                                                }
+                                            }
+                                        });
+                                });
+                            });
+                            ui.end_row();
+                        });
+                        ui.add_space(12.0);
+                        let ready = !remote.trim().is_empty() && !branch.trim().is_empty();
+                        let enter = ready && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel (Esc)").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let pull_label = format!("Pull from {}/{}", remote, branch.trim());
+                                if ui.add_enabled(ready, solid_button(pull_label.clone(), Tone::Accent)).clicked() || enter {
+                                    let (remote, branch, mode, autostash) = (remote.clone(), branch.trim().to_string(), *pull_mode, *autostash);
+                                    *run = DialogRun::job(queue(pull_label, None, move |root| {
+                                        pull_from(root, mode, autostash, &remote, &branch)
+                                            .map(|()| format!("Pulled {remote}/{branch}"))
+                                            .map_err(|e| format!("Pull from {remote}/{branch} failed: {e}"))
+                                    }));
+                                    close = true;
                                 }
                             });
                         });
@@ -8001,6 +8238,16 @@ fn render_prompt_modal(
 /// `! [rejected] ... (fetch first)` / `(non-fast-forward)`), which a pull resolves. A
 /// `[remote rejected]` (a server hook, a protected branch) is not: no pull or force fixes it.
 /// Push runs with `LC_ALL=C`, so these are git's English messages.
+/// `origin/feature/x` as (`origin`, `feature/x`), taking the longest remote name that matches,
+/// since both remote and branch names may hold slashes.
+fn split_remote_branch(remotes: &[String], name: &str) -> Option<(String, String)> {
+    remotes
+        .iter()
+        .filter(|remote| name.len() > remote.len() + 1 && name.starts_with(remote.as_str()) && name.as_bytes()[remote.len()] == b'/')
+        .max_by_key(|remote| remote.len())
+        .map(|remote| (remote.clone(), name[remote.len() + 1..].to_string()))
+}
+
 fn is_push_rejection(error: &str) -> bool {
     ["[rejected]", "(fetch first)", "(non-fast-forward)", "non-fast-forward", "Updates were rejected because"]
         .iter()

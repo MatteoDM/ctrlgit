@@ -93,6 +93,20 @@ Tests: `a_heading_underline_or_an_indented_marker_is_not_a_conflict`,
 branch) or `ops::tag_remote`, and say so when several remotes leave it ambiguous. Test:
 `tags_go_to_the_remote_the_branch_pushes_to`.
 
+**Interactive rebase.** The plan is a `git rebase -i` todo list (pick, reword, edit, squash,
+fixup, drop, exec): a fixup or squash melds into the line right before it, as in git. `edit`
+makes git exit 0 with the rebase still in progress — check `detect_operation` after a
+successful run (`RebaseOutcome::StoppedToEdit`) and keep the work files the remaining `exec`
+lines read. Test: `interactive_rebase_fixes_up_stops_to_edit_and_runs_commands`.
+
+**Push destinations.** Leave `push.default` to git. When git refuses a plain push because the
+upstream's name differs (`ops::is_upstream_name_mismatch`), ask where to push (**Where to
+Push?**) with git's two suggestions instead of showing the error; *Push To…* / *Pull From…*
+(`ops::push_to`, `ops::pull_from`) name the remote branch explicitly
+(`refs/heads/<b>:refs/heads/<target>`). Tests:
+`a_branch_whose_upstream_has_another_name_is_pushed_where_the_user_says`,
+`e2e_a_push_git_refuses_for_the_upstream_name_asks_where_to_push`.
+
 **Patches.** Paths in `---`/`+++` lines are written as git writes them (`ops::patch_path`: C
 quotes for tabs, newlines, control characters, `"` and `\`). Test:
 `lines_of_a_file_with_a_tab_in_its_name_are_staged`.
