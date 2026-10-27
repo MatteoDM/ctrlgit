@@ -204,6 +204,16 @@ python scripts/bench_repos.py conflicts <scratch>/big-conflicts # a merge stoppe
 CTRLGIT_BENCH_REPO=<scratch>/big-conflicts cargo test --release -p ctrlgit-ui --lib bench_conflicts -- --ignored --nocapture
 ```
 
+The diff of a real source file, with its syntax colours (the benchmarks above use text the
+highlighter barely touches): any repository with an unstaged change to `CTRLGIT_BENCH_FILE`; with
+`CTRLGIT_BENCH_BASE` it also scrolls the Compare tab from that commit to `HEAD`. It times idle,
+scrolling and pointer frames in both modes, wrapped and not, and clicking through the changed
+files (until each diff is drawn, and the first frame, where the layout is built):
+
+```bash
+CTRLGIT_BENCH_REPO=<clone> CTRLGIT_BENCH_FILE=src/big.rs CTRLGIT_BENCH_BASE=HEAD~15 cargo test --release -p ctrlgit-ui --lib bench_code_diff -- --ignored --nocapture
+```
+
 `bench_conflicts` restarts the merge each run (Save resolves files). Benchmarks run with
 AccessKit off, as the window does without a screen reader: with it on, a long `TextEdit` builds
 a node per row and the numbers are 2× too slow. Turn it on only for the untimed frame that
@@ -230,12 +240,22 @@ machine, after the work that introduced this skill:
 | Save a conflict and open the next one | 82 ms, 1 git process (was 490 ms, 16) |
 | 20 000-line conflict: idle / scroll frame | 1.3 ms / 1.6 ms (was 24 ms) |
 | 20 000-line conflict: Take all | 15 ms (was 120 ms) |
+| click a changed Rust file until its side-by-side diff is drawn, worst of 39 (Linux) | 10 ms (was 44 ms lining up every block on the UI thread) |
 
 To find where a frame goes, time `logic` and `ui` separately and bisect `ui()` with
 `Instant::now()` prints around its panels — that is how the PATH lookup was found. Remove the
 prints before committing.
 
-Known remaining costs worth attacking next: with `diff.algorithm=histogram` (in the user's
+- **Work that grows with the change, not the view, leaves the UI thread**: lining up the blocks
+  of a side-by-side diff (`inline_block_diff`, ~10 ms for a rewritten block of 16 000
+  characters) runs on the UI thread only up to `SYNC_ALIGN_CHARS`; the rest goes to
+  `AlignWorker` and the layout is built again when it answers. Syntax colours are found on their
+  own worker. Measure a frame that builds a layout (`bench_code_diff`'s first frames), not only
+  steady scrolling.
+
+Known remaining costs worth attacking next: syntax colours cost about 0.9 s of a core per
+10 000 lines (syntect with the pure Rust regex engine, chosen to build without C on every
+platform), on its worker; with `diff.algorithm=histogram` (in the user's
 config) the benchmark's 100k-line diff takes 8 s to read in process (`git diff` itself takes
 about a minute on it); `get_compare_files` still starts `git diff --name-status` once per
 comparison (gix lacks git's exact rename detection here); `config_stamp` probes five config

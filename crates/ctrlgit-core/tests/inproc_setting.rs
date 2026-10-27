@@ -402,12 +402,12 @@ fn external_diff_drivers_give_the_same_diff_in_every_view_and_mode() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A `git` chosen in Settings that reads another system configuration than the in-process
-/// reader (another installation) gets its own results: the reader declines, and nothing it
-/// read or cached for the `git` on PATH is served.
+/// A `git` chosen in Settings that reads another system configuration than the `git` on PATH
+/// (another installation) gets its own results, still read in process: the reader reads that
+/// installation's configuration, and nothing it read or cached for the `git` on PATH is served.
 #[cfg(unix)]
 #[test]
-fn a_chosen_git_with_another_system_configuration_answers_the_reads() {
+fn a_chosen_git_with_another_system_configuration_is_read_in_process_with_it() {
     use ctrlgit_core::git::exec::{find_system_git, set_git_executable};
     use std::os::unix::fs::PermissionsExt;
     let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
@@ -466,12 +466,20 @@ fn a_chosen_git_with_another_system_configuration_answers_the_reads() {
     assert!(blank_context(&diff) && !bare_blank(&diff), "{diff}");
     assert!(!ran(&["diff"]), "{:?}", get_git_command_log());
 
-    // The other installation: git reads it, with its configuration.
+    // The other installation: read in process with its configuration, as git reads it.
     set_git_executable(Some(&wrapper));
     clear_git_command_log();
     let diff = get_file_diff(root, &source, "s.txt", "M").unwrap();
     assert!(bare_blank(&diff) && !blank_context(&diff), "{diff}");
+    assert!(!ran(&["diff"]), "{:?}", get_git_command_log());
+    inproc::set_enabled(false);
+    let from_git = get_file_diff(root, &source, "s.txt", "M").unwrap();
     assert!(ran(&["diff"]), "{:?}", get_git_command_log());
+    assert_eq!(
+        diff[diff.find("\n@@").unwrap()..],
+        from_git[from_git.find("\n@@").unwrap()..]
+    );
+    inproc::set_enabled(true);
 
     set_git_executable(None);
     let diff = get_file_diff(root, &source, "s.txt", "M").unwrap();

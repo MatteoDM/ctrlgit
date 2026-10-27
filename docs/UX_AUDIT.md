@@ -122,3 +122,74 @@ grafo. Al massimo 2 000 commit.
 Trovato col test: il corpo della cronologia nella vista file era posato sull'intero riquadro,
 header compreso, e le righe dell'elenco coprivano il pulsante per chiuderla.
 
+---
+
+# Seconda tornata: selezione, dimensioni, Compare, backend, prestazioni
+
+Richieste del 2026-10-27, dopo i punti sopra.
+
+| # | Richiesta | Stato | Test |
+|---|---|---|---|
+| 7 | Side by side, la selezione (mouse, tastiera, Ctrl+click) si vede anche sul lato opposto | **Fatto** | `side_by_side_the_rows_selected_on_one_side_are_marked_on_the_other` (`diff_view.rs`) |
+| 8 | Dimensione del testo dell'interfaccia separata da quella dell'editor | **Fatto** | `e2e_the_interface_font_size_is_set_apart_from_the_code`, `older_config_files_get_the_readable_default_zoom` (`config.rs`) |
+| 9 | Compare come il diff: overview ruler a tre corsie, a capo | **Fatto** | `e2e_compare_has_the_overview_ruler_and_word_wrap_of_the_diff_view` |
+| 10 | Backend gix + git con un git personalizzato usava solo git | **Fatto** | `a_chosen_git_with_another_system_configuration_is_read_in_process_with_it` (`tests/inproc_setting.rs`) |
+| 11 | Calo di prestazioni | **Fatto** (causa trovata: l'allineamento side by side sul thread della UI) | `a_diff_too_long_to_line_up_at_once_is_lined_up_in_the_background` (`diff_view.rs`), `bench_code_diff` |
+
+## 7. Selezione speculare
+
+**Prima**: side by side, selezionando righe su un lato l'altro lato segnava solo il gutter (e
+solo in un diff del working tree); il cursore incorniciava la riga di un lato solo.
+
+**Ora**: le righe che la selezione copre su un lato (stessa regola dello stage: una selezione
+che finisce all'inizio di una riga non la prende) sono evidenziate anche sull'altro, comprese le
+righe vuote di allineamento; il cursore incornicia la riga su entrambi i lati. Vale per mouse,
+clic sui numeri di riga, `Shift`+frecce e `Ctrl`+clic, in ogni diff. (Il diff editor di VS Code
+non lo fa: lo fanno i client git che lavorano per righe, ed è ciò che lo stage prende.)
+
+## 8. Dimensione del testo dell'interfaccia
+
+**Prima**: c'era solo lo zoom, che scala tutto insieme, e la dimensione del codice; il testo di
+toolbar, liste e pannelli non si poteva bilanciare con quello del diff.
+
+**Ora**: *Settings → Appearance → Interface Font Size* (`ctrlgit.ui.fontSize`, 10–18 px,
+default 13): titoli, testo piccolo e gli stili di testo di egui mantengono le proporzioni; il
+codice resta su *Editor → Font size*. I pulsanti della toolbar crescono col testo.
+
+## 9. Compare allineato al diff
+
+**Prima**: lo stream del Compare aveva la scrollbar di egui, senza l'overview ruler del diff
+(corsia di selezione/ricerca, righe tolte, righe aggiunte) e senza a capo.
+
+**Ora**: a destra dello stream il ruler del diff, con le righe tolte e aggiunte di tutti i file
+disegnati finora alla loro posizione nello stream; clic o trascinamento scorrono lì. Il pulsante
+*Word Wrap* (`Alt+Z`, la stessa impostazione del diff) manda a capo anche nel Compare, unificato
+e side by side; senza a capo, in unificato, una slide bar sotto lo stream. Restano senza: la
+selezione del testo e `Ctrl+F` nello stream (il diff di un file li ha).
+
+## 10. Git personalizzato e reader in-process
+
+**Prima**: con un git scelto in *Git executable* che legge altri file di configurazione di
+sistema (un'altra installazione), il reader gix rinunciava e ogni lettura passava a git, in
+contrasto con *Read backend*.
+
+**Ora**: il reader chiede a quel git i suoi file di sistema (`git config --show-scope`, una
+volta per scelta) e apre il repository con quelli (`open_with_system_files`): letture in
+process, con la stessa configurazione di git (il test confronta l'output con quello di git). Solo
+se quel git ne legge più di due il reader rinuncia, come prima.
+
+## 11. Prestazioni
+
+Misurato (release, benchmark esistenti e un nuovo `bench_code_diff` su codice Rust con i colori
+della sintassi): nessun repaint continuo, frame inattivi e di scroll sotto i 2 ms come nella
+0.8.0. Il costo nuovo era l'allineamento VS Code del punto 2: confrontava tutti i blocchi
+modificati (fino a 400 000 caratteri, ~10 ms per un blocco riscritto di 16 000) sul thread della
+UI, all'apertura del diff e per ogni file che entra in vista nel Compare. Ora sul thread della UI
+si confrontano al massimo 12 000 caratteri; il resto lo allinea un worker in background e il
+layout si ricostruisce tenendo ferma la riga in vista. Clic su un file fino al diff, side by side,
+peggiore: 44 ms → 10 ms; primo frame: 40 ms → 4.6 ms.
+
+Costi rimasti: i colori della sintassi (syntect con il motore regex in Rust puro) costano circa
+0.9 s di CPU ogni 10 000 righe, su un thread in background; l'heap dopo il Compare include le
+grammature caricate (~5 MB).
+

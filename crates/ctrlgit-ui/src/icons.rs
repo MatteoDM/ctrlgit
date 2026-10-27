@@ -295,12 +295,13 @@ pub fn codicon_button(ui: &mut Ui, icon: Codicon, label: &str) -> Response {
 /// Toolbar button with the icon above its label. A disabled button is dimmed and ignores clicks;
 /// `compact` drops the label on narrow toolbars.
 pub fn toolbar_button(ui: &mut Ui, icon: Codicon, label: &str, enabled: bool, compact: bool) -> Response {
-    let font = egui::FontId::proportional(11.5);
+    let font = crate::theme::font_small();
     let text_w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE).size().x;
     let size = if compact {
         vec2(30.0, 30.0)
     } else {
-        vec2(text_w.max(18.0) + 16.0, 40.0)
+        // Room for the icon and the label at the interface's font size.
+        vec2(text_w.max(18.0) + 16.0, (26.0 + font.size * 1.2).round().max(40.0))
     };
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);

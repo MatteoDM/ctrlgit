@@ -995,16 +995,50 @@ pub fn expand_tabs(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
+// The interface's text follows `ctrlgit.ui.fontSize`, the size of body text; headings, small
+// text and egui's own text styles keep their proportions to it.
+static UI_FONT_SIZE_BITS: AtomicU32 = AtomicU32::new(0x4150_0000); // 13.0f32
+const DEFAULT_UI_FONT_SIZE: f32 = 13.0;
+
+/// Applies the interface font size (clamped, as hand-edited values are) to the helpers below
+/// and to egui's text styles. Cheap to call every frame: it changes the style only when the
+/// size changes.
+pub fn set_ui_font_size(ctx: &egui::Context, size: f32) {
+    let size = if size.is_finite() {
+        size.clamp(10.0, 18.0)
+    } else {
+        DEFAULT_UI_FONT_SIZE
+    };
+    let scale = size / DEFAULT_UI_FONT_SIZE;
+    UI_FONT_SIZE_BITS.store(size.to_bits(), Ordering::Relaxed);
+    let id = egui::Id::unique("ctrlgit_ui_font_size");
+    if ctx.data(|d| d.get_temp::<f32>(id)) == Some(size) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(id, size));
+    ctx.all_styles_mut(|style| {
+        style.text_styles = egui::style::default_text_styles()
+            .into_iter()
+            .map(|(text_style, font)| (text_style, FontId::new(font.size * scale, font.family)))
+            .collect();
+    });
+}
+
+/// The interface font size relative to the default, for text drawn at sizes of its own.
+pub fn ui_font_scale() -> f32 {
+    f32::from_bits(UI_FONT_SIZE_BITS.load(Ordering::Relaxed)) / DEFAULT_UI_FONT_SIZE
+}
+
 pub fn font_heading() -> FontId {
-    FontId::proportional(14.5)
+    FontId::proportional(14.5 * ui_font_scale())
 }
 
 pub fn font_body() -> FontId {
-    FontId::proportional(13.0)
+    FontId::proportional(13.0 * ui_font_scale())
 }
 
 pub fn font_small() -> FontId {
-    FontId::proportional(11.5)
+    FontId::proportional(11.5 * ui_font_scale())
 }
 
 #[cfg(test)]

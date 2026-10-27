@@ -185,7 +185,7 @@ ctrlgit-app/
 | **Toggle Inspector** | `Ctrl + B` | Global |
 | **Close Modal / Exit Settings** | `Esc` | Global |
 | **Back to Parent Repository** | `Alt + Left` / `Alt + Up` | Submodule |
-| **Toggle Word Wrap** | `Alt + Z` | Diff / File view |
+| **Toggle Word Wrap** | `Alt + Z` | Diff / File view / Compare |
 | **Select Text** | Drag, `Shift + Arrows`, double-click a word (`Esc` clears it) | Diff / File view |
 | **Copy / Select All** | `Ctrl + C` / `Ctrl + A` | Diff / File view |
 | **Bisect: Good / Bad / Skip** | `G` / `B` / `S` | Bisect view |

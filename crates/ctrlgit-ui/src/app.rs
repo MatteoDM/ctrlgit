@@ -4157,7 +4157,11 @@ impl eframe::App for CtrlGitApp {
         self.inspector_state.diff_mode = diff_mode_of(&self.config.diff_style);
         self.apply_blame_settings();
         self.apply_diff_context_setting();
-        crate::theme::set_editor_settings(self.config.editor_font_size, self.config.editor_tab_size);
+        crate::theme::set_editor_settings(
+            self.config.editor_font_size,
+            self.config.editor_tab_size,
+        );
+        crate::theme::set_ui_font_size(ctx, self.config.ui_font_size);
         let theme = resolve_config_theme(&self.config);
         if self.applied_theme != Some(theme) {
             apply_theme(ctx, &theme);
@@ -4740,7 +4744,9 @@ impl eframe::App for CtrlGitApp {
         }) {
             self.console_state.is_open = !self.console_state.is_open;
         }
-        let code_on_screen = self.editor_file_path.is_some() || self.inspector_state.diff_content.is_some();
+        let code_on_screen = self.editor_file_path.is_some()
+            || self.inspector_state.diff_content.is_some()
+            || (self.active_tab == AppTab::Compare && !self.compare_files.is_empty());
         if code_on_screen
             && !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::Z))

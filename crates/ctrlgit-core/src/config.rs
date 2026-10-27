@@ -308,6 +308,11 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.ui.zoomFactor", default = "default_ui_zoom_factor")]
     pub ui_zoom_factor: f32,
 
+    /// Size of the interface's text (toolbars, lists, panels, menus) before the zoom, apart from
+    /// the code's (`editor_font_size`), so the two can be balanced.
+    #[serde(rename = "ctrlgit.ui.fontSize", default = "default_ui_font_size")]
+    pub ui_font_size: f32,
+
     /// Color theme: a preset id (`dark-plus`, `one-dark`, ...) or a user custom slot id
     /// (`custom`, `custom-2`, `custom-3`). Unknown ids fall back to the default.
     #[serde(rename = "ctrlgit.ui.theme", default = "default_ui_theme")]
@@ -460,6 +465,7 @@ impl AppConfig {
 
         clamp_f32(&mut self.ui_zoom_factor, 0.8, 2.0, default_ui_zoom_factor());
         clamp_f32(&mut self.editor_font_size, 9.0, 20.0, default_editor_font_size());
+        clamp_f32(&mut self.ui_font_size, 10.0, 18.0, default_ui_font_size());
         clamp_f32(&mut self.sidebar_width, 140.0, 600.0, default_sidebar_width());
         clamp_f32(&mut self.inspector_width, 200.0, 750.0, default_inspector_width());
         clamp_f32(
@@ -677,6 +683,9 @@ fn default_sidebar_width() -> f32 {
 fn default_ui_zoom_factor() -> f32 {
     1.2
 }
+pub fn default_ui_font_size() -> f32 {
+    13.0
+}
 fn default_ui_theme() -> String {
     "dark-plus".to_string()
 }
@@ -812,6 +821,7 @@ impl Default for AppConfig {
             repository_refresh_interval_seconds: default_repository_refresh_interval_seconds(),
             sidebar_width: default_sidebar_width(),
             ui_zoom_factor: default_ui_zoom_factor(),
+            ui_font_size: default_ui_font_size(),
             ui_theme: default_ui_theme(),
             custom_theme_colors: Default::default(),
             custom_theme_2: Default::default(),
@@ -1085,6 +1095,7 @@ mod tests {
         assert_eq!(config.toolbar_fetch_action, "fetchAll");
         assert_eq!(config.merge_tool_command, "");
         assert_eq!(config.editor_font_size, 12.0);
+        assert_eq!(config.ui_font_size, 13.0);
         assert_eq!(config.editor_tab_size, 4);
         assert_eq!(config.editor_line_ending, "auto");
         assert!(config.git_in_process_reads);
@@ -1188,6 +1199,7 @@ mod tests {
             "ctrlgit.theme": "custom-1",
             "ctrlgit.zoomFactor": 99.0,
             "ctrlgit.editor.fontSize": 2.0,
+            "ctrlgit.ui.fontSize": 40.0,
             "ctrlgit.editor.tabSize": 99,
             "ctrlgit.editor.lineEnding": " strange ",
             "ctrlgit.diff.style": "diagonal",
@@ -1205,6 +1217,7 @@ mod tests {
         assert_eq!(config.ui_theme, "custom");
         assert_eq!(config.ui_zoom_factor, 2.0);
         assert_eq!(config.editor_font_size, 9.0);
+        assert_eq!(config.ui_font_size, 18.0);
         assert_eq!(config.editor_tab_size, 8);
         assert_eq!(config.editor_line_ending, "auto");
         assert_eq!(config.diff_style, "unified");

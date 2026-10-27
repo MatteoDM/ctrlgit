@@ -201,6 +201,7 @@ impl SettingsState {
                 ctx.set_zoom_factor(config.ui_zoom_factor.clamp(0.8, 2.0));
                 apply_theme(ctx, &resolve_config_theme(config));
                 set_editor_settings(config.editor_font_size, config.editor_tab_size);
+                crate::theme::set_ui_font_size(ctx, config.ui_font_size);
                 let _ = save_config(config);
                 self.last_saved_time = Some(Instant::now());
                 let msg = if report.had_warnings {
@@ -418,6 +419,7 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
                         state.sync_inputs_from_config(config);
                         ui.ctx().set_zoom_factor(config.ui_zoom_factor.clamp(0.8, 2.0));
                         apply_theme(ui.ctx(), &resolve_config_theme(config));
+                        crate::theme::set_ui_font_size(ui.ctx(), config.ui_font_size);
                         let _ = save_config(config);
                         state.last_saved_time = Some(Instant::now());
                         state.feedback_message =
@@ -1618,6 +1620,8 @@ fn render_appearance_section(
             "size",
             "zoom",
             "scale",
+            "font",
+            "text",
         ],
     ) {
         card_frame(
@@ -1662,6 +1666,21 @@ fn render_appearance_section(
                         }
                     });
                 });
+                ui.add_space(6.0);
+                // The zoom scales everything; this balances the interface's text against the
+                // code's (Editor → Font size).
+                if setting_slider_row(
+                    ui,
+                    "Interface Font Size",
+                    "Text of toolbars, lists, panels and menus, apart from the code (Editor → Font size)",
+                    &mut config.ui_font_size,
+                    10.0..=18.0,
+                    " px",
+                ) {
+                    config.ui_font_size = (config.ui_font_size * 2.0).round() / 2.0;
+                    crate::theme::set_ui_font_size(ui.ctx(), config.ui_font_size);
+                    changed = true;
+                }
                 ui.add_space(6.0);
                 changed |= setting_toggle_row(
                     ui,
@@ -1865,7 +1884,7 @@ fn render_editor_section(
                 changed |= setting_slider_row(
                     ui,
                     "Font size",
-                    "Size of code text; rows grow with larger sizes",
+                    "Size of code text; rows grow with larger sizes (the interface's is under Appearance)",
                     &mut config.editor_font_size,
                     9.0..=20.0,
                     " px",
@@ -2217,7 +2236,7 @@ fn render_diff_blame_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Word wrap",
-                    "Wrap long lines in the diff and file views instead of scrolling sideways (Alt+Z)",
+                    "Wrap long lines in the diff and file views and in Compare instead of scrolling sideways (Alt+Z)",
                     &mut config.diff_word_wrap,
                 );
                 changed |= setting_toggle_row(
@@ -2383,7 +2402,7 @@ const SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef {
         keys: "Alt + Z",
         action: "Toggle Word Wrap",
-        context: "Diff / File",
+        context: "Diff / File / Compare",
         description: "Wrap long lines instead of scrolling sideways",
     },
     ShortcutDef {

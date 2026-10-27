@@ -13,6 +13,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **Interface Font Size** (*Settings → Appearance*, `ctrlgit.ui.fontSize`, 10–18 px, default
+  13): the text of toolbars, lists, panels and menus apart from the code's (*Editor → Font
+  size*), to balance the two; the zoom still scales both.
+- The Compare tab has the diff view's overview ruler on the right of its stream (removed and
+  added rows of every file drawn so far, a click or a drag scrolls there) and its **Word Wrap**
+  (`Alt+Z`), with a slide bar under the stream for long lines in the unified mode.
+- Side by side, the rows a selection or the caret covers on one side are marked on the other
+  side too, by mouse or keyboard, as the lines that staging takes with them.
 - The interactive rebase editor has **Edit** (`E`: stop at a commit to amend it, then
   Continue), **Fixup** (`F`: combine with the commit below, keeping its message) and a command
   run after any commit (**+ exec**, `X`), as in `git rebase -i`.
@@ -38,6 +46,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   is skipped until you fetch, pull or push yourself.
 
 ### Fixed
+- With a custom git executable, the built-in reader (gitoxide) kept on reading in process with
+  the system configuration of that git, instead of handing every read to git.
+- Opening a diff with large modified blocks side by side, or scrolling such files into the
+  Compare stream, no longer stalls the window while the blocks are lined up: past a few
+  milliseconds of comparison they are lined up in the background and the line in view stays put
+  (a side-by-side click on a large Rust diff: 44 ms → 10 ms at worst).
 - Side by side, a line inserted in the middle of a modified block pushed every following line
   out of line, so lines that had hardly changed sat on different rows and the whole block
   looked changed. Lines now line up as in VS Code's diff editor.

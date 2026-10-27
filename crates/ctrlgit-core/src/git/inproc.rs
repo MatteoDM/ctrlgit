@@ -116,9 +116,10 @@ impl Drop for Repo {
 /// system's configuration (say `core.autocrlf` from Settings), or another git chosen in
 /// Settings, opens it again.
 ///
-/// When git commands run a `git` chosen in Settings that reads other system configuration
-/// files than the reader does (another installation, with a `diff.algorithm` of its own), the
-/// reader declines and git answers.
+/// When git commands run a `git` chosen in Settings that is not the one on PATH (another
+/// installation, with a `diff.algorithm` of its own), the reader reads that installation's
+/// system configuration files instead of the ones it would find; if it can't read the same
+/// files git does, it declines and git answers.
 pub(crate) fn open(root: &str) -> InprocResult<Repo> {
     require_enabled()?;
     let key = PathBuf::from(root);
@@ -128,7 +129,10 @@ pub(crate) fn open(root: &str) -> InprocResult<Repo> {
     let pooled = match repos.get_mut(&key) {
         Some(pooled) if pooled.stamp == stamp => pooled,
         _ => {
-            let shared = gix::ThreadSafeRepository::open(&key).map_err(err)?;
+            let shared = match &chosen_git_files {
+                Some(files) => open_with_system_files(&key, files)?,
+                None => gix::ThreadSafeRepository::open(&key).map_err(err)?,
+            };
             let (paths, system_files) = system_config_files(&shared.to_thread_local());
             if learn_system_config_paths(paths) {
                 stamp = config_stamp(&key);
@@ -145,7 +149,13 @@ pub(crate) fn open(root: &str) -> InprocResult<Repo> {
             repos.get_mut(&key).expect("just inserted")
         }
     };
-    if chosen_git_files.is_some_and(|files| files != pooled.system_files) {
+    if chosen_git_files.is_some_and(|files| {
+        files
+            .iter()
+            .map(|file| canonical(file))
+            .collect::<BTreeSet<_>>()
+            != pooled.system_files
+    }) {
         return Err("the git chosen in Settings reads other system configuration".into());
     }
     let repo = match pooled.idle.pop() {
@@ -268,10 +278,37 @@ fn canonical(path: &std::path::Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// Opens `root` reading `files`, the system configuration of the `git` chosen in Settings in
+/// the order git reads them, in place of the system and installation files the reader would
+/// find (those of the `git` on PATH). Git reads at most two (the installation's, then the
+/// system's); more, and the reader declines.
+fn open_with_system_files(
+    root: &std::path::Path,
+    files: &[PathBuf],
+) -> InprocResult<gix::ThreadSafeRepository> {
+    let mut options = gix::open::Options::default();
+    options.permissions.config.git_binary = files.len() == 2;
+    options.permissions.config.system = !files.is_empty();
+    let options = match files {
+        [] => options,
+        [system] => options.system_config_path(system),
+        [installation, system] => options
+            .git_installation_config_path(installation)
+            .system_config_path(system),
+        _ => {
+            return Err(
+                "the git chosen in Settings reads more than two system configuration files".into(),
+            );
+        }
+    };
+    options.open(root).map_err(err)
+}
+
 /// The system configuration files the `git` chosen in Settings reads, when one is chosen and
-/// it is not the one on PATH. Asked once per choice: one `git config` process.
-fn chosen_git_system_files() -> InprocResult<Option<BTreeSet<PathBuf>>> {
-    type Answer = InprocResult<Option<BTreeSet<PathBuf>>>;
+/// it is not the one on PATH, in the order it reads them. Asked once per choice: one
+/// `git config` process.
+fn chosen_git_system_files() -> InprocResult<Option<Vec<PathBuf>>> {
+    type Answer = InprocResult<Option<Vec<PathBuf>>>;
     static ASKED: Mutex<Option<(PathBuf, Answer)>> = Mutex::new(None);
     let Some(git) = crate::git::exec::custom_git_executable() else {
         return Ok(None);
@@ -287,10 +324,12 @@ fn chosen_git_system_files() -> InprocResult<Option<BTreeSet<PathBuf>>> {
     answer
 }
 
-/// What `git` lists as its system-wide configuration files: the scopes other than the user's,
-/// the repository's and the command line's (`unknown` is Apple's installation file).
-fn ask_system_files(git: &std::path::Path) -> InprocResult<Option<BTreeSet<PathBuf>>> {
-    if crate::git::exec::find_system_git().is_ok_and(|system| canonical(&system) == canonical(git)) {
+/// What `git` lists as its system-wide configuration files, in the order it reads them: the
+/// scopes other than the user's, the repository's and the command line's (`unknown` is Apple's
+/// installation file).
+fn ask_system_files(git: &std::path::Path) -> InprocResult<Option<Vec<PathBuf>>> {
+    if crate::git::exec::find_system_git().is_ok_and(|system| canonical(&system) == canonical(git))
+    {
         return Ok(None);
     }
     let null = if cfg!(windows) { "nul" } else { "/dev/null" };
@@ -312,13 +351,20 @@ fn ask_system_files(git: &std::path::Path) -> InprocResult<Option<BTreeSet<PathB
         return Err(format!("{} config --show-scope failed", git.display()));
     }
     let mut fields = output.stdout.split(|byte| *byte == 0);
-    let mut files = BTreeSet::new();
-    while let (Some(scope), Some(origin), Some(_name)) = (fields.next(), fields.next(), fields.next()) {
+    let mut files = Vec::new();
+    while let (Some(scope), Some(origin), Some(_name)) =
+        (fields.next(), fields.next(), fields.next())
+    {
         if matches!(scope, b"global" | b"local" | b"worktree" | b"command") {
             continue;
         }
         if let Some(path) = origin.strip_prefix(b"file:") {
-            files.insert(canonical(&gix::path::from_bstr(path.as_bstr()).map_err(err)?));
+            let path = gix::path::from_bstr(path.as_bstr())
+                .map_err(err)?
+                .into_owned();
+            if !files.contains(&path) {
+                files.push(path);
+            }
         }
     }
     Ok(Some(files))

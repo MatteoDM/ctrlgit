@@ -166,10 +166,23 @@ pub fn render_diff_viewer(
     )
 }
 
+/// What the Compare stream keeps of a diff it drew, for its overview ruler: the layout's
+/// serial (a new one means new marks) and the rows of changed lines, from the diff's top.
+pub struct DrawnChanges {
+    pub serial: u64,
+    pub marks: Box<[RulerMark]>,
+}
+
 /// A diff drawn into the surrounding layout (the Compare tab's stream), which scrolls it, with
-/// `options` as in the diff view (lines don't wrap).
-pub fn render_diff_content(ui: &mut Ui, diff_text: &Arc<str>, file_path: &str, mode: DiffMode, options: DiffViewOptions) {
-    let ignore_trim_whitespace = options.ignore_trim_whitespace;
+/// `options` as in the diff view. Returns its change marks when its layout is not `known`.
+pub fn render_diff_content(
+    ui: &mut Ui,
+    diff_text: &Arc<str>,
+    file_path: &str,
+    mode: DiffMode,
+    options: DiffViewOptions,
+    known: Option<u64>,
+) -> Option<DrawnChanges> {
     if diff_text.trim().is_empty() {
         ui.vertical_centered(|ui| {
             ui.add_space(10.0);
@@ -179,18 +192,16 @@ pub fn render_diff_content(ui: &mut Ui, diff_text: &Arc<str>, file_path: &str, m
                     .color(text_dim()),
             );
         });
-        return;
+        return None;
     }
-
-    let mut dummy_sel = DiffSelectionState::default();
-    match mode {
-        DiffMode::Unified => {
-            let _ = render_unified(ui, diff_text, file_path, &mut dummy_sel, false, false, ignore_trim_whitespace);
-        }
-        DiffMode::SideBySide => {
-            render_side_by_side_embedded(ui, diff_text, file_path, ignore_trim_whitespace);
-        }
-    }
+    let layout = match mode {
+        DiffMode::Unified => render_unified_embedded(ui, diff_text, file_path, options),
+        DiffMode::SideBySide => render_side_by_side_embedded(ui, diff_text, file_path, options),
+    };
+    (known != Some(layout.serial)).then(|| DrawnChanges {
+        serial: layout.serial,
+        marks: layout.changes.as_slice().into(),
+    })
 }
 
 /// The height `render_diff_content` gives `diff_text`, without laying it out: (unified, side
@@ -437,9 +448,202 @@ const INLINE_CACHE_BYTES: usize = 8 << 20;
 /// past this the remaining blocks go side by side in order, so a huge diff still opens at once.
 const ALIGN_BUDGET_CHARS: usize = 400_000;
 
+/// Characters a layout may compare while it is built, on the UI thread: a few milliseconds at
+/// worst. A diff with more to compare opens with its blocks in order, and lines them up when
+/// [`AlignWorker`] has compared them in the background (the line in view stays in view).
+const SYNC_ALIGN_CHARS: usize = 12_000;
+
 /// How a block's sides line up: where each group of lines that start on the same row ends,
 /// relative to the block (`BlockDiff::alignment`).
 type Alignment = Arc<[(usize, usize)]>;
+
+/// The blocks of a diff compared in the background: how each lines up (`None`: in order) and
+/// the changed parts found, within [`INLINE_CACHE_BYTES`].
+struct Aligned {
+    alignments: Vec<Option<Alignment>>,
+    changes: Vec<(u32, Arc<BlockChanges>)>,
+    bytes: usize,
+}
+
+/// A diff whose blocks are being, or were, compared in the background, by its text (held
+/// weakly: while it lives the same address is the same text) and what the comparison depends on.
+struct AlignEntry {
+    source: Weak<str>,
+    tab: usize,
+    trim: bool,
+    found: Option<Arc<Aligned>>,
+}
+
+impl AlignEntry {
+    fn is_for(&self, text: &Arc<str>, key: &LayoutKey) -> bool {
+        std::ptr::addr_eq(self.source.as_ptr(), Arc::as_ptr(text))
+            && self.tab == key.tab
+            && self.trim == key.ignore_trim_whitespace
+    }
+}
+
+/// What the background comparison needs: the text, its lines and blocks.
+struct AlignJob {
+    text: Arc<str>,
+    lines: Vec<LineSpan>,
+    blocks: Vec<(Range<u32>, Range<u32>)>,
+    key: LayoutKey,
+    ctx: egui::Context,
+}
+
+/// Diffs compared in the background that are kept, and asked for at once: the oldest are
+/// dropped first (their layouts ask again when drawn again).
+const ALIGN_KEPT: usize = 16;
+
+static ALIGNED: Mutex<Vec<AlignEntry>> = Mutex::new(Vec::new());
+static ALIGN_QUEUE: Mutex<Vec<AlignJob>> = Mutex::new(Vec::new());
+static ALIGN_WAKE: std::sync::Condvar = std::sync::Condvar::new();
+
+/// One thread compares the blocks of the diffs too long to compare while their layout is
+/// built, the most recently asked first; a diff no view holds any more is given up.
+struct AlignWorker;
+
+impl AlignWorker {
+    /// What the background comparison of `text`'s blocks found: `Some(None)` while it runs,
+    /// `None` when it was never asked.
+    fn found(text: &Arc<str>, key: &LayoutKey) -> Option<Option<Arc<Aligned>>> {
+        let entries = ALIGNED.lock().unwrap_or_else(|e| e.into_inner());
+        entries
+            .iter()
+            .find(|e| e.is_for(text, key))
+            .map(|e| e.found.clone())
+    }
+
+    /// Asks for the blocks of `layout` (of `text`) to be compared, once.
+    fn request(ctx: &egui::Context, text: &Arc<str>, layout: &DiffLayout) {
+        let key = layout.key;
+        {
+            let mut entries = ALIGNED.lock().unwrap_or_else(|e| e.into_inner());
+            if entries.iter().any(|e| e.is_for(text, &key)) {
+                return;
+            }
+            entries.retain(|e| e.source.strong_count() > 0);
+            entries.push(AlignEntry {
+                source: Arc::downgrade(text),
+                tab: key.tab,
+                trim: key.ignore_trim_whitespace,
+                found: None,
+            });
+            while entries.len() > ALIGN_KEPT {
+                entries.remove(0);
+            }
+        }
+        let job = AlignJob {
+            text: text.clone(),
+            lines: layout.parsed.lines.clone(),
+            blocks: layout.blocks.clone(),
+            key,
+            ctx: ctx.clone(),
+        };
+        let mut queue = ALIGN_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        queue.push(job);
+        if queue.len() > ALIGN_KEPT {
+            let dropped = queue.remove(0);
+            let mut entries = ALIGNED.lock().unwrap_or_else(|e| e.into_inner());
+            entries.retain(|e| !e.is_for(&dropped.text, &dropped.key));
+        }
+        drop(queue);
+        ALIGN_WAKE.notify_one();
+        static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        STARTED.get_or_init(|| {
+            let started = std::thread::Builder::new()
+                .name("ctrlgit-diff-align".into())
+                .spawn(|| {
+                    loop {
+                        let job = {
+                            let mut queue = ALIGN_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                            loop {
+                                if let Some(job) = queue.pop() {
+                                    break job;
+                                }
+                                queue = ALIGN_WAKE.wait(queue).unwrap_or_else(|e| e.into_inner());
+                            }
+                        };
+                        Self::run(job);
+                    }
+                });
+            if started.is_err() {
+                log::warn!("could not start the diff alignment thread");
+            }
+        });
+    }
+
+    fn run(job: AlignJob) {
+        let AlignJob {
+            text,
+            lines,
+            blocks,
+            key,
+            ctx,
+        } = job;
+        // Given up when only this job holds the text (the view moved on), or when it was
+        // dropped from the entries meanwhile.
+        let wanted = || {
+            Arc::strong_count(&text) > 1
+                && ALIGNED
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .any(|e| e.is_for(&text, &key) && e.found.is_none())
+        };
+        let mut found = Aligned {
+            alignments: vec![None; blocks.len()],
+            changes: Vec::new(),
+            bytes: 0,
+        };
+        let mut budget = ALIGN_BUDGET_CHARS;
+        for (index, (removed, added)) in blocks.iter().enumerate() {
+            if index % 32 == 0 && !wanted() {
+                return;
+            }
+            let Some(chars) =
+                block_chars(&text, &lines, removed, added).filter(|&chars| chars <= budget)
+            else {
+                continue;
+            };
+            budget -= chars;
+            let (changes, alignment) =
+                compare_block(&text, &lines, removed.clone(), added.clone(), &key);
+            let changes = Arc::new(changes);
+            let bytes = changes.heap_bytes();
+            if found.bytes + bytes <= INLINE_CACHE_BYTES {
+                found.bytes += bytes;
+                found.changes.push((index as u32, changes));
+            }
+            found.alignments[index] = alignment.map(Into::into);
+        }
+        let mut entries = ALIGNED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = entries.iter_mut().find(|e| e.is_for(&text, &key)) {
+            entry.found = Some(Arc::new(found));
+            drop(entries);
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// The characters comparing a block counts against an alignment budget; `None` for a block
+/// that is not compared (nothing on one side, or too long).
+fn block_chars(
+    text: &str,
+    lines: &[LineSpan],
+    removed: &Range<u32>,
+    added: &Range<u32>,
+) -> Option<usize> {
+    if removed.is_empty() || added.is_empty() {
+        return None;
+    }
+    let chars: usize = removed
+        .clone()
+        .chain(added.clone())
+        .map(|i| lines[i as usize].text(text).len() + 1)
+        .sum();
+    (chars <= MAX_BLOCK_CHARS * 4).then_some(chars)
+}
 
 /// The changed parts of a block's lines, in their text with tabs expanded; an end of
 /// `TO_LINE_END` fills the rest of the row.
@@ -528,6 +732,9 @@ struct DiffLayout {
     /// Side by side, how the sides of each block line up, by block (`None`: not compared,
     /// in order).
     alignments: Vec<Option<Alignment>>,
+    /// Side by side, blocks were left in order because comparing them would have taken too long
+    /// on the UI thread: [`AlignWorker`] compares them and the layout is built again.
+    align_pending: bool,
     /// The last Ctrl+F search and the last occurrences of the selection.
     find: MatchCache,
     occurrences: MatchCache,
@@ -539,8 +746,29 @@ impl DiffLayout {
     }
 
     /// Builds the layout, reusing what `previous` found by comparing the same text (the
-    /// changed parts of blocks, how they line up): a new width or mode costs no comparison.
-    fn build_from(text: &Arc<str>, key: LayoutKey, row_h: f32, previous: Option<&DiffLayout>) -> Self {
+    /// changed parts of blocks, how they line up), or what the background comparison found: a
+    /// new width or mode costs no comparison.
+    fn build_from(
+        text: &Arc<str>,
+        key: LayoutKey,
+        row_h: f32,
+        previous: Option<&DiffLayout>,
+    ) -> Self {
+        let found = if key.split {
+            AlignWorker::found(text, &key).flatten()
+        } else {
+            None
+        };
+        Self::build_with(text, key, row_h, previous, found.as_deref())
+    }
+
+    fn build_with(
+        text: &Arc<str>,
+        key: LayoutKey,
+        row_h: f32,
+        previous: Option<&DiffLayout>,
+        found: Option<&Aligned>,
+    ) -> Self {
         static NEXT_SERIAL: AtomicU64 = AtomicU64::new(0);
         let parsed = ParsedDiff::parse(text);
         let total = parsed.lines.len();
@@ -561,6 +789,7 @@ impl DiffLayout {
             first_on_side: [NO_LINE; 2],
             inline: Mutex::new(InlineCache::default()),
             alignments: Vec::new(),
+            align_pending: false,
             find: Mutex::new(None),
             occurrences: Mutex::new(None),
             parsed: ParsedDiff::default(),
@@ -571,7 +800,19 @@ impl DiffLayout {
             *layout.inline.lock().unwrap_or_else(|e| e.into_inner()) =
                 InlineCache { blocks: found.blocks.clone(), bytes: found.bytes };
         }
-        let mut align_budget = ALIGN_BUDGET_CHARS;
+        if let Some(found) = found {
+            let mut cache = layout.inline.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.bytes + found.bytes <= INLINE_CACHE_BYTES {
+                for (block, changes) in &found.changes {
+                    cache
+                        .blocks
+                        .entry(*block)
+                        .or_insert_with(|| changes.clone());
+                }
+                cache.bytes += found.bytes;
+            }
+        }
+        let mut align_budget = SYNC_ALIGN_CHARS;
         let mut y = 0.0;
         for (h, hunk) in parsed.hunks.iter().enumerate() {
             y += if h > 0 { BANNER_GAP } else { FIRST_BANNER_GAP };
@@ -654,7 +895,14 @@ impl DiffLayout {
                         at += 1;
                     }
                     let block = layout.block_of[base as usize + dels];
-                    let groups = layout.alignment(text, &parsed.lines, block, previous, &mut align_budget);
+                    let groups = layout.alignment(
+                        text,
+                        &parsed.lines,
+                        block,
+                        previous,
+                        found,
+                        &mut align_budget,
+                    );
                     let whole = [(adds - dels, at - adds)];
                     let mut from = (0, 0);
                     for &(old_end, new_end) in groups.as_deref().unwrap_or(&whole) {
@@ -701,6 +949,19 @@ impl DiffLayout {
         self.key == *key && std::ptr::addr_eq(self.source.as_ptr(), Arc::as_ptr(text))
     }
 
+    /// [`Self::is_for`], and not waiting for blocks the background comparison has lined up.
+    fn current(&self, text: &Arc<str>, key: &LayoutKey) -> bool {
+        self.is_for(text, key)
+            && !(self.align_pending && matches!(AlignWorker::found(text, key), Some(Some(_))))
+    }
+
+    /// Asks the background comparison for the blocks it left in order, when it did.
+    fn request_alignment(&self, ctx: &egui::Context, text: &Arc<str>) {
+        if self.align_pending {
+            AlignWorker::request(ctx, text, self);
+        }
+    }
+
     /// Whether it compared the blocks of `text` as a layout built as `key` would: what it
     /// found can be reused whatever the width or the mode.
     fn compares_like(&self, text: &Arc<str>, key: &LayoutKey) -> bool {
@@ -718,6 +979,7 @@ impl DiffLayout {
         lines: &[LineSpan],
         block: u32,
         previous: Option<&DiffLayout>,
+        found: Option<&Aligned>,
         budget: &mut usize,
     ) -> Option<Alignment> {
         let index = block as usize;
@@ -728,16 +990,20 @@ impl DiffLayout {
             .filter(|p| p.source_len == self.source_len && std::ptr::addr_eq(p.source.as_ptr(), self.source.as_ptr()))
             .filter(|p| p.key.tab == self.key.tab && p.key.ignore_trim_whitespace == self.key.ignore_trim_whitespace)
             .and_then(|p| p.alignments.get(index).cloned().flatten());
-        if let Some(found) = reused {
-            self.alignments[index] = Some(found.clone());
-            return Some(found);
+        if let Some(reused) = reused {
+            self.alignments[index] = Some(reused.clone());
+            return Some(reused);
+        }
+        if let Some(found) = found {
+            let alignment = found.alignments.get(index).cloned().flatten();
+            self.alignments[index] = alignment.clone();
+            return alignment;
         }
         let (removed, added) = self.blocks.get(index).cloned()?;
-        if removed.is_empty() || added.is_empty() {
-            return None;
-        }
-        let chars: usize = removed.clone().chain(added.clone()).map(|i| lines[i as usize].text(text).len() + 1).sum();
-        if chars > MAX_BLOCK_CHARS * 4 || chars > *budget {
+        let chars = block_chars(text, lines, &removed, &added)?;
+        if self.align_pending || chars > *budget {
+            // Too long to compare here: the worker compares every block.
+            self.align_pending = true;
             return None;
         }
         *budget -= chars;
@@ -1321,16 +1587,45 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
         selection_menu(&response, view, state, &mut requested_action);
     }
 
+    // Side by side, the rows a selection on one side covers are marked on the other side too.
+    let mirror = match view.columns {
+        [_, _] => state
+            .view
+            .selection
+            .and_then(|selection| mirrored_rows(layout, &selection)),
+        _ => None,
+    };
+    let mirrored = |side: Side, index: usize| {
+        mirror
+            .as_ref()
+            .filter(|m| m.side == side.index() && m.rows.contains(&index))
+            .map(|m| m.caret_only)
+    };
     let rows = &layout.rows;
     let first = rows.partition_point(|r| view.top + r.top + r.height < clip.top());
-    for row in rows[first..].iter().take_while(|r| view.top + r.top <= clip.bottom()) {
+    for (index, row) in rows
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take_while(|(_, r)| view.top + r.top <= clip.bottom())
+    {
         let (top, bottom) = (view.top + row.top, view.top + row.top + row.height);
         let cell = |column: &Column| {
             Rect::from_min_max(pos2(column.left, top), pos2(column.left + column.width, bottom))
         };
         match view.columns {
             [left, right] => {
-                diff_cell(ui, view, state, cell(left), left, Side::Left, row.hunk, row.left);
+                diff_cell(
+                    ui,
+                    view,
+                    state,
+                    cell(left),
+                    left,
+                    Side::Left,
+                    row.hunk,
+                    row.left,
+                    mirrored(Side::Left, index),
+                );
                 let divider = Rect::from_min_max(
                     pos2(left.left + left.width, top),
                     pos2(right.left, bottom),
@@ -1340,15 +1635,67 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                     [pos2(divider.center().x, top), pos2(divider.center().x, bottom)],
                     Stroke::new(1.0, diff_gutter_sep()),
                 );
-                diff_cell(ui, view, state, cell(right), right, Side::Right, row.hunk, row.right);
+                diff_cell(
+                    ui,
+                    view,
+                    state,
+                    cell(right),
+                    right,
+                    Side::Right,
+                    row.hunk,
+                    row.right,
+                    mirrored(Side::Right, index),
+                );
             }
             [only, ..] => {
-                diff_cell(ui, view, state, cell(only), only, Side::Unified, row.hunk, row.left);
+                diff_cell(
+                    ui,
+                    view,
+                    state,
+                    cell(only),
+                    only,
+                    Side::Unified,
+                    row.hunk,
+                    row.left,
+                    None,
+                );
             }
             [] => {}
         }
     }
     requested_action
+}
+
+/// Side by side, the rows a selection on one side covers, which the other side marks too.
+struct Mirror {
+    /// The side that marks them: not the selection's.
+    side: u8,
+    rows: std::ops::RangeInclusive<usize>,
+    /// Only a caret: its row is framed, as the caret's own line is.
+    caret_only: bool,
+}
+
+/// The rows `selection` covers, by the rule the stage actions follow: a selection ending at the
+/// very start of a line leaves that line out.
+fn mirrored_rows(layout: &DiffLayout, selection: &TextSelection) -> Option<Mirror> {
+    let row = |line: u32| layout.line_row.get(line as usize).map(|&r| r as usize);
+    let (start, end) = (selection.start(), selection.end());
+    let first = row(start.line)?;
+    let mut last = row(end.line)?;
+    if end.line > start.line && end.col == 0 {
+        // The nearest row above with a line on the selection's side.
+        last = last
+            .checked_sub(1)
+            .and_then(|above| layout.prev_on_side.get(above))
+            .map(|prev| prev[selection.side.min(1) as usize])
+            .filter(|&r| r != NO_LINE)
+            .map_or(first, |r| r as usize);
+    }
+    Some(Mirror {
+        side: 1 - selection.side.min(1),
+        rows: first..=last.max(first),
+        caret_only: selection.is_empty(),
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1377,6 +1724,7 @@ fn diff_cell(
     side: Side,
     hunk: u32,
     line: u32,
+    mirrored: Option<bool>,
 ) {
     let row_h = editor_row_height();
     let paint_rect = rect;
@@ -1385,8 +1733,16 @@ fn diff_cell(
         pos2(gutter_rect.right(), paint_rect.top()),
         pos2(gutter_rect.right(), paint_rect.bottom()),
     ];
+    let code_rect = Rect::from_min_max(pos2(gutter_rect.right(), paint_rect.top()), paint_rect.max);
     if line == NO_LINE {
         fill_crisp(ui.painter(), paint_rect, diff_empty_bg());
+        if mirrored == Some(false) {
+            fill_crisp(
+                ui.painter(),
+                code_rect,
+                text_selection_bg().linear_multiply(0.5),
+            );
+        }
         ui.painter().line_segment(separator, Stroke::new(1.0, diff_gutter_sep()));
         return;
     }
@@ -1457,6 +1813,19 @@ fn diff_cell(
             egui::epaint::StrokeKind::Inside,
         );
     }
+    // The rows selected on the other side, as VS Code's diff editor marks the lines beside them.
+    match mirrored {
+        Some(false) => fill_crisp(ui.painter(), code_rect, text_selection_bg()),
+        Some(true) if !state.picked_lines.contains(&key) => {
+            ui.painter().rect_stroke(
+                paint_rect,
+                CornerRadius::ZERO,
+                Stroke::new(1.0, overlay(40)),
+                egui::epaint::StrokeKind::Inside,
+            );
+        }
+        _ => {}
+    }
     let hovered = view.interactive
         && state.view.dragging.is_none()
         && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p));
@@ -1472,8 +1841,7 @@ fn diff_cell(
             egui::epaint::StrokeKind::Inside,
         );
     }
-    let code_clip = Rect::from_min_max(pos2(gutter_rect.right(), paint_rect.top()), paint_rect.max)
-        .intersect(ui.clip_rect());
+    let code_clip = code_rect.intersect(ui.clip_rect());
     paint_code_line(ui.painter(), code_clip, row_h, &code);
 
     // The gutter stays put: its background, the change stripe, line numbers and sign. The
@@ -1641,18 +2009,20 @@ fn render_scrolled_diff(
     };
     let mut built = false;
     let layout_id = ui.make_persistent_id(("diff_layout", mode, file_path));
-    let previous = peek_cached::<DiffLayout>(ui.ctx(), DIFF_SLOT, layout_id).filter(|p| !p.is_for(text, &key));
+    let previous = peek_cached::<DiffLayout>(ui.ctx(), DIFF_SLOT, layout_id)
+        .filter(|p| !p.current(text, &key));
     let layout = cached(
         ui,
         DIFF_SLOT,
         layout_id,
-        |layout: &DiffLayout| layout.is_for(text, &key),
+        |layout: &DiffLayout| layout.current(text, &key),
         || {
             built = true;
             DiffLayout::build_from(text, key, row_h, previous.as_deref())
         },
     );
     drop(previous);
+    layout.request_alignment(ui.ctx(), text);
     if built {
         // Switching modes builds the other layout again (a few ms on 100k lines) rather than
         // keeping both of a long diff.
@@ -1934,24 +2304,29 @@ fn paint_slide_bars(ui: &mut Ui, bar: Rect, columns: &mut [Column], file_path: &
 
 
 /// A unified diff drawn into the surrounding layout (the Compare tab's stream), which scrolls
-/// it: rows as wide as the longest line, the gutter pinned to the left of the view.
-pub fn render_unified(
+/// it: rows as wide as the longest line, the gutter pinned to the left of the view; with word
+/// wrap, rows as wide as the view.
+fn render_unified_embedded(
     ui: &mut Ui,
     text: &Arc<str>,
     file_path: &str,
-    selection_state: &mut DiffSelectionState,
-    is_working_tree: bool,
-    is_staged: bool,
-    ignore_trim_whitespace: bool,
-) -> Option<DiffAction> {
+    options: DiffViewOptions,
+) -> Arc<DiffLayout> {
     let row_h = editor_row_height();
     let char_w = char_width(ui);
+    let view = ui.clip_rect();
+    let start = ui.cursor().min;
+    let mut column = Column::new(view.left(), view.width(), UNIFIED_GUTTER, 14.0);
+    if options.word_wrap {
+        column = Column::new(start.x, ui.available_width(), UNIFIED_GUTTER, 14.0);
+        column.wrap = wrap_columns(column.view_w, char_w);
+    }
     let key = LayoutKey {
         split: false,
-        wrap: (0, 0),
+        wrap: (column.wrap, column.wrap),
         row_h: row_h.to_bits(),
         tab: editor_tab_size(),
-        ignore_trim_whitespace,
+        ignore_trim_whitespace: options.ignore_trim_whitespace,
     };
     let mut built = false;
     let layout = cached(
@@ -1968,29 +2343,33 @@ pub fn render_unified(
         forget_cached::<DiffLayout>(ui.ctx(), EMBEDDED_SLOT, embedded_layout_id(text, true));
     }
     let (left_len, right_len) = layout.widths;
-    let view = ui.clip_rect();
-    let start = ui.cursor().min;
-    let width = (left_len.max(right_len) as f32 * char_w + UNIFIED_GUTTER + 60.0).max(ui.available_width());
+    let width = if options.word_wrap {
+        ui.available_width()
+    } else {
+        (left_len.max(right_len) as f32 * char_w + UNIFIED_GUTTER + 60.0).max(ui.available_width())
+    };
     let (rect, _) = ui.allocate_exact_size(vec2(width, layout.height), Sense::hover());
-    let mut column = Column::new(view.left(), view.width(), UNIFIED_GUTTER, 14.0);
-    column.scroll_x = view.left() - start.x;
+    if !options.word_wrap {
+        column.scroll_x = view.left() - start.x;
+    }
     let columns = [column];
     let doc = DiffDoc { text, layout: &layout, split: false };
     let syntax = highlights(ui.ctx(), embedded_layout_id(text, false).with("syntax"), text, file_path, || layout.syntax_lines());
     let rows = RowsView {
         doc: &doc,
         top: rect.top(),
-        left: view.left(),
-        width: view.width(),
+        left: columns[0].left,
+        width: columns[0].width,
         columns: &columns,
         interactive: false,
-        selectable: is_working_tree,
-        is_staged,
+        selectable: false,
+        is_staged: false,
         find: None,
         occurrences: None,
         syntax: syntax.as_deref(),
     };
-    paint_rows(ui, &rows, selection_state)
+    let _ = paint_rows(ui, &rows, &mut DiffSelectionState::default());
+    layout
 }
 
 /// The cache id of the Compare stream's layout of `text`, unified or side by side.
@@ -1999,32 +2378,17 @@ fn embedded_layout_id(text: &Arc<str>, split: bool) -> Id {
 }
 
 /// A side-by-side diff drawn into the surrounding layout (the Compare tab's stream), with a
-/// slide bar under it when a side is wider than its column.
-fn render_side_by_side_embedded(ui: &mut Ui, text: &Arc<str>, file_path: &str, ignore_trim_whitespace: bool) {
+/// slide bar under it when a side is wider than its column; with word wrap, lines wrap at
+/// their column's width instead.
+fn render_side_by_side_embedded(
+    ui: &mut Ui,
+    text: &Arc<str>,
+    file_path: &str,
+    options: DiffViewOptions,
+) -> Arc<DiffLayout> {
     let avail_w = ui.available_width().max(300.0);
     let row_h = editor_row_height();
     let char_w = char_width(ui);
-    let key = LayoutKey {
-        split: true,
-        wrap: (0, 0),
-        row_h: row_h.to_bits(),
-        tab: editor_tab_size(),
-        ignore_trim_whitespace,
-    };
-    let mut built = false;
-    let layout = cached(
-        ui,
-        EMBEDDED_SLOT,
-        embedded_layout_id(text, true),
-        |layout: &DiffLayout| layout.is_for(text, &key),
-        || {
-            built = true;
-            DiffLayout::build(text, key, row_h)
-        },
-    );
-    if built {
-        forget_cached::<DiffLayout>(ui.ctx(), EMBEDDED_SLOT, embedded_layout_id(text, false));
-    }
     let split_id = ui.make_persistent_id(("embedded_split_ratio", file_path));
     let ratio: f32 = ui.data(|d| d.get_temp(split_id)).unwrap_or(0.5);
     let start = ui.cursor().min;
@@ -2035,8 +2399,38 @@ fn render_side_by_side_embedded(ui: &mut Ui, text: &Arc<str>, file_path: &str, i
         Column::new(start.x, left_w, SPLIT_GUTTER, 10.0),
         Column::new(start.x + left_w + DIVIDER_W, right_w, SPLIT_GUTTER, 10.0),
     ];
+    if options.word_wrap {
+        for column in &mut columns {
+            column.wrap = wrap_columns(column.view_w, char_w);
+        }
+    }
+    let key = LayoutKey {
+        split: true,
+        wrap: (columns[0].wrap, columns[1].wrap),
+        row_h: row_h.to_bits(),
+        tab: editor_tab_size(),
+        ignore_trim_whitespace: options.ignore_trim_whitespace,
+    };
+    let mut built = false;
+    let layout = cached(
+        ui,
+        EMBEDDED_SLOT,
+        embedded_layout_id(text, true),
+        |layout: &DiffLayout| layout.current(text, &key),
+        || {
+            built = true;
+            DiffLayout::build(text, key, row_h)
+        },
+    );
+    layout.request_alignment(ui.ctx(), text);
+    if built {
+        forget_cached::<DiffLayout>(ui.ctx(), EMBEDDED_SLOT, embedded_layout_id(text, false));
+    }
     let (left_len, right_len) = layout.widths;
     for (index, (column, len)) in columns.iter_mut().zip([left_len, right_len]).enumerate() {
+        if options.word_wrap {
+            break;
+        }
         column.content_w = len as f32 * char_w + 20.0;
         let max_scroll = (column.content_w - column.view_w).max(0.0);
         let id = ui.make_persistent_id(("diff_scroll_x", "embedded", index, file_path));
@@ -2069,6 +2463,7 @@ fn render_side_by_side_embedded(ui: &mut Ui, text: &Arc<str>, file_path: &str, i
         let (bar, _) = ui.allocate_exact_size(vec2(avail_w, SLIDE_BAR_H), Sense::hover());
         paint_slide_bars(ui, bar, &mut columns, file_path, "embedded");
     }
+    layout
 }
 
 /// How many side-by-side rows a hunk's lines take.
@@ -2261,7 +2656,7 @@ mod tests {
             let ctx = egui::Context::default();
             let options = DiffViewOptions { ignore_trim_whitespace, ..Default::default() };
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                render_diff_content(ui, &diff, "f.rs", mode, options);
+                render_diff_content(ui, &diff, "f.rs", mode, options, None);
             });
             output.textures_delta.clear();
             filled_rects(&output.shapes)
@@ -2317,6 +2712,56 @@ mod tests {
         assert_eq!(selected(DiffMode::SideBySide, 1, 4), (vec![(0, 2), (0, 4)], 2));
         // Unified, each line is its own row.
         assert_eq!(selected(DiffMode::Unified, 0, 1), (vec![(0, 1)], 1));
+    }
+
+    #[test]
+    fn side_by_side_the_rows_selected_on_one_side_are_marked_on_the_other() {
+        // Rows side by side: ` a`, `-b | +B`, `-c | +C`, ` d`.
+        let diff = "@@ -1,4 +1,4 @@\n a\n-b\n-c\n+B\n+C\n d\n";
+        let marked_beside = |side: u8, anchor: u32, caret: TextPos, mode: DiffMode| {
+            let mut selection = DiffSelectionState::default();
+            selection.view.selection = Some(TextSelection {
+                side,
+                anchor: TextPos::new(anchor, 0),
+                caret,
+            });
+            let shapes = render(diff, mode, false, &mut selection);
+            let middle = 450.0;
+            let mut tops: Vec<i32> = filled_rects(&shapes)
+                .into_iter()
+                .filter(|(rect, color)| {
+                    *color == text_selection_bg()
+                        && (if side == 0 {
+                            rect.left() > middle
+                        } else {
+                            rect.right() < middle
+                        })
+                })
+                .map(|(rect, _)| rect.top().round() as i32)
+                .collect();
+            tops.dedup();
+            tops.len()
+        };
+        // `-b` and `-c` selected on the left, by mouse or keyboard: `+B` and `+C` beside them.
+        assert_eq!(
+            marked_beside(0, 1, TextPos::new(2, 1), DiffMode::SideBySide),
+            2
+        );
+        // `+B` on the right: `-b` beside it.
+        assert_eq!(
+            marked_beside(1, 3, TextPos::new(3, 1), DiffMode::SideBySide),
+            1
+        );
+        // A selection ending at the start of `-c` leaves its row out, as staging does.
+        assert_eq!(
+            marked_beside(0, 1, TextPos::new(2, 0), DiffMode::SideBySide),
+            1
+        );
+        // Unified has no other side.
+        assert_eq!(
+            marked_beside(0, 1, TextPos::new(2, 1), DiffMode::Unified),
+            0
+        );
     }
 
     #[test]
@@ -2508,6 +2953,58 @@ mod tests {
         assert!(first.alignments[0].is_some());
         let second = DiffLayout::build_from(&text, key((30, 30)), 22.0, Some(&first));
         assert!(Arc::ptr_eq(first.alignments[0].as_ref().unwrap(), second.alignments[0].as_ref().unwrap()));
+    }
+
+    #[test]
+    fn a_diff_too_long_to_line_up_at_once_is_lined_up_in_the_background() {
+        // Many blocks like the one above, more than the UI thread compares while it builds.
+        let mut diff = String::new();
+        let blocks = SYNC_ALIGN_CHARS / 100 + 20;
+        for k in 0..blocks {
+            let n = k * 10 + 1;
+            diff.push_str(&format!(
+                "@@ -{n},3 +{n},4 @@\n-fn foo{k}(a: i32) {{\n-    let x = a + 1;\n+fn foo{k}(a: i32, b: i32) {{\n+    // add b\n+    let x = a + b;\n     x\n"
+            ));
+        }
+        let text: Arc<str> = diff.into();
+        let ctx = egui::Context::default();
+        let key = LayoutKey {
+            split: true,
+            wrap: (0, 0),
+            row_h: 22.0f32.to_bits(),
+            tab: 4,
+            ignore_trim_whitespace: false,
+        };
+        // The last comment's row: beside the old `let` while in order, alone once lined up. The
+        // first blocks are lined up at once, within what the UI thread compares.
+        let comment_row_left = |layout: &DiffLayout| layout.rows[layout.rows.len() - 3].left;
+        let started = std::time::Instant::now();
+        let layout = DiffLayout::build(&text, key, 22.0);
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "opened at once"
+        );
+        assert!(layout.align_pending, "more than the UI thread compares");
+        assert_ne!(comment_row_left(&layout), NO_LINE, "in order meanwhile");
+        layout.request_alignment(&ctx, &text);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !matches!(AlignWorker::found(&text, &key), Some(Some(_))) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker lines it up"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!layout.current(&text, &key), "the layout is built again");
+        let aligned = DiffLayout::build_from(&text, key, 22.0, Some(&layout));
+        assert!(!aligned.align_pending && aligned.current(&text, &key));
+        assert_eq!(
+            comment_row_left(&aligned),
+            NO_LINE,
+            "lined up as VS Code does"
+        );
+        assert_eq!(aligned.rows[1].left, NO_LINE);
+        assert_eq!(aligned.rows.len(), blocks * 4);
     }
 
     #[test]

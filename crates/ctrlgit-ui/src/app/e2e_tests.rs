@@ -777,6 +777,76 @@ fn e2e_compare_steps_files_and_toggles_whole_file_and_whitespace() {
     });
 }
 
+/// The Compare stream has the diff view's overview ruler (the changes of the files drawn, a
+/// click scrolls there) and its word wrap.
+#[test]
+fn e2e_compare_has_the_overview_ruler_and_word_wrap_of_the_diff_view() {
+    run_isolated(
+        "e2e_compare_has_the_overview_ruler_and_word_wrap_of_the_diff_view",
+        |area| {
+            let repo = fixture_repo(area);
+            for i in 0..30 {
+                let lines: String = (0..30).map(|l| format!("line {l} of file {i}\n")).collect();
+                fs::write(repo.join(format!("f_{i:02}.txt")), lines).expect("write file");
+            }
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "files"]);
+            for i in 0..30 {
+                let mut lines: String =
+                    (0..30).map(|l| format!("line {l} of file {i}\n")).collect();
+                lines = lines.replace(
+                    &format!("line 3 of file {i}\n"),
+                    &format!("{} end {i}\n", "word ".repeat(80)),
+                );
+                fs::write(repo.join(format!("f_{i:02}.txt")), lines).expect("edit file");
+            }
+            git(&repo, &["commit", "-qam", "edits"]);
+            fs::write(repo.join("a.txt"), "edited\n").expect("edit a.txt");
+            let mut d = Driver::open(&repo);
+            d.app.compare_base = "HEAD~1".into();
+            d.app.compare_target = "HEAD".into();
+            d.click_label("Compare");
+            d.run_until("the first diffs", |app| {
+                !app.compare_files_loading
+                    && app.compare_diff_pending.is_empty()
+                    && !app.compare_diff_cache.is_empty()
+            });
+            d.settle();
+            let drawn = |d: &Driver| d.app.compare_stream.shown.clone();
+            assert!(drawn(&d).start == 0, "the stream starts at the top");
+            let marks = d.app.compare_stream.ruler_marks(|_| false).len();
+            assert!(marks > 0, "the changes of the files drawn are on the ruler");
+
+            // A click low on the ruler scrolls there, as in the diff view.
+            let ruler = d.app.compare_stream.ruler_rect.expect("the ruler is drawn");
+            assert!(ruler.width() > 10.0 && ruler.height() > 100.0, "{ruler:?}");
+            d.click(pos2(ruler.center().x, ruler.bottom() - 10.0));
+            d.settle();
+            d.settle();
+            assert!(drawn(&d).start > 10, "scrolled down to {:?}", drawn(&d));
+
+            // Word wrap: the long line takes several rows instead of one.
+            let long_rows = |d: &Driver| {
+                d.texts
+                    .iter()
+                    .filter(|t| t.text.contains("word word"))
+                    .count()
+            };
+            let unwrapped = long_rows(&d);
+            assert!(unwrapped > 0);
+            d.click_label("Word Wrap (Alt+Z)");
+            assert!(d.app.config.diff_word_wrap);
+            d.settle();
+            d.settle();
+            assert!(
+                long_rows(&d) > unwrapped,
+                "wrapped: {} rows, unwrapped {unwrapped}",
+                long_rows(&d)
+            );
+        },
+    );
+}
+
 /// A comparison of many files reads only the diffs in view, jumps to a file far down the list,
 /// and frees its diffs when the tab is left.
 #[test]
@@ -1966,6 +2036,41 @@ fn e2e_settings_can_disable_a_confirmation_and_the_action_runs_directly() {
             assert_eq!(
                 fs::read_to_string(repo.join("dir/b.txt")).expect("read restored file"),
                 "bee\n"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_the_interface_font_size_is_set_apart_from_the_code() {
+    run_isolated(
+        "e2e_the_interface_font_size_is_set_apart_from_the_code",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let toolbar_label = |d: &Driver| text_rect(d, "Changes").height();
+            let before = toolbar_label(&d);
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Appearance");
+            assert!(
+                d.texts.iter().any(|t| t.text == "Interface Font Size"),
+                "the row is in Appearance"
+            );
+            assert_eq!(d.app.config.ui_font_size, 13.0);
+            // What the slider sets, and saves.
+            d.app.config.ui_font_size = 16.0;
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            assert!(toolbar_label(&d) > before + 1.0, "the interface text grows");
+            assert_eq!(crate::theme::font_body().size, 16.0);
+            let body = d.ctx.global_style().text_styles[&egui::TextStyle::Body].size;
+            assert_eq!(body, 16.0, "egui's own text styles too");
+            assert_eq!(
+                crate::theme::editor_font_size(),
+                d.app.config.editor_font_size,
+                "the code keeps its size"
             );
         },
     );
@@ -4811,6 +4916,179 @@ fn bench_workflows() {
         assert!(d.app.inspector_state.diff_selection.view.find.query.ends_with("text 9"), "typed into the search");
         report("huge diff, Ctrl+F typing", typing);
         d.key(Key::Escape, Modifiers::NONE);
+    }
+    eprintln!("heap at the end: {:.1} MB", live_mb());
+}
+
+/// Frame times of a diff of source code, with its syntax colours, in both modes, wrapped
+/// and not: `CTRLGIT_BENCH_REPO=/path CTRLGIT_BENCH_FILE=src/main.rs cargo test --release -p
+/// ctrlgit-ui --lib bench_code_diff -- --ignored --nocapture`. The file must have unstaged
+/// changes.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO and CTRLGIT_BENCH_FILE"]
+fn bench_code_diff() {
+    let (Some(repo), Some(path)) = (
+        std::env::var_os("CTRLGIT_BENCH_REPO"),
+        std::env::var("CTRLGIT_BENCH_FILE").ok(),
+    ) else {
+        return;
+    };
+    isolate_bench_config();
+    let repo = std::path::PathBuf::from(repo);
+    let ctx = egui::Context::default();
+    let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let mut d = Driver {
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        app,
+        widgets: Vec::new(),
+        texts: Vec::new(),
+        inputs: Vec::new(),
+        viewport: vec2(1600.0, 1000.0),
+        tessellate: true,
+    };
+    d.run_until("the history", |app| {
+        app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing
+    });
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let report = |what: &str, mut times: Vec<Duration>| {
+        times.sort();
+        eprintln!(
+            "{what}: median {:.2} ms, p90 {:.2} ms, max {:.2} ms over {} frames",
+            ms(times[times.len() / 2]),
+            ms(times[times.len() * 9 / 10]),
+            ms(*times.last().unwrap()),
+            times.len()
+        );
+    };
+    let time = |d: &mut Driver, events: Vec<Event>| {
+        let started = std::time::Instant::now();
+        d.step(events);
+        started.elapsed()
+    };
+    let wheel = |delta: f32| {
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, delta),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]
+    };
+    let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+    report("idle on the graph", idle);
+
+    open_working_changes(&mut d.app);
+    d.settle();
+    let file = FileChange {
+        status: "M".into(),
+        path: path.clone(),
+        old_path: None,
+    };
+    d.app.inspector_state.selected_file = Some(file.clone());
+    d.app.inspector_state.is_working_tree = true;
+    d.app.inspector_state.is_staged = false;
+    d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+    d.run_until("the diff", |app| {
+        app.inspector_state
+            .diff_content
+            .as_ref()
+            .is_some_and(|diff| !diff.is_empty())
+    });
+    for wrap in [false, true] {
+        d.app.config.diff_word_wrap = wrap;
+        for mode in [DiffMode::Unified, DiffMode::SideBySide] {
+            d.app.config.diff_style = diff_style_of(mode).into();
+            d.settle();
+            // The colours arrive from the worker.
+            for _ in 0..50 {
+                std::thread::sleep(Duration::from_millis(10));
+                d.step(Vec::new());
+            }
+            let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+            report(&format!("{path} ({mode:?}, wrap {wrap}), idle"), idle);
+            d.step(vec![Event::PointerMoved(pos2(700.0, 500.0))]);
+            let scroll: Vec<_> = (0..200)
+                .map(|i| time(&mut d, wheel(if i < 150 { -400.0 } else { 400.0 })))
+                .collect();
+            report(
+                &format!("{path} ({mode:?}, wrap {wrap}), scrolling"),
+                scroll,
+            );
+            let hover: Vec<_> = (0..100)
+                .map(|i| {
+                    time(
+                        &mut d,
+                        vec![Event::PointerMoved(pos2(
+                            300.0 + (i % 10) as f32 * 80.0,
+                            200.0 + (i / 10) as f32 * 50.0,
+                        ))],
+                    )
+                })
+                .collect();
+            report(
+                &format!("{path} ({mode:?}, wrap {wrap}), pointer moving"),
+                hover,
+            );
+        }
+    }
+    d.app.config.diff_word_wrap = false;
+
+    // Clicking through the changed files: until each diff is read and drawn, and its first
+    // frame (the layout is built then).
+    let changed: Vec<String> = git_stdout(&repo, &["diff", "--name-only"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    for mode in [DiffMode::Unified, DiffMode::SideBySide] {
+        d.app.config.diff_style = diff_style_of(mode).into();
+        let (mut shown, mut first) = (Vec::new(), Vec::new());
+        for change in changed.iter().take(40) {
+            let file = FileChange {
+                status: "M".into(),
+                path: change.clone(),
+                old_path: None,
+            };
+            let started = std::time::Instant::now();
+            d.app.inspector_state.selected_file = Some(file.clone());
+            d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+            let mut frame = Duration::ZERO;
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while std::time::Instant::now() < deadline {
+                frame = time(&mut d, Vec::new());
+                if d.app.inspector_state.diff_content.is_some() && !d.app.diff_loading {
+                    break;
+                }
+            }
+            first.push(frame);
+            shown.push(started.elapsed());
+        }
+        report(&format!("click a file until shown ({mode:?})"), shown);
+        report(&format!("first frame of a diff ({mode:?})"), first);
+    }
+
+    // A comparison of many files of code, when CTRLGIT_BENCH_BASE names a commit.
+    if let Ok(base) = std::env::var("CTRLGIT_BENCH_BASE") {
+        d.app.compare_base = base;
+        d.app.compare_target = "HEAD".into();
+        d.app.active_tab = AppTab::Compare;
+        d.run_until("the changed files", |app| {
+            !app.compare_files_loading && !app.compare_files.is_empty()
+        });
+        d.run_until("the first diffs", |app| {
+            app.compare_diff_pending.is_empty() && !app.compare_diff_cache.is_empty()
+        });
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(10));
+            d.step(Vec::new());
+        }
+        let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+        report("compare, idle", idle);
+        d.step(vec![Event::PointerMoved(pos2(600.0, 500.0))]);
+        let scroll: Vec<_> = (0..300)
+            .map(|i| time(&mut d, wheel(if i < 250 { -300.0 } else { 300.0 })))
+            .collect();
+        report("compare, scrolling", scroll);
     }
     eprintln!("heap at the end: {:.1} MB", live_mb());
 }

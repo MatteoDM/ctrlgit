@@ -7,10 +7,15 @@
 //!   view first, then a few ahead. Jumping elsewhere drops the reads that are no longer wanted;
 //! - only diffs near the view are kept ([`DIFF_MEMORY_BUDGET`]), and leaving the tab frees
 //!   them all; coming back reads the files in view again;
-//! - the file list draws only its visible rows, in tree mode too.
+//! - the file list draws only its visible rows, in tree mode too;
+//! - the overview ruler beside the stream marks the changes of every file drawn so far, joined
+//!   once per change of the stream's layout, not per frame.
 
 use super::*;
-use crate::inspector::diff_view::diff_content_heights;
+use crate::inspector::code_view::{
+    RULER_W, RulerContent, RulerMark, RulerView, SLIDE_BAR_H, overview_ruler, push_mark, slide_bar,
+};
+use crate::inspector::diff_view::{DrawnChanges, diff_content_heights};
 use crossbeam_channel::Sender;
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -184,7 +189,21 @@ pub(super) struct Stream {
     measured: Vec<Option<f32>>,
     /// Each file's block height worked out from its diff: (unified, side by side).
     computed: Vec<Option<(f32, f32)>>,
-    mode: Option<DiffMode>,
+    /// Each file's changed rows as last drawn, from the top of its diff, for the ruler.
+    changes: Vec<Option<DrawnChanges>>,
+    /// The mode and word wrap the heights were measured in.
+    mode: Option<(DiffMode, bool)>,
+    /// What the ruler shows, and the stream's height and files' marks it was joined for.
+    ruler: (u64, Vec<RulerMark>),
+    /// Bumped when a file's marks change.
+    changes_version: u64,
+    /// An offset the ruler asked for, shown next frame.
+    scroll_to: Option<f32>,
+    /// Where the ruler was drawn last frame.
+    pub(super) ruler_rect: Option<Rect>,
+    /// The stream's width last frame, and a sideways offset its slide bar asked for.
+    content_w: f32,
+    scroll_x: Option<f32>,
     /// Where each file's block starts; one more entry for the end of the stream.
     tops: Vec<f32>,
     /// A file and how far below the top of the view it started (negative: above it) when the
@@ -205,10 +224,37 @@ pub(super) struct Stream {
 }
 
 impl Stream {
+    /// The marks of the whole stream, each file's changes moved to where its diff is: joined
+    /// again only when a height or a file's marks changed.
+    pub(super) fn ruler_marks(&mut self, collapsed: impl Fn(usize) -> bool) -> &[RulerMark] {
+        let end = self.tops.last().copied().unwrap_or(0.0);
+        let key =
+            (end.to_bits() as u64) << 32 ^ self.changes_version ^ (self.tops.len() as u64) << 20;
+        if self.ruler.0 != key {
+            let mut marks = Vec::new();
+            for (idx, drawn) in self.changes.iter().enumerate() {
+                let (Some(drawn), Some(&top)) = (drawn, self.tops.get(idx)) else {
+                    continue;
+                };
+                if collapsed(idx) {
+                    continue;
+                }
+                let body = top + HEADER_H;
+                for mark in drawn.marks.iter() {
+                    push_mark(&mut marks, body + mark.top, body + mark.bottom, mark.kind);
+                }
+            }
+            marks.shrink_to_fit();
+            self.ruler = (key, marks);
+        }
+        &self.ruler.1
+    }
+
     fn new(files: usize) -> Self {
         Self {
             measured: vec![None; files],
             computed: vec![None; files],
+            changes: (0..files).map(|_| None).collect(),
             ..Default::default()
         }
     }
@@ -241,6 +287,10 @@ impl Stream {
         // Never past the end: the scroll area would spring back on its own, which reads as the
         // user scrolling.
         let max_offset = (y - self.view_height).max(0.0);
+        if let Some(offset) = self.scroll_to.take() {
+            self.jumped = None;
+            return Some(offset.clamp(0.0, max_offset));
+        }
         if let Some(idx) = self.jump.take()
             && let Some(&top) = self.tops.get(idx)
         {
@@ -811,6 +861,17 @@ impl CtrlGitApp {
                 {
                     self.toggle_trim_whitespace();
                 }
+                if codicon_icon_toggle_button(
+                    ui,
+                    Codicon::WordWrap,
+                    14.0,
+                    self.config.diff_word_wrap,
+                    "Word Wrap (Alt+Z)",
+                )
+                .clicked()
+                {
+                    self.toggle_word_wrap();
+                }
                 ui.separator();
                 if ui
                     .button(egui::RichText::new("Collapse All").font(font_small()))
@@ -842,10 +903,24 @@ impl CtrlGitApp {
     /// Every changed file's diff, one after the other; only the ones in view are drawn.
     fn render_compare_stream(&mut self, ui: &mut egui::Ui) {
         let mode = self.inspector_state.diff_mode;
-        if self.compare_stream.mode != Some(mode) {
-            self.compare_stream.mode = Some(mode);
+        let wrap = self.config.diff_word_wrap;
+        if self.compare_stream.mode != Some((mode, wrap)) {
+            self.compare_stream.mode = Some((mode, wrap));
             self.compare_stream.measured.fill(None);
         }
+        // The stream, the overview ruler on its right (as in the diff view) and, unified and
+        // unwrapped, a slide bar under it for lines wider than the view.
+        let full = ui.available_rect_before_wrap();
+        let slide = mode == DiffMode::Unified
+            && !wrap
+            && self.compare_stream.content_w > full.width() - RULER_W;
+        let stream_rect = Rect::from_min_max(
+            full.min,
+            pos2(
+                full.right() - RULER_W,
+                full.bottom() - if slide { SLIDE_BAR_H } else { 0.0 },
+            ),
+        );
         let (stream, collapsed) = (&self.compare_stream, &self.compare_collapsed_files);
         let heights: Vec<f32> = (self.compare_files.iter().enumerate())
             .map(|(idx, f)| {
@@ -855,16 +930,23 @@ impl CtrlGitApp {
             .collect();
         let forced = self.compare_stream.layout(heights.into_iter());
 
-        let mut area = egui::ScrollArea::both()
+        let mut area = egui::ScrollArea::new([!wrap, true])
             .id_salt("compare_consecutive_diffs_scroll")
-            .auto_shrink([false, false]);
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(
+                egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden,
+            );
         if let Some(offset) = forced {
             area = area.vertical_scroll_offset(offset);
         }
+        if let Some(x) = self.compare_stream.scroll_x.take() {
+            area = area.horizontal_scroll_offset(x);
+        }
+        let mut stream_ui = ui.new_child(egui::UiBuilder::new().max_rect(stream_rect));
         // An offset set past where the stream ended last frame (it grew since) would otherwise
         // spring back as if dragged past the edge.
-        ui.spacing_mut().scroll.kinetic.rubber_band = false;
-        let output = area.show_viewport(ui, |ui, viewport| {
+        stream_ui.spacing_mut().scroll.kinetic.rubber_band = false;
+        let output = area.show_viewport(&mut stream_ui, |ui, viewport| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let files = self.compare_stream.files_in(viewport.top(), viewport.bottom());
             let tops = &self.compare_stream.tops;
@@ -892,6 +974,68 @@ impl CtrlGitApp {
             output.inner_rect.height(),
             files.clone(),
         );
+        self.compare_stream.content_w = output.content_size.x;
+
+        self.compare_stream.ruler_rect = Some(Rect::from_min_max(
+            pos2(stream_rect.right(), full.top()),
+            pos2(full.right(), stream_rect.bottom()),
+        ));
+        let (files_list, collapsed) = (&self.compare_files, &self.compare_collapsed_files);
+        let content_h = self.compare_stream.tops.last().copied().unwrap_or(0.0);
+        let marks = self
+            .compare_stream
+            .ruler_marks(|idx| !collapsed.is_empty() && collapsed.contains(&files_list[idx].path));
+        let ruler_rect = Rect::from_min_max(
+            pos2(stream_rect.right(), full.top()),
+            pos2(full.right(), stream_rect.bottom()),
+        );
+        let view = RulerView {
+            content_h,
+            view_h: output.inner_rect.height(),
+            offset: output.state.clamped_offset().y,
+        };
+        let content = RulerContent {
+            changes: Some(marks),
+            matches: &[],
+            cursor: None,
+        };
+        if let Some(offset) = overview_ruler(
+            ui,
+            ui.make_persistent_id("compare_ruler"),
+            ruler_rect,
+            &view,
+            &content,
+        ) {
+            self.compare_stream.scroll_to = Some(offset);
+            ui.ctx().request_repaint();
+        }
+        if slide {
+            let bar = Rect::from_min_max(
+                pos2(full.left(), stream_rect.bottom()),
+                pos2(stream_rect.right(), full.bottom()),
+            );
+            ui.painter()
+                .rect_filled(bar, CornerRadius::ZERO, diff_empty_bg());
+            ui.painter().rect_filled(
+                Rect::from_min_max(bar.right_top(), full.max),
+                CornerRadius::ZERO,
+                diff_gutter_bg(),
+            );
+            let mut x = output.state.clamped_offset().x;
+            let id = ui.make_persistent_id("compare_slide");
+            if slide_bar(
+                ui,
+                id,
+                bar,
+                stream_rect.width(),
+                self.compare_stream.content_w,
+                &mut x,
+            ) {
+                self.compare_stream.scroll_x = Some(x);
+                ui.ctx().request_repaint();
+            }
+        }
+        ui.advance_cursor_after_rect(full);
 
         // Diffs to read: the files in view, then the next ones below, then the ones above.
         let count = self.compare_files.len();
@@ -974,11 +1118,23 @@ impl CtrlGitApp {
             match self.compare_diff_cache.get(file_path) {
                 Some(diff) => {
                     let options = DiffViewOptions {
-                        word_wrap: false,
+                        word_wrap: self.config.diff_word_wrap,
                         ignore_trim_whitespace: self.config.diff_ignore_trim_whitespace,
                         whitespace_only_hidden: self.compare_whitespace_only.contains(file_path),
                     };
-                    render_diff_content(ui, diff, file_path, mode, options);
+                    let known = self
+                        .compare_stream
+                        .changes
+                        .get(idx)
+                        .and_then(|c| c.as_ref())
+                        .map(|c| c.serial);
+                    if let Some(drawn) =
+                        render_diff_content(ui, diff, file_path, mode, options, known)
+                        && let Some(slot) = self.compare_stream.changes.get_mut(idx)
+                    {
+                        *slot = Some(drawn);
+                        self.compare_stream.changes_version += 1;
+                    }
                 }
                 None => {
                     let (rect, _) =

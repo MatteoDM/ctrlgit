@@ -19,8 +19,8 @@ use ctrlgit_ui::inspector::blame_view::{
 };
 use ctrlgit_ui::inspector::conflict_merge::{ConflictEditorState, render_conflict_merge};
 use ctrlgit_ui::inspector::diff_view::{
-    DiffMode, DiffSelectionState, DiffViewOptions, diff_content_heights, parse_diff, render_diff_content,
-    render_diff_viewer, render_unified,
+    DiffMode, DiffSelectionState, DiffViewOptions, diff_content_heights, parse_diff,
+    render_diff_content, render_diff_viewer,
 };
 use ctrlgit_ui::inspector::file_tree::{
     TreeNode, render_repo_tree_node, render_tree_node, render_working_tree_node,
@@ -190,8 +190,43 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             )
             .is_none()
         );
-        render_diff_content(ui, &diff_text, "src/file.rs", DiffMode::Unified, DiffViewOptions::default());
-        assert!(render_unified(ui, &diff_text, "f.rs", &mut selection, true, false, false).is_none());
+        let drawn = render_diff_content(
+            ui,
+            &diff_text,
+            "src/file.rs",
+            DiffMode::Unified,
+            DiffViewOptions::default(),
+            None,
+        );
+        let serial = drawn.as_ref().map(|drawn| drawn.serial);
+        assert!(
+            serial.is_some(),
+            "a diff drawn the first time gives its change marks"
+        );
+        assert!(
+            render_diff_content(
+                ui,
+                &diff_text,
+                "src/file.rs",
+                DiffMode::Unified,
+                DiffViewOptions::default(),
+                serial
+            )
+            .is_none(),
+            "not again for the same layout"
+        );
+        let wrapped = DiffViewOptions {
+            word_wrap: true,
+            ..Default::default()
+        };
+        render_diff_content(
+            ui,
+            &diff_text,
+            "src/file.rs",
+            DiffMode::Unified,
+            wrapped,
+            None,
+        );
         assert!(
             render_diff_viewer(
                 ui,
@@ -205,7 +240,22 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             )
             .is_none()
         );
-        render_diff_content(ui, &diff_text, "src/file.rs", DiffMode::SideBySide, DiffViewOptions::default());
+        render_diff_content(
+            ui,
+            &diff_text,
+            "src/file.rs",
+            DiffMode::SideBySide,
+            DiffViewOptions::default(),
+            None,
+        );
+        render_diff_content(
+            ui,
+            &diff_text,
+            "src/file.rs",
+            DiffMode::SideBySide,
+            wrapped,
+            None,
+        );
         render_clean_code(ui, "src/file.rs", &file_text, false, &mut CodeViewState::default());
         let heat = BlameHeat::from_config(&CtrlGitConfig::default());
         assert!(heat.is_some(), "the age heat-map is on by default");
