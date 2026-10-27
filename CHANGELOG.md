@@ -16,6 +16,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - The interactive rebase editor has **Edit** (`E`: stop at a commit to amend it, then
   Continue), **Fixup** (`F`: combine with the commit below, keeping its message) and a command
   run after any commit (**+ exec**, `X`), as in `git rebase -i`.
+- The left sidebar steps aside while a diff, a file or its history fills the centre, and comes
+  back with the graph (`Esc`), as in GitKraken (*Settings → Appearance → Hide Left Sidebar in
+  File Views*).
 - **Push To…** and **Pull From…**: push the current branch to a remote branch you name (another
   name included, optionally making it the upstream), or pull a branch of any remote without
   changing the upstream.
@@ -27,6 +30,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   is skipped until you fetch, pull or push yourself.
 
 ### Fixed
+- Side by side, a line inserted in the middle of a modified block pushed every following line
+  out of line, so lines that had hardly changed sat on different rows and the whole block
+  looked changed. Lines now line up as in VS Code's diff editor.
+- Thin lighter lines showed between consecutive changed lines of a diff, and between the
+  highlights of their changed words; rows and highlights now join edge to edge.
+- Resizing the window with word wrap on, turning word wrap on or off, switching between
+  side-by-side and unified or showing the whole file moved the diff to another part of the
+  file. The line at the top of the view now stays there.
 - Pushing a branch whose upstream has another name (a `feature` branch created from
   `origin/main`) failed with git's *upstream branch ... does not match* error. CtrlGit now asks
   where to push: to the upstream, or to a branch of the same name that becomes the upstream.

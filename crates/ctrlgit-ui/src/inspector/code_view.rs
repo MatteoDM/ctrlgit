@@ -149,6 +149,20 @@ pub struct CodeLine<'a> {
     pub caret: Option<usize>,
 }
 
+/// Fills `rect`, snapped to whole pixels and without the soft edge egui gives shapes, so rows
+/// and highlights that touch leave no lighter seam between them (VS Code paints them the same
+/// way: one block of colour for consecutive changed lines).
+pub fn fill_crisp(painter: &Painter, rect: Rect, color: Color32) {
+    use egui::emath::GuiRounding;
+    let rect = rect.round_to_pixels(painter.pixels_per_point());
+    if !rect.is_positive() || color == Color32::TRANSPARENT {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    mesh.add_colored_rect(rect, color);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// Paints `line` inside `clip`, a row of `row_h` per wrapped row.
 pub fn paint_code_line(painter: &Painter, clip: Rect, row_h: f32, line: &CodeLine) {
     if !clip.is_positive() {
@@ -181,10 +195,11 @@ pub fn paint_code_line(painter: &Painter, clip: Rect, row_h: f32, line: &CodeLin
             if !line.text.is_char_boundary(start) || !line.text.is_char_boundary(end) {
                 continue;
             }
+            // The whole height of the row, square, so the highlights of consecutive lines
+            // join like VS Code's.
             let right = if fill { clip.right() } else { x_at(end) };
-            let rect =
-                Rect::from_min_max(pos2(x_at(start), top + 1.0), pos2(right, top + row_h - 1.0));
-            painter.rect_filled(rect, CornerRadius::same(2), highlight.color);
+            let rect = Rect::from_min_max(pos2(x_at(start), top), pos2(right, top + row_h));
+            fill_crisp(&painter, rect, highlight.color);
         }
         // The caret sits on the row that holds its byte; at the end of a wrapped row, the next.
         if let Some(caret) = line.caret
@@ -677,6 +692,13 @@ pub fn cached<T: CacheSize + Send + Sync + 'static>(
         bytes -= entries.remove(0).1.heap_bytes();
     }
     value
+}
+
+/// The value [`cached`] keeps in `slot` under `id`, valid or not: what a rebuild can reuse.
+pub fn peek_cached<T: Send + Sync + 'static>(ctx: &egui::Context, slot: &'static str, id: Id) -> Option<Arc<T>> {
+    let entries = ctx.data_mut(|d| d.get_temp::<CacheEntries<T>>(cache_slot(slot)))?;
+    let entries = entries.lock().unwrap_or_else(|e| e.into_inner());
+    entries.iter().find(|(key, _)| *key == id).map(|(_, value)| value.clone())
 }
 
 /// How many values of type `T` [`cached`] keeps in `slot`, for tests.

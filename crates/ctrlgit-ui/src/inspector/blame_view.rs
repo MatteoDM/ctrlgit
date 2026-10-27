@@ -305,6 +305,10 @@ impl CacheSize for FileLayout {
     }
 }
 
+/// The line at the top of the file view: the layout key it was taken in, the line, the points
+/// into it and its height then.
+type FileAnchor = ((usize, u32, usize), usize, f32, f32);
+
 /// A file as the caret, the selection and the search see it.
 struct FileDoc<'a> {
     content: &'a str,
@@ -427,12 +431,23 @@ pub fn render_clean_code(
         .id_salt(ui.scope_id().with("clean_code_scroll").with(file_path))
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    // The line at the top stays there when the file is laid out again (another width with
+    // word wrap, wrap toggled): (layout key, line, points into it, its height then).
+    let anchor_id = ui.make_persistent_id(("file_top_line", file_path));
+    let anchor: Option<FileAnchor> = ui.data(|d| d.get_temp(anchor_id));
     if let Some(offset) = ui.data_mut(|d| d.remove_temp::<f32>(offset_id)) {
         area = area.vertical_scroll_offset(offset);
+    } else if let Some((_, line, into, height)) = anchor.filter(|(was, ..)| *was != key)
+        && let Some((top, bottom)) = layout.line_span(line as u32)
+    {
+        let into = if height > 0.0 { into / height * (bottom - top) } else { 0.0 };
+        area = area.vertical_scroll_offset(top + into.min(bottom - top - 1.0).max(0.0));
     }
     let text_x = |left: f32| left + gutter_w + pad - scroll_x;
     let output = ui
         .scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
+            // An offset set past last frame's end must not spring back towards it.
+            ui.spacing_mut().scroll.kinetic.rubber_band = false;
             area.show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let (rect, _) = ui.allocate_exact_size(vec2(code_w, layout.height), Sense::hover());
@@ -517,7 +532,7 @@ pub fn render_clean_code(
                         pos2(rect.left(), top),
                         pos2(rect.right(), rect.top() + layout.line_bottom(index)),
                     );
-                    let paint_rect = Rect::from_min_max(row_rect.min, pos2(row_rect.right(), row_rect.bottom() + 0.5));
+                    let paint_rect = Rect::from_min_max(row_rect.min, row_rect.max);
                     let line = index as u32;
                     let text = doc.text(line);
                     highlights.clear();
@@ -534,7 +549,7 @@ pub fn render_clean_code(
                     };
 
                     // 1. Row background, framed on the caret's line when nothing is selected
-                    ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, diff_code_bg());
+                    fill_crisp(ui.painter(), paint_rect, diff_code_bg());
                     if caret.is_some() && state.selection.is_some_and(|s| s.is_empty()) {
                         ui.painter().rect_stroke(
                             paint_rect,
@@ -557,8 +572,7 @@ pub fn render_clean_code(
                         paint_rect.min,
                         pos2(rect.left() + gutter_w, paint_rect.bottom()),
                     );
-                    ui.painter()
-                        .rect_filled(gutter_rect, CornerRadius::ZERO, diff_gutter_bg());
+                    fill_crisp(ui.painter(), gutter_rect, diff_gutter_bg());
                     ui.painter().text(
                         pos2(rect.left() + 42.0, top + row_height * 0.5),
                         Align2::RIGHT_CENTER,
@@ -578,6 +592,11 @@ pub fn render_clean_code(
         })
         .inner;
     let offset = output.state.clamped_offset().y;
+    if !layout.lines.is_empty() {
+        let line = layout.line_at_y(offset);
+        let (top, bottom) = layout.line_span(line as u32).unwrap_or((0.0, row_height));
+        ui.data_mut(|d| d.insert_temp(anchor_id, (key, line, offset - top, bottom - top)));
+    }
     let view_h = output.inner_rect.height();
 
     let mut scroll_to = None;
@@ -727,14 +746,14 @@ pub fn render_interactive_blame(
                 let blame_line = blame.lines.get(idx);
 
                 let (row_rect, _) = ui.allocate_exact_size(vec2(content_w, row_height), Sense::hover());
-                let draw_bottom = row_rect.bottom() + 0.5;
+                let draw_bottom = row_rect.bottom();
 
                 let view_left = ui.clip_rect().left();
                 let view_right = ui.clip_rect().right();
 
                 // 1. Row background
                 let full_row = Rect::from_min_max(row_rect.min, pos2(row_rect.right(), draw_bottom));
-                ui.painter().rect_filled(full_row, CornerRadius::ZERO, diff_code_bg());
+                fill_crisp(ui.painter(), full_row, diff_code_bg());
 
                 // 2. Code text (scrolled)
                 let code_start_x = row_rect.left() + blame_gutter_w + 14.0;
@@ -751,13 +770,13 @@ pub fn render_interactive_blame(
 
                 // 3. Sticky Blame Gutter
                 let gutter_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + blame_gutter_w, draw_bottom));
-                ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, diff_gutter_bg());
+                fill_crisp(ui.painter(), gutter_rect, diff_gutter_bg());
                 if let (Some(heat), Some(line)) = (heat, blame_line) {
                     let stripe = Rect::from_min_max(
                         pos2(view_left, row_rect.top()),
                         pos2(view_left + 3.0, draw_bottom),
                     );
-                    ui.painter().rect_filled(stripe, CornerRadius::ZERO, heat.color(line));
+                    fill_crisp(ui.painter(), stripe, heat.color(line));
                 }
 
                 // Line number

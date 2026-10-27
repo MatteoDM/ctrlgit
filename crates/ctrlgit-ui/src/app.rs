@@ -662,6 +662,8 @@ pub struct CtrlGitApp {
     last_auto_opened_conflict_key: Option<String>,
     /// Manual sidebar visibility override while the conflict merge editor is open.
     conflict_sidebar_override: Option<bool>,
+    /// The sidebar shown or hidden by hand while a file's diff or contents are open.
+    code_sidebar_override: Option<bool>,
     /// Set after an Undo; Redo restores it until another Git action runs.
     pub redo_available: bool,
     /// The theme colors last applied, so a theme picked in Settings repaints on the next frame.
@@ -937,6 +939,7 @@ impl CtrlGitApp {
             operation_messages: HashMap::new(),
             last_auto_opened_conflict_key: None,
             conflict_sidebar_override: None,
+            code_sidebar_override: None,
             redo_available: false,
             applied_theme: None,
             applied_zoom: initial_zoom,
@@ -2408,7 +2411,8 @@ impl CtrlGitApp {
 
     /// Whether the left sidebar should be shown in the current view. During conflict resolution in
     /// the merge editor, it is hidden by default (`ctrlgit.conflicts.hideSidebar`) to give the
-    /// side-by-side panes maximum horizontal space, unless manually toggled on.
+    /// side-by-side panes maximum horizontal space, unless manually toggled on; likewise while a
+    /// file's diff, contents or history fill the centre (`ctrlgit.diff.hideSidebar`).
     pub fn is_sidebar_visible(&self) -> bool {
         if self.active_tab == AppTab::Settings {
             return true;
@@ -2418,13 +2422,29 @@ impl CtrlGitApp {
                 .conflict_sidebar_override
                 .unwrap_or(!self.config.conflicts_hide_sidebar);
         }
+        if self.code_view_open() {
+            return self
+                .code_sidebar_override
+                .unwrap_or(self.config.show_sidebar && !self.config.diff_hide_sidebar);
+        }
         self.config.show_sidebar
+    }
+
+    /// Whether a file fills the centre in place of the graph: its diff, its contents or its
+    /// history.
+    fn code_view_open(&self) -> bool {
+        self.active_tab == AppTab::Graph
+            && self.rebase_editor.is_none()
+            && (self.inspector_state.selected_file.is_some() || self.editor_file_path.is_some())
     }
 
     fn toggle_sidebar(&mut self) {
         if self.active_tab == AppTab::Graph && self.inspector_state.conflict_editor.is_some() {
             let visible = self.is_sidebar_visible();
             self.conflict_sidebar_override = Some(!visible);
+        } else if self.code_view_open() {
+            let visible = self.is_sidebar_visible();
+            self.code_sidebar_override = Some(!visible);
         } else {
             self.config.show_sidebar = !self.config.show_sidebar;
             let _ = ctrlgit_core::config::save_config(&self.config);
@@ -3003,9 +3023,8 @@ impl CtrlGitApp {
         set_collapse_unchanged(collapse);
         self.clear_compare_diffs();
         self.reload_open_diff();
-        // The whole file or only the changes: what was on screen is elsewhere, so the diff
-        // scrolls to its first change again.
-        self.inspector_state.diff_selection.initial_focus = false;
+        // The whole file or only the changes: the line at the top of the view stays there
+        // when the new diff arrives (`DiffSelectionState`'s anchor).
     }
 
     /// Reads the open diff again (another context, another encoding), keeping it on screen
@@ -4466,6 +4485,9 @@ impl eframe::App for CtrlGitApp {
         let mut next_open_repo = None;
         if self.inspector_state.conflict_editor.is_none() {
             self.conflict_sidebar_override = None;
+        }
+        if !self.code_view_open() {
+            self.code_sidebar_override = None;
         }
 
         // Keyboard Shortcuts

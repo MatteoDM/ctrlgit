@@ -1675,6 +1675,12 @@ fn render_appearance_section(
                     "Automatically hide the left sidebar while resolving conflicts in the merge editor to maximize horizontal space",
                     &mut config.conflicts_hide_sidebar,
                 );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Hide Left Sidebar in File Views",
+                    "Hide the left sidebar while a diff, a file or its history fills the centre; it comes back with the graph (Esc)",
+                    &mut config.diff_hide_sidebar,
+                );
                 changed |= setting_slider_row(
                     ui,
                     "Left Sidebar Default Width",
@@ -2237,6 +2243,12 @@ fn render_diff_blame_section(
                     "Hide left sidebar during conflict resolution",
                     "Automatically collapse the left navigation sidebar while the conflict merge editor is open",
                     &mut config.conflicts_hide_sidebar,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Hide left sidebar in file views",
+                    "Collapse the left navigation sidebar while a diff, a file or its history fills the centre",
+                    &mut config.diff_hide_sidebar,
                 );
             },
         );

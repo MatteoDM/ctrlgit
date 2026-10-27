@@ -1,6 +1,8 @@
 use super::code_view::*;
 use crate::theme::*;
-use ctrlgit_core::inline_diff::{MAX_BLOCK_CHARS, TO_LINE_END, inline_block_changes};
+use ctrlgit_core::inline_diff::{MAX_BLOCK_CHARS, TO_LINE_END, inline_block_diff};
+#[cfg(test)]
+use ctrlgit_core::inline_diff::inline_block_changes;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -36,6 +38,25 @@ pub struct DiffSelectionState {
     pub picked_version: u64,
     /// The selection, `picked_version` and layout `selected_lines` was derived from.
     pub selection_seen: Option<(Option<TextSelection>, u64, u64)>,
+    /// The line at the top of the view, kept so that a new layout (another width with word
+    /// wrap, wrap toggled, the other mode, the whole file, whitespace shown) opens on it.
+    anchor: Option<ScrollAnchor>,
+}
+
+/// Where the view is scrolled, by line rather than by pixel: the line of the first row in view
+/// (by its numbers, which stay the same in another diff of the file) and how far into it.
+#[derive(Debug, Clone, Copy)]
+struct ScrollAnchor {
+    /// The layout it was taken from: a different one restores it.
+    serial: u64,
+    kind: LineKind,
+    old_num: u32,
+    new_num: u32,
+    /// Points from the row's top to the view's top (negative over the banner above it), and
+    /// the row's height then, to scale the part inside a row that now wraps differently.
+    into: f32,
+    row_h: f32,
+    at_top: bool,
 }
 
 impl DiffSelectionState {
@@ -46,6 +67,7 @@ impl DiffSelectionState {
         self.active_change = None;
         self.change_step = None;
         self.initial_focus = false;
+        self.anchor = None;
     }
 
     /// Drops the selection (and the caret) of the diff on screen, which stays where it is
@@ -57,6 +79,12 @@ impl DiffSelectionState {
         self.view.selection = None;
         self.view.dragging = None;
         self.selection_seen = None;
+    }
+
+    /// The line at the top of the view: its number in the new file (in the old one for a
+    /// removed line).
+    pub fn top_line(&self) -> Option<u32> {
+        self.anchor.map(|a| if a.kind == LineKind::Del { a.old_num } else { a.new_num })
     }
 
     /// Steps to the next (`forward = true`) or previous (`forward = false`) change block,
@@ -403,6 +431,15 @@ struct LayoutRow {
 /// Bytes the changed parts of a layout's blocks may take before they are found again.
 const INLINE_CACHE_BYTES: usize = 8 << 20;
 
+/// Characters of changed blocks a side-by-side layout compares to line them up as VS Code
+/// does (`inline_block_diff`): the comparisons run once per diff (a new width reuses them), and
+/// past this the remaining blocks go side by side in order, so a huge diff still opens at once.
+const ALIGN_BUDGET_CHARS: usize = 400_000;
+
+/// How a block's sides line up: where each group of lines that start on the same row ends,
+/// relative to the block (`BlockDiff::alignment`).
+type Alignment = Arc<[(usize, usize)]>;
+
 /// The changed parts of a block's lines, in their text with tabs expanded; an end of
 /// `TO_LINE_END` fills the rest of the row.
 enum BlockChanges {
@@ -487,6 +524,9 @@ struct DiffLayout {
     first_on_side: [u32; 2],
     /// The changed parts of the lines of the blocks drawn so far, by block.
     inline: Mutex<InlineCache>,
+    /// Side by side, how the sides of each block line up, by block (`None`: not compared,
+    /// in order).
+    alignments: Vec<Option<Alignment>>,
     /// The last Ctrl+F search and the last occurrences of the selection.
     find: MatchCache,
     occurrences: MatchCache,
@@ -494,6 +534,12 @@ struct DiffLayout {
 
 impl DiffLayout {
     fn build(text: &Arc<str>, key: LayoutKey, row_h: f32) -> Self {
+        Self::build_from(text, key, row_h, None)
+    }
+
+    /// Builds the layout, reusing what `previous` found by comparing the same text (the
+    /// changed parts of blocks, how they line up): a new width or mode costs no comparison.
+    fn build_from(text: &Arc<str>, key: LayoutKey, row_h: f32, previous: Option<&DiffLayout>) -> Self {
         static NEXT_SERIAL: AtomicU64 = AtomicU64::new(0);
         let parsed = ParsedDiff::parse(text);
         let total = parsed.lines.len();
@@ -513,10 +559,18 @@ impl DiffLayout {
             prev_on_side: Vec::new(),
             first_on_side: [NO_LINE; 2],
             inline: Mutex::new(InlineCache::default()),
+            alignments: Vec::new(),
             find: Mutex::new(None),
             occurrences: Mutex::new(None),
             parsed: ParsedDiff::default(),
         };
+        if let Some(previous) = previous.filter(|p| p.compares_like(text, &key)) {
+            // The blocks are the same: the changed parts found so far stay valid.
+            let found = previous.inline.lock().unwrap_or_else(|e| e.into_inner());
+            *layout.inline.lock().unwrap_or_else(|e| e.into_inner()) =
+                InlineCache { blocks: found.blocks.clone(), bytes: found.bytes };
+        }
+        let mut align_budget = ALIGN_BUDGET_CHARS;
         let mut y = 0.0;
         for (h, hunk) in parsed.hunks.iter().enumerate() {
             y += if h > 0 { BANNER_GAP } else { FIRST_BANNER_GAP };
@@ -579,10 +633,39 @@ impl DiffLayout {
                 y += height;
             };
             if key.split {
-                walk_split_rows(lines, |left, right| {
-                    let rows = rows_of(left, key.wrap.0).max(rows_of(right, key.wrap.1));
-                    push_row(&mut layout, left, right, rows);
-                });
+                // As walk_split_rows, but a block of removed lines and the added lines after it
+                // goes side by side the way VS Code lines it up.
+                let mut at = 0;
+                while at < lines.len() {
+                    if lines[at].kind != LineKind::Del {
+                        let (left, right) = if lines[at].kind == LineKind::Add { (None, Some(at)) } else { (Some(at), Some(at)) };
+                        let rows = rows_of(left, key.wrap.0).max(rows_of(right, key.wrap.1));
+                        push_row(&mut layout, left, right, rows);
+                        at += 1;
+                        continue;
+                    }
+                    let dels = at;
+                    while at < lines.len() && lines[at].kind == LineKind::Del {
+                        at += 1;
+                    }
+                    let adds = at;
+                    while at < lines.len() && lines[at].kind == LineKind::Add {
+                        at += 1;
+                    }
+                    let block = layout.block_of[base as usize + dels];
+                    let groups = layout.alignment(text, &parsed.lines, block, previous, &mut align_budget);
+                    let whole = [(adds - dels, at - adds)];
+                    let mut from = (0, 0);
+                    for &(old_end, new_end) in groups.as_deref().unwrap_or(&whole) {
+                        for k in 0..(old_end - from.0).max(new_end - from.1) {
+                            let left = (from.0 + k < old_end).then_some(dels + from.0 + k);
+                            let right = (from.1 + k < new_end).then_some(adds + from.1 + k);
+                            let rows = rows_of(left, key.wrap.0).max(rows_of(right, key.wrap.1));
+                            push_row(&mut layout, left, right, rows);
+                        }
+                        from = (old_end, new_end);
+                    }
+                }
             } else {
                 for line in 0..lines.len() {
                     push_row(&mut layout, Some(line), None, rows_of(Some(line), key.wrap.0));
@@ -615,6 +698,59 @@ impl DiffLayout {
     /// Whether it is the layout of `text` built as `key` asks.
     fn is_for(&self, text: &Arc<str>, key: &LayoutKey) -> bool {
         self.key == *key && std::ptr::addr_eq(self.source.as_ptr(), Arc::as_ptr(text))
+    }
+
+    /// Whether it compared the blocks of `text` as a layout built as `key` would: what it
+    /// found can be reused whatever the width or the mode.
+    fn compares_like(&self, text: &Arc<str>, key: &LayoutKey) -> bool {
+        std::ptr::addr_eq(self.source.as_ptr(), Arc::as_ptr(text))
+            && self.key.tab == key.tab
+            && self.key.ignore_trim_whitespace == key.ignore_trim_whitespace
+    }
+
+    /// How the sides of `block` line up side by side, found with its changed parts (kept for
+    /// drawing) while `budget` characters remain, or reused from `previous`; `None` puts them
+    /// side by side in order. Called while the layout is built, before `parsed` is stored.
+    fn alignment(
+        &mut self,
+        text: &str,
+        lines: &[LineSpan],
+        block: u32,
+        previous: Option<&DiffLayout>,
+        budget: &mut usize,
+    ) -> Option<Alignment> {
+        let index = block as usize;
+        if self.alignments.len() <= index {
+            self.alignments.resize(index + 1, None);
+        }
+        let reused = previous
+            .filter(|p| p.source_len == self.source_len && std::ptr::addr_eq(p.source.as_ptr(), self.source.as_ptr()))
+            .filter(|p| p.key.tab == self.key.tab && p.key.ignore_trim_whitespace == self.key.ignore_trim_whitespace)
+            .and_then(|p| p.alignments.get(index).cloned().flatten());
+        if let Some(found) = reused {
+            self.alignments[index] = Some(found.clone());
+            return Some(found);
+        }
+        let (removed, added) = self.blocks.get(index).cloned()?;
+        if removed.is_empty() || added.is_empty() {
+            return None;
+        }
+        let chars: usize = removed.clone().chain(added.clone()).map(|i| lines[i as usize].text(text).len() + 1).sum();
+        if chars > MAX_BLOCK_CHARS * 4 || chars > *budget {
+            return None;
+        }
+        *budget -= chars;
+        let (changes, alignment) = compare_block(text, lines, removed, added, &self.key);
+        let mut cache = self.inline.lock().unwrap_or_else(|e| e.into_inner());
+        let changes = Arc::new(changes);
+        let bytes = changes.heap_bytes();
+        if cache.bytes + bytes <= INLINE_CACHE_BYTES {
+            cache.bytes += bytes;
+            cache.blocks.insert(block, changes);
+        }
+        let alignment: Option<Alignment> = alignment.map(Into::into);
+        self.alignments[index] = alignment.clone();
+        alignment
     }
 
     /// The line at position `index` among all the lines.
@@ -695,29 +831,47 @@ impl DiffLayout {
     /// on one side, or too long to compare, is changed as a whole: known before any of its
     /// lines is copied.
     fn block_changes(&self, text: &str, removed: Range<u32>, added: Range<u32>) -> BlockChanges {
-        let trim = self.key.ignore_trim_whitespace;
-        if removed.is_empty() || added.is_empty() {
-            return BlockChanges::Whole;
+        compare_block(text, &self.parsed.lines, removed, added, &self.key).0
+    }
+
+    /// What keeps the view on the line at `offset` when the layout changes.
+    fn anchor_at(&self, offset: f32) -> Option<ScrollAnchor> {
+        let first = self.rows.partition_point(|r| r.top + r.height <= offset);
+        let row = self.rows.get(first)?;
+        let line = if row.left != NO_LINE { row.left } else { row.right };
+        let span = self.span(self.hunk_base(row.hunk as usize) + line);
+        Some(ScrollAnchor {
+            serial: self.serial,
+            kind: span.kind,
+            old_num: span.old_num,
+            new_num: span.new_num,
+            into: offset - row.top,
+            row_h: row.height,
+            at_top: offset <= 0.5,
+        })
+    }
+
+    /// The offset that puts `anchor`'s line where it was in the view: the line itself, or the
+    /// first one after it in the file when this diff does not show it.
+    fn offset_of(&self, anchor: &ScrollAnchor) -> Option<f32> {
+        if anchor.at_top {
+            return Some(0.0);
         }
-        // At least the characters the comparison counts: tabs only grow when expanded, and
-        // trimming the expanded line leaves the inner tabs at a character or more.
-        let mut chars = 0;
-        for index in removed.clone().chain(added.clone()) {
-            let line = self.span(index).text(text);
-            chars += if trim { line.trim() } else { line }.chars().count() + 1;
-            if chars > MAX_BLOCK_CHARS {
-                return BlockChanges::Whole;
+        let removed = anchor.kind == LineKind::Del;
+        let index = self.parsed.lines.iter().position(|line| {
+            if removed {
+                line.kind != LineKind::Add && line.old_num >= anchor.old_num
+            } else {
+                line.kind != LineKind::Del && line.new_num >= anchor.new_num
             }
-        }
-        let texts = |lines: Range<u32>| -> Vec<String> {
-            lines.map(|index| expand_tabs(self.span(index).text(text)).into_owned()).collect()
+        })?;
+        let row = self.rows.get(*self.line_row.get(index)? as usize)?;
+        let into = if anchor.into < 0.0 || anchor.row_h <= 0.0 {
+            anchor.into
+        } else {
+            (anchor.into / anchor.row_h * row.height).min(row.height - 1.0)
         };
-        let (old, new) = (texts(removed), texts(added));
-        let old: Vec<&str> = old.iter().map(String::as_str).collect();
-        let new: Vec<&str> = new.iter().map(String::as_str).collect();
-        let (old_changes, new_changes) = inline_block_changes(&old, &new, trim);
-        let ranges = |lines: Vec<Vec<Range<usize>>>| lines.into_iter().map(Vec::into_boxed_slice).collect();
-        BlockChanges::Lines(ranges(old_changes), ranges(new_changes))
+        Some((row.top + into).max(0.0))
     }
 
     /// Where line `index` sits in the content: its row's top and bottom.
@@ -739,6 +893,41 @@ impl DiffLayout {
         }
         Some((top, bottom))
     }
+}
+
+/// The changed parts of the removed and the added lines of a block, and how its sides line
+/// up side by side (`None` when it was not compared). A block with nothing on one side, or too
+/// long to compare, is changed as a whole: known before any of its lines is copied.
+fn compare_block(
+    text: &str,
+    lines: &[LineSpan],
+    removed: Range<u32>,
+    added: Range<u32>,
+    key: &LayoutKey,
+) -> (BlockChanges, Option<Vec<(usize, usize)>>) {
+    let trim = key.ignore_trim_whitespace;
+    if removed.is_empty() || added.is_empty() {
+        return (BlockChanges::Whole, None);
+    }
+    // At least the characters the comparison counts: tabs only grow when expanded, and
+    // trimming the expanded line leaves the inner tabs at a character or more.
+    let mut chars = 0;
+    for index in removed.clone().chain(added.clone()) {
+        let line = lines[index as usize].text(text);
+        chars += if trim { line.trim() } else { line }.chars().count() + 1;
+        if chars > MAX_BLOCK_CHARS {
+            return (BlockChanges::Whole, None);
+        }
+    }
+    let texts = |range: Range<u32>| -> Vec<String> {
+        range.map(|index| expand_tabs(lines[index as usize].text(text)).into_owned()).collect()
+    };
+    let (old, new) = (texts(removed), texts(added));
+    let old: Vec<&str> = old.iter().map(String::as_str).collect();
+    let new: Vec<&str> = new.iter().map(String::as_str).collect();
+    let diff = inline_block_diff(&old, &new, trim);
+    let ranges = |lines: Vec<Vec<Range<usize>>>| lines.into_iter().map(Vec::into_boxed_slice).collect();
+    (BlockChanges::Lines(ranges(diff.removed), ranges(diff.added)), Some(diff.alignment))
 }
 
 /// The cache slots of the diff view's layouts and of the Compare stream's.
@@ -1115,11 +1304,11 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                 diff_cell(ui, view, state, cell(left), left, Side::Left, row.hunk, row.left);
                 let divider = Rect::from_min_max(
                     pos2(left.left + left.width, top),
-                    pos2(right.left, bottom + 0.5),
+                    pos2(right.left, bottom),
                 );
-                ui.painter().rect_filled(divider, CornerRadius::ZERO, diff_empty_bg());
+                fill_crisp(ui.painter(), divider, diff_empty_bg());
                 ui.painter().line_segment(
-                    [pos2(divider.center().x, top), pos2(divider.center().x, bottom + 0.5)],
+                    [pos2(divider.center().x, top), pos2(divider.center().x, bottom)],
                     Stroke::new(1.0, diff_gutter_sep()),
                 );
                 diff_cell(ui, view, state, cell(right), right, Side::Right, row.hunk, row.right);
@@ -1161,14 +1350,14 @@ fn diff_cell(
     line: u32,
 ) {
     let row_h = editor_row_height();
-    let paint_rect = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() + 0.5));
+    let paint_rect = rect;
     let gutter_rect = Rect::from_min_max(paint_rect.min, pos2(rect.left() + column.gutter, paint_rect.bottom()));
     let separator = [
         pos2(gutter_rect.right(), paint_rect.top()),
         pos2(gutter_rect.right(), paint_rect.bottom()),
     ];
     if line == NO_LINE {
-        ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, diff_empty_bg());
+        fill_crisp(ui.painter(), paint_rect, diff_empty_bg());
         ui.painter().line_segment(separator, Stroke::new(1.0, diff_gutter_sep()));
         return;
     }
@@ -1222,9 +1411,9 @@ fn diff_cell(
         caret,
     };
 
-    ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, code_bg);
+    fill_crisp(ui.painter(), paint_rect, code_bg);
     if view.selectable && state.picked_lines.contains(&key) {
-        ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, selection_bg().linear_multiply(0.45));
+        fill_crisp(ui.painter(), paint_rect, selection_bg().linear_multiply(0.45));
         ui.painter().rect_stroke(
             paint_rect,
             CornerRadius::ZERO,
@@ -1236,7 +1425,7 @@ fn diff_cell(
         && state.view.dragging.is_none()
         && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p));
     if hovered {
-        ui.painter().rect_filled(paint_rect, CornerRadius::ZERO, overlay(6));
+        fill_crisp(ui.painter(), paint_rect, overlay(6));
     }
     // The caret's line, when nothing is selected, gets a frame (VS Code's line highlight).
     if caret.is_some() && selection.is_some_and(|s| s.is_empty()) && !state.picked_lines.contains(&key) {
@@ -1254,14 +1443,14 @@ fn diff_cell(
     // The gutter stays put: its background, the change stripe, line numbers and sign. The
     // lines the actions take are marked here.
     if is_selected {
-        ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, selection_bg().linear_multiply(0.85));
+        fill_crisp(ui.painter(), gutter_rect, selection_bg().linear_multiply(0.85));
     } else {
-        ui.painter().rect_filled(gutter_rect, CornerRadius::ZERO, gutter_bg);
+        fill_crisp(ui.painter(), gutter_rect, gutter_bg);
     }
     let stripe_color = if is_selected { Some(selection_stripe()) } else { stripe };
     if let Some(color) = stripe_color {
         let stripe_rect = Rect::from_min_max(paint_rect.min, pos2(paint_rect.left() + 3.0, paint_rect.bottom()));
-        ui.painter().rect_filled(stripe_rect, CornerRadius::ZERO, color);
+        fill_crisp(ui.painter(), stripe_rect, color);
     }
     let first_row_y = rect.top() + row_h * 0.5;
     let number_color = if is_selected { mix(info(), text_bright(), 0.6) } else { diff_linenum() };
@@ -1415,16 +1604,19 @@ fn render_scrolled_diff(
         ignore_trim_whitespace: options.ignore_trim_whitespace,
     };
     let mut built = false;
+    let layout_id = ui.make_persistent_id(("diff_layout", mode, file_path));
+    let previous = peek_cached::<DiffLayout>(ui.ctx(), DIFF_SLOT, layout_id).filter(|p| !p.is_for(text, &key));
     let layout = cached(
         ui,
         DIFF_SLOT,
-        ui.make_persistent_id(("diff_layout", mode, file_path)),
+        layout_id,
         |layout: &DiffLayout| layout.is_for(text, &key),
         || {
             built = true;
-            DiffLayout::build(text, key, row_h)
+            DiffLayout::build_from(text, key, row_h, previous.as_deref())
         },
     );
+    drop(previous);
     if built {
         // Switching modes builds the other layout again (a few ms on 100k lines) rather than
         // keeping both of a long diff.
@@ -1504,6 +1696,14 @@ fn render_scrolled_diff(
         .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden);
     if let Some(offset) = ui.data_mut(|d| d.remove_temp::<f32>(offset_id)) {
         area = area.vertical_scroll_offset(offset);
+    } else if let Some(offset) = state
+        .anchor
+        .filter(|anchor| anchor.serial != layout.serial)
+        .and_then(|anchor| layout.offset_of(&anchor))
+    {
+        // A new layout of the diff on screen: the same line stays at the top.
+        state.initial_focus = true;
+        area = area.vertical_scroll_offset(offset);
     } else if !state.initial_focus && !layout.blocks.is_empty() {
         state.initial_focus = true;
         state.active_change = Some(0);
@@ -1516,6 +1716,9 @@ fn render_scrolled_diff(
     let mut requested_action = None;
     let output = ui
         .scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
+            // An offset set past last frame's end (the line kept at the top of a taller
+            // layout) must not spring back towards it.
+            ui.spacing_mut().scroll.kinetic.rubber_band = false;
             area.show(ui, |ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(code_w, layout.height), Sense::hover());
                 let view = RowsView {
@@ -1536,6 +1739,7 @@ fn render_scrolled_diff(
         .inner;
     let offset = output.state.clamped_offset().y;
     let view_h = output.inner_rect.height();
+    state.anchor = layout.anchor_at(offset);
 
     // Keep the caret in view after the keyboard or the search moved it, step between change
     // blocks from the header arrows (wrapping around), and scroll while a selection is dragged
@@ -1942,21 +2146,28 @@ mod tests {
         for mode in [DiffMode::Unified, DiffMode::SideBySide] {
             let rects = render(&diff, mode, false, &mut DiffSelectionState::default())
                 .iter()
-                .filter(|clipped| matches!(clipped.shape, egui::Shape::Rect(_)))
+                .filter(|clipped| matches!(clipped.shape, egui::Shape::Rect(_) | egui::Shape::Mesh(_)))
                 .count();
             // ~30 rows on screen with a few rectangles each, and a 600px ruler.
             assert!(rects < 1500, "{mode:?}: {rects} rectangles for 18,000 lines");
         }
     }
 
-    fn rect_fills(shapes: &[egui::epaint::ClippedShape]) -> Vec<Color32> {
+    /// The filled rectangles painted, with their colour: egui's and the crisp ones
+    /// (`fill_crisp`, a mesh of one colour).
+    fn filled_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(Rect, Color32)> {
         shapes
             .iter()
             .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Rect(rect) => Some(rect.fill),
+                egui::Shape::Rect(rect) => Some((rect.rect, rect.fill)),
+                egui::Shape::Mesh(mesh) => mesh.vertices.first().map(|v| (mesh.calc_bounds(), v.color)),
                 _ => None,
             })
             .collect()
+    }
+
+    fn rect_fills(shapes: &[egui::epaint::ClippedShape]) -> Vec<Color32> {
+        filled_rects(shapes).into_iter().map(|(_, fill)| fill).collect()
     }
 
     fn render(diff: &str, mode: DiffMode, wrap: bool, selection: &mut DiffSelectionState) -> Vec<egui::epaint::ClippedShape> {
@@ -2010,13 +2221,10 @@ mod tests {
                 render_diff_content(ui, &diff, "f.rs", mode, options);
             });
             output.textures_delta.clear();
-            output
-                .shapes
-                .iter()
-                .filter_map(|clipped| match &clipped.shape {
-                    egui::Shape::Rect(rect) if rect.fill == diff_add_word_bg() => Some(rect.rect.left()),
-                    _ => None,
-                })
+            filled_rects(&output.shapes)
+                .into_iter()
+                .filter(|(_, fill)| *fill == diff_add_word_bg())
+                .map(|(rect, _)| rect.left())
                 .fold(f32::INFINITY, f32::min)
         };
         for mode in [DiffMode::Unified, DiffMode::SideBySide] {
@@ -2230,6 +2438,90 @@ mod tests {
             })
         };
         layout.rows.iter().map(|row| [side(row, row.left, true), side(row, row.right, false)]).collect()
+    }
+
+    #[test]
+    fn side_by_side_lines_up_a_modified_block_as_vs_code_does() {
+        // A parameter added and a comment inserted: paired by position, the `let` lines ended
+        // up on different rows (docs/UX_AUDIT.md, 2).
+        let text: Arc<str> = "@@ -1,3 +1,4 @@\n-fn foo(a: i32) {\n-    let x = a + 1;\n+fn foo(a: i32, b: i32) {\n+    // add b\n+    let x = a + b;\n     x\n".into();
+        let rows: Vec<[Option<String>; 2]> = split_sides(&text)
+            .into_iter()
+            .map(|sides| sides.map(|side| side.map(|(text, _)| text)))
+            .collect();
+        let s = |t: &str| Some(t.to_string());
+        assert_eq!(
+            rows,
+            [
+                [s("fn foo(a: i32) {"), s("fn foo(a: i32, b: i32) {")],
+                [None, s("    // add b")],
+                [s("    let x = a + 1;"), s("    let x = a + b;")],
+                [s("    x"), s("    x")],
+            ]
+        );
+        // A new width reuses the comparison instead of running it again.
+        let key = |wrap| LayoutKey { split: true, wrap, row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: false };
+        let first = DiffLayout::build(&text, key((0, 0)), 22.0);
+        assert!(first.alignments[0].is_some());
+        let second = DiffLayout::build_from(&text, key((30, 30)), 22.0, Some(&first));
+        assert!(Arc::ptr_eq(first.alignments[0].as_ref().unwrap(), second.alignments[0].as_ref().unwrap()));
+    }
+
+    #[test]
+    fn the_line_at_the_top_stays_there_when_the_layout_changes() {
+        // Resizing with word wrap, toggling wrap or the whole file moved the view to another
+        // line: the offset was kept in points (docs/UX_AUDIT.md, 3).
+        let long = "word ".repeat(30);
+        let mut changes = String::from("@@ -1,400 +1,400 @@\n");
+        let mut whole = String::from("@@ -1,600 +1,600 @@\n");
+        for i in 1..=600 {
+            if i <= 400 {
+                changes.push_str(&format!(" {i} {long}\n"));
+            }
+            whole.push_str(&format!(" {i} {long}\n"));
+        }
+        let changes: Arc<str> = changes.into();
+        let whole: Arc<str> = whole.into();
+        let key = |split, wrap| LayoutKey { split, wrap, row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: false };
+        let flat = DiffLayout::build(&changes, key(false, (0, 0)), 22.0);
+        let (top, _) = flat.line_span(249).unwrap();
+        let anchor = flat.anchor_at(top + 11.0).unwrap();
+        assert_eq!(anchor.new_num, 250);
+        for (text, key) in [(&changes, key(false, (40, 40))), (&changes, key(true, (20, 20))), (&whole, key(false, (0, 0)))] {
+            let other = DiffLayout::build(text, key, 22.0);
+            let offset = other.offset_of(&anchor).unwrap();
+            let back = other.anchor_at(offset).unwrap();
+            assert_eq!(back.new_num, 250, "{key:?}");
+            // Half way into the row it was, whatever the row's height now.
+            let (row_top, row_bottom) = other.line_span(other.parsed.lines.iter().position(|l| l.new_num == 250).unwrap() as u32).unwrap();
+            assert!((offset - (row_top + (row_bottom - row_top) * 0.5)).abs() < 1.0, "{key:?}: {offset} in {row_top}..{row_bottom}");
+        }
+        // Past the last line of the other diff: nothing to go back to.
+        let gone = ScrollAnchor { new_num: 1000, ..anchor };
+        assert_eq!(flat.offset_of(&gone), None);
+    }
+
+    #[test]
+    fn changed_rows_and_their_highlights_join_without_a_gap() {
+        // Highlights were drawn a pixel short at the top and the bottom, with round corners,
+        // and rows with a soft edge: a lighter line showed between consecutive changed lines.
+        let diff = "@@ -1,3 +1,3 @@\n-let a = 1;\n-let b = 2;\n-let c = 3;\n+let a = 10;\n+let b = 20;\n+let c = 30;\n";
+        for mode in [DiffMode::Unified, DiffMode::SideBySide] {
+            let rects = filled_rects(&render(diff, mode, false, &mut DiffSelectionState::default()));
+            let row_h = editor_row_height();
+            // "1" became "10": the added "0" is the changed text.
+            let words: Vec<Rect> = rects.iter().filter(|(_, c)| *c == diff_add_word_bg()).map(|(r, _)| *r).collect();
+            assert_eq!(words.len(), 3, "{mode:?}");
+            for word in &words {
+                assert!((word.height() - row_h).abs() < 0.01, "{mode:?}: a highlight takes the whole row: {word:?}");
+            }
+            let mut rows: Vec<Rect> = rects.iter().filter(|(_, c)| *c == diff_del_code_bg()).map(|(r, _)| *r).collect();
+            rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+            assert_eq!(rows.len(), 3, "{mode:?}");
+            for pair in rows.windows(2) {
+                assert_eq!(pair[0].bottom(), pair[1].top(), "{mode:?}: rows touch");
+            }
+        }
     }
 
     #[test]

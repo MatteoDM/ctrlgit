@@ -333,6 +333,7 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.fileBlame.age.oldAfterDays": 730,
   "ctrlgit.conflicts.autoResolve": false,
   "ctrlgit.conflicts.hideSidebar": true,
+  "ctrlgit.diff.hideSidebar": true,
   "ctrlgit.cherryPick.promptConfirmation": true,
   "ctrlgit.pull.rebase": true,
   "ctrlgit.pull.autostash": true,

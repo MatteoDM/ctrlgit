@@ -261,6 +261,11 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.conflicts.hideSidebar", default = "default_true")]
     pub conflicts_hide_sidebar: bool,
 
+    /// Hide the left sidebar while a file's diff, contents or history fill the centre, as
+    /// GitKraken does; it comes back with the graph.
+    #[serde(rename = "ctrlgit.diff.hideSidebar", default = "default_true")]
+    pub diff_hide_sidebar: bool,
+
     #[serde(
         rename = "ctrlgit.flowDiff.collapseUnchanged",
         default = "default_true"
@@ -797,6 +802,7 @@ impl Default for AppConfig {
             worktrees_copy_files: Vec::new(),
             conflicts_auto_resolve: default_false(),
             conflicts_hide_sidebar: default_true(),
+            diff_hide_sidebar: default_true(),
             flow_diff_collapse_unchanged: default_true(),
             diff_style: default_diff_style(),
             diff_word_wrap: default_false(),
@@ -1087,6 +1093,7 @@ mod tests {
         assert!(!config.diff_ignore_trim_whitespace);
         assert_eq!(config.git_executable_path, "");
         assert!(config.conflicts_hide_sidebar);
+        assert!(config.diff_hide_sidebar);
         assert_eq!(config.ui_theme, "dark-plus");
         assert!(config.custom_theme_colors.is_empty());
         assert!(config.custom_theme_2.is_empty());

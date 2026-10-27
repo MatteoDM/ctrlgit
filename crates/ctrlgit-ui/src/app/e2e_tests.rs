@@ -6106,3 +6106,95 @@ fn e2e_a_diff_git_cannot_give_is_shown_as_an_error() {
         assert!(!d.has("Binary file or no differences."));
     });
 }
+
+#[test]
+fn e2e_the_sidebar_steps_aside_while_a_diff_is_open() {
+    run_isolated("e2e_the_sidebar_steps_aside_while_a_diff_is_open", |area| {
+        // GitKraken hides the left panel while a file fills the centre and brings it back with
+        // the graph (docs/UX_AUDIT.md, 1).
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        assert!(d.app.is_sidebar_visible() && d.has("LOCAL"));
+        d.click_label("b.txt");
+        d.run_until("the diff of b.txt", |app| app.inspector_state.diff_content.is_some());
+        d.settle();
+        assert!(!d.app.is_sidebar_visible());
+        assert!(!d.has("LOCAL"), "the sidebar is not drawn");
+
+        // Shown by hand, it stays for this diff only.
+        d.key(Key::B, Modifiers::COMMAND | Modifiers::SHIFT);
+        d.settle();
+        assert!(d.app.is_sidebar_visible() && d.has("LOCAL"));
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert!(d.app.inspector_state.selected_file.is_none());
+        assert!(d.app.is_sidebar_visible());
+        d.click_label("b.txt");
+        d.run_until("the diff again", |app| app.inspector_state.diff_content.is_some());
+        assert!(!d.app.is_sidebar_visible(), "hidden again for the next diff");
+        assert!(d.app.config.show_sidebar, "the sidebar setting itself is untouched");
+
+        // Off in Settings: the sidebar stays.
+        d.key(Key::Escape, Modifiers::NONE);
+        d.app.config.diff_hide_sidebar = false;
+        d.click_label("b.txt");
+        d.run_until("the diff with the setting off", |app| app.inspector_state.diff_content.is_some());
+        assert!(d.app.is_sidebar_visible());
+    });
+}
+
+#[test]
+fn e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file() {
+    run_isolated("e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file", |area| {
+        // GitKraken keeps the line you are reading; CtrlGit kept the offset in points, so a new
+        // width with word wrap, wrap itself or the whole file showed another part of the file
+        // (docs/UX_AUDIT.md, 3).
+        let repo = fixture_repo(area);
+        let long = "lorem ipsum dolor sit amet ".repeat(8);
+        let original: String = (1..=300).map(|i| format!("line {i} {long}\n")).collect();
+        fs::write(repo.join("long.txt"), &original).expect("write");
+        git(&repo, &["add", "long.txt"]);
+        git(&repo, &["commit", "-qm", "long file"]);
+        let changed: String = original
+            .lines()
+            .enumerate()
+            .map(|(i, line)| if i % 40 == 5 { format!("{line} changed\n") } else { format!("{line}\n") })
+            .collect();
+        fs::write(repo.join("long.txt"), changed).expect("write");
+        let mut d = Driver::open(&repo);
+        d.click_label("long.txt");
+        d.run_until("the diff", |app| app.inspector_state.diff_content.as_deref().is_some_and(|t| t.contains("changed")));
+        d.settle();
+        d.step(vec![Event::PointerMoved(pos2(500.0, 500.0))]);
+        for _ in 0..8 {
+            d.step(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -120.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            }]);
+        }
+        // The wheel scrolls smoothly over the next frames: wait until it stops.
+        for _ in 0..120 {
+            d.step(Vec::new());
+        }
+        let top = d.app.inspector_state.diff_selection.top_line().expect("a line at the top");
+        assert!(top > 20, "scrolled into the file: {top}");
+
+        let mut check = |d: &mut Driver, what: &str| {
+            d.settle();
+            assert_eq!(d.app.inspector_state.diff_selection.top_line(), Some(top), "after {what}");
+        };
+        d.key(Key::Z, Modifiers::ALT);
+        check(&mut d, "turning word wrap on");
+        d.viewport = vec2(1100.0, 900.0);
+        check(&mut d, "a narrower window with word wrap");
+        d.click_label("Show Full File");
+        d.run_until("the whole file", |app| app.inspector_state.diff_content.as_deref().is_some_and(|t| t.contains(" line 1 ")));
+        check(&mut d, "showing the whole file");
+        d.key(Key::Z, Modifiers::ALT);
+        check(&mut d, "turning word wrap off");
+        d.viewport = VIEWPORT;
+    });
+}

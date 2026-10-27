@@ -36,6 +36,29 @@ pub fn inline_block_changes(
     new: &[&str],
     ignore_trim_whitespace: bool,
 ) -> (LineChanges, LineChanges) {
+    let diff = inline_block_diff(old, new, ignore_trim_whitespace);
+    (diff.removed, diff.added)
+}
+
+/// What [`inline_block_diff`] finds in a block of replaced lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockDiff {
+    /// The changed parts of each removed line, and of each added line.
+    pub removed: LineChanges,
+    pub added: LineChanges,
+    /// How the two sides line up side by side, as VS Code's diff editor lines them up: the
+    /// block is cut into groups that start on the same row, each given by where it ends (the
+    /// removed and the added line after it). In a group the lines go side by side in order and
+    /// the shorter side is padded at its end. The last group ends at the end of both sides.
+    pub alignment: Vec<(usize, usize)>,
+}
+
+/// [`inline_block_changes`], and how the two sides line up (`BlockDiff::alignment`): a line
+/// that starts or ends with text the other side kept goes beside its counterpart, so a line
+/// inserted in the middle of a modified block takes a row of its own instead of pushing every
+/// following line out of line. Ported from `computeRangeAlignment` in VS Code's
+/// `diffEditorViewZones.ts`.
+pub fn inline_block_diff(old: &[&str], new: &[&str], ignore_trim_whitespace: bool) -> BlockDiff {
     #[allow(clippy::single_range_in_vec_init)]
     let whole = |lines: &[&str]| {
         lines
@@ -43,13 +66,18 @@ pub fn inline_block_changes(
             .map(|_| vec![0..TO_LINE_END])
             .collect::<Vec<_>>()
     };
+    let as_a_whole = || BlockDiff {
+        removed: whole(old),
+        added: whole(new),
+        alignment: vec![(old.len(), new.len())],
+    };
     if old.is_empty() || new.is_empty() {
-        return (whole(old), whole(new));
+        return as_a_whole();
     }
     let s1 = Slice::new(old, ignore_trim_whitespace);
     let s2 = Slice::new(new, ignore_trim_whitespace);
     if s1.len() + s2.len() > MAX_BLOCK_CHARS as isize {
-        return (whole(old), whole(new));
+        return as_a_whole();
     }
     let mut diffs = if s1.len() + s2.len() < 500 {
         dynamic_programming_diff(&s1, &s2)
@@ -62,11 +90,63 @@ pub fn inline_block_changes(
     diffs = remove_very_short_matching_text_between_long_diffs(&s1, &s2, diffs);
 
     let (mut removed, mut added) = (vec![Vec::new(); old.len()], vec![Vec::new(); new.len()]);
-    for diff in diffs {
+    for diff in &diffs {
         s1.translate(diff.a, old, &mut removed);
         s2.translate(diff.b, new, &mut added);
     }
-    (removed, added)
+    let alignment = align(&s1, &s2, old, new, &diffs);
+    BlockDiff { removed, added, alignment }
+}
+
+/// Where the groups of lines that start on the same row end (see `BlockDiff::alignment`):
+/// before the line of each change that has kept text before it on both sides, and before the
+/// line where it ends when the removed side keeps text after it, as VS Code aligns them.
+fn align(s1: &Slice, s2: &Slice, old: &[&str], new: &[&str], diffs: &[SeqDiff]) -> Vec<(usize, usize)> {
+    // The line and the column (in characters of the whole line, trimmed whitespace included)
+    // of an offset; the line is the side's length past its last line break.
+    let position = |slice: &Slice, offset: isize| {
+        let line = slice.line_of(offset);
+        let column = match slice.trimmed.get(line) {
+            Some(lead) => (offset - slice.line_starts[line]) as usize + lead,
+            None => 0,
+        };
+        (line, column)
+    };
+    let mut points: Vec<(usize, usize)> = Vec::new();
+    let (mut last, mut first) = ((0, 0), true);
+    let mut emit = |at: (usize, usize), force: bool| {
+        if at.0 < last.0 || at.1 < last.1 {
+            return;
+        }
+        if first {
+            first = false;
+        } else if !force && (at.0 == last.0 || at.1 == last.1) {
+            // It would cut a line that is already aligned.
+            return;
+        }
+        if at == last {
+            return;
+        }
+        points.push(at);
+        last = at;
+    };
+    for diff in diffs {
+        let (a, b) = (position(s1, diff.a.start), position(s2, diff.b.start));
+        if a.1 > 0 && b.1 > 0 {
+            // Kept text before the change on this line: the line goes beside its counterpart.
+            emit((a.0, b.0), false);
+        }
+        let (a, b) = (position(s1, diff.a.end), position(s2, diff.b.end));
+        if old.get(a.0).is_some_and(|line| a.1 < line.chars().count()) {
+            // Kept text after the change: the line it ends on goes beside its counterpart.
+            emit((a.0, b.0), false);
+        }
+    }
+    emit((old.len(), new.len()), true);
+    if points.last() != Some(&(old.len(), new.len())) {
+        points.push((old.len(), new.len()));
+    }
+    points
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -806,6 +886,57 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    /// The rows of a block side by side: (removed line, added line) by the alignment.
+    fn rows<'a>(old: &[&'a str], new: &[&'a str], trim: bool) -> Vec<(Option<&'a str>, Option<&'a str>)> {
+        let diff = inline_block_diff(old, new, trim);
+        let mut rows = Vec::new();
+        let mut from = (0, 0);
+        for &(a, b) in &diff.alignment {
+            for k in 0..(a - from.0).max(b - from.1) {
+                rows.push((old.get(from.0 + k).filter(|_| from.0 + k < a).copied(), new.get(from.1 + k).filter(|_| from.1 + k < b).copied()));
+            }
+            from = (a, b);
+        }
+        rows
+    }
+
+    #[test]
+    fn a_line_inserted_inside_a_modified_block_takes_its_own_row() {
+        // Paired by position, `let` went beside the comment and everything after it slid down
+        // a row; VS Code keeps each line beside its counterpart.
+        let old = ["fn foo(a: i32) {", "    let x = a + 1;"];
+        let new = ["fn foo(a: i32, b: i32) {", "    // add b", "    let x = a + b;"];
+        assert_eq!(
+            rows(&old, &new, false),
+            [
+                (Some(old[0]), Some(new[0])),
+                (None, Some(new[1])),
+                (Some(old[1]), Some(new[2])),
+            ]
+        );
+        // A line removed in the middle: the padding is on the right, where it is missing.
+        assert_eq!(
+            rows(&new, &old, false),
+            [
+                (Some(new[0]), Some(old[0])),
+                (Some(new[1]), None),
+                (Some(new[2]), Some(old[1])),
+            ]
+        );
+    }
+
+    #[test]
+    fn unrelated_lines_and_long_blocks_go_side_by_side_in_order() {
+        let old = ["alpha beta gamma", "delta"];
+        let new = ["one two three", "four", "five"];
+        assert_eq!(inline_block_diff(&old, &new, false).alignment.last(), Some(&(2, 3)));
+        assert_eq!(rows(&old, &new, false)[0], (Some(old[0]), Some(new[0])));
+        assert_eq!(rows(&old, &new, false).len(), 3);
+        let long = "x".repeat(MAX_BLOCK_CHARS);
+        assert_eq!(inline_block_diff(&[&long], &["y"], false).alignment, [(1, 1)]);
+        assert_eq!(inline_block_diff(&[], &["y"], false).alignment, [(0, 1)]);
     }
 
     #[test]
