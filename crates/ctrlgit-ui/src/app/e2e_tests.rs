@@ -2267,6 +2267,8 @@ fn e2e_stash_of_only_untracked_files_lists_shows_and_applies_them() {
                     .is_some_and(|diff| diff.contains("+hello untracked"))
             });
 
+            // The sidebar stepped aside for the diff: back to the graph to reach the stash.
+            d.key(Key::Escape, Modifiers::NONE);
             d.context_click_label("Stash stash@{0}");
             d.click_label("📥 Apply Stash (keep in list)");
             d.run_until("the stash to be applied", |app| !app.git_action_running);
@@ -6182,7 +6184,7 @@ fn e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file() {
         let top = d.app.inspector_state.diff_selection.top_line().expect("a line at the top");
         assert!(top > 20, "scrolled into the file: {top}");
 
-        let mut check = |d: &mut Driver, what: &str| {
+        let check = |d: &mut Driver, what: &str| {
             d.settle();
             assert_eq!(d.app.inspector_state.diff_selection.top_line(), Some(top), "after {what}");
         };
@@ -6196,5 +6198,137 @@ fn e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file() {
         d.key(Key::Z, Modifiers::ALT);
         check(&mut d, "turning word wrap off");
         d.viewport = VIEWPORT;
+    });
+}
+
+#[test]
+fn e2e_the_file_of_a_diff_is_edited_completed_and_saved() {
+    run_isolated("e2e_the_file_of_a_diff_is_edited_completed_and_saved", |area| {
+        // GitKraken shows a diff's file whole and lets you edit it; CtrlGit had only the diff
+        // (docs/UX_AUDIT.md, 5).
+        let repo = fixture_repo(area);
+        fs::write(repo.join("dir/b.txt"), "bee changed\nbumblebee\n").expect("write");
+        let mut d = Driver::open(&repo);
+        d.click_label("b.txt");
+        d.run_until("the diff", |app| app.inspector_state.diff_content.as_deref().is_some_and(|t| t.contains("bumblebee")));
+        d.click_label("Show the File, to Edit It (Ctrl+S saves)");
+        d.settle();
+        assert!(d.app.diff_file_mode);
+        // The editor draws the file as one text.
+        let text = d.texts.iter().find(|hit| hit.text.contains("bumblebee")).map(|hit| hit.center).expect("the file's text is shown");
+        d.click(text);
+        d.key(Key::End, Modifiers::COMMAND);
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.type_text("bum");
+        // The words of the file are offered: Enter takes the first.
+        assert!(d.has("bumblebee") && d.has("↑↓ choose · Enter/Tab insert · Esc close"), "{:?}", d.app.editors.get("dir/b.txt").map(|e| e.text.clone()));
+        d.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(d.app.editors["dir/b.txt"].text, "bee changed\nbumblebee\nbumblebee");
+        // Enter keeps the indentation; Tab indents.
+        d.key(Key::Enter, Modifiers::NONE);
+        d.key(Key::Tab, Modifiers::NONE);
+        d.type_text("x");
+        assert_eq!(d.app.editors["dir/b.txt"].text, "bee changed\nbumblebee\nbumblebee\n    x");
+        // Ctrl+Z is the text's undo (egui groups the typing of a moment), never the app's Undo.
+        let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
+        d.key(Key::Z, Modifiers::COMMAND);
+        let undone = d.app.editors["dir/b.txt"].text.clone();
+        assert!(!undone.ends_with("    x") && undone.starts_with("bee changed\nbumblebee"), "{undone:?}");
+        assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]), head);
+        d.app.editors.get_mut("dir/b.txt").unwrap().text = "bee changed\nbumblebee\nbumblebee".into();
+        assert!(d.app.unsaved_work(false).iter().any(|r| r.contains("dir/b.txt")), "leaving would lose it");
+        assert_eq!(fs::read_to_string(repo.join("dir/b.txt")).unwrap(), "bee changed\nbumblebee\n", "not saved yet");
+
+        d.key(Key::S, Modifiers::COMMAND);
+        assert_eq!(fs::read_to_string(repo.join("dir/b.txt")).unwrap(), "bee changed\nbumblebee\nbumblebee");
+        assert!(d.app.unsaved_work(false).is_empty());
+        d.run_until("the diff to follow the saved file", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|t| t.matches("+bumblebee").count() == 2 && t.contains("No newline"))
+        });
+        // Esc leaves the text first, then closes the diff.
+        d.key(Key::Escape, Modifiers::NONE);
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(d.app.inspector_state.selected_file.is_none());
+    });
+}
+
+#[test]
+fn e2e_the_file_of_a_commit_is_shown_as_committed() {
+    run_isolated("e2e_the_file_of_a_commit_is_shown_as_committed", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("second");
+        d.run_until("the commit's files", |app| app.commit_detail.is_some());
+        d.settle();
+        d.click_label("a.txt");
+        d.run_until("the diff", |app| app.inspector_state.diff_content.is_some());
+        d.click_label("Show the File as Committed");
+        d.settle();
+        assert!(d.has("two"), "{:?}", d.visible_labels());
+        assert!(d.app.editors.is_empty(), "a committed file is not edited");
+    });
+}
+
+#[test]
+fn e2e_the_history_of_a_file_lists_its_commits_and_their_diffs() {
+    run_isolated("e2e_the_history_of_a_file_lists_its_commits_and_their_diffs", |area| {
+        // Next to Blame, GitKraken has the file's History (docs/UX_AUDIT.md, 6).
+        let repo = fixture_repo(area);
+        git(&repo, &["mv", "a.txt", "renamed.txt"]);
+        git(&repo, &["commit", "-qm", "rename a"]);
+        fs::write(repo.join("renamed.txt"), "one\ntwo\nthree\n").expect("write");
+        git(&repo, &["commit", "-qam", "add three"]);
+        fs::write(repo.join("renamed.txt"), "one\ntwo\nthree\nfour\n").expect("write");
+        let mut d = Driver::open(&repo);
+        d.click_label("renamed.txt");
+        d.run_until("the diff", |app| app.inspector_state.diff_content.as_deref().is_some_and(|t| t.contains("+four")));
+        d.click_label("File History");
+        d.run_until("the history and the first commit's diff", |app| {
+            app.file_history.as_ref().is_some_and(|h| {
+                matches!(&h.entries, Some(Ok(e)) if e.len() == 4)
+                    && h.diff.as_ref().is_some_and(|(_, d)| d.as_deref().is_ok_and(|d| d.contains("+three")))
+            })
+        });
+        d.settle();
+        assert!(d.has("add three") && d.has("rename a") && d.has("second") && d.has("base"), "{:?}", d.visible_labels());
+        assert!(!d.app.is_sidebar_visible());
+
+        // ↓ goes to the next commit; the older ones know the file by its old name.
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.run_until("the diff of 'second'", |app| {
+            app.file_history.as_ref().is_some_and(|h| h.diff.as_ref().is_some_and(|(_, d)| d.as_deref().is_ok_and(|d| d.contains("+two"))))
+        });
+        assert_eq!(d.app.file_history.as_ref().unwrap().selected_entry().unwrap().path, "a.txt");
+
+        // A double click shows the commit in the graph.
+        let base = git_stdout(&repo, &["rev-parse", "HEAD~3"]).trim().to_string();
+        let row = d.target("base").expect("the oldest commit");
+        d.step(vec![Event::PointerMoved(row)]);
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                d.step(vec![Event::PointerButton { pos: row, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+            }
+        }
+        d.settle();
+        assert!(d.app.inspector_state.selected_file.is_none() && !d.app.diff_history_active);
+        assert_eq!(d.app.selected_hashes.iter().collect::<Vec<_>>(), [&base], "the double-clicked commit is selected");
+    });
+}
+
+#[test]
+fn e2e_the_file_view_has_the_history_too() {
+    run_isolated("e2e_the_file_view_has_the_history_too", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.app.open_editor_file("a.txt".into());
+        d.settle();
+        d.click_label("File History");
+        d.run_until("the history", |app| app.file_history.as_ref().is_some_and(|h| matches!(&h.entries, Some(Ok(e)) if e.len() == 2)));
+        d.settle();
+        assert!(d.has("second") && d.has("base"), "{:?}", d.visible_labels());
+        d.click_label("File History");
+        d.settle();
+        assert!(!d.app.editor_history_active && d.has("two"), "back to the file: {} {:?}", d.app.editor_history_active, d.visible_labels());
     });
 }

@@ -191,7 +191,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             .is_none()
         );
         render_diff_content(ui, &diff_text, "src/file.rs", DiffMode::Unified, DiffViewOptions::default());
-        assert!(render_unified(ui, &diff_text, &mut selection, true, false, false).is_none());
+        assert!(render_unified(ui, &diff_text, "f.rs", &mut selection, true, false, false).is_none());
         assert!(
             render_diff_viewer(
                 ui,
@@ -228,9 +228,11 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                     encoding: "UTF-8",
                     encoding_guessed: false,
                     invalid_text: false,
+                    history_active: false,
                 },
                 &mut TextRequests::default(),
                 &mut CodeViewState::default(),
+                &mut |_| {},
             )
             .is_none()
         );

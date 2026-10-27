@@ -1,4 +1,5 @@
 use super::code_view::*;
+use crate::syntax::{Highlights, SyntaxLine, colored_ranges, highlights};
 use crate::theme::*;
 use ctrlgit_core::inline_diff::{MAX_BLOCK_CHARS, TO_LINE_END, inline_block_diff};
 #[cfg(test)]
@@ -184,7 +185,7 @@ pub fn render_diff_content(ui: &mut Ui, diff_text: &Arc<str>, file_path: &str, m
     let mut dummy_sel = DiffSelectionState::default();
     match mode {
         DiffMode::Unified => {
-            let _ = render_unified(ui, diff_text, &mut dummy_sel, false, false, ignore_trim_whitespace);
+            let _ = render_unified(ui, diff_text, file_path, &mut dummy_sel, false, false, ignore_trim_whitespace);
         }
         DiffMode::SideBySide => {
             render_side_by_side_embedded(ui, diff_text, file_path, ignore_trim_whitespace);
@@ -834,6 +835,31 @@ impl DiffLayout {
         compare_block(text, &self.parsed.lines, removed, added, &self.key).0
     }
 
+    /// The lines to highlight: the old side (removed and context lines) and the new side
+    /// (added and context lines) as two streams, each starting over at every hunk; a context
+    /// line's colours are its new side's.
+    fn syntax_lines(&self) -> Vec<SyntaxLine> {
+        let mut out = Vec::with_capacity(self.parsed.lines.len() * 3 / 2);
+        for hunk in &self.parsed.hunks {
+            let mut started = [false; 2];
+            for span in &self.parsed.lines[hunk.lines.start as usize..hunk.lines.end as usize] {
+                let mut push = |stream: u8, keep: bool| {
+                    let restart = !std::mem::replace(&mut started[stream as usize], true);
+                    out.push(SyntaxLine { range: span.start..span.end, stream, restart, keep });
+                };
+                match span.kind {
+                    LineKind::Del => push(0, true),
+                    LineKind::Add => push(1, true),
+                    LineKind::Context => {
+                        push(0, false);
+                        push(1, true);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// What keeps the view on the line at `offset` when the layout changes.
     fn anchor_at(&self, offset: f32) -> Option<ScrollAnchor> {
         let first = self.rows.partition_point(|r| r.top + r.height <= offset);
@@ -1085,6 +1111,8 @@ struct RowsView<'a> {
     is_staged: bool,
     find: Option<&'a MatchList>,
     occurrences: Option<&'a MatchList>,
+    /// Syntax colours of each line, by its position among all the lines, once highlighted.
+    syntax: Option<&'a Highlights>,
 }
 
 /// Where the pointer is in the diff: a side, a place in a line, and whether it is over the
@@ -1125,6 +1153,7 @@ fn hit_test(ui: &Ui, view: &RowsView, pos: Pos2, side: Option<u8>) -> Option<Hit
             top: view.top + row.top,
             wrap: column.wrap,
             caret: None,
+            tokens: &[],
         };
         let col = nearest_byte(ui.painter(), editor_row_height(), &code, pos);
         return Some(Hit { side, at: TextPos::new(line, col), in_gutter });
@@ -1385,7 +1414,13 @@ fn diff_cell(
         DiffLine::Context { .. } => (diff_gutter_bg(), diff_code_bg(), None, text_primary(), Color32::TRANSPARENT),
     };
 
-    let text = expand_tabs(line_text(&diff_line));
+    let raw = line_text(&diff_line);
+    let text = expand_tabs(raw);
+    let tokens = view
+        .syntax
+        .and_then(|found| found.lines.get(index as usize))
+        .map(|tokens| colored_ranges(raw, tokens))
+        .unwrap_or_default();
     let mut highlights = Vec::new();
     let mut code_bg = code_bg;
     if !matches!(diff_line, DiffLine::Context { .. }) {
@@ -1409,6 +1444,7 @@ fn diff_cell(
         top: rect.top(),
         wrap: column.wrap,
         caret,
+        tokens: &tokens,
     };
 
     fill_crisp(ui.painter(), paint_rect, code_bg);
@@ -1624,6 +1660,7 @@ fn render_scrolled_diff(
         forget_cached::<DiffLayout>(ui.ctx(), DIFF_SLOT, ui.make_persistent_id(("diff_layout", other, file_path)));
     }
     let doc = DiffDoc { text, layout: &layout, split };
+    let syntax = highlights(ui.ctx(), ui.make_persistent_id(("diff_syntax", file_path)), text, file_path, || layout.syntax_lines());
 
     // The keyboard moves the caret before anything is drawn.
     if let Some(text) = state.view.handle_keys(ui, &doc) {
@@ -1732,6 +1769,7 @@ fn render_scrolled_diff(
                     is_staged,
                     find: find.as_deref(),
                     occurrences: occurrences.as_deref(),
+                    syntax: syntax.as_deref(),
                 };
                 requested_action = paint_rows(ui, &view, state);
             })
@@ -1900,6 +1938,7 @@ fn paint_slide_bars(ui: &mut Ui, bar: Rect, columns: &mut [Column], file_path: &
 pub fn render_unified(
     ui: &mut Ui,
     text: &Arc<str>,
+    file_path: &str,
     selection_state: &mut DiffSelectionState,
     is_working_tree: bool,
     is_staged: bool,
@@ -1937,6 +1976,7 @@ pub fn render_unified(
     column.scroll_x = view.left() - start.x;
     let columns = [column];
     let doc = DiffDoc { text, layout: &layout, split: false };
+    let syntax = highlights(ui.ctx(), embedded_layout_id(text, false).with("syntax"), text, file_path, || layout.syntax_lines());
     let rows = RowsView {
         doc: &doc,
         top: rect.top(),
@@ -1948,6 +1988,7 @@ pub fn render_unified(
         is_staged,
         find: None,
         occurrences: None,
+        syntax: syntax.as_deref(),
     };
     paint_rows(ui, &rows, selection_state)
 }
@@ -2008,6 +2049,7 @@ fn render_side_by_side_embedded(ui: &mut Ui, text: &Arc<str>, file_path: &str, i
     let (rect, _) = ui.allocate_exact_size(vec2(avail_w, layout.height), Sense::hover());
     let mut dummy_sel = DiffSelectionState::default();
     let doc = DiffDoc { text, layout: &layout, split: true };
+    let syntax = highlights(ui.ctx(), embedded_layout_id(text, true).with("syntax"), text, file_path, || layout.syntax_lines());
     let rows = RowsView {
         doc: &doc,
         top: rect.top(),
@@ -2019,6 +2061,7 @@ fn render_side_by_side_embedded(ui: &mut Ui, text: &Arc<str>, file_path: &str, i
         is_staged: false,
         find: None,
         occurrences: None,
+        syntax: syntax.as_deref(),
     };
     let _ = paint_rows(ui, &rows, &mut dummy_sel);
 
@@ -2499,6 +2542,40 @@ mod tests {
         // Past the last line of the other diff: nothing to go back to.
         let gone = ScrollAnchor { new_num: 1000, ..anchor };
         assert_eq!(flat.offset_of(&gone), None);
+    }
+
+    #[test]
+    fn the_code_of_a_diff_takes_its_syntax_colours_once_highlighted() {
+        // Plain text until the worker has highlighted the diff, then VS Code's colours.
+        let diff: Arc<str> = "@@ -1,2 +1,2 @@\n-fn old() {}\n+fn new() { let s = \"text\"; }\n // done\n".into();
+        let ctx = egui::Context::default();
+        let mut mode = DiffMode::Unified;
+        let mut selection = DiffSelectionState::default();
+        let keyword = crate::syntax::Token::Keyword.color().unwrap();
+        let string = crate::syntax::Token::String.color().unwrap();
+        let colours = |shapes: &[egui::epaint::ClippedShape]| -> Vec<Color32> {
+            shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.sections.iter().map(|s| s.format.color).collect::<Vec<_>>()),
+                    _ => None,
+                })
+                .flatten()
+                .collect()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                render_diff_viewer(ui, &diff, "src/lib.rs", &mut mode, &mut selection, false, false, DiffViewOptions::default());
+            });
+            output.textures_delta.clear();
+            let found = colours(&output.shapes);
+            if found.contains(&keyword) && found.contains(&string) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "no syntax colours: {found:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     #[test]

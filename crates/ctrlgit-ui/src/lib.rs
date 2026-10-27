@@ -13,6 +13,7 @@ pub mod modals;
 pub mod rebase_editor;
 pub mod settings;
 pub mod sidebar;
+pub mod syntax;
 pub mod theme;
 pub mod theme_picker;
 

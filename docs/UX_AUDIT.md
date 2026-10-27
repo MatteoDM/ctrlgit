@@ -13,9 +13,9 @@ Ogni voce dice cosa succedeva, cosa ci si aspetta, cosa è stato fatto e quale t
 | 1 | La sidebar sinistra si nasconde quando un file occupa il centro, e torna col grafo | **Fatto** | `e2e_the_sidebar_steps_aside_while_a_diff_is_open` |
 | 2 | Diff come VS Code: righe allineate dentro un blocco modificato, nessuno spazio tra le evidenziazioni | **Fatto** | `a_line_inserted_inside_a_modified_block_takes_its_own_row`, `unrelated_lines_and_long_blocks_go_side_by_side_in_order` (`inline_diff.rs`), `side_by_side_lines_up_a_modified_block_as_vs_code_does`, `changed_rows_and_their_highlights_join_without_a_gap` (`diff_view.rs`) |
 | 3 | La riga in vista resta la stessa dopo resize, a capo, file intero | **Fatto** | `the_line_at_the_top_stays_there_when_the_layout_changes` (`diff_view.rs`), `e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file` |
-| 4 | Evidenziazione della sintassi e completamento di base | Da fare | |
-| 5 | Dal diff, il file intero modificabile come in un editor | Da fare | |
-| 6 | Cronologia del file accanto al blame | Da fare | |
+| 4 | Evidenziazione della sintassi e completamento di base | **Fatto** (colori ~200 linguaggi; completamento per parole, senza language server) | `common_languages_are_recognised_and_coloured`, `a_new_hunk_starts_the_grammar_over_and_streams_are_separate`, `ranges_follow_expanded_tabs` (`syntax.rs`), `the_code_of_a_diff_takes_its_syntax_colours_once_highlighted` (`diff_view.rs`), `completion_offers_the_words_of_the_file` (`code_editor.rs`) |
+| 5 | Dal diff, il file intero modificabile come in un editor | **Fatto** | `enter_keeps_the_indentation_and_opens_a_block`, `brackets_close_themselves_and_are_stepped_over`, `tab_and_shift_tab_indent_and_outdent_the_selected_lines`, `line_endings_and_indentation_follow_the_file`, `a_line_keeps_its_colours_while_an_edit_above_moves_it` (`code_editor.rs`), `e2e_the_file_of_a_diff_is_edited_completed_and_saved`, `e2e_the_file_of_a_commit_is_shown_as_committed` |
+| 6 | Cronologia del file accanto al blame | **Fatto** | `file_history_follows_the_file_across_a_rename` (`tests/ops_workflows_e2e.rs`), `e2e_the_history_of_a_file_lists_its_commits_and_their_diffs`, `e2e_the_file_view_has_the_history_too` |
 
 ---
 
@@ -75,3 +75,50 @@ Vale anche per un diff ricaricato dopo lo stage di alcune righe. La vista del fi
 meccanismo per riga. Trovato con il test: lo scroll di egui faceva "rimbalzare" un offset oltre
 la fine del contenuto del frame prima (il layout a capo è più alto) e lo riportava indietro per
 inerzia; nelle viste di codice il rimbalzo è spento (`kinetic.rubber_band = false`).
+
+## 4. Evidenziazione della sintassi e "intellisense di base"
+
+**Prima**: nessun colore nel codice (`syntect` era stato tolto come dipendenza non usata).
+
+**Ora** (`syntax.rs`): le grammatiche di Sublime Text e quelle aggiuntive di `bat` (`two-face`,
+circa 200 linguaggi: Rust, TypeScript/TSX, Python, Go, Java, Kotlin, Swift, C/C++, C#, PHP, Ruby,
+shell, HTML, CSS/SCSS, JSON, YAML, TOML, Markdown, SQL, Dockerfile, Makefile, CMake, Vue,
+Svelte, Zig, Dart…), con il motore regex in Rust puro (nessuna libreria C da compilare su
+Windows e macOS). Il riconoscimento usa nome, estensione o la riga `#!`. Un tema interno
+traduce gli scope in categorie di token, dipinte con i colori Dark+ o Light+ di VS Code secondo
+il tema. Il lavoro gira su un thread, l'ultima richiesta per prima, e si interrompe se nessuno
+vuole più il risultato (trovato dai test sotto carico: un diff enorme abbandonato teneva
+occupato il worker). Nei diff il lato vecchio e quello nuovo sono due flussi, ripartiti a ogni
+hunk; le righe di contesto alimentano entrambi. Righe oltre 4 000 caratteri restano senza colori.
+
+"Intellisense" nel senso di VS Code con un'estensione di linguaggio (tipi, definizioni, errori)
+richiede un language server per linguaggio: fuori dallo scopo di un client git. Quello che VS
+Code fa senza estensioni c'è, nell'editor del punto 5: completamento con le parole del file
+(`editor.wordBasedSuggestions`), indentazione automatica, parentesi chiuse da sole.
+
+## 5. Il file intero, modificabile
+
+**Prima**: dal diff si vedevano solo le modifiche; il file intero solo dalla scheda *Files*, in
+sola lettura.
+
+**Ora**: il pulsante **File** nell'header del diff mostra il file. Se il diff è del working tree,
+il file su disco in un editor (`code_editor.rs`): numeri di riga, colori, `Ctrl+S` salva
+mantenendo `\r\n` o `\n`, `Ctrl+Z` della digitazione, Invio che mantiene l'indentazione (un
+livello in più dopo `{ [ ( :`), Tab con quello che il file usa, Tab/Shift+Tab su una selezione,
+parentesi chiuse da sole, completamento con le parole del file. Le modifiche non salvate restano
+per percorso mentre si guardano altri file (*File ● unsaved*), e uscire dal repository o dall'app
+lo chiede prima. Dopo il salvataggio il diff si aggiorna. Per un commit il file è quello del
+commit, in sola lettura (`ops::file_at_revision`). `Esc` mentre si scrive esce dal testo e non
+chiude il diff (prima la gestione globale di `Esc` e `Alt+←` lo chiudeva).
+
+## 6. Cronologia del file
+
+**Ora**: **File History** accanto al Blame, nel diff e nella vista file: i commit che hanno
+toccato il file (`git log --follow -M`, percorsi letterali: `[` e `*` nei nomi non sono pattern),
+con autore, data, hash e l'eventuale rinomina; a destra il diff del file nel commit scelto, con
+il nome che il file aveva allora. `↑`/`↓` scorrono i commit, il doppio clic mostra il commit nel
+grafo. Al massimo 2 000 commit.
+
+Trovato col test: il corpo della cronologia nella vista file era posato sull'intero riquadro,
+header compreso, e le righe dell'elenco coprivano il pulsante per chiuderla.
+

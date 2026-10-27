@@ -147,6 +147,34 @@ pub struct CodeLine<'a> {
     pub wrap: usize,
     /// Where the caret is in this line, if it is.
     pub caret: Option<usize>,
+    /// Syntax colours: byte ranges of `text` and their colour (`color` elsewhere).
+    pub tokens: &'a [(Range<usize>, Color32)],
+}
+
+/// The galley of `range` of `line.text`, in its syntax colours when it has some.
+fn row_galley(painter: &Painter, line: &CodeLine, range: Range<usize>) -> Arc<egui::Galley> {
+    let row_text = &line.text[range.clone()];
+    if line.tokens.is_empty() {
+        return painter.layout_no_wrap(row_text.to_string(), font_editor(), line.color);
+    }
+    let mut job = egui::text::LayoutJob::default();
+    let format = |color| egui::TextFormat::simple(font_editor(), color);
+    let mut at = range.start;
+    for (token, color) in line.tokens {
+        let (start, end) = (token.start.max(at), token.end.min(range.end));
+        if start >= end || !line.text.is_char_boundary(start) || !line.text.is_char_boundary(end) {
+            continue;
+        }
+        if at < start {
+            job.append(&line.text[at..start], 0.0, format(line.color));
+        }
+        job.append(&line.text[start..end], 0.0, format(*color));
+        at = end;
+    }
+    if at < range.end {
+        job.append(&line.text[at..range.end], 0.0, format(line.color));
+    }
+    painter.layout_job(job)
 }
 
 /// Fills `rect`, snapped to whole pixels and without the soft edge egui gives shapes, so rows
@@ -177,7 +205,7 @@ pub fn paint_code_line(painter: &Painter, clip: Rect, row_h: f32, line: &CodeLin
             return;
         }
         let row_text = &line.text[range.clone()];
-        let galley = painter.layout_no_wrap(row_text.to_string(), font_editor(), line.color);
+        let galley = row_galley(&painter, line, range.clone());
         let x_at = |byte: usize| {
             let chars = row_text[..byte - range.start].chars().count();
             line.x + galley.pos_from_cursor(CCursor::new(chars)).min.x

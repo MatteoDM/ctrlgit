@@ -19,3 +19,5 @@ open = { workspace = true }
 crossbeam-channel = { workspace = true }
 which = { workspace = true }
 regex = { workspace = true }
+syntect = { workspace = true }
+two-face = { workspace = true }

@@ -16,6 +16,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - The interactive rebase editor has **Edit** (`E`: stop at a commit to amend it, then
   Continue), **Fixup** (`F`: combine with the commit below, keeping its message) and a command
   run after any commit (**+ exec**, `X`), as in `git rebase -i`.
+- **File** in the diff header shows the whole file: a working-tree file can be edited and saved
+  (`Ctrl+S`) in place, with line numbers, syntax colours, completion from the words of the
+  file, indentation kept on Enter, Tab / Shift+Tab on a selection and brackets that close
+  themselves; a commit's file is shown as committed.
+- **File History** next to Blame, in the diff and the file view: the commits that changed the
+  file, followed across renames, with the file's diff in the one selected.
+- Syntax colours in diffs, the Compare tab and the file view, for about 200 languages (the
+  grammars of Sublime Text and `bat`), in VS Code's Dark+ or Light+ colours to suit the theme.
 - The left sidebar steps aside while a diff, a file or its history fills the centre, and comes
   back with the graph (`Esc`), as in GitKraken (*Settings → Appearance → Hide Left Sidebar in
   File Views*).

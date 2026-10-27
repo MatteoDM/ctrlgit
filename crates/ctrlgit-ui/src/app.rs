@@ -30,6 +30,8 @@ use crate::inspector::blame_view::{BlameHeat, TextOptions, TextRequests, render_
 use crate::inspector::conflict_merge::{
     ConflictEditorState, ConflictMergeAction, Side, render_conflict_merge,
 };
+use crate::inspector::code_editor::{CodeEditor, EditorAction, render_code_editor};
+use crate::inspector::history_view::{FileHistoryState, HISTORY_LIMIT, HistoryAction, render_file_history};
 use crate::inspector::code_view::{CodeViewState, encoding_picker};
 use crate::inspector::diff_view::{DiffAction, DiffMode, DiffViewOptions, render_diff_content, render_diff_viewer};
 use crate::inspector::file_tree::TreeNode;
@@ -252,6 +254,12 @@ enum DialogRun {
     Leave { target: LeaveTarget, wait: bool },
     /// Stage these conflicted files although conflict markers remain in them.
     MarkResolvedWithMarkers(Vec<String>),
+}
+
+/// A file's history, or a diff from it, read in the background (`request` drops late ones).
+enum HistoryMessage {
+    Entries { request: u64, path: String, result: Result<Vec<ctrlgit_core::types::FileHistoryEntry>, String> },
+    Diff { request: u64, hash: String, result: Result<String, String> },
 }
 
 /// Where the user is going when work would be lost on the way.
@@ -527,6 +535,22 @@ pub struct CtrlGitApp {
     pub editor_blame_active: bool,
     pub diff_blame_active: bool,
     pub diff_blame_result: Option<FileBlameResult>,
+    /// The diff's file shown whole instead of its changes: editable for a working-tree file,
+    /// as committed for a commit's.
+    pub diff_file_mode: bool,
+    /// Working-tree files open in the editor, by path, with their unsaved edits.
+    pub editors: HashMap<String, CodeEditor>,
+    /// The committed file the File mode shows: (revision, path, contents or why there are none).
+    diff_file_snapshot: Option<(String, String, Result<std::sync::Arc<str>, String>)>,
+    /// The caret, selection and search of that read-only file.
+    diff_file_view: CodeViewState,
+    /// The diff's file shown as its history, and the file view's.
+    pub diff_history_active: bool,
+    pub editor_history_active: bool,
+    /// The history on screen (of the diff's file or of the file view's).
+    pub file_history: Option<FileHistoryState>,
+    history_tx: crossbeam_channel::Sender<HistoryMessage>,
+    history_rx: crossbeam_channel::Receiver<HistoryMessage>,
     /// The encoding picked for a file in the diff or file view (`encoding::GUESS` to guess
     /// it), by path, for this session; other files read as UTF-8.
     pub file_encodings: HashMap<String, String>,
@@ -664,6 +688,10 @@ pub struct CtrlGitApp {
     conflict_sidebar_override: Option<bool>,
     /// The sidebar shown or hidden by hand while a file's diff or contents are open.
     code_sidebar_override: Option<bool>,
+    /// A file fills the centre and no menu is open: the sidebar steps aside only then, since
+    /// a right-click on a file opens it and its menu together, and the layout moving under
+    /// the menu would close it.
+    code_view_settled: bool,
     /// Set after an Undo; Redo restores it until another Git action runs.
     pub redo_available: bool,
     /// The theme colors last applied, so a theme picked in Settings repaints on the next frame.
@@ -744,6 +772,7 @@ impl CtrlGitApp {
         let (merge_tool_tx, merge_tool_rx) = unbounded();
         let (diff_tx, diff_rx) = unbounded();
         let (blame_tx, blame_rx) = unbounded();
+        let (history_tx, history_rx) = unbounded();
         let (bisect_tx, bisect_rx) = unbounded();
         let (multi_files_tx, multi_files_rx) = unbounded();
         let (compare_tx, compare_rx) = unbounded();
@@ -858,6 +887,15 @@ impl CtrlGitApp {
             editor_blame_result: None,
             editor_blame_active: false,
             diff_blame_active: false,
+            diff_file_mode: false,
+            editors: HashMap::new(),
+            diff_file_snapshot: None,
+            diff_file_view: CodeViewState::default(),
+            diff_history_active: false,
+            editor_history_active: false,
+            file_history: None,
+            history_tx,
+            history_rx,
             diff_blame_result: None,
             file_encodings: HashMap::new(),
             diff_encoding: None,
@@ -940,6 +978,7 @@ impl CtrlGitApp {
             last_auto_opened_conflict_key: None,
             conflict_sidebar_override: None,
             code_sidebar_override: None,
+            code_view_settled: false,
             redo_available: false,
             applied_theme: None,
             applied_zoom: initial_zoom,
@@ -1022,6 +1061,149 @@ impl CtrlGitApp {
     /// explicit choices.
     fn configured_pull(&self) -> (PullMode, bool) {
         (PullMode::from_setting(&self.config.pull_mode), self.config.pull_autostash)
+    }
+
+    /// The File mode of the diff: the working-tree file in the editor, or the file as the
+    /// commit (or comparison) shown has it, read-only.
+    fn render_diff_file(&mut self, ui: &mut egui::Ui, file: &FileChange) {
+        let message = |ui: &mut egui::Ui, text: &str| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(40.0);
+                ui.label(egui::RichText::new(text).font(font_body()).color(text_muted()));
+            });
+        };
+        if self.inspector_state.is_working_tree {
+            if !self.editors.contains_key(&file.path) {
+                match CodeEditor::open(&self.repo_root, &file.path) {
+                    Ok(editor) => {
+                        self.editors.insert(file.path.clone(), editor);
+                    }
+                    Err(_) if file.status.contains('D') => return message(ui, "The file is deleted in the working tree."),
+                    Err(error) => return message(ui, &error),
+                }
+            }
+            let Some(editor) = self.editors.get_mut(&file.path) else { return };
+            if render_code_editor(ui, editor, self.config.diff_word_wrap) == Some(EditorAction::Save) {
+                match editor.save(&self.repo_root) {
+                    Ok(()) => {
+                        self.set_status(format!("Saved '{}'", file.path));
+                        self.refresh_state();
+                        self.reload_open_diff();
+                    }
+                    Err(error) => self.set_status(error),
+                }
+            }
+            return;
+        }
+        let deleted = file.status.contains('D');
+        let rev = if let Some(md) = self.multi_commit_detail.as_ref() {
+            if deleted { md.base.clone() } else { md.target.clone() }
+        } else if let Some(detail) = self.commit_detail.as_ref() {
+            match detail.diff_source_for(file) {
+                DiffSource::Commit { hash, parent } => if deleted { parent.unwrap_or(hash) } else { hash },
+                _ => detail.hash.clone(),
+            }
+        } else {
+            return message(ui, "No commit is selected.");
+        };
+        let path = if deleted { file.old_path.clone().unwrap_or_else(|| file.path.clone()) } else { file.path.clone() };
+        if !self.diff_file_snapshot.as_ref().is_some_and(|(r, p, _)| *r == rev && *p == path) {
+            let contents = ctrlgit_core::ops::file_at_revision(&self.repo_root, &rev, &path)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "This file is not UTF-8 text.".to_string()))
+                .map(std::sync::Arc::from);
+            self.diff_file_view = CodeViewState::default();
+            self.diff_file_snapshot = Some((rev.clone(), path.clone(), contents));
+        }
+        if let Some((_, path, contents)) = self.diff_file_snapshot.as_ref() {
+            match contents {
+                Ok(contents) => {
+                    let contents = contents.clone();
+                    crate::inspector::blame_view::render_clean_code(ui, path, &contents, self.config.diff_word_wrap, &mut self.diff_file_view);
+                }
+                Err(error) => message(ui, error),
+            }
+        }
+    }
+
+    /// Shows the history of `path`, read again unless it is already on screen.
+    fn open_file_history(&mut self, path: &str) {
+        if self.file_history.as_ref().is_some_and(|h| h.path == path && !matches!(h.entries, Some(Err(_)))) {
+            return;
+        }
+        let mut state = FileHistoryState::new(path);
+        state.request = self.file_history.as_ref().map_or(0, |h| h.request) + 1;
+        let (tx, root, path, request, ctx) = (self.history_tx.clone(), self.repo_root.clone(), path.to_string(), state.request, self.repaint.clone());
+        self.file_history = Some(state);
+        let started = std::thread::Builder::new().name("ctrlgit-file-history".into()).spawn(move || {
+            let result = ctrlgit_core::ops::file_history(&root, &path, HISTORY_LIMIT).map_err(|e| e.to_string());
+            let _ = tx.send(HistoryMessage::Entries { request, path, result });
+            ctx.request_repaint();
+        });
+        if started.is_err() {
+            self.set_status("Could not start reading the file's history");
+        }
+    }
+
+    /// Reads, in the background, the file's diff in the commit selected in its history.
+    fn request_history_diff(&mut self) {
+        let Some(history) = self.file_history.as_mut() else { return };
+        let Some(entry) = history.selected_entry().cloned() else { return };
+        history.request += 1;
+        history.diff = None;
+        history.diff_selection.clear();
+        let (tx, root, request, ctx) = (self.history_tx.clone(), self.repo_root.clone(), history.request, self.repaint.clone());
+        let started = std::thread::Builder::new().name("ctrlgit-file-history".into()).spawn(move || {
+            let source = DiffSource::Commit { hash: entry.hash.clone(), parent: entry.parents.first().cloned() };
+            // A merge is listed without its changes: its diff against the first parent.
+            let status = if entry.status.is_empty() { "M".to_string() } else { entry.status.clone() };
+            let file = FileChange { status, path: entry.path.clone(), old_path: entry.old_path.clone() };
+            let result = ctrlgit_core::ops::get_change_diff(&root, &source, &file).map_err(|e| e.to_string());
+            let _ = tx.send(HistoryMessage::Diff { request, hash: entry.hash, result });
+            ctx.request_repaint();
+        });
+        if started.is_err() {
+            self.set_status("Could not start reading the diff");
+        }
+    }
+
+    fn receive_history(&mut self, message: HistoryMessage) {
+        let Some(history) = self.file_history.as_mut() else { return };
+        match message {
+            HistoryMessage::Entries { request, path, result } if request == history.request && path == history.path => {
+                history.entries = Some(result);
+                history.selected = 0;
+                self.request_history_diff();
+            }
+            HistoryMessage::Diff { request, hash, result } if request == history.request => {
+                history.diff = Some((hash, result.map(|diff| std::sync::Arc::from(diff.as_str()))));
+            }
+            _ => {}
+        }
+    }
+
+    /// The history of the file on screen in place of its diff or contents.
+    fn render_history_body(&mut self, ui: &mut egui::Ui) {
+        let Some(history) = self.file_history.as_mut() else { return };
+        let options = DiffViewOptions {
+            word_wrap: self.config.diff_word_wrap,
+            ignore_trim_whitespace: self.config.diff_ignore_trim_whitespace,
+            whitespace_only_hidden: false,
+        };
+        match render_file_history(ui, history, &mut self.inspector_state.diff_mode, options) {
+            Some(HistoryAction::LoadDiff) => self.request_history_diff(),
+            Some(HistoryAction::ShowCommit(hash)) => {
+                self.diff_history_active = false;
+                self.editor_history_active = false;
+                self.inspector_state.selected_file = None;
+                self.inspector_state.diff_content = None;
+                self.editor_file_path = None;
+                self.editor_file_content = None;
+                self.select_commit_in_graph(hash.clone());
+                self.graph_state.scroll_to_hash = Some(hash);
+            }
+            None => {}
+        }
     }
 
     /// Opens Push To for the current branch. `refused` is set when git refused a plain push
@@ -2422,7 +2604,7 @@ impl CtrlGitApp {
                 .conflict_sidebar_override
                 .unwrap_or(!self.config.conflicts_hide_sidebar);
         }
-        if self.code_view_open() {
+        if self.code_view_open() && self.code_view_settled {
             return self
                 .code_sidebar_override
                 .unwrap_or(self.config.show_sidebar && !self.config.diff_hide_sidebar);
@@ -3402,6 +3584,11 @@ impl CtrlGitApp {
         if self.rebase_editor.as_ref().is_some_and(|editor| editor.is_modified()) {
             reasons.push("The interactive rebase plan you are editing has not been started.".to_string());
         }
+        let mut edited: Vec<&str> = self.editors.values().filter(|e| e.is_dirty()).map(|e| e.path.as_str()).collect();
+        edited.sort_unstable();
+        for path in edited {
+            reasons.push(format!("'{path}' has edits that are not saved."));
+        }
         // Kept per repository when switching; only quitting loses it.
         if quitting && self.operation_message_edited() {
             reasons.push("The commit message you edited for the operation in progress is not used yet.".to_string());
@@ -3597,6 +3784,13 @@ impl CtrlGitApp {
         self.inspector_state.diff_selection.clear();
         self.last_auto_opened_conflict_key = None;
         self.conflict_sidebar_override = None;
+        // Unsaved edits were confirmed lost before leaving (`unsaved_work`).
+        self.editors.clear();
+        self.diff_file_mode = false;
+        self.diff_file_snapshot = None;
+        self.diff_history_active = false;
+        self.editor_history_active = false;
+        self.file_history = None;
         self.compare_files.clear();
         self.compare_index.clear();
         self.compare_revs = None;
@@ -4147,6 +4341,10 @@ impl eframe::App for CtrlGitApp {
             self.receive_blame(message);
             ctx.request_repaint();
         }
+        while let Ok(message) = self.history_rx.try_recv() {
+            self.receive_history(message);
+            ctx.request_repaint();
+        }
         self.sync_bisect_view();
 
         while let Ok((id, root, path, result, read_in)) = self.diff_rx.try_recv() {
@@ -4489,6 +4687,8 @@ impl eframe::App for CtrlGitApp {
         if !self.code_view_open() {
             self.code_sidebar_override = None;
         }
+        self.code_view_settled = self.code_view_open()
+            && (self.code_view_settled || !egui::Popup::is_any_open(&ctx));
 
         // Keyboard Shortcuts
         if ui.input(|i| {
@@ -4619,6 +4819,8 @@ impl eframe::App for CtrlGitApp {
                 self.console_state.is_open = false;
             } else if self.graph_search_open {
                 self.close_graph_search();
+            } else if self.diff_file_mode && ui.ctx().egui_wants_keyboard_input() {
+                // Typing in the file: Esc leaves the text (or closes its completion) first.
             } else if self.inspector_state.selected_file.is_some()
                 && self.inspector_state.conflict_editor.is_none()
                 && self.inspector_state.diff_selection.view.find.open
@@ -5835,7 +6037,7 @@ impl eframe::App for CtrlGitApp {
                             // What the actions would change: the selected added and removed lines.
                             let sel_count = self.inspector_state.diff_selection.selected_changes;
                             let has_selection = is_working_tree && sel_count > 0;
-                            let right_w: f32 = (if has_selection { 740.0_f32 } else { 410.0_f32 }).min((total_w - 120.0).max(410.0));
+                            let right_w: f32 = (if has_selection { 820.0_f32 } else { 500.0_f32 }).min((total_w - 120.0).max(500.0));
                             let left_w = (total_w - right_w - 10.0).max(60.0);
 
                             ui.horizontal(|ui| {
@@ -5897,12 +6099,45 @@ impl eframe::App for CtrlGitApp {
                                         let is_blame = self.diff_blame_active;
                                         if codicon_icon_toggle_button(ui, Codicon::Search, 14.0, is_blame, "Toggle Git Blame").clicked() {
                                             self.diff_blame_active = !self.diff_blame_active;
+                                            self.diff_file_mode = false;
+                                            self.diff_history_active = false;
                                             if self.diff_blame_active && self.diff_blame_result.is_none() {
                                                 self.request_blame(BlameTarget::Diff, file.path.clone());
                                             }
                                         }
                                     }
-                                    ui.label(egui::RichText::new(if self.diff_blame_active { "Blame" } else { "Diff:" }).font(font_small()).color(if self.diff_blame_active { info() } else { text_dim() }));
+                                    let file_tip = if is_working_tree { "Show the File, to Edit It (Ctrl+S saves)" } else { "Show the File as Committed" };
+                                    if codicon_icon_toggle_button(ui, Codicon::File, 14.0, self.diff_file_mode, file_tip).clicked() {
+                                        self.diff_file_mode = !self.diff_file_mode;
+                                        self.diff_blame_active = false;
+                                        self.diff_history_active = false;
+                                        if self.diff_file_mode && is_working_tree
+                                            && let Some(editor) = self.editors.get_mut(&file.path)
+                                        {
+                                            editor.reload_if_clean(&self.repo_root);
+                                        }
+                                    }
+                                    if codicon_icon_toggle_button(ui, Codicon::GitCommit, 14.0, self.diff_history_active, "File History").clicked() {
+                                        self.diff_history_active = !self.diff_history_active;
+                                        self.diff_blame_active = false;
+                                        self.diff_file_mode = false;
+                                        if self.diff_history_active {
+                                            self.open_file_history(&file.path);
+                                        }
+                                    }
+                                    let dirty = self.editors.get(&file.path).is_some_and(|e| e.is_dirty());
+                                    let (mode_label, mode_color) = if self.diff_history_active {
+                                        ("History", info())
+                                    } else if self.diff_blame_active {
+                                        ("Blame", info())
+                                    } else if self.diff_file_mode && dirty {
+                                        ("File ● unsaved", warning())
+                                    } else if self.diff_file_mode {
+                                        ("File", info())
+                                    } else {
+                                        ("Diff:", text_dim())
+                                    };
+                                    ui.label(egui::RichText::new(mode_label).font(font_small()).color(mode_color));
 
                                     if has_selection {
                                         ui.separator();
@@ -5936,8 +6171,12 @@ impl eframe::App for CtrlGitApp {
                             });
                             ui.separator();
 
-                            // Diff Viewer Full Width/Height Body or Blame
-                            if self.diff_blame_active {
+                            // Diff Viewer Full Width/Height Body, the File, its History or Blame
+                            if self.diff_history_active {
+                                self.render_history_body(ui);
+                            } else if self.diff_file_mode {
+                                self.render_diff_file(ui, file);
+                            } else if self.diff_blame_active {
                                 if let Some(ref blame) = self.diff_blame_result {
                                     let heat = BlameHeat::from_config(&self.config);
                                     render_interactive_blame(ui, &file.path, blame, heat, &mut self.blame_jump_commit);
@@ -6050,9 +6289,10 @@ impl eframe::App for CtrlGitApp {
                             }
                         }
 
+                        let typing = ui.ctx().egui_wants_keyboard_input();
                         let mouse_back = ui.input(|i| {
                             i.pointer.button_clicked(egui::PointerButton::Extra1)
-                                || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
+                                || (!typing && i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
                                 || i.raw.events.iter().any(|e| {
                                     matches!(
                                         e,
@@ -6075,6 +6315,8 @@ impl eframe::App for CtrlGitApp {
                             self.inspector_state.diff_selection.clear();
                             self.diff_blame_active = false;
                             self.diff_blame_result = None;
+                            self.diff_file_mode = false;
+                            self.diff_history_active = false;
                         }
                     } else if let (Some(file_path), Some(content)) = (&self.editor_file_path.clone(), &self.editor_file_content.clone()) {
                         let mut toggle_blame = false;
@@ -6084,8 +6326,10 @@ impl eframe::App for CtrlGitApp {
                             encoding: self.editor_encoding,
                             encoding_guessed: self.file_encodings.get(file_path).is_some_and(|c| c == ctrlgit_core::encoding::GUESS),
                             invalid_text: self.editor_has_invalid_text,
+                            history_active: self.editor_history_active,
                         };
                         let mut text_requests = TextRequests::default();
+                        let mut history_ui = None;
 
                         // Esc is handled with the other keys: it closes the search and drops the
                         // selection before it closes the file.
@@ -6122,7 +6366,18 @@ impl eframe::App for CtrlGitApp {
                             &text_options,
                             &mut text_requests,
                             &mut self.editor_view,
+                            &mut |ui| history_ui = Some(ui.available_rect_before_wrap()),
                         );
+                        if let Some(rect) = history_ui {
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| self.render_history_body(ui));
+                        }
+                        if text_requests.toggle_history {
+                            self.editor_history_active = !self.editor_history_active;
+                            if self.editor_history_active {
+                                self.editor_blame_active = false;
+                                self.open_file_history(file_path);
+                            }
+                        }
                         if let Some(error) = external_open_error {
                             self.set_status(error);
                         }
@@ -6145,6 +6400,7 @@ impl eframe::App for CtrlGitApp {
                             self.editor_file_content = None;
                             self.editor_blame_result = None;
                             self.editor_blame_active = false;
+                            self.editor_history_active = false;
                         }
                     } else if let Some(ref repo) = self.repo_state {
                         let branch_colors = self.config.graph_branch_label_colors;
@@ -9168,7 +9424,8 @@ mod tests {
                         _ => None,
                     })
                     .fold(f32::MIN, f32::max);
-                let sidebar_w = app.config.sidebar_width.clamp(140.0, 600.0);
+                // The file open in the centre puts the sidebar aside: the area starts at 0.
+                let sidebar_w = if app.is_sidebar_visible() { app.config.sidebar_width.clamp(140.0, 600.0) } else { 0.0 };
                 let inspector_w = app.config.inspector_width.clamp(200.0, 750.0);
                 let graph_center = (sidebar_w + (width - inspector_w)) / 2.0;
                 let tabs_center = (graph_left + changes_right) / 2.0;

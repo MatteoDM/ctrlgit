@@ -17,6 +17,8 @@ pub struct TextOptions<'a> {
     pub encoding_guessed: bool,
     /// The text has bytes its encoding can't read (shown as U+FFFD).
     pub invalid_text: bool,
+    /// The file's history is shown instead of its text.
+    pub history_active: bool,
 }
 
 /// What the file view's toolbar asked for.
@@ -25,6 +27,7 @@ pub struct TextRequests {
     pub toggle_wrap: bool,
     /// Read the file again in this encoding (a name, or `encoding::GUESS`).
     pub encoding: Option<String>,
+    pub toggle_history: bool,
 }
 
 /// Central File Editor / Viewer supporting full code inspection and interactive Git Blame toggle
@@ -43,6 +46,7 @@ pub fn render_file_editor_view(
     text: &TextOptions,
     requests: &mut TextRequests,
     view_state: &mut CodeViewState,
+    history_body: &mut dyn FnMut(&mut Ui),
 ) -> Option<String> {
     let full_path = std::path::Path::new(repo_root).join(file_path);
     let total_lines = line_count(ui, content);
@@ -117,6 +121,11 @@ pub fn render_file_editor_view(
                         }
                     }
 
+                    ui.separator();
+                    if codicon_icon_toggle_button(ui, Codicon::GitCommit, 14.0, text.history_active, "File History").clicked() {
+                        requests.toggle_history = true;
+                    }
+
                     // Hidden when blame is turned off in Settings.
                     if blame_allowed {
                         ui.separator();
@@ -165,7 +174,9 @@ pub fn render_file_editor_view(
         ui.separator();
 
         // Editor Body
-        if is_blame_active {
+        if text.history_active {
+            history_body(ui);
+        } else if is_blame_active {
             if let Some(blame) = blame_result {
                 render_interactive_blame(ui, file_path, blame, blame_heat, on_select_commit);
             } else {
@@ -373,6 +384,19 @@ pub fn render_clean_code(
         || FileLayout::build(content, key, row_height),
     );
     let doc = FileDoc { content, layout: &layout };
+    let syntax = crate::syntax::highlights(ui.ctx(), ui.make_persistent_id(("file_syntax", file_path)), content, file_path, || {
+        layout
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(index, range)| crate::syntax::SyntaxLine {
+                range: range.start as u32..range.end as u32,
+                stream: 0,
+                restart: index == 0,
+                keep: true,
+            })
+            .collect()
+    });
     if let Some(text) = state.handle_keys(ui, &doc) {
         ui.ctx().copy_text(text);
     }
@@ -474,6 +498,7 @@ pub fn render_clean_code(
                         top: rect.top() + layout.tops.get(line).copied().unwrap_or(0.0),
                         wrap,
                         caret: None,
+                        tokens: &[],
                     };
                     let col = nearest_byte(ui.painter(), row_height, &code, pos);
                     (TextPos::new(line as u32, col), pos.x < rect.left() + gutter_w)
@@ -535,6 +560,11 @@ pub fn render_clean_code(
                     let paint_rect = Rect::from_min_max(row_rect.min, row_rect.max);
                     let line = index as u32;
                     let text = doc.text(line);
+                    let tokens = syntax
+                        .as_ref()
+                        .and_then(|found| found.lines.get(index))
+                        .map(|tokens| crate::syntax::colored_ranges(doc.raw(line).trim_end_matches(['\r', '\n']), tokens))
+                        .unwrap_or_default();
                     highlights.clear();
                     line_highlights(&mut highlights, state, 0, line, text.len(), find.as_deref(), occurrences.as_deref());
                     let caret = state.selection.filter(|s| s.caret.line == line).map(|s| s.caret.col);
@@ -546,6 +576,7 @@ pub fn render_clean_code(
                         top,
                         wrap,
                         caret,
+                        tokens: &tokens,
                     };
 
                     // 1. Row background, framed on the caret's line when nothing is selected

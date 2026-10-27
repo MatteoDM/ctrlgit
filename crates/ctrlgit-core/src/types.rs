@@ -381,6 +381,22 @@ pub enum DiffSource {
     Compare { from: String, to: String },
 }
 
+/// A commit that changed a file, from its history (`ops::file_history`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileHistoryEntry {
+    pub hash: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    pub date: i64,
+    pub subject: String,
+    /// What the commit did to the file (`M`, `A`, `D`, `R`, `C`; empty for a merge, which
+    /// git lists without its changes), and the file's path then, and before a rename.
+    pub status: String,
+    pub path: String,
+    pub old_path: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileBlameResult {
     pub path: String,

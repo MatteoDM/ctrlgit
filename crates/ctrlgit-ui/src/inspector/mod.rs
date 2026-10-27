@@ -1,9 +1,11 @@
 pub mod blame_view;
+pub mod code_editor;
 pub mod code_view;
 pub mod commit_info;
 pub mod conflict_merge;
 pub mod diff_view;
 pub mod file_tree;
+pub mod history_view;
 pub mod operation_panel;
 pub mod panel_kit;
 

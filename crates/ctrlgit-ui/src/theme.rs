@@ -848,6 +848,11 @@ const fn adapt_to(color: Color32, light: bool) -> Color32 {
     if light { mix(color, Color32::BLACK, 0.3) } else { color }
 }
 
+/// Whether the current theme is a light one (dark text on a light background).
+pub fn theme_is_light() -> bool {
+    is_light(bg_primary())
+}
+
 /// A fixed color (file-type icons, avatars text) adapted to the current theme's background.
 pub fn adapt(color: Color32) -> Color32 {
     adapt_to(color, is_light(bg_primary()))

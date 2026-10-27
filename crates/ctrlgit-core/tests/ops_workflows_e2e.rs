@@ -1314,11 +1314,15 @@ fn reword_keeps_every_tree_across_an_ours_merge() {
     reword_commit(root(&repo), &target, "target, reworded").expect("reword");
 
     assert_eq!(fs::read_to_string(repo.join("f.txt")).expect("read"), "base\n", "the ours merge kept main's f.txt");
-    let trees_after: Vec<String> = git(&repo, &["log", "--format=%T", &format!("{target}~1..HEAD")])
+    // Sorted: `git log` orders by commit date, which the rewrite changes (commits made in the
+    // same second came out in another order under load).
+    let mut trees_after: Vec<String> = git(&repo, &["log", "--format=%T", &format!("{target}~1..HEAD")])
         .lines()
         .map(str::to_string)
         .collect();
-    let trees_before_only: Vec<String> = trees_before.lines().map(|l| l.split(' ').next().unwrap().to_string()).collect();
+    let mut trees_before_only: Vec<String> = trees_before.lines().map(|l| l.split(' ').next().unwrap().to_string()).collect();
+    trees_after.sort();
+    trees_before_only.sort();
     assert_eq!(trees_after, trees_before_only, "every commit keeps its tree");
     assert_eq!(git(&repo, &["log", "-1", "--format=%s", "HEAD~2"]), "target, reworded");
     // `side` starts from the reworded commit, so its commit is rewritten too: same tree and
@@ -2382,4 +2386,42 @@ fn interactive_rebase_fixes_up_stops_to_edit_and_runs_commands() {
     assert!(validate_rebase_steps(&[multi], &RebaseTarget::OntoHead).is_some());
     let fixup_first = [step(&later, RebaseAction::Fixup, None)];
     assert!(validate_rebase_steps(&fixup_first, &RebaseTarget::OntoHead).is_some());
+}
+
+#[test]
+fn file_history_follows_the_file_across_a_rename() {
+    // The History of a file next to its Blame, as GitKraken has it (docs/UX_AUDIT.md, 6).
+    let area = TestArea::new("file_history");
+    let repo = area.repo("history");
+    commit_file(&repo, "other.txt", "x\n", "unrelated");
+    let created = commit_file(&repo, "old name.txt", "one\ntwo\nthree\nfour\nfive\n", "create");
+    commit_file(&repo, "old name.txt", "one\ntwo\nthree\nfour\nfive\nsix\n", "grow");
+    git(&repo, &["mv", "old name.txt", "new [name].txt"]);
+    git(&repo, &["commit", "-qm", "rename"]);
+    commit_file(&repo, "new [name].txt", "one\ntwo\nTHREE\nfour\nfive\nsix\n", "edit");
+
+    let history = ctrlgit_core::ops::file_history(root(&repo), "new [name].txt", 100).expect("history");
+    let summary: Vec<(&str, &str, &str)> =
+        history.iter().map(|e| (e.subject.as_str(), e.status.as_str(), e.path.as_str())).collect();
+    assert_eq!(
+        summary,
+        [
+            ("edit", "M", "new [name].txt"),
+            ("rename", "R", "new [name].txt"),
+            ("grow", "M", "old name.txt"),
+            ("create", "A", "old name.txt"),
+        ],
+        "newest first, each with the file's name then; the brackets are not a pattern"
+    );
+    assert_eq!(history[1].old_path.as_deref(), Some("old name.txt"));
+    assert_eq!(history[3].hash, created);
+    assert_eq!(history[0].parents.len(), 1);
+    assert_eq!(ctrlgit_core::ops::file_history(root(&repo), "new [name].txt", 2).unwrap().len(), 2);
+
+    // Each entry gives the file's diff in that commit.
+    let grow = &history[2];
+    let source = ctrlgit_core::DiffSource::Commit { hash: grow.hash.clone(), parent: grow.parents.first().cloned() };
+    let file = ctrlgit_core::FileChange { status: grow.status.clone(), path: grow.path.clone(), old_path: grow.old_path.clone() };
+    let diff = ctrlgit_core::ops::get_change_diff(root(&repo), &source, &file).expect("diff");
+    assert!(diff.contains("+six"), "{diff}");
 }

@@ -3367,6 +3367,78 @@ pub fn get_file_bytes(root: &str, file_path: &str) -> AppResult<Vec<u8>> {
     git_exec_bytes(root, &["show", &format!("HEAD:{}", file_path)])
 }
 
+/// The commits that changed `path`, newest first, following it across renames
+/// (`git log --follow`), at most `limit`: GitKraken's and VS Code's file history.
+pub fn file_history(root: &str, path: &str, limit: usize) -> AppResult<Vec<FileHistoryEntry>> {
+    let limit = format!("-n{}", limit.max(1));
+    let output = git_exec_env(
+        root,
+        &[
+            "log",
+            "--follow",
+            "-M",
+            "--no-color",
+            &limit,
+            "--format=%x1e%H%x00%P%x00%an%x00%ae%x00%at%x00%s",
+            "--name-status",
+            "--",
+            path,
+        ],
+        // A path is a path, not a pattern.
+        &[("GIT_LITERAL_PATHSPECS", "1")],
+    )?;
+    Ok(parse_file_history(&output, path))
+}
+
+fn parse_file_history(output: &str, path: &str) -> Vec<FileHistoryEntry> {
+    let mut entries = Vec::new();
+    // The file's path in the commits seen so far, which a merge (listed without its changes)
+    // inherits from the commit after it.
+    let mut current = path.to_string();
+    for record in output.split('\u{1e}').filter(|r| !r.trim().is_empty()) {
+        let (header, changes) = record.split_once('\n').unwrap_or((record, ""));
+        let fields: Vec<&str> = header.splitn(6, '\0').collect();
+        let [hash, parents, author, email, date, subject] = fields[..] else { continue };
+        let (mut status, mut old_path) = (String::new(), None);
+        if let Some(line) = changes.lines().find(|l| !l.trim().is_empty()) {
+            let parts: Vec<&str> = line.split('\t').collect();
+            status = parts[0].chars().take(1).collect();
+            match parts[..] {
+                [_, old, new] => {
+                    old_path = Some(old.to_string());
+                    current = new.to_string();
+                }
+                [_, file] => current = file.to_string(),
+                _ => {}
+            }
+        }
+        entries.push(FileHistoryEntry {
+            hash: hash.to_string(),
+            parents: parents.split_whitespace().map(str::to_string).collect(),
+            author: author.to_string(),
+            email: email.to_string(),
+            date: date.trim().parse().unwrap_or(0),
+            subject: subject.to_string(),
+            status,
+            path: current.clone(),
+            old_path: old_path.clone(),
+        });
+        // Older commits know the file by its name before the rename.
+        if let Some(old) = old_path {
+            current = old;
+        }
+    }
+    entries
+}
+
+/// A file's bytes as committed in `rev` (`git show <rev>:<path>`).
+pub fn file_at_revision(root: &str, rev: &str, file_path: &str) -> AppResult<Vec<u8>> {
+    if rev.starts_with('-') {
+        return Err(AppError::General(format!("'{rev}' is not a revision")));
+    }
+    git_exec_bytes(root, &["show", &format!("{rev}:{file_path}")])
+}
+
 pub fn open_terminal(path: &str) -> Result<(), String> {
     let clean_path = if path.trim().is_empty() || !std::path::Path::new(path).exists() {
         "."
