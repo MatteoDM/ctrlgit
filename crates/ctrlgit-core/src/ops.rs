@@ -25,14 +25,96 @@ pub fn fetch_in_background(root: &str) -> AppResult<()> {
     crate::remote_tags::refresh_remote_tags(root)
 }
 
-pub fn pull(root: &str, action: Option<&str>) -> AppResult<()> {
-    let args: Vec<&str> = match action.unwrap_or("pull") {
-        "pullRebase" => vec!["pull", "--rebase"],
-        "pullAutostash" => vec!["pull", "--autostash"],
-        "pullRebaseAutostash" => vec!["pull", "--rebase", "--autostash"],
-        "pullFfOnly" => vec!["pull", "--ff-only"],
-        _ => vec!["pull"],
+/// How a pull integrates the remote's commits, from the `ctrlgit.pull.mode` setting or a
+/// toolbar choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullMode {
+    /// What git would do: `pull.rebase`, `pull.ff` and `branch.<name>.rebase` decide. With none
+    /// of them set, a merge (git's own default), passed explicitly so git ≥ 2.33 does not stop
+    /// with "Need to specify how to reconcile divergent branches".
+    GitConfig,
+    Merge,
+    /// `--rebase`, or `--rebase=merges` when git is configured to keep merges.
+    Rebase,
+    FastForwardOnly,
+}
+
+impl PullMode {
+    /// Reads a setting or action value: `gitConfig`, `merge`, `rebase`, `ffOnly`, or the older
+    /// action names (`pull`, `pullRebase`, `pullFfOnly`, ...), with or without `Autostash`.
+    pub fn from_setting(value: &str) -> Self {
+        let value = value.strip_suffix("Autostash").unwrap_or(value);
+        match value {
+            "merge" | "pullMerge" => PullMode::Merge,
+            "rebase" | "pullRebase" => PullMode::Rebase,
+            "ffOnly" | "pullFfOnly" => PullMode::FastForwardOnly,
+            _ => PullMode::GitConfig,
+        }
+    }
+
+    pub fn setting_value(self) -> &'static str {
+        match self {
+            PullMode::GitConfig => "gitConfig",
+            PullMode::Merge => "merge",
+            PullMode::Rebase => "rebase",
+            PullMode::FastForwardOnly => "ffOnly",
+        }
+    }
+
+    /// The menu label, saying what the pull does.
+    pub fn label(self) -> &'static str {
+        match self {
+            PullMode::GitConfig => "Pull",
+            PullMode::Merge => "Pull (merge)",
+            PullMode::Rebase => "Pull (rebase)",
+            PullMode::FastForwardOnly => "Pull (fast-forward only)",
+        }
+    }
+}
+
+/// The `git pull` arguments for `mode`, reading the user's git configuration (one
+/// `git config --list`) where the mode depends on it.
+pub fn pull_args(root: &str, mode: PullMode, autostash: bool) -> Vec<String> {
+    // (the rebase setting that applies, whether pull.ff is set). Later entries win, as in git,
+    // and the branch's own branch.<name>.rebase beats pull.rebase.
+    let config = || {
+        let branch = git_exec(root, &["branch", "--show-current"]).unwrap_or_default();
+        let branch_rebase = format!("branch.{}.rebase", branch.trim());
+        let (mut pull_rebase, mut branch_value, mut ff) = (None, None, false);
+        for line in git_exec(root, &["config", "--list"]).unwrap_or_default().lines() {
+            match line.split_once('=') {
+                Some(("pull.rebase", value)) => pull_rebase = Some(value.to_string()),
+                Some((key, value)) if key == branch_rebase => branch_value = Some(value.to_string()),
+                Some(("pull.ff", _)) => ff = true,
+                _ => {}
+            }
+        }
+        (branch_value.or(pull_rebase), ff)
     };
+    let mut args = vec!["pull".to_string()];
+    match mode {
+        PullMode::GitConfig => {
+            let (rebase, ff) = config();
+            if rebase.is_none() && !ff {
+                args.push("--no-rebase".into());
+            }
+        }
+        PullMode::Merge => args.push("--no-rebase".into()),
+        PullMode::Rebase => {
+            let keep_merges = config().0.is_some_and(|value| value == "merges" || value == "m");
+            args.push(if keep_merges { "--rebase=merges" } else { "--rebase" }.into());
+        }
+        PullMode::FastForwardOnly => args.push("--ff-only".into()),
+    }
+    if autostash {
+        args.push("--autostash".into());
+    }
+    args
+}
+
+pub fn pull(root: &str, mode: PullMode, autostash: bool) -> AppResult<()> {
+    let args = pull_args(root, mode, autostash);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     git_exec(root, &args)?;
     Ok(())
 }
@@ -174,52 +256,60 @@ fn reference_exists(root: &str, name: &str) -> bool {
     git_exec(root, &["show-ref", "--verify", name]).is_ok()
 }
 
-pub fn checkout(
-    root: &str,
-    ref_name: &str,
-    update_submodules: bool,
-    recurse_submodules: bool,
-) -> AppResult<()> {
-    // Check if ref is a remote tracking branch (e.g. origin/main, upstream/dev, or verified via git show-ref)
-    let is_remote_ref = reference_exists(root, &format!("refs/remotes/{}", ref_name))
-        || ref_name.starts_with("origin/")
-        || ref_name.starts_with("upstream/");
-
-    if is_remote_ref {
-        let branch_name = if let Some(idx) = ref_name.find('/') {
-            &ref_name[idx + 1..]
-        } else {
-            ref_name
-        };
-
-        // Check if local branch exists
-        let local_exists = reference_exists(root, &format!("refs/heads/{}", branch_name));
-        if !local_exists {
-            // Create local tracking branch, fallback to standard create if --track fails
-            if git_exec(root, &["checkout", "-b", branch_name, "--track", ref_name]).is_err() {
-                git_exec(root, &["checkout", "-b", branch_name, ref_name])?;
-            }
-        } else {
-            // Checkout local branch and fast-forward to remote ref
-            git_exec(root, &["checkout", branch_name])?;
-            let _ = git_exec(root, &["merge", "--ff-only", ref_name]);
-        }
-    } else {
+/// Checks out `ref_name` and returns the status line to show.
+///
+/// A remote-tracking branch (`origin/feat`) is checked out as its local branch, as git's
+/// `checkout feat` does: created tracking it when missing. An existing local branch is
+/// fast-forwarded only when it tracks that remote branch and has no commits of its own; when it
+/// has diverged, or tracks another remote, it is left where it is and the line says so.
+pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
+    let is_remote_ref = !reference_exists(root, &format!("refs/heads/{ref_name}"))
+        && reference_exists(root, &format!("refs/remotes/{ref_name}"));
+    if !is_remote_ref {
         git_exec(root, &["checkout", ref_name])?;
+        return Ok(format!("Checked out '{ref_name}'"));
     }
 
-    if update_submodules {
-        let mut sub_args = vec!["submodule", "update", "--init"];
-        if recurse_submodules {
-            sub_args.push("--recursive");
+    let branch_name = ref_name.split_once('/').map_or(ref_name, |(_, branch)| branch);
+    if !reference_exists(root, &format!("refs/heads/{branch_name}")) {
+        if git_exec(root, &["checkout", "-b", branch_name, "--track", ref_name]).is_ok() {
+            return Ok(format!("Checked out '{branch_name}' tracking '{ref_name}'"));
         }
-        let root_owned = root.to_string();
-        std::thread::spawn(move || {
-            let _ = git_exec(&root_owned, &sub_args);
-        });
+        // A remote-tracking ref whose remote is not configured cannot be tracked.
+        git_exec(root, &["checkout", "-b", branch_name, ref_name])?;
+        return Ok(format!("Checked out '{branch_name}' from '{ref_name}'"));
     }
 
-    Ok(())
+    git_exec(root, &["checkout", branch_name])?;
+    let counts = git_exec(root, &["rev-list", "--left-right", "--count", &format!("{branch_name}...{ref_name}")])?;
+    let mut counts = counts.split_whitespace().map(|n| n.parse::<usize>().unwrap_or(0));
+    let (ahead, behind) = (counts.next().unwrap_or(0), counts.next().unwrap_or(0));
+    if behind == 0 {
+        return Ok(format!("Checked out '{branch_name}'"));
+    }
+    let upstream = git_exec(root, &["rev-parse", "--symbolic-full-name", &format!("{branch_name}@{{upstream}}")])
+        .map(|name| name.trim().to_string())
+        .unwrap_or_default();
+    if upstream != format!("refs/remotes/{ref_name}") {
+        let tracks = match upstream.strip_prefix("refs/remotes/") {
+            Some(other) => format!("it tracks '{other}'"),
+            None => "it tracks no remote branch".to_string(),
+        };
+        return Ok(format!(
+            "Checked out '{branch_name}', {behind} commit(s) behind '{ref_name}': {tracks}, so it was not moved"
+        ));
+    }
+    if ahead > 0 {
+        return Ok(format!(
+            "Checked out '{branch_name}', which has diverged from '{ref_name}' ({ahead} ahead, {behind} behind): pull to integrate"
+        ));
+    }
+    match git_exec(root, &["merge", "--ff-only", ref_name]) {
+        Ok(_) => Ok(format!("Checked out '{branch_name}' and fast-forwarded it to '{ref_name}'")),
+        Err(e) => Ok(format!(
+            "Checked out '{branch_name}', but could not fast-forward it to '{ref_name}': {e}"
+        )),
+    }
 }
 
 pub fn fast_forward(root: &str, target: &str) -> AppResult<()> {
@@ -1613,6 +1703,18 @@ pub fn commit_changes(root: &str, message: &str, amend: bool) -> AppResult<()> {
     Ok(())
 }
 
+/// After a checkout, moves the submodules the user initialised to the commits the new HEAD
+/// records: `git submodule update` without `--init`, so a submodule left out on purpose (a large
+/// optional one) is not cloned.
+pub fn update_submodules_after_checkout(root: &str, recursive: bool) -> AppResult<()> {
+    let mut args = vec!["submodule", "update"];
+    if recursive {
+        args.push("--recursive");
+    }
+    git_exec(root, &args)?;
+    Ok(())
+}
+
 pub fn update_submodules(root: &str, paths: Option<&[String]>, recursive: bool) -> AppResult<()> {
     let mut args = vec!["submodule", "update", "--init"];
     if recursive {
@@ -2360,8 +2462,9 @@ fn read_compare_file_diff(
     Ok(output)
 }
 
+/// The last 100 commits whose message (or author, or hash) contains `query` as text.
 pub fn search_commits(root: &str, query: &str, mode: &str) -> AppResult<Vec<String>> {
-    let mut args = vec!["log", "--format=%H", "-n", "100"];
+    let mut args = vec!["log", "--format=%H", "-n", "100", "--fixed-strings"];
     let pattern;
     match mode {
         "author" => {
@@ -4008,7 +4111,7 @@ index 84275f9..1913d68 100644\n\
         assert_ne!(commit1, commit2);
 
         // 1. Checkout origin/feat when local 'feat' does not exist -> creates tracking branch
-        checkout(root, "origin/feat", false, false).expect("checkout origin/feat");
+        checkout(root, "origin/feat").expect("checkout origin/feat");
         let current_branch =
             git_exec(root, &["rev-parse", "--abbrev-ref", "HEAD"]).expect("rev-parse");
         assert_eq!(current_branch.trim(), "feat");
@@ -4025,7 +4128,7 @@ index 84275f9..1913d68 100644\n\
             } else {
                 "master"
             };
-        checkout(root, default_branch, false, false).expect("checkout default");
+        checkout(root, default_branch).expect("checkout default");
 
         // 2. Test fast_forward function: fast-forward default branch to commit 2
         fast_forward(root, &commit2).expect("fast_forward");

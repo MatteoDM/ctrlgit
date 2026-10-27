@@ -45,6 +45,36 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   `-s ours` or fixed by hand came out different. The commits are now written again with their
   own trees and messages, only the parents changed; the folder and the staging area are not
   touched.
+- A commit git refused (a `commit-msg` or `pre-commit` hook, a missing identity, a signing
+  failure) lost the message typed for it: the box was emptied on click. The message now comes
+  back when the commit fails.
+- Ticking *Amend* left the message box empty, and whatever was typed replaced the last
+  commit's message. It now starts from that message, and warns when the commit is already
+  pushed (amending it will need a force push).
+- Checking out a remote branch whose local branch had diverged reported success while the
+  fast-forward had failed, and clicking `upstream/main` fast-forwarded a `main` that tracks
+  `origin/main`. The local branch is now moved only when it tracks that remote branch and has
+  no commits of its own; otherwise the status bar says it has diverged, or which branch it
+  tracks.
+- Pull ran three different commands depending on where it was started (the branch menu's
+  *Pull (fast-forward)* actually rebased), and `--rebase` overrode the git configuration,
+  flattening local merges with `pull.rebase=merges`. Every Pull now follows the new *Pull mode*
+  setting, which by default does what git is configured to do (a merge when nothing is set,
+  without git ≥ 2.33's "divergent branches" error), and its label says which.
+- *Compare these two commits* picked the base at random, showing additions as removals half of
+  the time; the older commit is now always the base.
+- Commit search read the query as a regular expression: `[WIP]` found every commit with a w, i
+  or p, and `[fix` found nothing. It is now plain text.
+
+### Changed
+- Submodules are no longer updated (`git submodule update --init --recursive`) after every
+  checkout, which cloned submodules left out on purpose and detached the HEAD of submodules
+  being worked on. As in git, they follow `submodule.recurse`; *Update submodules after
+  checkout* (off by default, `ctrlgit.submodules.updateAfterCheckout`) runs
+  `git submodule update` on the initialised ones and reports the outcome.
+- The *Pull with rebase* setting (`ctrlgit.pull.rebase`, on by default) is replaced by
+  *Pull mode* (`ctrlgit.pull.mode`): *As configured in Git* (default), *Merge*, *Rebase* or
+  *Fast-forward only*.
 
 ### Security
 - Rebases, cherry-picks and reverts pointed `core.hooksPath` at the shared folder

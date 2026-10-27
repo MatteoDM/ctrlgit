@@ -151,7 +151,7 @@ fn branch_tag_remote_and_pull_workflows_use_local_remotes() {
     );
     create_branch(root(&local), "feature/push", "main", true).expect("create and checkout branch");
     let feature = commit_file(&local, "feature.txt", "feature\n", "feature");
-    checkout(root(&local), "main", false, false).expect("return to main");
+    checkout(root(&local), "main").expect("return to main");
     fast_forward(root(&local), &feature).expect("fast-forward to feature");
     assert_eq!(git(&local, &["rev-parse", "HEAD"]), feature);
     ctrlgit_core::ops::push(root(&local), None).expect("publish fast-forwarded main");
@@ -180,7 +180,7 @@ fn branch_tag_remote_and_pull_workflows_use_local_remotes() {
         &["push", "--set-upstream", "origin", "remote-delete"],
     )
     .expect("publish remote branch");
-    checkout(root(&local), "main", false, false).expect("checkout main before deleting remote");
+    checkout(root(&local), "main").expect("checkout main before deleting remote");
     delete_remote_branch(root(&local), "refs/remotes/origin/remote-delete")
         .expect("delete remote branch");
     assert!(git(&local, &["ls-remote", "--heads", "origin", "remote-delete"]).is_empty());
@@ -199,14 +199,11 @@ fn branch_tag_remote_and_pull_workflows_use_local_remotes() {
     commit_file(&clone_dir, "remote.txt", "remote change\n", "remote update");
     git_exec(root(&clone_dir), &["push"]).expect("push remote update");
     fetch(root(&local)).expect("fetch local remote");
-    for action in [
-        None,
-        Some("pullRebase"),
-        Some("pullAutostash"),
-        Some("pullRebaseAutostash"),
-        Some("pullFfOnly"),
-    ] {
-        ctrlgit_core::ops::pull(root(&local), action).expect("pull without additional changes");
+    use ctrlgit_core::ops::PullMode;
+    for mode in [PullMode::GitConfig, PullMode::Merge, PullMode::Rebase, PullMode::FastForwardOnly] {
+        for autostash in [false, true] {
+            ctrlgit_core::ops::pull(root(&local), mode, autostash).expect("pull without additional changes");
+        }
     }
     assert_eq!(
         fs::read_to_string(local.join("remote.txt")).expect("read pulled file"),
@@ -490,6 +487,26 @@ fn clone_and_selected_submodule_updates_use_local_repositories() {
             .replace("\r\n", "\n"),
         "source\n"
     );
+
+    // The update after a checkout moves initialised submodules only: one the user deinitialised
+    // (or never initialised) stays out, as with git.
+    let moved = commit_file(&source, "source.txt", "source v2\n", "source v2");
+    git(&superproject.join("vendor/dependency"), &["fetch", "-q", "origin"]);
+    git(&superproject.join("vendor/dependency"), &["checkout", "-q", &moved]);
+    git(&superproject, &["commit", "-qam", "move submodule"]);
+    git(&superproject, &["checkout", "-q", "HEAD~1"]);
+    ctrlgit_core::ops::update_submodules_after_checkout(root(&superproject), true)
+        .expect("update the initialised submodule");
+    assert_eq!(
+        fs::read_to_string(superproject.join("vendor/dependency/source.txt"))
+            .expect("read submodule file")
+            .replace("\r\n", "\n"),
+        "source\n"
+    );
+    git(&superproject, &["submodule", "deinit", "-q", "-f", "--", "vendor/dependency"]);
+    ctrlgit_core::ops::update_submodules_after_checkout(root(&superproject), true)
+        .expect("nothing to update");
+    assert!(!superproject.join("vendor/dependency/source.txt").exists(), "a deinitialised submodule was cloned again");
 }
 
 #[test]
@@ -679,7 +696,7 @@ fn history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo() {
     let third = commit_file(&repo, "third.txt", "third\n", "third topic change");
     let fourth = commit_file(&repo, "fourth.txt", "fourth\n", "fourth topic change");
     let fifth = commit_file(&repo, "fifth.txt", "fifth\n", "fifth topic change");
-    checkout(root(&repo), "main", false, false).expect("checkout main");
+    checkout(root(&repo), "main").expect("checkout main");
     cherry_pick(root(&repo), &first).expect("cherry-pick a single commit");
     cherry_pick_multiple(
         root(&repo),
@@ -749,7 +766,7 @@ fn history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo() {
 
     create_branch(root(&repo), "merge-source", "HEAD", true).expect("create merge source");
     commit_file(&repo, "merge.txt", "merge\n", "merge source change");
-    checkout(root(&repo), "main", false, false).expect("return to main");
+    checkout(root(&repo), "main").expect("return to main");
     commit_file(&repo, "main.txt", "main\n", "main side change");
     merge(root(&repo), "merge-source").expect("merge non-conflicting branch");
     assert!(repo.join("merge.txt").exists());
@@ -759,7 +776,7 @@ fn history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo() {
     create_branch(root(&rebase_repo), "topic", "HEAD", true).expect("create rebase topic");
     commit_file(&rebase_repo, "topic.txt", "topic\n", "topic");
     let topic = git(&rebase_repo, &["rev-parse", "HEAD"]);
-    checkout(root(&rebase_repo), "main", false, false).expect("checkout rebase main");
+    checkout(root(&rebase_repo), "main").expect("checkout rebase main");
     commit_file(&rebase_repo, "main.txt", "main\n", "main");
     rebase(root(&rebase_repo), "main", Some("topic")).expect("rebase topic onto main");
     assert_eq!(git(&rebase_repo, &["branch", "--show-current"]), "topic");
@@ -783,9 +800,9 @@ fn rebase_abort_continue_and_worktree_lifecycle_are_end_to_end() {
     commit_file(&repo, "shared.txt", "base\n", "base");
     create_branch(root(&repo), "topic", "HEAD", true).expect("create topic");
     commit_file(&repo, "shared.txt", "topic\n", "topic edit");
-    checkout(root(&repo), "main", false, false).expect("checkout main");
+    checkout(root(&repo), "main").expect("checkout main");
     commit_file(&repo, "shared.txt", "main\n", "main edit");
-    checkout(root(&repo), "topic", false, false).expect("checkout topic");
+    checkout(root(&repo), "topic").expect("checkout topic");
 
     assert!(rebase(root(&repo), "main", None).is_err());
     assert_eq!(
@@ -856,12 +873,12 @@ fn rebase_toolbar_operation_remains_active_across_conflicted_commits() {
     create_branch(root(&repo), "topic", "HEAD", true).expect("create topic");
     commit_file(&repo, "one.txt", "topic one\n", "topic first change");
     commit_file(&repo, "two.txt", "topic two\n", "topic second change");
-    checkout(root(&repo), "main", false, false).expect("checkout main");
+    checkout(root(&repo), "main").expect("checkout main");
     fs::write(repo.join("one.txt"), "main one\n").expect("write main one");
     fs::write(repo.join("two.txt"), "main two\n").expect("write main two");
     git(&repo, &["add", "one.txt", "two.txt"]);
     git(&repo, &["commit", "-qm", "main changes"]);
-    checkout(root(&repo), "topic", false, false).expect("checkout topic");
+    checkout(root(&repo), "topic").expect("checkout topic");
 
     assert!(rebase(root(&repo), "main", None).is_err());
     let config = CtrlGitConfig::default();
@@ -918,7 +935,7 @@ fn paused_rebase_is_detected_in_a_linked_worktree() {
     commit_file(&repo, "shared.txt", "base\n", "base");
     create_branch(root(&repo), "topic", "HEAD", true).expect("create topic");
     commit_file(&repo, "shared.txt", "topic\n", "topic change");
-    checkout(root(&repo), "main", false, false).expect("checkout main");
+    checkout(root(&repo), "main").expect("checkout main");
     commit_file(&repo, "shared.txt", "main\n", "main change");
 
     let worktree = area.path().join("topic-worktree");
@@ -1011,6 +1028,59 @@ fn fast_forward_branch_moves_a_branch_that_is_not_checked_out() {
         .expect_err("diverged branch cannot be fast-forwarded");
     assert!(error.to_string().contains("Cannot fast-forward"), "{error}");
     assert_eq!(git(&repo, &["rev-parse", "diverged"]), own);
+}
+
+/// A repository whose `origin/feat` and `upstream/feat` point at `base` + one commit, with a
+/// local `feat` tracking `origin/feat`, checked out on `main`. Returns (repo, base, remote tip).
+fn remote_branch_repo(area: &TestArea) -> (PathBuf, String, String) {
+    let repo = area.repo("repo");
+    let base = commit_file(&repo, "a.txt", "a\n", "base");
+    git(&repo, &["checkout", "-q", "-b", "feat"]);
+    let remote_tip = commit_file(&repo, "r.txt", "r\n", "remote work");
+    for remote in ["origin", "upstream"] {
+        git(&repo, &["remote", "add", remote, "https://example.invalid/repo.git"]);
+        git(&repo, &["update-ref", &format!("refs/remotes/{remote}/feat"), &remote_tip]);
+    }
+    git(&repo, &["reset", "-q", "--hard", &base]);
+    git(&repo, &["branch", "-q", "--set-upstream-to=origin/feat"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    (repo, base, remote_tip)
+}
+
+#[test]
+fn checkout_of_a_remote_branch_says_when_the_local_one_has_diverged() {
+    let area = TestArea::new("checkout_diverged");
+    let (repo, _, remote_tip) = remote_branch_repo(&area);
+    git(&repo, &["checkout", "-q", "feat"]);
+    let own = commit_file(&repo, "l.txt", "l\n", "local work");
+    git(&repo, &["checkout", "-q", "main"]);
+
+    // It used to report a plain success, the failed fast-forward ignored.
+    let message = checkout(root(&repo), "origin/feat").expect("checkout origin/feat");
+    assert!(message.contains("diverged") && message.contains("1 ahead, 1 behind"), "{message}");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "feat");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), own);
+    assert_ne!(own, remote_tip);
+}
+
+#[test]
+fn checkout_of_a_remote_branch_fast_forwards_only_the_branch_tracking_it() {
+    let area = TestArea::new("checkout_tracking");
+    let (repo, base, remote_tip) = remote_branch_repo(&area);
+
+    // `feat` tracks origin/feat: clicking upstream/feat must not move it.
+    let message = checkout(root(&repo), "upstream/feat").expect("checkout upstream/feat");
+    assert!(message.contains("tracks 'origin/feat'"), "{message}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base);
+
+    git(&repo, &["checkout", "-q", "main"]);
+    let message = checkout(root(&repo), "origin/feat").expect("checkout origin/feat");
+    assert!(message.contains("fast-forwarded"), "{message}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), remote_tip);
+
+    // A name that merely starts like a remote is not one.
+    assert!(checkout(root(&repo), "origin/missing").is_err());
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "feat");
 }
 
 #[test]

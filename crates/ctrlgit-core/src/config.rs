@@ -111,10 +111,17 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.pull.autostash", default = "default_true")]
     pub pull_autostash: bool,
 
+    /// No longer read: on by default, it made every pull a `--rebase`, overriding the git
+    /// configuration (`pull.rebase=merges` included). See `pull_mode`.
     #[serde(rename = "ctrlgit.pull.rebase", default = "default_true")]
     pub pull_rebase: bool,
 
-    /// What the toolbar's Fetch button runs: "fetchAll", "pull" (fast-forward if possible),
+    /// How Pull integrates the remote's commits: "gitConfig" (what git is configured to do),
+    /// "merge", "rebase" or "ffOnly". Read with `ops::PullMode::from_setting`.
+    #[serde(rename = "ctrlgit.pull.mode", default = "default_pull_mode")]
+    pub pull_mode: String,
+
+    /// What the toolbar's Fetch button runs: "fetchAll", "pull" (as `pull_mode` says),
     /// "pullFfOnly" or "pullRebase". Chosen from the arrow next to the button.
     #[serde(rename = "ctrlgit.toolbar.fetchAction", default = "default_toolbar_fetch_action")]
     pub toolbar_fetch_action: String,
@@ -126,11 +133,23 @@ pub struct AppConfig {
     )]
     pub auto_fetch_interval_minutes: u32,
 
+    /// No longer read: it defaulted to on and ran `submodule update --init` after every
+    /// checkout, which git does not do. Kept so the key still loads; see
+    /// `submodules_update_after_checkout`.
     #[serde(
         rename = "ctrlgit.submodules.updateOnCheckout",
         default = "default_true"
     )]
     pub submodules_update_on_checkout: bool,
+
+    /// Run `git submodule update` (initialised submodules only) after a checkout. Off by
+    /// default, as in git: a repository with `submodule.recurse=true` already has git update
+    /// them during the checkout itself.
+    #[serde(
+        rename = "ctrlgit.submodules.updateAfterCheckout",
+        default = "default_false"
+    )]
+    pub submodules_update_after_checkout: bool,
 
     /// No longer read: submodule updates always run in the background. Kept so the key still
     /// loads.
@@ -485,6 +504,11 @@ impl AppConfig {
             repaired = true;
         }
 
+        if !matches!(self.pull_mode.as_str(), "gitConfig" | "merge" | "rebase" | "ffOnly") {
+            self.pull_mode = default_pull_mode();
+            repaired = true;
+        }
+
         if !matches!(self.diff_style.as_str(), "unified" | "side-by-side") {
             self.diff_style = default_diff_style();
             repaired = true;
@@ -664,6 +688,10 @@ fn default_sha_width() -> f32 {
 fn default_true() -> bool {
     true
 }
+fn default_pull_mode() -> String {
+    "gitConfig".to_string()
+}
+
 fn default_false() -> bool {
     false
 }
@@ -732,9 +760,11 @@ impl Default for AppConfig {
             confirm_clear_stashes: default_true(),
             pull_autostash: default_true(),
             pull_rebase: default_true(),
+            pull_mode: default_pull_mode(),
             toolbar_fetch_action: default_toolbar_fetch_action(),
             auto_fetch_interval_minutes: default_auto_fetch_interval_minutes(),
             submodules_update_on_checkout: default_true(),
+            submodules_update_after_checkout: default_false(),
             submodules_update_in_background: default_true(),
             submodules_recurse: default_true(),
             submodules_show_status_badges: default_true(),
@@ -1033,6 +1063,9 @@ mod tests {
         let config: AppConfig = serde_json::from_str(r#"{"ctrlgit.sidebarWidth":240.0}"#).unwrap();
 
         assert_eq!(config.ui_zoom_factor, 1.2);
+        assert_eq!(config.pull_mode, "gitConfig");
+        // The old updateOnCheckout default (true) no longer turns submodule updates on.
+        assert!(!config.submodules_update_after_checkout);
         assert_eq!(config.repository_refresh_interval_seconds, 5);
         assert_eq!(config.auto_fetch_interval_minutes, 5);
         assert_eq!(config.toolbar_fetch_action, "fetchAll");
@@ -1270,7 +1303,7 @@ mod tests {
             .insert("name".to_string(), "Solar Custom".to_string());
         cfg.custom_theme_3
             .insert("accent".to_string(), "#abcdef".to_string());
-        cfg.pull_rebase = false;
+        cfg.pull_mode = "rebase".to_string();
 
         export_config_to_path(&cfg, &file_path).unwrap();
         assert!(file_path.exists());
@@ -1281,7 +1314,7 @@ mod tests {
         assert_eq!(report.config.ui_theme, "custom-3");
         assert_eq!(report.config.custom_theme_3["name"], "Solar Custom");
         assert_eq!(report.config.custom_theme_3["accent"], "#abcdef");
-        assert!(!report.config.pull_rebase);
+        assert_eq!(report.config.pull_mode, "rebase");
 
         let _ = fs::remove_dir_all(&dir);
     }

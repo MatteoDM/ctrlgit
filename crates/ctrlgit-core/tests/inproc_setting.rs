@@ -253,8 +253,8 @@ fn turning_in_process_reads_off_sends_refresh_conflict_and_ref_reads_through_git
     for in_process in [true, false] {
         inproc::set_enabled(in_process);
         clear_git_command_log();
-        checkout(root, "dev", false, false).unwrap();
-        checkout(root, "main", false, false).unwrap();
+        checkout(root, "dev").unwrap();
+        checkout(root, "main").unwrap();
         // Distinct contents: two equal stashes made within a second are the same commit.
         fs::write(dir.join("other.txt"), format!("one\nagain {in_process}\n")).unwrap();
         stash_push_with_options(root, None, false, false, Some("again")).unwrap();

@@ -3,7 +3,7 @@ use crate::graph::lanes::{GraphRowLayout, compute_graph_lanes, max_lane_count};
 use crate::icons::*;
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
-use ctrlgit_core::types::{Branch, NamedRef, RemoteTag, RepoState, Stash, Worktree};
+use ctrlgit_core::types::{Branch, NamedRef, RemoteTag, RepoState, Row, Stash, Worktree};
 use std::collections::{HashMap, HashSet};
 
 pub const ROW_HEIGHT: f32 = 28.0;
@@ -506,6 +506,16 @@ impl GraphCanvasState {
             }
         }
     }
+}
+
+/// `hashes` from the oldest (lowest in the graph) to the newest: the base and the target of a
+/// comparison, as in `git diff old new`. A set has no order, so taking them as listed made the
+/// direction random.
+fn oldest_first(rows: &[Row], hashes: &HashSet<String>) -> Vec<String> {
+    let mut list: Vec<String> = hashes.iter().cloned().collect();
+    let position = |hash: &str| rows.iter().position(|row| row.hash == hash);
+    list.sort_by_key(|hash| std::cmp::Reverse(position(hash)));
+    list
 }
 
 pub fn render_graph_canvas(
@@ -1404,7 +1414,7 @@ pub fn render_graph_canvas(
                         ui.close();
                     }
                     if selected_hashes.len() == 2 {
-                        let list: Vec<String> = selected_hashes.iter().cloned().collect();
+                        let list = oldest_first(&repo.rows, selected_hashes);
                         if ui.button("⇄ Compare these two commits").clicked() {
                             requested_action = Some(GraphAction::CompareCommits {
                                 from: list[0].clone(),
@@ -2460,6 +2470,26 @@ pub fn render_graph_canvas(
 mod tests {
     use super::*;
     use ctrlgit_core::types::{Branch, GraphRow, RepoState, Row};
+
+    #[test]
+    fn two_compared_commits_go_from_the_older_to_the_newer() {
+        let row = |hash: &str| Row {
+            hash: hash.to_string(),
+            parents: vec![],
+            author: String::new(),
+            email: String::new(),
+            date: 0,
+            subject: String::new(),
+            graph: GraphRow { col: 0, color: 0, top: vec![], bottom: vec![] },
+        };
+        // Newest first, as in the graph.
+        let rows = [row("new"), row("mid"), row("old")];
+        for _ in 0..20 {
+            // A new set each time: a different iteration order.
+            let selected: HashSet<String> = ["new".to_string(), "old".to_string()].into();
+            assert_eq!(oldest_first(&rows, &selected), ["old", "new"]);
+        }
+    }
 
     #[test]
     fn current_local_branch_chip_is_filled_and_other_local_chips_are_outlined() {

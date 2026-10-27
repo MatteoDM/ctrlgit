@@ -44,8 +44,8 @@ pub fn render_preferences_modal(
             );
             if ui
                 .checkbox(
-                    &mut config.submodules_update_on_checkout,
-                    "Auto-update submodules on branch checkout",
+                    &mut config.submodules_update_after_checkout,
+                    "Update submodules after checkout",
                 )
                 .changed()
             {
@@ -85,12 +85,16 @@ pub fn render_preferences_modal(
                     .font(font_body())
                     .strong(),
             );
-            if ui
-                .checkbox(&mut config.pull_rebase, "Pull with rebase (--rebase)")
-                .changed()
-            {
-                changed = true;
-            }
+            ui.horizontal_wrapped(|ui| {
+                for (value, label) in [
+                    ("gitConfig", "As configured in Git"),
+                    ("merge", "Merge"),
+                    ("rebase", "Rebase"),
+                    ("ffOnly", "Fast-forward only"),
+                ] {
+                    changed |= ui.radio_value(&mut config.pull_mode, value.to_string(), label).changed();
+                }
+            });
             if ui
                 .checkbox(
                     &mut config.pull_autostash,

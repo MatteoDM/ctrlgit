@@ -1,6 +1,8 @@
 # Audit di aderenza a Git: cosa fa CtrlGit rispetto a cosa si aspetta un utente professionale
 
 Audit del 2026-10-27, sul commit `cf88e2b` (dopo *fix(diff): stage selected lines in their place*).
+Stato delle correzioni aggiornato dopo il commit `140c02e` (punti 1–6) e il successivo (punti 8–13,
+18, 22).
 
 Lo scopo è diverso da `CODEBASE_AUDIT_TODO.md`: non cerca bug interni, ma i punti in cui CtrlGit
 **fa una cosa diversa da quella che farebbe `git`** o da quella che un utente abituato a VS Code,
@@ -38,10 +40,22 @@ Le regole emerse da questo audit sono raccolte nella skill di progetto
 | 4 | **Corretto** — nuova `ops::discard_unstaged_files` (`git restore --worktree` per i file tracciati, `git clean -fd` per gli altri) usata dal Discard della lista Unstaged; la conferma dice che lo stage resta. `discard_files` (ritorno a `HEAD`) resta per chi lo chiede esplicitamente | `discard_unstaged_keeps_the_staged_part`, `discard_unstaged_works_before_the_first_commit` (`tests/ops_workflows_e2e.rs`), `e2e_discard_from_the_unstaged_list_keeps_what_is_staged` |
 | 5 | **Corretto** — il commit modificato e i suoi discendenti fino a HEAD (`rev-list --ancestry-path`) vengono riscritti oggetto per oggetto: stesso tree, stesso autore, messaggio copiato byte per byte (solo quello del commit modificato cambia), parent rimappati, committer aggiornato come in un rebase, firme GPG tolte (firmavano il contenuto vecchio), `mergetag` tenuti. Gli id sono calcolati in processo (SHA-1) e scritti con un solo `git hash-object --stdin-paths`, verificando che git dia gli stessi id; per SHA-256 un `hash-object` per commit. Poi `update-ref` con voce `reword: …` nel reflog. Indice e working tree non vengono toccati (niente più `--autostash`); rifiutato durante un'operazione in corso | `reword_keeps_every_tree_across_an_ours_merge`, `reword_keeps_a_merge_resolved_by_hand_and_the_uncommitted_changes`, `reword_keeps_the_raw_message_of_the_other_commits`, `reword_works_in_a_sha256_repository` (`tests/ops_workflows_e2e.rs`), `a_rewritten_commit_drops_its_signature_and_keeps_merged_tags` (`ops.rs`) |
 | 6 | **Corretto** — `git::exec::no_hooks_dir` è `/dev/null` su Unix (non è una cartella, nessuno può metterci hook); altrove una cartella nuova del processo, creata con `create_dir` sotto un nome che non esisteva. Il punto 7 (hook disattivati di default) resta aperto | `the_empty_hooks_directory_is_private` (`tests/hooks_dir.rs`, file a sé perché imposta `TMPDIR`) |
-| 7–23 | Aperti. Il punto 14 è risolto solo per il push (gira con `LC_ALL=C`) | — |
+| 7 | **Aperto, da decidere** — togliere l'override cambierebbe un comportamento voluto: `core.hooksPath` vuoto per rebase, cherry-pick e revert è stato introdotto per hook aziendali (stile JIRA) che falliscono sull'HEAD staccato di un rebase o sull'id del ticket di un commit preso da un altro branch, ed è protetto da `replaying_commits_does_not_run_commit_hooks`. Il reword non passa più da `rebase` (punto 5), quindi non ne dipende più. Serve una scelta: default che segue git con opzione "salta gli hook", o default attuale reso esplicito nelle impostazioni | — |
+| 8 | **Corretto** — un solo `ops::PullMode` (impostazione `ctrlgit.pull.mode`, default *As configured in Git*) usato da toolbar, menu del branch, *Repository → Pull* e dal dialogo *Push Rejected*. `pull_args` non passa `--rebase`/`--no-rebase` quando git ha `pull.rebase`, `pull.ff` o `branch.<name>.rebase`; senza configurazione passa `--no-rebase` (il default di git, senza l'errore di git ≥ 2.33 sui branch divergenti); la modalità *Rebase* diventa `--rebase=merges` se git è configurato così. Le etichette dicono cosa fa il pull ("Pull", "Pull (merge)", "Pull (rebase)", "Pull (fast-forward only)"). `ctrlgit.pull.rebase` non è più letto | `pull_follows_the_git_configuration_unless_a_mode_is_chosen` (`tests/pull_config.rs`, file a sé perché isola la configurazione globale), `e2e_fetch_button_arrow_chooses_the_default_operation` |
+| 9 | **Corretto** — il commit porta con sé `JobFollowUp::Commit` con summary e descrizione; se git lo rifiuta il messaggio torna nel box (in coda a quello che è stato scritto nel frattempo, se c'è) | `e2e_a_refused_commit_keeps_its_message` |
+| 10 | **Corretto** — spuntare *Amend* riempie il box vuoto con il messaggio di `HEAD` (summary e descrizione); toglierla lo svuota se non è stato modificato; un avviso dice se il commit è già su un remoto. Dopo un amend riuscito la casella si toglie | `e2e_amend_starts_from_the_last_message_and_warns_when_pushed` |
+| 11 | **Corretto** — niente più `submodule update --init --recursive` dopo ogni checkout. Nuova impostazione `ctrlgit.submodules.updateAfterCheckout` (default spenta: con `submodule.recurse=true` è git stesso ad aggiornarli durante il checkout); accesa esegue `ops::update_submodules_after_checkout` (`git submodule update`, senza `--init`) come job in coda, con l'esito nella barra di stato. Vale anche per il branch appena creato. `ctrlgit.submodules.updateOnCheckout` non è più letto | `clone_and_selected_submodule_updates_use_local_repositories` (un submodule deinizializzato non viene riclonato), `older_config_files_get_the_readable_default_zoom` (default spento) |
+| 12 | **Corretto** — `ops::checkout` restituisce la riga di stato. Un nome è remoto solo se esiste `refs/remotes/<nome>` (e non un branch locale omonimo); il branch locale viene portato avanti solo se segue proprio quel remoto e non ha commit propri; altrimenti resta dov'è e il messaggio dice che è divergente (*N ahead, M behind*) o quale remoto segue | `checkout_of_a_remote_branch_says_when_the_local_one_has_diverged`, `checkout_of_a_remote_branch_fast_forwards_only_the_branch_tracking_it` (`tests/ops_workflows_e2e.rs`) |
+| 13 | **Corretto** — `oldest_first` ordina i due commit per posizione nel grafo: base il più vecchio | `two_compared_commits_go_from_the_older_to_the_newer` (`graph/canvas.rs`) |
+| 18 | **Corretto** — `--fixed-strings` nella ricerca della barra (messaggio e autore), nel filtro per autore e in `ops::search_commits` | `searching_commits_matches_the_text_not_a_pattern` (`tests/test_repo.rs`) |
+| 22 | **Corretto** — il manuale dice doppio click sui badge in entrambi i punti | — |
+| 14–17, 19–21, 23 | Aperti. Il punto 14 è risolto solo per il push (gira con `LC_ALL=C`) | — |
 
-Per ogni punto corretto il test di regressione è stato verificato due volte: fallisce con il
-comportamento vecchio, passa con quello nuovo.
+Per i punti 1–6, 9 e 18 il test di regressione è stato verificato due volte: fallisce con il
+comportamento vecchio, passa con quello nuovo. Per 8, 10, 11, 12 e 13 il test esercita un'API o
+un comportamento che prima non esisteva (`PullMode`, il messaggio di `checkout`, il precompilato
+dell'amend, `update_submodules_after_checkout`, `oldest_first`), quindi con il codice vecchio non
+compila o fallisce per costruzione; non è stato rieseguito su quel codice.
 
 ---
 
@@ -49,31 +63,33 @@ comportamento vecchio, passa con quello nuovo.
 
 | # | Gravità | Problema | Stato |
 |---|---|---|---|
-| [1](#1-ctrlz-in-un-campo-di-testo-annulla-lultimo-commit) | Critico | Ctrl+Z in un campo di testo annulla l'ultimo commit | Riprodotto (e2e UI) |
-| [2](#2-undo-durante-unoperazione-in-corso-o-dopo-un-pull) | Critico | Undo durante un merge/rebase in conflitto, o dopo un pull | Riprodotto |
-| [3](#3-force-with-lease-safe-non-protegge-e-il-rifiuto-del-push-propone-il-force) | Critico | "Force with Lease (Safe)" non protegge; il rifiuto propone il force | Riprodotto |
-| [4](#4-discard-dalla-lista-unstaged-cancella-anche-lo-staged) | Critico | Discard dalla lista Unstaged cancella anche lo staged | Riprodotto |
-| [5](#5-reword-di-un-commit-vecchio-può-cambiare-il-contenuto-della-storia) | Critico | Reword di un commit vecchio cambia il contenuto | Riprodotto |
-| [6](#6-sicurezza-cartella-hook-vuota-condivisa-in-tmp) | Critico (sicurezza) | Cartella hook "vuota" condivisa in `/tmp` | Riprodotto |
+| [1](#1-ctrlz-in-un-campo-di-testo-annulla-lultimo-commit) | Critico | Ctrl+Z in un campo di testo annulla l'ultimo commit | Riprodotto (e2e UI) → **Corretto** |
+| [2](#2-undo-durante-unoperazione-in-corso-o-dopo-un-pull) | Critico | Undo durante un merge/rebase in conflitto, o dopo un pull | Riprodotto → **Corretto** |
+| [3](#3-force-with-lease-safe-non-protegge-e-il-rifiuto-del-push-propone-il-force) | Critico | "Force with Lease (Safe)" non protegge; il rifiuto propone il force | Riprodotto → **Corretto** |
+| [4](#4-discard-dalla-lista-unstaged-cancella-anche-lo-staged) | Critico | Discard dalla lista Unstaged cancella anche lo staged | Riprodotto → **Corretto** |
+| [5](#5-reword-di-un-commit-vecchio-può-cambiare-il-contenuto-della-storia) | Critico | Reword di un commit vecchio cambia il contenuto | Riprodotto → **Corretto** |
+| [6](#6-sicurezza-cartella-hook-vuota-condivisa-in-tmp) | Critico (sicurezza) | Cartella hook "vuota" condivisa in `/tmp` | Riprodotto → **Corretto** |
 | [7](#7-hook-disattivati-su-rebase-cherry-pick-e-revert) | Alto | Hook disattivati su rebase, cherry-pick e revert | Verificato sul codice |
-| [8](#8-pull-tre-punti-di-ingresso-tre-comportamenti) | Alto | Pull: tre punti di ingresso, tre comportamenti | Verificato sul codice |
-| [9](#9-il-messaggio-di-commit-si-perde-se-il-commit-fallisce) | Alto | Messaggio di commit perso se il commit fallisce | Verificato sul codice |
-| [10](#10-amend-non-precompila-il-messaggio-e-non-avvisa-se-pubblicato) | Alto | Amend non precompila il messaggio e non avvisa | Verificato sul codice |
-| [11](#11-submodule-update---init-dopo-ogni-checkout) | Alto | `submodule update --init` dopo ogni checkout | Verificato sul codice |
-| [12](#12-checkout-di-un-branch-remoto-con-il-locale-divergente-riporta-successo) | Alto | Checkout di un remoto con locale divergente riporta successo | Riprodotto |
-| [13](#13-compare-these-two-commits-ha-una-direzione-casuale) | Medio | "Compare these two commits" con direzione casuale | Verificato sul codice |
+| [8](#8-pull-tre-punti-di-ingresso-tre-comportamenti) | Alto | Pull: tre punti di ingresso, tre comportamenti | Verificato sul codice → **Corretto** |
+| [9](#9-il-messaggio-di-commit-si-perde-se-il-commit-fallisce) | Alto | Messaggio di commit perso se il commit fallisce | Verificato sul codice → **Corretto** |
+| [10](#10-amend-non-precompila-il-messaggio-e-non-avvisa-se-pubblicato) | Alto | Amend non precompila il messaggio e non avvisa | Verificato sul codice → **Corretto** |
+| [11](#11-submodule-update---init-dopo-ogni-checkout) | Alto | `submodule update --init` dopo ogni checkout | Verificato sul codice → **Corretto** |
+| [12](#12-checkout-di-un-branch-remoto-con-il-locale-divergente-riporta-successo) | Alto | Checkout di un remoto con locale divergente riporta successo | Riprodotto → **Corretto** |
+| [13](#13-compare-these-two-commits-ha-una-direzione-casuale) | Medio | "Compare these two commits" con direzione casuale | Verificato sul codice → **Corretto** |
 | [14](#14-errori-git-riconosciuti-dal-testo-inglese) | Medio | Errori riconosciuti dal testo inglese | Verificato sul codice |
 | [15](#15-revert-e-cherry-pick-di-un-merge-commit) | Medio | Revert/cherry-pick offerti sui merge commit | Verificato sul codice |
 | [16](#16-righe-che-iniziano-con--tolte-dai-messaggi) | Medio | Righe che iniziano con `#` tolte dai messaggi | Verificato sul codice |
 | [17](#17-controllo-dei-marker-di-conflitto-troppo-largo) | Medio | Controllo dei marker di conflitto troppo largo | Verificato sul codice |
-| [18](#18-ricerca-commit-con-regex-invece-che-testo) | Basso | Ricerca commit con regex invece che testo | Riprodotto (git) |
+| [18](#18-ricerca-commit-con-regex-invece-che-testo) | Basso | Ricerca commit con regex invece che testo | Riprodotto (git) → **Corretto** |
 | [19](#19-push-e-cancellazione-di-tag-sempre-su-origin) | Basso | Push dei tag sempre su `origin` | Verificato sul codice |
 | [20](#20-errori-di-git-diff-mostrati-come-diff-vuoto) | Basso | Errori di `git diff` mostrati come diff vuoto | Verificato sul codice |
 | [21](#21-stage-di-righe-su-path-che-git-quota) | Basso | Stage di righe su path che git mette tra virgolette | Riprodotto |
-| [22](#22-manuale-contraddittorio-sul-click-dei-badge) | Basso | Manuale contraddittorio sul click dei badge | Verificato |
+| [22](#22-manuale-contraddittorio-sul-click-dei-badge) | Basso | Manuale contraddittorio sul click dei badge | Verificato → **Corretto** |
 | [23](#23-lacuna-nessun-git_askpass) | Lacuna | Nessun `GIT_ASKPASS` | Verificato sul codice |
 
 Ordine di intervento consigliato: 1 → 2 → 4 → 3 → 6 → 5, poi 9, 8, 7, 12, 10, 11 e il resto.
+Fatti: 1–6, 8–13, 18, 22. Restano il 7 (richiede una decisione, vedi la tabella sopra), 14–17,
+19–21 e 23.
 I primi quattro sono quelli in cui un'azione normale dell'utente perde lavoro senza che se ne
 accorga.
 

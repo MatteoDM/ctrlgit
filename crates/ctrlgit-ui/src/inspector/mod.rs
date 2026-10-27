@@ -26,6 +26,8 @@ pub enum InspectorAction {
     DiscardFiles(Vec<String>),
     DiscardAll,
     Commit { message: String, amend: bool },
+    /// The Amend box was ticked or unticked: the app fills in or takes back the last message.
+    AmendToggled(bool),
     RewordCommitPrompt { hash: String },
     CopyHash(String),
     /// Select this commit in the graph (a parent clicked in the commit details).
@@ -56,6 +58,11 @@ pub struct InspectorState {
     pub commit_message: String,
     pub commit_description: String,
     pub amend: bool,
+    /// The last commit's message as Amend filled it in, to take it back when Amend is unticked
+    /// and it was not edited.
+    pub amend_prefill: Option<(String, String)>,
+    /// The commit Amend rewrites is already on a remote branch: a force push will be needed.
+    pub amend_published: bool,
     pub is_working_tree: bool,
     pub is_staged: bool,
     pub conflict_editor: Option<ConflictEditorState>,
@@ -98,6 +105,8 @@ impl Default for InspectorState {
             commit_message: String::new(),
             commit_description: String::new(),
             amend: false,
+            amend_prefill: None,
+            amend_published: false,
             is_working_tree: false,
             is_staged: false,
             conflict_editor: None,
@@ -1523,9 +1532,20 @@ pub fn render_inspector(
                             .color(text_primary()),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.checkbox(&mut state.amend, "Amend");
+                        if ui.checkbox(&mut state.amend, "Amend").changed() {
+                            requested_action = Some(InspectorAction::AmendToggled(state.amend));
+                        }
                     });
                 });
+                if state.amend && state.amend_published {
+                    commit_ui.label(
+                        egui::RichText::new(
+                            "The last commit is already pushed: amending it will need a force push.",
+                        )
+                        .font(font_small())
+                        .color(warning()),
+                    );
+                }
 
                 commit_ui.add_space(2.0);
 

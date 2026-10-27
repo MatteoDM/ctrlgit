@@ -1233,6 +1233,61 @@ fn e2e_changes_commit_staged_file() {
 }
 
 #[test]
+fn e2e_a_refused_commit_keeps_its_message() {
+    run_isolated("e2e_a_refused_commit_keeps_its_message", |area| {
+        // The message box empties on click; a commit-msg hook that rejects the commit used to
+        // lose what was typed.
+        let repo = fixture_repo(area);
+        let hook = repo.join(".git/hooks/commit-msg");
+        fs::write(&hook, "#!/bin/sh\necho 'subject must reference a ticket' >&2\nexit 1\n").expect("write hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("make hook executable");
+        }
+        let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.click_label("Stage all");
+        d.run_until("the change to be staged", |app| {
+            app.repo_state.as_ref().is_some_and(|r| !r.working.staged.is_empty())
+        });
+        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.type_text("Update b");
+        d.click_label("Commit changes to 1 file");
+        d.run_until("the commit to be refused", |app| {
+            app.local_jobs_pending == 0 && !app.inspector_state.commit_message.is_empty()
+        });
+        assert_eq!(d.app.inspector_state.commit_message, "Update b");
+        assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]), head);
+    });
+}
+
+#[test]
+fn e2e_amend_starts_from_the_last_message_and_warns_when_pushed() {
+    run_isolated("e2e_amend_starts_from_the_last_message_and_warns_when_pushed", |area| {
+        // Amend used to start from an empty box, and whatever was typed replaced the message.
+        let repo = fixture_repo(area);
+        git(&repo, &["commit", "-q", "--amend", "-m", "second\n\nWhy it changed"]);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let warning = "The last commit is already pushed: amending it will need a force push.";
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.click_label("Amend");
+        d.settle();
+        assert_eq!(d.app.inspector_state.commit_message, "second");
+        assert_eq!(d.app.inspector_state.commit_description, "Why it changed");
+        assert!(d.has(warning), "no warning that the commit is pushed");
+
+        d.click_label("Amend");
+        d.settle();
+        assert_eq!(d.app.inspector_state.commit_message, "");
+        assert_eq!(d.app.inspector_state.commit_description, "");
+        assert!(!d.has(warning));
+    });
+}
+
+#[test]
 fn e2e_toolbar_stash_then_pop_restores_the_change() {
     run_isolated("e2e_toolbar_stash_then_pop_restores_the_change", |area| {
         let repo = fixture_repo(area);
@@ -2886,7 +2941,7 @@ fn e2e_fetch_button_arrow_chooses_the_default_operation() {
         d.click_label("Fetch options");
         for option in [
             "Fetch All",
-            "Pull (fast-forward if possible)",
+            "Pull (as set in Settings)",
             "Pull (fast-forward only)",
             "Pull (rebase)",
         ] {

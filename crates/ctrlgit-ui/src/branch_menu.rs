@@ -401,7 +401,8 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
 
     if branch.current {
         if branch.upstream.is_some() {
-            item(ui, "⬇ Pull (fast-forward)".into(), BranchAction::Pull);
+            let pull = ctrlgit_core::ops::PullMode::from_setting(&repo.default_pull);
+            item(ui, format!("⬇ {}", pull.label()).into(), BranchAction::Pull);
         }
         let push_label = branch.upstream.as_ref().map_or_else(
             || "⬆ Push and set upstream".to_string(),

@@ -309,3 +309,27 @@ fn a_commit_dated_before_its_parent_is_still_listed_above_it() {
     assert_eq!(subjects, ["newest", "skewed child", "parent", "root"]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn searching_commits_matches_the_text_not_a_pattern() {
+    // `--grep` reads a regular expression: `[WIP]` matched every message with a w, an i or a p,
+    // and `[fix` was an invalid pattern that found nothing.
+    let root = fixture_repo("search_fixed_strings");
+    for subject in ["two", "[WIP] draft", "[fix later"] {
+        std::fs::write(root.join("file.txt"), format!("{subject}\n")).expect("write file");
+        run_git(&root, &["commit", "-qam", subject]);
+    }
+    let config = AppConfig::default();
+    let root_str = root.to_str().unwrap();
+    let subjects = |query: &str| -> Vec<String> {
+        let filter = ctrlgit_core::types::Filter::Message { query: query.to_string() };
+        let state = assemble_repo_state(root_str, 10, Some(&filter), None, &config).expect("search");
+        state.rows.into_iter().map(|row| row.subject).collect()
+    };
+    assert_eq!(subjects("[WIP]"), ["[WIP] draft"]);
+    assert_eq!(subjects("[fix"), ["[fix later"]);
+    let hashes = ctrlgit_core::ops::search_commits(root_str, "[WIP]", "message").expect("search");
+    assert_eq!(hashes.len(), 1, "{hashes:?}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}

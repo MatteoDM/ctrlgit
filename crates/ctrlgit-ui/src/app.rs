@@ -117,10 +117,11 @@ pub enum PromptModal {
         reason: String,
     },
     /// A push the remote refused because it has commits the branch doesn't: offers Pull first,
-    /// force push only as a second, explicit choice. `pull_action` is the configured pull.
+    /// force push only as a second, explicit choice. `pull` is the configured pull mode and
+    /// autostash.
     PushRejected {
         branch: String,
-        pull_action: String,
+        pull: (PullMode, bool),
     },
     AbortOperationConfirm {
         operation: String,
@@ -199,6 +200,9 @@ pub enum JobFollowUp {
     DeleteBranch { name: String },
     /// An undo that worked can be redone.
     Undone,
+    /// A commit: the message box was emptied on click, so a commit git refuses (a hook, no
+    /// identity, nothing staged) puts the message back instead of losing it.
+    Commit { summary: String, description: String },
 }
 
 /// What a dialog asks the app to run once it closes, so git never runs on the UI thread.
@@ -242,20 +246,12 @@ fn queue(
     })
 }
 
-/// Creates a branch at `at` and checks it out, then updates submodules in the background.
+/// Creates a branch at `at` and checks it out, then updates submodules if configured.
 fn create_branch_job(name: &str, at: &str) -> Option<QueuedJob> {
     let (name, at) = (name.trim().to_string(), at.to_string());
-    queue(format!("Creating '{name}'"), None, move |root| {
+    let follow_up = Some(JobFollowUp::Checkout { target: name.clone() });
+    queue(format!("Creating '{name}'"), follow_up, move |root| {
         create_branch(root, &name, &at, true).map_err(|e| format!("Error: {e}"))?;
-        if std::path::Path::new(root).join(".gitmodules").exists() {
-            let root = root.to_string();
-            std::thread::Builder::new()
-                .name("submodule-bg-update".into())
-                .spawn(move || {
-                    let _ = git_exec(&root, &["submodule", "update", "--init", "--recursive"]);
-                })
-                .ok();
-        }
         Ok(format!("Created and checked out '{name}'"))
     })
 }
@@ -399,16 +395,7 @@ impl ToolbarFetchMode {
     pub fn menu_label(self) -> &'static str {
         match self {
             ToolbarFetchMode::FetchAll => "Fetch All",
-            ToolbarFetchMode::Pull => "Pull (fast-forward if possible)",
-            ToolbarFetchMode::PullFfOnly => "Pull (fast-forward only)",
-            ToolbarFetchMode::PullRebase => "Pull (rebase)",
-        }
-    }
-
-    fn status_label(self) -> &'static str {
-        match self {
-            ToolbarFetchMode::FetchAll => "Fetch all remotes",
-            ToolbarFetchMode::Pull => "Pull",
+            ToolbarFetchMode::Pull => "Pull (as set in Settings)",
             ToolbarFetchMode::PullFfOnly => "Pull (fast-forward only)",
             ToolbarFetchMode::PullRebase => "Pull (rebase)",
         }
@@ -962,11 +949,10 @@ impl CtrlGitApp {
         self.status_message = Some((msg.into(), Instant::now()));
     }
 
-    fn configured_pull_action(&self) -> String {
-        self.repo_state
-            .as_ref()
-            .map(|repo| repo.default_pull.clone())
-            .unwrap_or_else(|| "pull".to_string())
+    /// The pull mode and autostash chosen in Settings, used by every Pull but the toolbar's
+    /// explicit choices.
+    fn configured_pull(&self) -> (PullMode, bool) {
+        (PullMode::from_setting(&self.config.pull_mode), self.config.pull_autostash)
     }
 
     /// Width of the primary tab strip, mirroring the tabs `render_primary_tabs` lays out.
@@ -1925,7 +1911,7 @@ impl CtrlGitApp {
 
     /// Runs what the toolbar's Fetch button is set to.
     fn run_toolbar_fetch(&mut self, mode: ToolbarFetchMode) {
-        let autostash = self.config.pull_autostash;
+        let (configured, autostash) = self.configured_pull();
         let pull_mode = match mode {
             ToolbarFetchMode::FetchAll => {
                 self.run_git_action_async("Fetch all remotes", |root| {
@@ -1933,14 +1919,12 @@ impl CtrlGitApp {
                 });
                 return;
             }
-            ToolbarFetchMode::Pull if autostash => "pullAutostash",
-            ToolbarFetchMode::Pull => "pull",
-            ToolbarFetchMode::PullFfOnly => "pullFfOnly",
-            ToolbarFetchMode::PullRebase if autostash => "pullRebaseAutostash",
-            ToolbarFetchMode::PullRebase => "pullRebase",
+            ToolbarFetchMode::Pull => configured,
+            ToolbarFetchMode::PullFfOnly => PullMode::FastForwardOnly,
+            ToolbarFetchMode::PullRebase => PullMode::Rebase,
         };
-        self.run_git_action_async(mode.status_label(), move |root| {
-            pull(&root, Some(pull_mode)).map_err(|error| error.to_string())
+        self.run_git_action_async(pull_mode.label(), move |root| {
+            pull(&root, pull_mode, autostash).map_err(|error| error.to_string())
         });
     }
 
@@ -2502,12 +2486,66 @@ impl CtrlGitApp {
         }
     }
 
+    /// Ticking Amend fills an empty message box with the last commit's message, which Amend
+    /// would otherwise replace with whatever is typed, and notes whether that commit is already
+    /// pushed. Unticking takes the message back out if it was not edited.
+    fn amend_toggled(&mut self, amend: bool) {
+        let state = &mut self.inspector_state;
+        if !amend {
+            if let Some((summary, description)) = state.amend_prefill.take()
+                && state.commit_message == summary
+                && state.commit_description == description
+            {
+                state.commit_message.clear();
+                state.commit_description.clear();
+            }
+            state.amend_published = false;
+            return;
+        }
+        let Some(head) = self.repo_state.as_ref().and_then(|repo| repo.head.clone()) else {
+            return;
+        };
+        state.amend_published = reword_impact(&self.repo_root, &head).is_ok_and(|impact| impact.published);
+        if state.commit_message.trim().is_empty() && state.commit_description.trim().is_empty() {
+            match commit_message(&self.repo_root, &head) {
+                Ok(message) => {
+                    let (summary, description) = crate::inspector::panel_kit::split_message(&message);
+                    state.commit_message = summary.clone();
+                    state.commit_description = description.clone();
+                    state.amend_prefill = Some((summary, description));
+                }
+                Err(error) => self.set_status(format!("Could not read the last commit message: {error}")),
+            }
+        }
+    }
+
+    /// Puts back the message of a commit git refused. Something typed since then is kept, with
+    /// the refused message after it, so neither is lost.
+    fn restore_commit_message(&mut self, summary: String, description: String) {
+        let state = &mut self.inspector_state;
+        if state.commit_message.trim().is_empty() && state.commit_description.trim().is_empty() {
+            state.commit_message = summary;
+            state.commit_description = description;
+        } else {
+            let refused = crate::inspector::panel_kit::full_message(&summary, &description);
+            if !state.commit_description.is_empty() {
+                state.commit_description.push_str("\n\n");
+            }
+            state.commit_description.push_str(&refused);
+        }
+    }
+
     /// Runs what a successful local job asks for.
     fn after_local_job(&mut self, follow_up: JobFollowUp) {
         match follow_up {
             JobFollowUp::Checkout { target } => self.update_submodules_after_checkout(&target),
             JobFollowUp::DeleteBranch { .. } => {}
             JobFollowUp::Undone => self.redo_available = true,
+            JobFollowUp::Commit { .. } => {
+                // Amend applies to one commit, as in other GUIs: the next one is a new commit.
+                self.inspector_state.amend = false;
+                self.inspector_state.amend_prefill = None;
+            }
             JobFollowUp::ReloadDiff { file, source } => {
                 let still_selected = self
                     .inspector_state
@@ -3394,9 +3432,9 @@ impl CtrlGitApp {
         match action {
             BranchAction::Checkout(name) => self.checkout_branch(&name),
             BranchAction::Pull => {
-                let action = self.configured_pull_action();
-                self.run_git_action_async("Pull", move |root| {
-                    pull(&root, Some(&action)).map_err(|e| e.to_string())
+                let (mode, autostash) = self.configured_pull();
+                self.run_git_action_async(mode.label(), move |root| {
+                    pull(&root, mode, autostash).map_err(|e| e.to_string())
                 });
             }
             BranchAction::Push => {
@@ -3474,7 +3512,7 @@ impl CtrlGitApp {
             DropAction::Merge { source, into } => {
                 self.queue_local_job(&label, None, move |root| {
                     if current.as_deref() != Some(into.as_str()) {
-                        checkout(root, &into, false, false)
+                        checkout(root, &into)
                             .map_err(|e| format!("Could not check out '{into}': {e}"))?;
                     }
                     merge(root, &source)
@@ -3514,14 +3552,15 @@ impl CtrlGitApp {
             &format!("Checking out '{}'", target),
             Some(JobFollowUp::Checkout { target }),
             move |root| {
-                checkout(root, &job_target, false, false)
-                    .map(|_| format!("Checked out '{}'", job_target))
+                checkout(root, &job_target)
                     .map_err(|e| format!("Checkout failed: {}", e))
             },
         );
     }
 
-    /// Starts `git submodule update` in the background after a checkout, if configured.
+    /// Runs `git submodule update` after a checkout when the user asked for it in Settings, as a
+    /// queued job whose outcome is reported. Off by default: git leaves submodules alone on
+    /// checkout unless `submodule.recurse` is set, and then it updates them itself.
     fn update_submodules_after_checkout(&mut self, target: &str) {
         let has_submodules = self
             .repo_state
@@ -3530,32 +3569,20 @@ impl CtrlGitApp {
             || std::path::Path::new(&self.repo_root)
                 .join(".gitmodules")
                 .exists();
-        if !has_submodules || !self.config.submodules_update_on_checkout {
+        if !has_submodules || !self.config.submodules_update_after_checkout {
             return;
         }
-        self.set_status(format!(
-            "Checked out '{}' (updating submodules in background...)",
-            target
-        ));
-        let recurse_sub = self.config.submodules_recurse;
-        let root = self.repo_root.clone();
-        let tx = self.watcher_tx.clone();
-        std::thread::Builder::new()
-            .name("submodule-bg-update".into())
-            .spawn(move || {
-                let mut args = vec!["submodule", "update", "--init"];
-                if recurse_sub {
-                    args.push("--recursive");
-                }
-                match git_exec(&root, &args) {
-                    // Trigger a watcher refresh to update submodules in the UI.
-                    Ok(_) => {
-                        let _ = tx.send("submodules_updated".to_string());
-                    }
-                    Err(e) => log::warn!("Submodule background update failed: {}", e),
-                }
-            })
-            .ok();
+        let checked_out = self
+            .status_message
+            .as_ref()
+            .map(|(message, _)| message.clone())
+            .unwrap_or_else(|| format!("Checked out '{target}'"));
+        let recursive = self.config.submodules_recurse;
+        self.queue_local_job("Updating submodules", None, move |root| {
+            ctrlgit_core::ops::update_submodules_after_checkout(root, recursive)
+                .map(|_| format!("{checked_out}; submodules updated"))
+                .map_err(|e| format!("{checked_out}, but updating the submodules failed: {e}"))
+        });
     }
 
     fn select_commit(&mut self, hash: String) {
@@ -3779,6 +3806,10 @@ impl eframe::App for CtrlGitApp {
                     if let Some(follow_up) = follow_up {
                         self.after_local_job(follow_up);
                     }
+                }
+                (Err(message), Some(JobFollowUp::Commit { summary, description })) => {
+                    self.restore_commit_message(summary, description);
+                    self.set_status(message)
                 }
                 (Err(message), _) => {
                     if is_lock_file_error(&message) {
@@ -4037,7 +4068,7 @@ impl eframe::App for CtrlGitApp {
                         .unwrap_or_else(|| "HEAD".to_string());
                     self.prompt_modal = Some(PromptModal::PushRejected {
                         branch,
-                        pull_action: self.configured_pull_action(),
+                        pull: self.configured_pull(),
                     });
                     None
                 }
@@ -4460,9 +4491,9 @@ impl eframe::App for CtrlGitApp {
                                     self.run_git_action_async("Fetch all remotes", |root| fetch(&root).map_err(|e| e.to_string()));
                                     ui.close();
                                 }
-                                if ui.button("Pull").clicked() {
-                                    let action = self.configured_pull_action();
-                                    self.run_git_action_async("Pull", move |root| pull(&root, Some(&action)).map_err(|e| e.to_string()));
+                                let (pull_mode, autostash) = self.configured_pull();
+                                if ui.button(pull_mode.label()).clicked() {
+                                    self.run_git_action_async(pull_mode.label(), move |root| pull(&root, pull_mode, autostash).map_err(|e| e.to_string()));
                                     ui.close();
                                 }
                                 if ui.button("Push").clicked() {
@@ -5301,13 +5332,17 @@ impl eframe::App for CtrlGitApp {
                                             } else {
                                                 // Queued behind any staging still running, so it
                                                 // commits exactly what was staged before the click.
-                                                self.queue_local_job("Committing", None, move |root| {
+                                                let (summary, description) =
+                                                    crate::inspector::panel_kit::split_message(&message);
+                                                let follow_up = JobFollowUp::Commit { summary, description };
+                                                self.queue_local_job("Committing", Some(follow_up), move |root| {
                                                     commit_changes(root, &message, amend)
                                                         .map(|_| "Changes committed".to_string())
                                                         .map_err(|e| format!("Commit failed: {}", e))
                                                 });
                                             }
                                         }
+                                        InspectorAction::AmendToggled(amend) => self.amend_toggled(amend),
                                         InspectorAction::RewordCommitPrompt { hash } => {
                                             self.open_reword_prompt(hash);
                                         }
@@ -6891,7 +6926,7 @@ fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::PushRejected { branch, pull_action } => {
+                    PromptModal::PushRejected { branch, pull: (pull_mode, autostash) } => {
                         ui.set_min_width(400.0);
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             close = true;
@@ -6916,9 +6951,9 @@ fn render_prompt_modal(
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.add(solid_button("Pull", Tone::Accent)).on_hover_text("Bring the remote's commits into your branch").clicked() {
-                                    let action = pull_action.clone();
+                                    let (pull_mode, autostash) = (*pull_mode, *autostash);
                                     *run = DialogRun::job(queue("Pulling", None, move |root| {
-                                        pull(root, Some(&action))
+                                        pull(root, pull_mode, autostash)
                                             .map(|_| "Pulled: push again to publish your commits".to_string())
                                             .map_err(|e| format!("Pull failed: {e}"))
                                     }));

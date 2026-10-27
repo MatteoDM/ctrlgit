@@ -344,6 +344,8 @@ fn assemble_repo_state_with_status(
                 }
                 Filter::Message { .. } => unreachable!(),
                 Filter::Author { query } => {
+                    // Text, not a regular expression: `[bot]` matches "[bot]" only.
+                    log_args.push("--fixed-strings".to_string());
                     log_args.push(format!("--author={}", query));
                 }
                 Filter::Pickaxe { query } => {
@@ -448,17 +450,7 @@ fn assemble_repo_state_with_status(
         filter: filter.cloned(),
         scope: scope.cloned(),
         favorites: Vec::new(),
-        default_pull: if config.pull_rebase {
-            if config.pull_autostash {
-                "pullRebaseAutostash".to_string()
-            } else {
-                "pullRebase".to_string()
-            }
-        } else if config.pull_autostash {
-            "pullAutostash".to_string()
-        } else {
-            "pull".to_string()
-        },
+        default_pull: config.pull_mode.clone(),
         repos: Vec::new(),
         agents_window: false,
         worktrees_root: Some(config.worktrees_folder.clone()),
@@ -908,6 +900,9 @@ fn search_commits_universal(
         "log".to_string(),
         "-z".to_string(),
         "-i".to_string(),
+        // The query is text: `[WIP]` must not match every message with a w, i or p, and `[fix`
+        // must not be an invalid pattern that finds nothing.
+        "--fixed-strings".to_string(),
         format!("--grep={}", q_trimmed),
         count_arg.clone(),
         format!("--format={}", LOG_FORMAT),
@@ -927,6 +922,7 @@ fn search_commits_universal(
         "log".to_string(),
         "-z".to_string(),
         "-i".to_string(),
+        "--fixed-strings".to_string(),
         format!("--author={}", q_trimmed),
         count_arg,
         format!("--format={}", LOG_FORMAT),

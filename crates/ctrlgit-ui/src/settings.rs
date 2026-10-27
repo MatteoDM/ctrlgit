@@ -935,19 +935,29 @@ fn render_general_section(
     // Pull defaults card
     if matches_filter(
         filter,
-        &["pull", "rebase", "autostash", "git pull", "fast-forward"],
+        &["pull", "rebase", "merge", "autostash", "git pull", "fast-forward", "pull.rebase"],
     ) {
         card_frame(
             ui,
             "Pull Defaults",
             "Configure default options when pulling commits from remote branches",
             |ui| {
-                changed |= setting_toggle_row(
+                setting_label(
                     ui,
-                    "Pull with rebase (--rebase)",
-                    "Rebase local commits on top of incoming remote branch instead of creating merge commits",
-                    &mut config.pull_rebase,
+                    "Pull mode",
+                    "How Pull brings in the remote's commits. As configured in Git follows pull.rebase, pull.ff and branch.<name>.rebase, and merges when none is set",
                 );
+                ui.horizontal_wrapped(|ui| {
+                    for (value, label) in [
+                        ("gitConfig", "As configured in Git"),
+                        ("merge", "Merge"),
+                        ("rebase", "Rebase"),
+                        ("ffOnly", "Fast-forward only"),
+                    ] {
+                        changed |= ui.radio_value(&mut config.pull_mode, value.to_string(), label).changed();
+                    }
+                });
+                ui.add_space(6.0);
                 changed |= setting_toggle_row(
                     ui,
                     "Pull with autostash (--autostash)",
@@ -2095,9 +2105,9 @@ fn render_submodules_worktrees_section(
             |ui| {
                 changed |= setting_toggle_row(
                     ui,
-                    "Auto-update submodules on checkout",
-                    "Automatically run git submodule update when checking out a different branch",
-                    &mut config.submodules_update_on_checkout,
+                    "Update submodules after checkout",
+                    "Run git submodule update on the initialised submodules after a checkout. Off, git does it itself when submodule.recurse is set",
+                    &mut config.submodules_update_after_checkout,
                 );
                 changed |= setting_toggle_row(
                     ui,
