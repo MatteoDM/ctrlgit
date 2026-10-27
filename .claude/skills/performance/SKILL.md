@@ -258,6 +258,8 @@ machine, after the work that introduced this skill:
 | 20 000-line conflict: idle / scroll frame | 1.3 ms / 1.6 ms (was 24 ms) |
 | 20 000-line conflict: Take all | 15 ms (was 120 ms) |
 | click a changed Rust file until its side-by-side diff is drawn, worst of 39 (Linux) | 10 ms (was 44 ms lining up every block on the UI thread) |
+| syntax colours of a 6 655-line Rust file: all / the first lines shown (Linux, i3-1215U: 2 performance + 4 efficiency cores) | 274 ms / 99 ms (was 717 ms, all at once) |
+| syntax colours of a 5 600-line C++ file (all in a namespace) / 3 250-line TypeScript | 558 ms / 203 ms (was 959 ms / 292 ms) |
 
 To find where a frame goes, time `logic` and `ui` separately and bisect `ui()` with
 `Instant::now()` prints around its panels — that is how the PATH lookup was found. Remove the
@@ -269,10 +271,24 @@ prints before committing.
   `AlignWorker` and the layout is built again when it answers. Syntax colours are found on their
   own worker. Measure a frame that builds a layout (`bench_code_diff`'s first frames), not only
   steady scrolling.
+- **Syntax colours on all the cores, without changing one**: a document of 1 000+ lines is cut
+  into parts that other threads read from a *guess* of the grammar's state (its top level, or
+  the state learned at a cut whose line starts the same way); the worker reads the parts in
+  order and, where a guess was wrong, reads again only until its state equals one the guessed
+  reading kept at a checkpoint (`syntax::highlight_in_parts`). syntect's `ParseState` and
+  `HighlightState` are `Eq`, so the colours are always one reading's
+  (`highlighting_in_parts_on_several_threads_gives_the_colours_of_one_reading`). Helpers join
+  after 25 ms and leave a core free (a short diff never takes the cores its click needs), and
+  stop after three parts in a row whose guess was wrong for most of them, so a document the
+  guesses don't fit reads at one thread's speed. The first lines are published every 150 ms
+  (`Highlights::complete` false); the editor keeps an earlier text's full colours over them.
+  Measure with `cargo run --release -p ctrlgit-ui --example bench_syntax [files]`, not a test:
+  the test binary's counting allocator makes allocating threads wait on one atomic.
 
 Known remaining costs worth attacking next: syntax colours cost about 0.9 s of a core per
 10 000 lines (syntect with the pure Rust regex engine, chosen to build without C on every
-platform), on its worker; with `diff.algorithm=histogram` (in the user's
+platform), split over the cores for long documents but read again from the top on every edit
+in the file editor (no reuse of the states of the lines above the edit); with `diff.algorithm=histogram` (in the user's
 config) the benchmark's 100k-line diff takes 8 s to read in process (`git diff` itself takes
 about a minute on it); `get_compare_files` still starts `git diff --name-status` once per
 comparison (gix lacks git's exact rename detection here); `config_stamp` still probes 6–8

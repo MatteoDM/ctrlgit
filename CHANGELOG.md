@@ -12,6 +12,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- Syntax colours of long files and diffs come several times sooner: the first lines are
+  coloured within about a tenth of a second, and a document of more than 1,000 lines is
+  coloured on the other cores too (1.4–2.6× faster on a 4-core laptop, the same colours).
+
 ## [0.9.0] - 2026-10-27
 
 ### Added
