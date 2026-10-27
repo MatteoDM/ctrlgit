@@ -966,6 +966,10 @@ fn operation_steps(root: &str, git_dir: &Path, kind: &str) -> (Option<usize>, Op
 /// Labels for the two sides of a conflict: "Commit <hash> on <branch>" for what is checked out
 /// (A) and for what is coming in (B), for merges, rebases, cherry-picks and reverts.
 pub fn get_merge_side_labels(root: &str) -> (String, String) {
+    crate::git::inproc::config_checked_once(|| merge_side_labels(root))
+}
+
+fn merge_side_labels(root: &str) -> (String, String) {
     let kind = crate::git::gitdir::detect_operation(Path::new(root));
     let detail = kind.as_deref().and_then(|kind| operation_detail(root, kind));
     let incoming_hash = ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
@@ -1294,6 +1298,10 @@ pub fn restart_conflict_resolution(root: &str, paths: Option<&[String]>) -> AppR
 }
 
 pub fn get_conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
+    crate::git::inproc::config_checked_once(|| conflict_versions(root, path))
+}
+
+fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
     let stage_entries = conflict_stage_entries(root, path)?;
     let is_gitlink = stage_entries.values().any(|(mode, _)| mode == "160000");
     // The three versions in one in-process read; git shows each one otherwise.
@@ -2076,6 +2084,10 @@ pub fn get_file_diff(
 /// [`get_file_diff`] of a listed change: a rename (`old_path`) is diffed against its old
 /// name, not shown as a new file.
 pub fn get_change_diff(root: &str, source: &DiffSource, file: &FileChange) -> AppResult<String> {
+    crate::git::inproc::config_checked_once(|| change_diff(root, source, file))
+}
+
+fn change_diff(root: &str, source: &DiffSource, file: &FileChange) -> AppResult<String> {
     if let Some(old_path) = file.old_path.as_deref() {
         // Read by git (the in-process reader looks a path up under one name), never cached:
         // the same commits list the new name as an added file where renames aren't detected.
@@ -2715,6 +2727,10 @@ pub fn resolve_commit(root: &str, rev: &str) -> AppResult<String> {
 }
 
 pub fn get_compare_files(root: &str, base: &str, target: &str) -> AppResult<Vec<FileChange>> {
+    crate::git::inproc::config_checked_once(|| compare_files(root, base, target))
+}
+
+fn compare_files(root: &str, base: &str, target: &str) -> AppResult<Vec<FileChange>> {
     use crate::git::inproc_cache;
     if let Some(files) = inproc_cache::compare_files(root, base, target) {
         return Ok(files);
@@ -2747,6 +2763,15 @@ pub fn get_compare_change_diff(
 
 /// The diff of `path` between `base` and `target`; remembered when both are full commit ids.
 pub fn get_compare_file_diff(
+    root: &str,
+    base: &str,
+    target: &str,
+    path: &str,
+) -> AppResult<String> {
+    crate::git::inproc::config_checked_once(|| compare_file_diff(root, base, target, path))
+}
+
+fn compare_file_diff(
     root: &str,
     base: &str,
     target: &str,
@@ -3347,6 +3372,16 @@ pub fn get_file_blame(root: &str, file_path: &str) -> AppResult<FileBlameResult>
 /// `ctrlgit.blame.ignoreWhitespaceAndMoves` setting): whitespace-only changes and lines moved
 /// within the file keep the commit that wrote them.
 pub fn get_file_blame_with(
+    root: &str,
+    file_path: &str,
+    ignore_whitespace_and_moves: bool,
+) -> AppResult<FileBlameResult> {
+    crate::git::inproc::config_checked_once(|| {
+        file_blame_with(root, file_path, ignore_whitespace_and_moves)
+    })
+}
+
+fn file_blame_with(
     root: &str,
     file_path: &str,
     ignore_whitespace_and_moves: bool,

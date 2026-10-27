@@ -4869,6 +4869,17 @@ fn bench_workflows() {
     let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
     let detail: Vec<_> = (0..3).map(|_| timed(&mut || { ctrlgit_core::repo::get_commit_detail(&root, &head).expect("detail"); })).collect();
     median("detail of HEAD (first is cold)", detail);
+    let probes = |f: &mut dyn FnMut()| {
+        let before = ctrlgit_core::git::inproc::config_probes();
+        f();
+        ctrlgit_core::git::inproc::config_probes() - before
+    };
+    eprintln!(
+        "config probes: full refresh {}, idle tick {}, cached detail {}",
+        probes(&mut || { ctrlgit_core::repo::refresh_repo_state(&root, limit, None, None, &config, None).expect("full refresh"); }),
+        probes(&mut || { ctrlgit_core::repo::refresh_repo_state(&root, limit, None, None, &config, cursor.as_ref()).expect("incremental refresh"); }),
+        probes(&mut || { ctrlgit_core::repo::get_commit_detail(&root, &head).expect("detail"); }),
+    );
 
     let ctx = egui::Context::default();
     let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), config.clone());
@@ -5223,17 +5234,19 @@ fn bench_conflicts() {
     let paths: Vec<String> = d.app.repo_state.as_ref().unwrap().working.conflicts.iter().map(|f| f.path.clone()).collect();
     let small: Vec<&String> = paths.iter().filter(|p| !p.starts_with("large/")).collect();
     let mut opens = Vec::new();
-    let mut processes = 0;
+    let (mut processes, mut probes) = (0, 0);
     for path in small.iter().take(10) {
         let before = last_git_command_id();
+        let probes_before = ctrlgit_core::git::inproc::config_probes_on_this_thread();
         let started = std::time::Instant::now();
         d.app.open_conflict_file(conflict(path));
+        probes = ctrlgit_core::git::inproc::config_probes_on_this_thread() - probes_before;
         d.step(Vec::new());
         opens.push(started.elapsed());
         processes = git_commands_since(&repo, before).len();
     }
     report("open a 200-line conflict until drawn", opens);
-    eprintln!("git processes per open: {processes}");
+    eprintln!("git processes per open: {processes}, configuration probes: {probes}");
 
     let big = paths.iter().find(|p| p.starts_with("large/")).expect("the big conflicted file").clone();
     let before = last_git_command_id();

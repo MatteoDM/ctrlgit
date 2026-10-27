@@ -138,7 +138,9 @@ turning off the `ctrlgit.git.inProcessReads` setting forces `git` everywhere: ca
 `inproc::enabled()`, and every read declines on its own when it is off (`open` /
 `require_enabled`), so a forgotten check still runs `git`. The repository is opened once and
 opened again when its, the user's or the system's configuration file changes, or another `git` is
-chosen in Settings (`config_stamp`, which also keys `inproc_cache`). gitoxide finds the system
+chosen in Settings (`config_stamp`, which also keys `inproc_cache`). The reads that answer one
+request (a conflict's versions and side labels, a diff with its cache lookups, a refresh) look at
+those files once, at their first read (`config_checked_once`). gitoxide finds the system
 configuration of the `git` on PATH; for a `git` chosen in Settings the reader asks it for its
 system-wide files (`git config --show-scope`, once per choice) and opens the repository with them
 (`open_with_system_files`: `system_config_path`, and `git_installation_config_path` for a second

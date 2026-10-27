@@ -17,7 +17,7 @@ use gix::diff::blob::{Diff, UnifiedDiff, platform::prepare_diff::Operation};
 use gix::objs::tree::{EntryKind, EntryMode};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub(crate) type InprocResult<T> = Result<T, String>;
@@ -135,7 +135,7 @@ pub(crate) fn open(root: &str) -> InprocResult<Repo> {
             };
             let (paths, system_files) = system_config_files(&shared.to_thread_local());
             if learn_system_config_paths(paths) {
-                stamp = config_stamp(&key);
+                stamp = fresh_config_stamp(&key);
             }
             repos.insert(
                 key.clone(),
@@ -194,18 +194,129 @@ pub fn release_idle_handles() {
     }
 }
 
-/// What the configuration git reads for a repository depends on: the modification times of
-/// its files, and the `git` chosen in Settings.
+/// What the configuration git reads for a repository depends on: the sizes and modification
+/// times of its files, and the `git` chosen in Settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConfigStamp {
-    files: Vec<Option<std::time::SystemTime>>,
+    files: Vec<Option<crate::git::gitdir::FileStamp>>,
     git: Option<PathBuf>,
 }
 
-/// The configuration `root` is read with: the modification times of the repository's own,
+thread_local! {
+    // The stamps taken inside `config_checked_once` on this thread, by repository; `None`
+    // outside it.
+    static CHECKED: std::cell::RefCell<Option<HashMap<PathBuf, ConfigStamp>>> =
+        const { std::cell::RefCell::new(None) };
+    static CONFIG_PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+static ALL_CONFIG_PROBES: AtomicU64 = AtomicU64::new(0);
+
+/// How many filesystem calls (each an open the antivirus inspects on Windows) this thread's
+/// in-process reads have made to check that the configuration hasn't changed, for tests that
+/// assert how few there are.
+pub fn config_probes_on_this_thread() -> u64 {
+    CONFIG_PROBES.with(std::cell::Cell::get)
+}
+
+/// [`config_probes_on_this_thread`] of all threads together, for benchmarks.
+pub fn config_probes() -> u64 {
+    ALL_CONFIG_PROBES.load(Ordering::Relaxed)
+}
+
+/// Runs `f`, a group of reads that answer one request (the side labels of a conflict, a diff
+/// with its cache lookups), checking the configuration files of each repository once, at the
+/// first read, instead of at each: on Windows each check opens every configuration file, and an
+/// antivirus inspects every open. A change made before `f` starts is seen by all its reads; one
+/// made while it runs is seen by the next request, as if made just after this one, so `f` must
+/// only read: never run anything that writes git configuration or changes a setting the reads
+/// depend on. Nested calls share the outermost one's check.
+pub fn config_checked_once<T>(f: impl FnOnce() -> T) -> T {
+    struct Outermost;
+    impl Drop for Outermost {
+        fn drop(&mut self) {
+            CHECKED.with(|checked| *checked.borrow_mut() = None);
+        }
+    }
+    let outermost = CHECKED.with(|checked| {
+        let mut checked = checked.borrow_mut();
+        checked.is_none().then(|| *checked = Some(HashMap::new()))
+    });
+    let _outermost = outermost.map(|()| Outermost);
+    f()
+}
+
+/// The configuration checks of the enclosing [`config_checked_once`], to share with the threads
+/// its request starts: their reads then look at the files no more than the first one did.
+pub struct ConfigChecks(Option<HashMap<PathBuf, ConfigStamp>>);
+
+/// [`ConfigChecks`] of the enclosing [`config_checked_once`], `root`'s taken now if not yet;
+/// outside one, checks that leave every read to look for itself.
+pub fn config_checks(root: &str) -> ConfigChecks {
+    if CHECKED.with(|checked| checked.borrow().is_none()) {
+        return ConfigChecks(None);
+    }
+    config_stamp(std::path::Path::new(root));
+    ConfigChecks(CHECKED.with(|checked| checked.borrow().clone()))
+}
+
+impl ConfigChecks {
+    /// Starts `f` on a thread of `scope`, inside the request these checks belong to.
+    pub fn spawn<'scope, 'env, T: Send + 'scope>(
+        &'scope self,
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+        f: impl FnOnce() -> T + Send + 'scope,
+    ) -> std::thread::ScopedJoinHandle<'scope, T> {
+        scope.spawn(move || {
+            let Some(stamps) = &self.0 else {
+                return f();
+            };
+            CHECKED.with(|checked| *checked.borrow_mut() = Some(stamps.clone()));
+            f()
+        })
+    }
+}
+
+/// The configuration `root` is read with now, or the one taken at the first read of the
+/// enclosing [`config_checked_once`].
+pub(crate) fn config_stamp(root: &std::path::Path) -> ConfigStamp {
+    let checked = CHECKED.with(|checked| {
+        checked
+            .borrow()
+            .as_ref()
+            .map(|stamps| stamps.get(root).cloned())
+    });
+    match checked {
+        Some(Some(stamp)) => stamp,
+        Some(None) => fresh_config_stamp(root),
+        None => read_config_stamp(root),
+    }
+}
+
+/// [`read_config_stamp`], kept for the rest of the enclosing [`config_checked_once`].
+fn fresh_config_stamp(root: &std::path::Path) -> ConfigStamp {
+    let stamp = read_config_stamp(root);
+    CHECKED.with(|checked| {
+        if let Some(stamps) = checked.borrow_mut().as_mut() {
+            stamps.insert(root.to_path_buf(), stamp.clone());
+        }
+    });
+    stamp
+}
+
+/// The configuration `root` is read with: the sizes and modification times of the repository's own,
 /// the user's global and the system's configuration files (those found so far), and the `git`
 /// chosen in Settings.
-pub(crate) fn config_stamp(root: &std::path::Path) -> ConfigStamp {
+fn read_config_stamp(root: &std::path::Path) -> ConfigStamp {
+    let probes_before = crate::git::gitdir::probes_on_this_thread();
+    let stamp = config_files_stamp(root);
+    let probes = crate::git::gitdir::probes_on_this_thread() - probes_before;
+    CONFIG_PROBES.with(|count| count.set(count.get() + probes));
+    ALL_CONFIG_PROBES.fetch_add(probes, Ordering::Relaxed);
+    stamp
+}
+
+fn config_files_stamp(root: &std::path::Path) -> ConfigStamp {
     let mut files = Vec::new();
     if let Some(dirs) = crate::git::gitdir::resolve_git_dirs(root) {
         files.push(dirs.common_dir.join("config"));
@@ -227,7 +338,11 @@ pub(crate) fn config_stamp(root: &std::path::Path) -> ConfigStamp {
     ConfigStamp {
         files: files
             .iter()
-            .map(|file| std::fs::metadata(file).and_then(|m| m.modified()).ok())
+            .map(|file| {
+                crate::git::gitdir::probe(|| std::fs::metadata(file))
+                    .ok()
+                    .map(|meta| crate::git::gitdir::stamp_of(&meta))
+            })
             .collect(),
         git: crate::git::exec::custom_git_executable(),
     }

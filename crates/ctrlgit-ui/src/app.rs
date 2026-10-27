@@ -6941,6 +6941,15 @@ fn new_conflict_editor(
     path: &str,
     auto_resolve: bool,
 ) -> Result<ConflictEditorState, String> {
+    // The versions and the side labels take about ten reads: one look at the configuration.
+    ctrlgit_core::git::inproc::config_checked_once(|| conflict_editor(repo_root, path, auto_resolve))
+}
+
+fn conflict_editor(
+    repo_root: &str,
+    path: &str,
+    auto_resolve: bool,
+) -> Result<ConflictEditorState, String> {
     let versions = get_conflict_versions(repo_root, path).map_err(|error| error.to_string())?;
     let mut editor = ConflictEditorState::new(path.to_string(), versions);
     if auto_resolve {

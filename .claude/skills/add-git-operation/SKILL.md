@@ -90,6 +90,12 @@ if crate::git::inproc::enabled() {
 let output = git_exec(root, &["ls-files", "--unmerged", "-z"])?;
 ```
 
+- **One look at the configuration per request.** Each `open(root)` checks the configuration
+  files (5–8 probes, each an antivirus-inspected open on Windows). A public function that makes
+  several reads for one answer, or looks up the cache, reads and fills it, wraps its body in
+  `inproc::config_checked_once` (see `get_merge_side_labels`, `get_change_diff`), and asserts it
+  in `a_request_checks_the_configuration_files_once`. Only around reads: never around a write
+  of git configuration or a settings change, which the later reads would then miss.
 - **Every configuration git reads counts.** gitoxide opens repositories leniently: a value it
   doesn't support quietly becomes a default (`diff.algorithm=patience` ran histogram). Check the
   options that change the observable output yourself and decline the ones not reproduced; a

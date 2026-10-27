@@ -1650,3 +1650,53 @@ fn conflict_reads_match_git_test() {
     run(&["merge", "-q", "theirs"]);
     conflict_reads_match_git(&fx, "a merge with a tag named like the branch");
 }
+
+#[test]
+fn a_config_edit_made_outside_the_app_just_before_a_read_is_seen() {
+    use ctrlgit_core::ops::{cached_file_diff, get_file_diff};
+    let fx = Fixture::new("config_edit");
+    fx.write("a.txt", "one\n");
+    fx.commit("first");
+    fx.write("a.txt", "one\ntwo\n");
+    fx.commit("second");
+    let source = DiffSource::Commit {
+        hash: fx.git(&["rev-parse", "HEAD"]).trim().to_string(),
+        parent: Some(fx.git(&["rev-parse", "HEAD~1"]).trim().to_string()),
+    };
+    let config = fx.path().join(".git").join("config");
+    let original = fs::read_to_string(&config).expect("read config");
+    // Written by hand, as an editor would, right before the read: no pause, so the time may be
+    // the same as the previous write's.
+    let edit = |value: &str| {
+        fs::write(&config, format!("{original}[ctrlgit]\n\tprobe = {value}\n"))
+            .expect("edit config")
+    };
+    let probe = || inproc::config_string(fx.root(), "ctrlgit.probe").expect("read config");
+
+    assert_eq!(probe(), None);
+    get_file_diff(fx.root(), &source, "a.txt", "M").expect("diff");
+    assert!(cached_file_diff(fx.root(), &source, "a.txt").is_some());
+    edit("one");
+    assert!(
+        cached_file_diff(fx.root(), &source, "a.txt").is_none(),
+        "the cache follows the edit"
+    );
+    assert_eq!(probe().as_deref(), Some("one"));
+    edit("three");
+    assert_eq!(probe().as_deref(), Some("three"));
+
+    // Reads answering one request look once: an edit while they run is seen by the next one.
+    inproc::config_checked_once(|| {
+        assert_eq!(probe().as_deref(), Some("three"));
+        edit("five!");
+        assert_eq!(probe().as_deref(), Some("three"));
+    });
+    assert_eq!(probe().as_deref(), Some("five!"));
+    inproc::config_checked_once(|| {
+        assert_eq!(
+            probe().as_deref(),
+            Some("five!"),
+            "an edit just before the request is seen"
+        );
+    });
+}

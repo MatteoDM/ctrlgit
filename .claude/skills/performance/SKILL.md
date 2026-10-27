@@ -154,6 +154,22 @@ somebody's repository.
   list the directories (`gitdir::file_stamps`): the refresh tick with 5 000 changed files went
   from 222 ms to 44 ms.
 - Prefer the watcher and fingerprints (`history_fingerprint`) to re-reading.
+- **One look at the configuration per request.** Every in-process read checks that the
+  configuration git reads hasn't changed (`config_stamp`: `.git`, `commondir`, the repository's
+  `config` and `config.worktree`, the user's and the system's files — 6–8 probes here). The reads
+  that answer one request share one check (`inproc::config_checked_once`), taken at the first
+  read, and pass it to the threads they start (`config_checks(root).spawn(s, …)`, the full
+  refresh): opening a conflict went from 63 probes to 7, a full refresh from 70 to 7, a cached
+  diff or commit from 3 checks to 1. An edit made outside the app before the request is still
+  seen by all its reads; one made while it runs, by the next request. Asserted by
+  `tests/config_checks.rs` and `a_config_edit_made_outside_the_app_just_before_a_read_is_seen`.
+  Never around a write of git configuration or a settings change.
+- Shortcuts for that check that change what the user sees, so not taken: reusing it for a time
+  or until an event (the watcher doesn't watch the user's and system's files, and its events
+  arrive after the read that should have seen the edit); resolving the git dirs once per root
+  (a `.git` file pointed elsewhere, `git worktree repair` or a moved worktree, would go
+  unseen). Listing the git dir instead of three lookups (`file_stamps`) would save two opens per
+  check on Windows only; not done, unmeasured there, and worth little at one check a request.
 
 ## Rule 5 — background work that can be outrun
 
@@ -238,6 +254,7 @@ machine, after the work that introduced this skill:
 | Ctrl+F in the 100k-line diff, a key of the query (Linux) | 9 ms median (was 19.5 ms: every line's tabs expanded to search it) |
 | open a 200-line conflict until drawn | 11 ms, 0 git processes (was 360 ms, 10) |
 | Save a conflict and open the next one | 82 ms, 1 git process (was 490 ms, 16) |
+| configuration probes: opening a conflict / a full refresh (Linux) | 7 / 7 (was 63 / 70: a check per read) |
 | 20 000-line conflict: idle / scroll frame | 1.3 ms / 1.6 ms (was 24 ms) |
 | 20 000-line conflict: Take all | 15 ms (was 120 ms) |
 | click a changed Rust file until its side-by-side diff is drawn, worst of 39 (Linux) | 10 ms (was 44 ms lining up every block on the UI thread) |
@@ -258,10 +275,9 @@ Known remaining costs worth attacking next: syntax colours cost about 0.9 s of a
 platform), on its worker; with `diff.algorithm=histogram` (in the user's
 config) the benchmark's 100k-line diff takes 8 s to read in process (`git diff` itself takes
 about a minute on it); `get_compare_files` still starts `git diff --name-status` once per
-comparison (gix lacks git's exact rename detection here); `config_stamp` probes five config
-files, and the system ones found, on every in-process read (the conflict side labels make about
-eight reads: 7 ms here); the first frame of a very long conflict output (egui lays out the whole
-`TextEdit` once: 150 ms for 20 000 lines, then it reuses the laid-out lines); a Ctrl+F query
+comparison (gix lacks git's exact rename detection here); `config_stamp` still probes 6–8
+files once per request (each a file open under an antivirus); the first frame of a very long
+conflict output (egui lays out the whole `TextEdit` once: 150 ms for 20 000 lines, then it reuses the laid-out lines); a Ctrl+F query
 that matches a third of a 100k-line diff costs about 20 ms a key, twice the search, since the
 current match it selects searches for its occurrences too.
 
@@ -271,6 +287,8 @@ current match it selects searches for its occurrences too.
 - [ ] Per-frame work is O(visible), not O(files / commits / lines); no per-frame O(n)
       allocations.
 - [ ] No git process per file; long path lists are batched; reads are in process.
+- [ ] Several in-process reads for one request share one configuration check
+      (`config_checked_once`, `config_checks(root).spawn` for the threads it starts).
 - [ ] New background reads are cancellable (epoch) and bounded in concurrency.
 - [ ] New caches have a byte bound, an eviction order and an owner that frees them.
 - [ ] Cached data is tied to its text (`Arc` + `Weak`), never to a bare pointer and length.

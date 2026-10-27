@@ -68,6 +68,17 @@ pub fn refresh_repo_state(
     config: &CtrlGitConfig,
     cursor: Option<&RefreshCursor>,
 ) -> AppResult<(RefreshOutcome, RefreshCursor)> {
+    crate::git::inproc::config_checked_once(|| refresh(root, limit, filter, scope, config, cursor))
+}
+
+fn refresh(
+    root: &str,
+    limit: usize,
+    filter: Option<&Filter>,
+    scope: Option<&Scope>,
+    config: &CtrlGitConfig,
+    cursor: Option<&RefreshCursor>,
+) -> AppResult<(RefreshOutcome, RefreshCursor)> {
     let root_path = Path::new(root);
     // Taken before reading anything, so a change made during the refresh is seen next time.
     let history = crate::git::gitdir::history_fingerprint(root_path);
@@ -186,7 +197,10 @@ pub fn assemble_repo_state(
     scope: Option<&Scope>,
     config: &CtrlGitConfig,
 ) -> AppResult<RepoState> {
-    assemble_repo_state_with_status(root, limit, filter, scope, config).map(|(state, _)| state)
+    crate::git::inproc::config_checked_once(|| {
+        assemble_repo_state_with_status(root, limit, filter, scope, config)
+    })
+    .map(|(state, _)| state)
 }
 
 /// Builds the full state and returns the `git status` output it used.
@@ -208,6 +222,8 @@ fn assemble_repo_state_with_status(
         .unwrap_or("repo")
         .to_string();
 
+    // The threads' reads share one look at the configuration.
+    let checks = crate::git::inproc::config_checks(root);
     let (
         head,
         branch,
@@ -221,32 +237,32 @@ fn assemble_repo_state_with_status(
         bisect,
         parent_repo,
     ) = std::thread::scope(|s| {
-        let t_head = s.spawn(|| {
+        let t_head = checks.spawn(s, || {
             read_or_git(root, inproc_state::head_commit, &["rev-parse", "--verify", "--quiet", "HEAD"])
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
         });
-        let t_branch = s.spawn(|| {
+        let t_branch = checks.spawn(s, || {
             read_or_git(root, inproc_state::head_branch, &["symbolic-ref", "--quiet", "HEAD"])
                 .ok()
                 .map(|s| s.trim().replace("refs/heads/", ""))
                 .filter(|s| !s.is_empty())
         });
-        let t_refs = s.spawn(|| {
+        let t_refs = checks.spawn(s, || {
             let format = format!("--format={}", REF_FORMAT);
             let refs_out = read_or_git(root, inproc_state::refs_output, &["for-each-ref", &format])
                 .unwrap_or_default();
             parse_refs(&refs_out)
         });
-        let t_stashes = s.spawn(|| {
+        let t_stashes = checks.spawn(s, || {
             let format = format!("--format={}", STASH_FORMAT);
             let stash_out =
                 read_or_git(root, inproc_state::stash_output, &["stash", "list", "-z", &format])
                     .unwrap_or_default();
             parse_stashes(&stash_out)
         });
-        let t_worktrees = s.spawn(|| {
+        let t_worktrees = checks.spawn(s, || {
             let worktree_out =
                 read_or_git(root, inproc_state::worktree_output, &["worktree", "list", "--porcelain"])
                     .unwrap_or_default();
@@ -256,17 +272,17 @@ fn assemble_repo_state_with_status(
             }
             worktrees
         });
-        let t_remotes = s.spawn(|| {
+        let t_remotes = checks.spawn(s, || {
             let remote_out =
                 read_or_git(root, inproc_state::remote_output, &["remote"]).unwrap_or_default();
             parse_remotes(&remote_out)
         });
-        let t_status = s.spawn(|| {
+        let t_status = checks.spawn(s, || {
             let status_out = working_status(root).unwrap_or_default();
             let working = parse_status(&status_out);
             (status_out, working)
         });
-        let t_identity = s.spawn(|| {
+        let t_identity = checks.spawn(s, || {
             let identity_out = read_or_git(
                 root,
                 inproc_state::identity_output,
@@ -275,9 +291,9 @@ fn assemble_repo_state_with_status(
             .unwrap_or_default();
             parse_identity(&identity_out)
         });
-        let t_op = s.spawn(|| crate::git::gitdir::detect_operation(repo_path));
-        let t_bisect = s.spawn(|| detect_bisect(root));
-        let t_parent = s.spawn(|| {
+        let t_op = checks.spawn(s, || crate::git::gitdir::detect_operation(repo_path));
+        let t_bisect = checks.spawn(s, || detect_bisect(root));
+        let t_parent = checks.spawn(s, || {
             read_or_git(
                 root,
                 inproc_state::superproject_output,
@@ -657,6 +673,10 @@ pub fn working_status(root: &str) -> AppResult<String> {
 /// A commit's details and changed files. Commits named by full id are remembered, so going
 /// back to one, or to one [`prefetch_commit_detail`] read, is instant.
 pub fn get_commit_detail(root: &str, hash: &str) -> AppResult<Option<CommitDetail>> {
+    crate::git::inproc::config_checked_once(|| commit_detail(root, hash))
+}
+
+fn commit_detail(root: &str, hash: &str) -> AppResult<Option<CommitDetail>> {
     use crate::git::inproc_cache;
     if let Some(detail) = inproc_cache::commit_detail(root, hash) {
         return Ok(Some(detail));

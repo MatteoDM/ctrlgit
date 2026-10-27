@@ -7,6 +7,22 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+thread_local! {
+    static PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs one filesystem call, counted in [`probes_on_this_thread`].
+pub(crate) fn probe<T>(call: impl FnOnce() -> T) -> T {
+    PROBES.with(|probes| probes.set(probes.get() + 1));
+    call()
+}
+
+/// How many filesystem calls this thread has made through [`probe`]: those of
+/// [`resolve_git_dirs`] and of the configuration checks of the in-process reads.
+pub(crate) fn probes_on_this_thread() -> u64 {
+    PROBES.with(std::cell::Cell::get)
+}
+
 /// The directories Git uses for one working tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitDirs {
@@ -21,20 +37,20 @@ pub struct GitDirs {
 /// `commondir` file. Returns `None` when `root` is not the top of a working tree.
 pub fn resolve_git_dirs(root: &Path) -> Option<GitDirs> {
     let dot_git = root.join(".git");
-    let git_dir = if dot_git.is_dir() {
+    let git_dir = if probe(|| dot_git.is_dir()) {
         dot_git
     } else {
-        let content = fs::read_to_string(&dot_git).ok()?;
+        let content = probe(|| fs::read_to_string(&dot_git)).ok()?;
         let target = PathBuf::from(content.trim().strip_prefix("gitdir:")?.trim());
         let target = if target.is_relative() {
             root.join(target)
         } else {
             target
         };
-        target.canonicalize().ok()?
+        probe(|| target.canonicalize()).ok()?
     };
 
-    let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
+    let common_dir = match probe(|| fs::read_to_string(git_dir.join("commondir"))) {
         Ok(content) => {
             let common = PathBuf::from(content.trim());
             let common = if common.is_relative() {
@@ -42,7 +58,7 @@ pub fn resolve_git_dirs(root: &Path) -> Option<GitDirs> {
             } else {
                 common
             };
-            common.canonicalize().unwrap_or(common)
+            probe(|| common.canonicalize()).unwrap_or(common)
         }
         Err(_) => git_dir.clone(),
     };
@@ -90,7 +106,7 @@ fn hash_stamp(stamp: Option<FileStamp>, hasher: &mut DefaultHasher) {
 /// A file's size and modification time.
 pub type FileStamp = (u64, Option<SystemTime>);
 
-fn stamp_of(meta: &fs::Metadata) -> FileStamp {
+pub(crate) fn stamp_of(meta: &fs::Metadata) -> FileStamp {
     (meta.len(), meta.modified().ok())
 }
 
