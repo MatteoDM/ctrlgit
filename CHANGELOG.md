@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-10-27
+
 ### Added
 - **Apply This File from Stash** in the right-click menu of a stash's files: brings back only
   that file's changes (or untracked file) and keeps the stash, merging in three ways when the
@@ -647,7 +649,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.6.0...v0.7.0
