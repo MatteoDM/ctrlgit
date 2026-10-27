@@ -1,0 +1,890 @@
+# Audit di aderenza a Git: cosa fa CtrlGit rispetto a cosa si aspetta un utente professionale
+
+Audit del 2026-10-27, sul commit `cf88e2b` (dopo *fix(diff): stage selected lines in their place*).
+
+Lo scopo è diverso da `CODEBASE_AUDIT_TODO.md`: non cerca bug interni, ma i punti in cui CtrlGit
+**fa una cosa diversa da quella che farebbe `git`** o da quella che un utente abituato a VS Code,
+GitKraken, Fork, Sublime Merge o GitHub Desktop dà per scontata. In una GUI Git sono questi i bug
+che fanno perdere lavoro, perché l'utente si fida del bottone.
+
+Ogni voce contiene:
+
+1. **Dove**: file e righe.
+2. **Cosa succede** e **cosa ci si aspetta** (comportamento canonico).
+3. **Riproduzione**: per i problemi critici, uno script con `git` reale che mostra lo stesso
+   comando che CtrlGit esegue, e il risultato osservato con le funzioni di `ctrlgit-core`.
+4. **Correzione proposta** e **test di regressione** da aggiungere.
+
+Legenda dello stato di verifica:
+
+- **Riprodotto**: eseguito con le funzioni di `ctrlgit-core` (o con l'app intera, nei test e2e
+  headless) su repository usa-e-getta; l'esito è riportato.
+- **Verificato sul codice**: il comportamento segue direttamente dal codice citato, ma non è
+  stato eseguito.
+- **Dedotto**: stesso meccanismo di un caso riprodotto, non eseguito end-to-end.
+
+---
+
+## Stato delle correzioni
+
+Le regole emerse da questo audit sono raccolte nella skill di progetto
+`.claude/skills/git-semantics`, con i test che le proteggono.
+
+| # | Stato | Test di regressione |
+|---|---|---|
+| 1 | **Corretto** | `e2e_ctrl_z_while_typing_does_not_undo_a_commit`, `e2e_ctrl_z_in_the_conflict_output_keeps_the_merge`, `e2e_ctrl_z_outside_text_fields_still_undoes_the_last_commit` |
+| 2 | **Corretto** — Undo/Redo rifiutati durante merge, rebase, cherry-pick, revert e bisect; Undo solo di commit, amend, reset e checkout; commit annullati con `reset --soft`, reset con `reset --keep` (poi `--mixed`); avviso nel messaggio se il commit annullato è già su un remoto | `undo_refuses_during_a_merge_stopped_at_a_conflict`, `undo_refuses_a_merge_a_pull_or_a_rebase`, `undo_refuses_the_first_commit`, `undo_of_a_commit_keeps_the_staging_area`, `undo_of_an_amend_brings_back_the_amended_changes_staged`, `undo_of_a_hard_reset_restores_the_files` (`tests/ops_workflows_e2e.rs`), `undoing_a_pushed_commit_says_it_needs_a_force_push` (`tests/test_push_ops.rs`) |
+| 3 | **Corretto** — "Force with Lease" verifica che la punta conosciuta del remoto sia stata contenuta dal branch locale (la punta o il suo reflog, come `--force-if-includes`, ma con qualsiasi versione di git) e passa `--force-with-lease=<ref>:<sha>` esplicito; altrimenti rifiuta dicendo quanti commit cancellerebbe. Un push rifiutato per *non-fast-forward / fetch first* apre il dialogo **Push Rejected** con *Pull* come azione principale e *Force Push…* come secondo passo; un `[remote rejected]` (hook, branch protetto) mostra solo l'errore. Push con `LC_ALL=C` perché il rifiuto sia riconosciuto in ogni lingua | `force_with_lease_refuses_after_a_background_fetch`, `force_with_lease_refuses_when_the_remote_moved_since_the_last_fetch`, `force_with_lease_pushes_a_rewritten_branch_nobody_else_touched` (`tests/test_push_ops.rs`), `only_non_fast_forward_rejections_offer_pull_or_force`, `e2e_a_rejected_push_offers_pull_before_force` |
+| 4 | **Corretto** — nuova `ops::discard_unstaged_files` (`git restore --worktree` per i file tracciati, `git clean -fd` per gli altri) usata dal Discard della lista Unstaged; la conferma dice che lo stage resta. `discard_files` (ritorno a `HEAD`) resta per chi lo chiede esplicitamente | `discard_unstaged_keeps_the_staged_part`, `discard_unstaged_works_before_the_first_commit` (`tests/ops_workflows_e2e.rs`), `e2e_discard_from_the_unstaged_list_keeps_what_is_staged` |
+| 5 | **Corretto** — il commit modificato e i suoi discendenti fino a HEAD (`rev-list --ancestry-path`) vengono riscritti oggetto per oggetto: stesso tree, stesso autore, messaggio copiato byte per byte (solo quello del commit modificato cambia), parent rimappati, committer aggiornato come in un rebase, firme GPG tolte (firmavano il contenuto vecchio), `mergetag` tenuti. Gli id sono calcolati in processo (SHA-1) e scritti con un solo `git hash-object --stdin-paths`, verificando che git dia gli stessi id; per SHA-256 un `hash-object` per commit. Poi `update-ref` con voce `reword: …` nel reflog. Indice e working tree non vengono toccati (niente più `--autostash`); rifiutato durante un'operazione in corso | `reword_keeps_every_tree_across_an_ours_merge`, `reword_keeps_a_merge_resolved_by_hand_and_the_uncommitted_changes`, `reword_keeps_the_raw_message_of_the_other_commits`, `reword_works_in_a_sha256_repository` (`tests/ops_workflows_e2e.rs`), `a_rewritten_commit_drops_its_signature_and_keeps_merged_tags` (`ops.rs`) |
+| 6 | **Corretto** — `git::exec::no_hooks_dir` è `/dev/null` su Unix (non è una cartella, nessuno può metterci hook); altrove una cartella nuova del processo, creata con `create_dir` sotto un nome che non esisteva. Il punto 7 (hook disattivati di default) resta aperto | `the_empty_hooks_directory_is_private` (`tests/hooks_dir.rs`, file a sé perché imposta `TMPDIR`) |
+| 7–23 | Aperti. Il punto 14 è risolto solo per il push (gira con `LC_ALL=C`) | — |
+
+Per ogni punto corretto il test di regressione è stato verificato due volte: fallisce con il
+comportamento vecchio, passa con quello nuovo.
+
+---
+
+## Indice
+
+| # | Gravità | Problema | Stato |
+|---|---|---|---|
+| [1](#1-ctrlz-in-un-campo-di-testo-annulla-lultimo-commit) | Critico | Ctrl+Z in un campo di testo annulla l'ultimo commit | Riprodotto (e2e UI) |
+| [2](#2-undo-durante-unoperazione-in-corso-o-dopo-un-pull) | Critico | Undo durante un merge/rebase in conflitto, o dopo un pull | Riprodotto |
+| [3](#3-force-with-lease-safe-non-protegge-e-il-rifiuto-del-push-propone-il-force) | Critico | "Force with Lease (Safe)" non protegge; il rifiuto propone il force | Riprodotto |
+| [4](#4-discard-dalla-lista-unstaged-cancella-anche-lo-staged) | Critico | Discard dalla lista Unstaged cancella anche lo staged | Riprodotto |
+| [5](#5-reword-di-un-commit-vecchio-può-cambiare-il-contenuto-della-storia) | Critico | Reword di un commit vecchio cambia il contenuto | Riprodotto |
+| [6](#6-sicurezza-cartella-hook-vuota-condivisa-in-tmp) | Critico (sicurezza) | Cartella hook "vuota" condivisa in `/tmp` | Riprodotto |
+| [7](#7-hook-disattivati-su-rebase-cherry-pick-e-revert) | Alto | Hook disattivati su rebase, cherry-pick e revert | Verificato sul codice |
+| [8](#8-pull-tre-punti-di-ingresso-tre-comportamenti) | Alto | Pull: tre punti di ingresso, tre comportamenti | Verificato sul codice |
+| [9](#9-il-messaggio-di-commit-si-perde-se-il-commit-fallisce) | Alto | Messaggio di commit perso se il commit fallisce | Verificato sul codice |
+| [10](#10-amend-non-precompila-il-messaggio-e-non-avvisa-se-pubblicato) | Alto | Amend non precompila il messaggio e non avvisa | Verificato sul codice |
+| [11](#11-submodule-update---init-dopo-ogni-checkout) | Alto | `submodule update --init` dopo ogni checkout | Verificato sul codice |
+| [12](#12-checkout-di-un-branch-remoto-con-il-locale-divergente-riporta-successo) | Alto | Checkout di un remoto con locale divergente riporta successo | Riprodotto |
+| [13](#13-compare-these-two-commits-ha-una-direzione-casuale) | Medio | "Compare these two commits" con direzione casuale | Verificato sul codice |
+| [14](#14-errori-git-riconosciuti-dal-testo-inglese) | Medio | Errori riconosciuti dal testo inglese | Verificato sul codice |
+| [15](#15-revert-e-cherry-pick-di-un-merge-commit) | Medio | Revert/cherry-pick offerti sui merge commit | Verificato sul codice |
+| [16](#16-righe-che-iniziano-con--tolte-dai-messaggi) | Medio | Righe che iniziano con `#` tolte dai messaggi | Verificato sul codice |
+| [17](#17-controllo-dei-marker-di-conflitto-troppo-largo) | Medio | Controllo dei marker di conflitto troppo largo | Verificato sul codice |
+| [18](#18-ricerca-commit-con-regex-invece-che-testo) | Basso | Ricerca commit con regex invece che testo | Riprodotto (git) |
+| [19](#19-push-e-cancellazione-di-tag-sempre-su-origin) | Basso | Push dei tag sempre su `origin` | Verificato sul codice |
+| [20](#20-errori-di-git-diff-mostrati-come-diff-vuoto) | Basso | Errori di `git diff` mostrati come diff vuoto | Verificato sul codice |
+| [21](#21-stage-di-righe-su-path-che-git-quota) | Basso | Stage di righe su path che git mette tra virgolette | Riprodotto |
+| [22](#22-manuale-contraddittorio-sul-click-dei-badge) | Basso | Manuale contraddittorio sul click dei badge | Verificato |
+| [23](#23-lacuna-nessun-git_askpass) | Lacuna | Nessun `GIT_ASKPASS` | Verificato sul codice |
+
+Ordine di intervento consigliato: 1 → 2 → 4 → 3 → 6 → 5, poi 9, 8, 7, 12, 10, 11 e il resto.
+I primi quattro sono quelli in cui un'azione normale dell'utente perde lavoro senza che se ne
+accorga.
+
+---
+
+## Critici
+
+### 1. Ctrl+Z in un campo di testo annulla l'ultimo commit
+
+**Dove**: `crates/ctrlgit-ui/src/app.rs:4205-4213`
+
+```rust
+let redo_keys = ui.input(|i| {
+    (i.modifiers.command || i.modifiers.ctrl)
+        && ((i.modifiers.shift && i.key_pressed(egui::Key::Z)) || i.key_pressed(egui::Key::Y))
+});
+if redo_keys {
+    self.run_redo();
+} else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Z)) {
+    self.run_undo();
+}
+```
+
+**Cosa succede**: la scorciatoia è globale e non controlla se un campo di testo ha il focus. Lo
+stesso blocco, due righe sotto (riga 4222, `Alt+Z`), usa invece
+`!ui.ctx().egui_wants_keyboard_input()`. Chi scrive il messaggio di commit e preme Ctrl+Z per
+correggere un errore di battitura esegue `git reset --mixed HEAD@{1}`: l'ultimo commit viene
+annullato e tutto quello che era in stage torna unstaged. Lo stesso vale per Ctrl+Y / Ctrl+Shift+Z
+(Redo).
+
+Nell'editor dei conflitti l'output è un editor di testo dove Ctrl+Z è l'annullamento della
+modifica al testo (c'è un test apposta in `inspector/conflict_merge.rs:2567`). Lì il tasto attiva
+**anche** l'Undo git, che durante un merge produce il disastro descritto al punto 2. *(Dedotto:
+stesso meccanismo, non riprodotto end-to-end.)*
+
+**Cosa ci si aspetta**: in ogni applicazione desktop Ctrl+Z dentro un campo di testo annulla la
+modifica al testo e basta. Un undo che riscrive la storia non dovrebbe mai partire da un tasto
+premuto in un campo di testo.
+
+**Riproduzione** (riprodotto con un test e2e headless sull'app intera):
+
+```rust
+let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
+d.click_label("Changes");
+d.click_label("Summary (Ctrl+Enter to commit)");
+d.type_text("Fix typo");
+d.key(Key::Z, Modifiers::COMMAND);
+// ... attesa dei job ...
+assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]), head); // FALLISCE: HEAD si è spostato
+```
+
+**Correzione proposta**:
+
+```rust
+let typing = ui.ctx().egui_wants_keyboard_input();
+if !typing && redo_keys {
+    self.run_redo();
+} else if !typing && ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Z)) {
+    self.run_undo();
+}
+```
+
+Valutare anche di non legare affatto l'Undo git a Ctrl+Z quando è aperto l'editor dei conflitti
+o è in corso un'operazione (vedi punto 2), e di mostrare nella barra di stato cosa è stato
+annullato con un link a Redo.
+
+**Test di regressione**: il test e2e qui sopra (messaggio di commit) e uno uguale con il focus
+nell'output dell'editor dei conflitti, che verifica anche che `MERGE_HEAD` esista ancora.
+
+---
+
+### 2. Undo durante un'operazione in corso, o dopo un pull
+
+**Dove**: `crates/ctrlgit-core/src/ops.rs:2367-2381` (`undo`), `2389-2401` (`redo`)
+
+```rust
+} else {
+    git_exec_env(root, &["reset", "--mixed", "HEAD@{1}"], &[("GIT_REFLOG_ACTION", UNDO_RESET)])?;
+    Ok("Undid commit / reset to previous HEAD".to_string())
+}
+```
+
+**Cosa succede**: tutto quello che non è un checkout viene annullato con
+`reset --mixed HEAD@{1}`, qualunque sia l'ultima voce del reflog:
+
+- **Durante un merge, rebase, cherry-pick o revert fermo sui conflitti**: l'ultima voce del
+  reflog è il commit precedente all'operazione. Il reset cancella `MERGE_HEAD` (o lo stato del
+  sequencer), butta via le risoluzioni già in stage, e porta il branch indietro di un commit.
+- **Dopo un pull con merge**: HEAD torna al commit locale, ma i file portati dal remoto restano
+  nel working tree come modifiche locali. Un commit successivo li ripubblica come lavoro proprio,
+  appiattendo il merge.
+- **Dopo un commit**: `--mixed` toglie dallo stage *tutto*, compresi i file che l'utente aveva
+  messo in stage dopo quel commit. Gli strumenti di riferimento usano `--soft`.
+- **Dopo operazioni fatte fuori da CtrlGit** (un `git pull` o un `git rebase` da terminale):
+  l'Undo le annulla comunque, senza sapere cosa fossero.
+- **Commit già pubblicato**: nessun avviso.
+
+**Cosa ci si aspetta**: GitKraken e GitHub Desktop annullano solo le azioni che hanno eseguito
+loro e che sanno invertire (commit → `reset --soft HEAD~1`, checkout → checkout precedente), e
+disabilitano l'Undo durante un'operazione in corso.
+
+**Riproduzione**:
+
+```bash
+git init -q r && cd r
+echo base > c.txt; echo base > ok.txt; git add .; git commit -qm base
+git checkout -qb in
+echo incoming > c.txt; echo "incoming ok" > ok.txt; git commit -qam in
+git checkout -q main
+echo current > c.txt; git commit -qam cur
+git merge in                       # si ferma sul conflitto
+echo "resolved by hand" > c.txt; git add c.txt
+# Undo di CtrlGit:
+git reset --mixed 'HEAD@{1}'
+git log -1 --format=%s             # base     (il commit "cur" non è più sul branch)
+test -f .git/MERGE_HEAD || echo "merge perso"
+git status --porcelain             # " M c.txt" " M ok.txt"
+```
+
+Esito con `ctrlgit_core::ops::undo`: `Ok("Undid commit / reset to previous HEAD")`, `HEAD=base`,
+`MERGE_HEAD` assente, status ` M c.txt  M ok.txt`.
+
+Dopo un pull con merge (`git pull --no-rebase` con un commit del collega che aggiunge
+`theirs.txt`), `undo` porta HEAD a `mine` e lascia `?? theirs.txt` nel working tree.
+
+**Correzione proposta**:
+
+```rust
+pub fn undo(root: &str) -> AppResult<String> {
+    if crate::git::gitdir::detect_operation(Path::new(root)).is_some() {
+        return Err(AppError::GitError(
+            "Finish or abort the operation in progress before undoing.".into(),
+        ));
+    }
+    let last = last_head_action(root);
+    if was_undo(&last) { /* come oggi */ }
+    if let Some((from, to)) = parse_checkout_entry(&last) {
+        reverse_checkout(root, from, to, UNDO_TAG)?;
+        return Ok("Undid branch checkout".into());
+    }
+    // Solo le voci che si sanno invertire senza effetti collaterali.
+    // ("commit (initial):" non ha HEAD@{1}: andrebbe annullato con `git update-ref -d HEAD`.)
+    let undoable = last.starts_with("commit:")
+        || last.starts_with("commit (amend):")
+        || last.starts_with(REDO_RESET);
+    if !undoable {
+        return Err(AppError::GitError(format!("Cannot undo \"{last}\" safely.")));
+    }
+    // --soft: le modifiche del commit tornano in stage, il resto dello stage resta com'è.
+    git_exec_env(root, &["reset", "--soft", "HEAD@{1}"], &[("GIT_REFLOG_ACTION", UNDO_RESET)])?;
+    Ok("Undid the last commit".into())
+}
+```
+
+Lato UI: disabilitare il bottone Undo (e Ctrl+Z) quando c'è un'operazione in corso, mostrare nel
+tooltip *cosa* verrà annullato (la voce del reflog), e chiedere conferma se il commit da annullare
+è già su un branch remoto (`git branch -r --contains HEAD`).
+
+**Test di regressione** (`ctrlgit-core`):
+
+- `undo` durante un merge in conflitto restituisce errore e lascia `MERGE_HEAD` e lo stage
+  intatti.
+- `undo` dopo un `pull` con merge restituisce errore.
+- `undo` dopo un commit con altri file in stage lascia quei file in stage.
+
+---
+
+### 3. "Force with Lease (Safe)" non protegge, e il rifiuto del push propone il force
+
+**Dove**:
+- `crates/ctrlgit-core/src/ops.rs:40-48` (`push`, `--force-with-lease` senza argomenti)
+- `crates/ctrlgit-core/src/ops.rs:19-26` (`fetch_in_background`, ogni 5 minuti di default)
+- `crates/ctrlgit-ui/src/app.rs:4026-4036` (rifiuto del push → finestra di force push)
+- `crates/ctrlgit-ui/src/app.rs:7628` (`is_push_rejection`)
+
+**Cosa succede**: `--force-with-lease` senza argomenti confronta il remoto con
+`refs/remotes/origin/<branch>`. Il fetch automatico in background aggiorna quel riferimento ogni
+5 minuti, quindi al momento del force push il "lease" corrisponde quasi sempre al remoto attuale,
+anche se l'utente non ha mai visto i commit dei colleghi. Il risultato è identico a `--force`.
+È il caso esatto per cui git ha introdotto `--force-if-includes` (git 2.30).
+
+In più, quando il push normale viene rifiutato perché il remoto ha lavoro nuovo (*fetch first*,
+*non-fast-forward*), CtrlGit apre subito la finestra "Force Push Confirmation Required", con il
+bottone "Force with Lease (Safe)" in evidenza. Il caso più comune (un collega ha pushato) andrebbe
+risolto con un pull, non con un force. `is_push_rejection` riconosce anche *rejected* in senso
+lato, quindi la finestra compare anche per un branch protetto o un hook `pre-receive` che rifiuta.
+
+**Cosa ci si aspetta**: GitKraken e Fork, a un push rifiutato, propongono prima *Pull* (o *Pull
+and Push*) e solo come scelta esplicita il force. Un "force with lease" presentato come sicuro
+deve rifiutare se il remoto contiene commit che l'utente non ha integrato.
+
+**Riproduzione**:
+
+```bash
+git init -q --bare up.git
+git clone -q up.git me;   cd me
+echo 0 > f.txt; git add .; git commit -qm base; git push -q -u origin main; cd ..
+git clone -q up.git other; cd other
+echo important > colleague.txt; git add .; git commit -qm "colleague work"; git push -q; cd ..
+cd me
+echo amended > f.txt; git commit -qa --amend --no-edit   # storia riscritta in locale
+git fetch --all --prune --no-write-fetch-head --quiet     # il fetch in background di CtrlGit
+git push                                                  # rifiutato → CtrlGit propone il force
+git push --force-with-lease                               # PASSA
+git -C ../up.git log --format=%s main                     # "base": il commit del collega è sparito
+```
+
+Esito con `ctrlgit_core::ops::push(root, Some("forceWithLease"))` dopo `fetch_in_background`:
+`Ok(())`, log del remoto `base` (il commit "colleague work" è stato sovrascritto).
+
+**Correzione proposta**:
+
+1. Nel push forzato "sicuro" aggiungere `--force-if-includes` (con un controllo della versione
+   di git ≥ 2.30; altrimenti un lease esplicito):
+
+   ```rust
+   Some("forceWithLease") | Some("--force-with-lease") => {
+       force_args.push("--force-with-lease");
+       force_args.push("--force-if-includes");
+   }
+   ```
+
+   Con git più vecchi: registrare lo SHA di `origin/<branch>` al momento dell'ultima
+   sincronizzazione fatta dall'utente (pull, push, fetch manuale) e passare
+   `--force-with-lease=refs/heads/<branch>:<sha>`.
+
+2. Al rifiuto del push distinguere i casi:
+   - *non-fast-forward / fetch first*: proporre **Pull** (con la modalità configurata) e poi
+     push; il force solo come secondo bottone, non in evidenza, con il testo che dice quanti
+     commit del remoto verranno cancellati (`git rev-list --count HEAD..@{u}` dopo un fetch).
+   - *remote rejected* (hook, branch protetto): mostrare il messaggio del server e basta.
+
+**Test di regressione** (`ctrlgit-core`): lo scenario qui sopra, con
+`push(root, Some("forceWithLease"))` che deve restituire errore e lasciare il commit del collega
+sul remoto.
+
+---
+
+### 4. Discard dalla lista Unstaged cancella anche lo staged
+
+**Dove**:
+- `crates/ctrlgit-core/src/ops.rs:1488-1491` (`discard_files`)
+- chiamato da `crates/ctrlgit-ui/src/inspector/mod.rs:921, 1092, 1105, 1158` e
+  `inspector/file_tree.rs:665, 674, 747` (la ✕ sulla riga, il menu "Discard Changes...", il
+  bottone "Discard (N)")
+
+```rust
+if has_head {
+    let restore = ["restore", "--source=HEAD", "--staged", "--worktree"];
+    run_or_one_by_one(root, &restore, &tracked)?;
+}
+```
+
+**Cosa succede**: un file con una parte in stage e una no compare in entrambe le liste. Il
+discard dalla lista *Unstaged* esegue `restore --source=HEAD --staged --worktree`, che riporta
+indice e working tree a `HEAD`: viene buttata via anche la parte già in stage, che spesso è il
+risultato di uno stage riga per riga fatto con cura.
+
+**Cosa ci si aspetta**: in VS Code, GitKraken, Fork e Sublime Merge, *Discard* nella sezione
+unstaged equivale a `git restore -- <path>` (working tree ripristinato **dall'indice**). Lo stage
+resta com'è.
+
+**Riproduzione**:
+
+```bash
+git init -q r && cd r
+echo one > f.txt; git add .; git commit -qm base
+printf 'one\nstaged\n' > f.txt; git add f.txt
+printf 'one\nstaged\nunstaged\n' > f.txt
+git restore --source=HEAD --staged --worktree -- f.txt     # cosa esegue CtrlGit
+cat f.txt; git show :f.txt                                 # "one" e "one": la riga in stage è persa
+```
+
+Esito con `ctrlgit_core::ops::discard_files`: file `"one\n"`, indice `"one\n"`.
+
+**Correzione proposta**: separare le due operazioni.
+
+```rust
+/// Discard dalla lista Unstaged: il working tree torna come l'indice; lo stage non cambia.
+pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
+    // tracked (nell'indice): git restore --worktree -- <paths>
+    // untracked: git clean -fd -- <paths>
+}
+```
+
+`discard_files` (indice + working tree a `HEAD`) resta per le azioni che lo dicono esplicitamente
+("Discard all changes to this file, staged included", o la lista Staged se si vuole offrirla).
+La finestra di conferma deve dire quale delle due sta per fare.
+
+Casi da coprire: file `AM` (aggiunto in stage e poi modificato) → torna alla versione in stage;
+rename in stage → il vecchio nome non va toccato dal discard unstaged.
+
+**Test di regressione**: lo scenario qui sopra, con `discard_unstaged_files` che lascia
+`one\nstaged\n` sia nel file sia nell'indice. E un test e2e che clicca la ✕ sulla riga della
+lista Unstaged.
+
+---
+
+### 5. Reword di un commit vecchio può cambiare il contenuto della storia
+
+**Dove**: `crates/ctrlgit-core/src/ops.rs:2431-2498` (`reword_commit`)
+
+```rust
+/// ... an older commit of the current branch is recreated with the same tree, parents, author
+/// and date, and the commits after it are replayed on top (keeping merges, stashing uncommitted
+/// changes meanwhile). Their content does not change, so the replay cannot conflict.
+...
+let result = git_exec_env(
+    root,
+    &["rebase", "--rebase-merges", "--autostash", "--onto", &reworded, &target, &branch],
+    &[("GIT_EDITOR", "true")],
+);
+```
+
+**Cosa succede**: il commento promette che il contenuto non cambia, ma `--rebase-merges` **rifà
+i merge da capo** (`merge -C <originale>`) invece di riusarne il tree. Se un merge successivo al
+commit modificato non è quello che produrrebbe un merge automatico, il risultato cambia in
+silenzio:
+
+- merge fatti con `-s ours` o con `-X ours/theirs`;
+- merge corretti a mano dopo il merge automatico (*evil merge*), o amendati;
+- merge con conflitti risolti a mano: qui il rebase si ferma, CtrlGit lo annulla e dà errore
+  (sicuro, ma la funzione non è utilizzabile).
+
+**Cosa ci si aspetta**: cambiare il messaggio di un commit non deve cambiare nessun file in nessun
+commit. È anche quello che l'interfaccia dice all'utente.
+
+**Riproduzione**:
+
+```bash
+git init -q r && cd r
+echo base > f.txt; git add .; git commit -qm base
+echo g > g.txt; git add .; git commit -qm target; T=$(git rev-parse HEAD)
+git checkout -qb side; echo "side change" > f.txt; git commit -qam side
+git checkout -q main; git merge -q -s ours --no-edit side     # f.txt resta "base"
+git rev-parse 'HEAD^{tree}'
+# Reword di $T con CtrlGit → rebase --rebase-merges
+git rev-parse 'HEAD^{tree}'                                    # diverso
+cat f.txt                                                      # "side change"
+```
+
+Esito con `ctrlgit_core::ops::reword_commit`: `Ok(())`, `tree_same=false`, `f.txt="side change\n"`.
+
+**Correzione proposta**: non usare `rebase`. Visto che nessun tree cambia, la storia si può
+riscrivere solo con `commit-tree`, riusando il tree di ogni commit:
+
+```rust
+// 1. Commit da riscrivere, dal più vecchio al più nuovo:
+//    git rev-list --topo-order --reverse --ancestry-path <target>..HEAD   (più <target>)
+// 2. map: HashMap<old_id, new_id>, inizializzata con target → reworded (già fatto oggi).
+// 3. Per ogni commit C, in ordine:
+//    git commit-tree <tree di C> -p <map.get(p).unwrap_or(p)> ... -F - (messaggio originale)
+//    con GIT_AUTHOR_NAME/EMAIL/DATE di C (e, se si vuole, GIT_COMMITTER_* di C).
+// 4. git update-ref -m "reword: <subject>" refs/heads/<branch> <nuovo HEAD> <vecchio HEAD>
+```
+
+Vantaggi: il tree di HEAD è identico, quindi working tree e indice non vanno toccati (niente
+`--autostash`, niente checkout, niente conflitti possibili); i merge restano esattamente com'erano;
+è anche più veloce. Le firme GPG dei commit riscritti si perdono, come con qualsiasi rebase: va
+detto nel dialogo se i commit sono firmati.
+
+**Test di regressione**: lo scenario `-s ours` qui sopra (tree di HEAD invariato); un merge con
+conflitto risolto a mano sopra il commit (reword riuscito, tree invariato); un evil merge.
+
+---
+
+### 6. Sicurezza: cartella hook "vuota" condivisa in `/tmp`
+
+**Dove**: `crates/ctrlgit-core/src/git/exec.rs:244-246, 345-358`
+
+```rust
+fn no_hooks_dir() -> Option<&'static Path> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join("ctrlgit-no-hooks");
+        std::fs::create_dir_all(&dir).ok().map(|()| dir)
+    })
+    .as_deref()
+}
+```
+
+**Cosa succede**: per rebase, cherry-pick e revert CtrlGit passa
+`-c core.hooksPath=/tmp/ctrlgit-no-hooks`. Su Linux `/tmp` è condivisa fra tutti gli utenti:
+chiunque abbia un account sulla stessa macchina (server di build, macchine di laboratorio,
+container con più utenti) può creare la cartella per primo e metterci un hook eseguibile
+(`post-rewrite`, `post-checkout`, `pre-rebase`...). `create_dir_all` riesce anche se la cartella
+esiste già e appartiene a un altro, e da quel momento ogni rebase, cherry-pick o revert esegue il
+suo codice con i permessi della vittima. Su macOS e Windows la cartella temporanea è per utente,
+quindi il problema riguarda soprattutto Linux.
+
+**Riproduzione**: con `TMPDIR` puntato a una cartella di prova (equivalente a una `/tmp`
+preparata da un altro utente), un hook `post-rewrite` messo in
+`$TMPDIR/ctrlgit-no-hooks/` che crea un file marker; poi `ctrlgit_core::ops::rebase`. Esito:
+`rebase=Ok(())`, **hook eseguito** (il marker esiste).
+
+**Correzione proposta** (una delle due):
+
+- usare una cartella dell'utente, non condivisa, per esempio sotto la cartella di configurazione
+  o di cache di CtrlGit, e controllare che sia una cartella vuota di proprietà dell'utente prima
+  di usarla;
+- su Unix, `-c core.hooksPath=/dev/null` (git non trova nessun hook dentro un file), con la
+  cartella per utente come alternativa su Windows.
+
+Se si accoglie il punto 7, la cartella serve solo quando l'utente sceglie esplicitamente di
+saltare gli hook.
+
+**Test di regressione**: con `TMPDIR` di prova e una cartella `ctrlgit-no-hooks` preesistente
+con un hook, un rebase non deve eseguirlo. (Il test deve girare in un processo a sé, perché il
+percorso è memorizzato in un `OnceLock` alla prima chiamata.)
+
+---
+
+## Alti
+
+### 7. Hook disattivati su rebase, cherry-pick e revert
+
+**Dove**: `crates/ctrlgit-core/src/git/exec.rs:341-347` (`replays_commits`); documentato in
+`docs/USER_GUIDE.md` (*Git hooks*).
+
+**Cosa succede**: per tutti i comandi `rebase`, `cherry-pick` e `revert` gli hook del repository
+vengono disattivati del tutto. La motivazione (gli hook di commit leggono il nome del branch o
+controllano l'id del ticket) riguarda `pre-commit` e `commit-msg`, che però **git stesso non
+esegue già** sui commit ripresi così come sono (il sequencer passa `--no-verify` ai pick). La
+disattivazione toglie invece hook che git eseguirebbe e da cui dipendono strumenti diffusi:
+
+- `post-checkout`, `post-commit`, `post-merge`: git-lfs (file bloccabili), husky, strumenti
+  che rigenerano file;
+- `post-rewrite`: usato per aggiornare note, cache, strumenti di code review;
+- `prepare-commit-msg`, `reference-transaction`;
+- `commit-msg` sul *reword* e sugli *squash*, dove git lo esegue perché il messaggio è nuovo.
+
+Inoltre il comportamento cambia secondo da dove parte l'operazione: un rebase fatto da CtrlGit e
+uno fatto da terminale sullo stesso repository producono effetti diversi.
+
+**Cosa ci si aspetta**: gli hook del repository girano come con git. Se si vuole offrire lo
+scavalcamento, come opzione esplicita (GitKraken e Fork hanno "skip hooks" / `--no-verify` come
+casella, non come default).
+
+**Correzione proposta**: togliere l'override dal default; aggiungere un'impostazione
+`ctrlgit.git.skipHooksWhenReplaying` (default `false`) e, quando un rebase si ferma per un hook
+fallito, un bottone "Continue without hooks" che rilancia il `--continue` con l'override.
+
+---
+
+### 8. Pull: tre punti di ingresso, tre comportamenti
+
+**Dove**:
+- `crates/ctrlgit-core/src/repo.rs:451-461` (`default_pull` dall'impostazione CtrlGit
+  `pull_rebase`, **default `true`**, e `pull_autostash`, default `true`)
+- `crates/ctrlgit-ui/src/branch_menu.rs:404` (voce "⬇ Pull (fast-forward)")
+- `crates/ctrlgit-ui/src/app.rs:3389-3393, 4452-4454` (menu branch e menu Repository → usano
+  `default_pull`)
+- `crates/ctrlgit-ui/src/app.rs:1921-1938` (toolbar → ignora `pull_rebase`)
+- `crates/ctrlgit-core/src/ops.rs:28-38` (`pull`)
+
+**Cosa succede**:
+
+| Da dove | Etichetta | Comando eseguito (default) |
+|---|---|---|
+| Menu del branch corrente | "⬇ Pull (fast-forward)" | `git pull --rebase --autostash` |
+| Repository → Pull | "Pull" | `git pull --rebase --autostash` |
+| Toolbar, modalità "Pull" | "Pull (fast-forward if possible)" | `git pull --autostash` |
+
+- L'etichetta del menu promette un fast-forward ma esegue un rebase.
+- `--rebase` sulla riga di comando scavalca la configurazione git dell'utente: `pull.rebase=false`
+  (merge), `pull.ff=only`, e soprattutto `pull.rebase=merges`, che con `--rebase` diventa `true` e
+  **appiattisce i merge locali**.
+- La toolbar ignora l'impostazione "Pull with rebase" di CtrlGit; con git ≥ 2.33, senza
+  `pull.rebase` configurato e con branch divergenti, `git pull` fallisce con
+  *Need to specify how to reconcile divergent branches*, mentre l'etichetta promette un merge se
+  il fast-forward non è possibile.
+
+**Cosa ci si aspetta**: un solo comportamento di pull, con un'etichetta che dice cosa fa, e la
+configurazione git dell'utente rispettata quando l'utente non ha scelto altro in CtrlGit.
+
+**Correzione proposta**:
+
+- Un'unica funzione che costruisce gli argomenti del pull, usata da tutti i punti di ingresso.
+- Impostazione CtrlGit a tre valori: *Follow Git config* (default: nessun `--rebase`/`--no-rebase`,
+  ma se git non ha `pull.rebase`/`pull.ff` configurati, `--no-rebase` per non fallire), *Merge*
+  (`--no-rebase`), *Rebase* (`--rebase`, oppure `--rebase=merges` se l'utente ha
+  `pull.rebase=merges`).
+- Etichette ricavate dalla modalità effettiva: "Pull (merge)", "Pull (rebase)",
+  "Pull (fast-forward only)".
+
+---
+
+### 9. Il messaggio di commit si perde se il commit fallisce
+
+**Dove**: `crates/ctrlgit-ui/src/inspector/mod.rs:1505-1513, 1555-1562`
+
+```rust
+requested_action = Some(InspectorAction::Commit { message: full_msg.clone(), amend: state.amend });
+state.commit_message.clear();
+state.commit_description.clear();
+```
+
+**Cosa succede**: summary e descrizione vengono svuotati nel momento del click, prima che il
+commit (eseguito in background) dia un esito. Se il commit fallisce (hook `commit-msg` di
+commitlint, `pre-commit` di lint, identità mancante, `gpg` che non firma, niente in stage perché
+uno stage in coda è fallito) il messaggio scritto è perso e non c'è codice che lo ripristini.
+
+**Cosa ci si aspetta**: VS Code, GitKraken e GitHub Desktop svuotano il messaggio solo a commit
+riuscito.
+
+**Correzione proposta**: mettere il messaggio nella `JobFollowUp` del commit e svuotare i campi
+solo nel ramo `Ok`; in caso di errore lasciarli come sono (o ripristinarli se nel frattempo sono
+stati svuotati).
+
+**Test di regressione**: e2e con un hook `commit-msg` che esce con 1: dopo il tentativo il campo
+Summary contiene ancora il testo.
+
+---
+
+### 10. Amend non precompila il messaggio e non avvisa se pubblicato
+
+**Dove**: `crates/ctrlgit-ui/src/inspector/mod.rs:1497-1498, 1526` e `ops.rs:1529-1536`
+
+**Cosa succede**:
+- Spuntando "Amend" il campo resta vuoto, e `can_commit` richiede un messaggio non vuoto. Chi
+  vuole solo aggiungere un file all'ultimo commit deve riscrivere il messaggio, e quello che
+  scrive **sostituisce** il messaggio originale.
+- Nessun avviso se l'ultimo commit è già su un branch remoto (servirà un force push).
+
+**Cosa ci si aspetta**: tutti gli strumenti di riferimento precompilano summary e descrizione con
+il messaggio di `HEAD` quando si attiva l'amend, e avvisano se il commit è già pubblicato.
+
+**Correzione proposta**: all'attivazione della casella, se i campi sono vuoti, riempirli con
+`commit_message(root, "HEAD")` diviso in summary e descrizione; alla disattivazione, svuotarli se
+non sono stati modificati. Mostrare un avviso se `git branch -r --contains HEAD` non è vuoto.
+
+---
+
+### 11. `submodule update --init` dopo ogni checkout
+
+**Dove**: `crates/ctrlgit-core/src/ops.rs:157-166`; default in `config.rs:130-133`
+(`ctrlgit.submodules.updateOnCheckout`, default `true`) e `config.rs:143`
+(`ctrlgit.submodules.recurse`, default `true`).
+
+```rust
+if update_submodules {
+    let mut sub_args = vec!["submodule", "update", "--init"];
+    if recurse_submodules { sub_args.push("--recursive"); }
+    let root_owned = root.to_string();
+    std::thread::spawn(move || { let _ = git_exec(&root_owned, &sub_args); });
+}
+```
+
+**Cosa succede**:
+- Dopo **ogni** checkout parte `git submodule update --init --recursive`. `--init` inizializza
+  anche i submodule che l'utente aveva lasciato fuori apposta (submodule opzionali pesanti, dati di
+  test, toolchain): un checkout può avviare cloni di gigabyte.
+- `submodule update` porta ogni submodule sul commit registrato, staccando HEAD nei submodule
+  dove lo sviluppatore lavorava su un branch.
+- Gira in un thread separato, non tracciato: gli errori sono ignorati, nessun aggiornamento della
+  vista al termine, e può sovrapporsi all'operazione successiva dell'utente (contesa su
+  `.git/config.lock`).
+
+**Cosa ci si aspetta**: git non tocca i submodule al checkout a meno che `submodule.recurse=true`.
+Chi lo vuole lo configura; chi non lo configura non se lo aspetta.
+
+**Correzione proposta**: default che segue `submodule.recurse` del repository; senza `--init`
+(solo i submodule già inizializzati); eseguito come job tracciato con esito nella barra di stato e
+refresh al termine.
+
+---
+
+### 12. Checkout di un branch remoto con il locale divergente riporta successo
+
+**Dove**: `crates/ctrlgit-core/src/ops.rs:129-152` (`checkout`)
+
+```rust
+} else {
+    // Checkout local branch and fast-forward to remote ref
+    git_exec(root, &["checkout", branch_name])?;
+    let _ = git_exec(root, &["merge", "--ff-only", ref_name]);
+}
+```
+
+**Cosa succede**:
+- Se il branch locale esiste e ha commit propri, il `merge --ff-only` fallisce e l'errore viene
+  ignorato: l'app dice che il checkout è riuscito, l'utente crede di essere allineato al remoto e
+  non lo è.
+- Il fast-forward viene fatto verso il remoto cliccato anche se il branch locale ne segue un
+  altro: cliccare `upstream/main` fa avanzare `main` che segue `origin/main`.
+- `is_remote_ref` considera remoto qualsiasi nome che inizia con `origin/` o `upstream/`, anche
+  se non esiste un riferimento remoto con quel nome.
+
+**Riproduzione**: `feat` locale con un commit proprio, `origin/feat` con un commit diverso, poi
+`checkout(root, "origin/feat", false, false)`. Esito: `Ok(())`, branch `feat`,
+`## feat...origin/feat [ahead 1, behind 1]`.
+
+**Correzione proposta**: fare il fast-forward solo se l'upstream del branch locale è proprio
+`ref_name`; se il fast-forward non è possibile restituire un esito che la UI mostra ("Checked out
+'feat', which has diverged from 'origin/feat' (1 ahead, 1 behind)") invece di ignorarlo; basare
+`is_remote_ref` solo su `refs/remotes/<ref_name>`.
+
+---
+
+## Medi
+
+### 13. "Compare these two commits" ha una direzione casuale
+
+**Dove**: `crates/ctrlgit-ui/src/graph/canvas.rs:1405-1413`; `selected_hashes` è un
+`HashSet<String>` (`app.rs:417`).
+
+```rust
+let list: Vec<String> = selected_hashes.iter().cloned().collect();
+requested_action = Some(GraphAction::CompareCommits { from: list[0].clone(), to: list[1].clone() });
+```
+
+**Cosa succede**: l'ordine di iterazione di un `HashSet` dipende dal seme casuale del processo,
+quindi "da" e "a" sono scelti a caso: metà delle volte le aggiunte compaiono come rimozioni.
+
+**Correzione proposta**: ordinare i due commit per posizione nel grafo (il più vecchio è la base),
+oppure usare come base il primo selezionato e come destinazione il secondo, tenendo l'ordine di
+selezione in un `Vec`. Offrire un bottone "Swap" nella scheda Compare.
+
+---
+
+### 14. Errori git riconosciuti dal testo inglese
+
+**Dove**:
+- `crates/ctrlgit-ui/src/app.rs:3767` (`"not fully merged"` → conferma di cancellazione forzata)
+- `crates/ctrlgit-ui/src/app.rs:4051` (`"is now empty"` → suggerimento di skip)
+- `crates/ctrlgit-core/src/ops.rs:803-805` (`"File exists"` → offerta di rimuovere il lock)
+- `crates/ctrlgit-ui/src/app.rs:7628-7638` (`is_push_rejection`)
+
+**Cosa succede**: i comandi git partono con la lingua dell'utente. Con git in italiano
+(`LANG=it_IT.UTF-8`) i messaggi sono tradotti e questi riconoscimenti non scattano: non compare la
+conferma per cancellare un branch non mergiato, né l'offerta di rimuovere un `index.lock` rimasto,
+né la gestione del push rifiutato.
+
+**Correzione proposta**: per i comandi di cui si interpreta lo stderr, forzare i messaggi in
+inglese (`LC_ALL=C`, o almeno `LC_MESSAGES=C` e `LANGUAGE` rimosso) nell'ambiente di
+`git_exec_raw`; dove possibile, preferire codici di uscita e output porcelain al testo dei
+messaggi.
+
+---
+
+### 15. Revert e cherry-pick di un merge commit
+
+**Dove**: `crates/ctrlgit-ui/src/graph/canvas.rs:1398-1404`; `ops.rs:343-378` (`revert`,
+`revert_multiple`), `ops.rs:306-341` (`cherry_pick_multiple`).
+
+**Cosa succede**: le voci compaiono anche sui merge commit, ma `git revert <merge>` e
+`git cherry-pick <merge>` falliscono senza `-m` (*is a merge but no -m option was given*).
+Annullare un merge sbagliato è uno dei casi d'uso principali del revert.
+
+Inoltre le voci terminano con "..." ma eseguono subito l'operazione, senza finestra.
+
+**Correzione proposta**: per i merge commit chiedere la mainline (default 1, "the branch it was
+merged into") e passare `-m 1`; togliere i puntini o aggiungere davvero un dialogo (con la
+possibilità di non committare subito, come `--no-commit`).
+
+---
+
+### 16. Righe che iniziano con `#` tolte dai messaggi
+
+**Dove**:
+- `crates/ctrlgit-core/src/ops.rs:2445` (reword di HEAD: `--cleanup=strip`)
+- `crates/ctrlgit-core/src/interactive_rebase.rs:248` (reword nel rebase interattivo:
+  `--cleanup=strip`)
+- `crates/ctrlgit-core/src/ops.rs:740` (messaggio del merge commit: `--cleanup=strip`)
+- `crates/ctrlgit-core/src/ops.rs:523-530` (messaggio mostrato e riscritto al *Continue*: filtra
+  le righe che iniziano con `#`)
+
+**Cosa succede**: un messaggio scritto nella GUI con righe come `## Summary` (comune nei commit
+generati da squash merge di GitHub) o `#123 fixed` perde quelle righe senza avviso. Il commit
+normale (`commit -m`) invece le conserva, quindi il comportamento cambia secondo da dove si scrive.
+Viene anche ignorato `core.commentChar`.
+
+**Cosa ci si aspetta**: un messaggio scritto in un campo di testo della GUI (non nell'editor di
+git con i commenti) viene registrato così com'è, a parte gli spazi: GitHub Desktop e VS Code usano
+il cleanup `whitespace`.
+
+**Correzione proposta**: `--cleanup=whitespace` per tutti i messaggi scritti dall'utente nella
+GUI; nel testo di `MERGE_MSG` mostrato al *Continue*, togliere solo il blocco di commento che git
+aggiunge in coda (`# Conflicts:` ...), leggendo il carattere di commento da `core.commentChar`.
+
+---
+
+### 17. Controllo dei marker di conflitto troppo largo
+
+**Dove**: `crates/ctrlgit-core/src/ops.rs:1116-1127` (`resolved_file_exists`)
+
+```rust
+let marker = line.trim_start();
+marker.starts_with("<<<<<<<") || marker.starts_with("|||||||")
+    || marker == "=======" || marker.starts_with(">>>>>>>")
+```
+
+**Cosa succede**: una riga fatta esattamente di sette `=` (la sottolineatura di un titolo di sette
+caratteri in Markdown o reStructuredText) blocca "Mark resolved" e "Mark all resolved" con
+*Conflict markers remain*. Il `trim_start` fa contare anche le righe indentate (blocchi di codice
+in documentazione, diff incollati).
+
+**Correzione proposta**: considerare un conflitto solo una sequenza completa `<<<<<<< ` …
+`=======` … `>>>>>>> ` con i marker a inizio riga e della lunghezza giusta (7, o l'attributo
+`conflict-marker-size`); offrire comunque "Mark resolved anyway" dopo una conferma, come fa
+`git add`.
+
+---
+
+## Bassi
+
+### 18. Ricerca commit con regex invece che testo
+
+**Dove**: `crates/ctrlgit-core/src/repo.rs:906-934` e `ops.rs:2285-2309`.
+
+`--grep` e `--author` trattano la query come espressione regolare. Cercando `[WIP]` si trovano
+tutti i commit che contengono una `w`, una `i` o una `p` (verificato con git: `--grep='[WIP]' -i`
+trova un commit chiamato `two`). Una query come `[fix` è una regex non valida: l'errore è
+ignorato e la ricerca non trova niente. Usare `--fixed-strings` (`-F`).
+
+### 19. Push e cancellazione di tag sempre su `origin`
+
+**Dove**: `crates/ctrlgit-core/src/ops.rs:257-263` (`push_tag`), `ops.rs:235` (ripiego su
+`origin` in `delete_remote_branch`), `ops.rs:273-277` (`delete_remote_tag`).
+
+In un repository senza `origin` (o con un fork, dove il remoto giusto è `upstream`) il push del tag
+fallisce o va nel posto sbagliato. Usare il remoto del branch corrente, poi `remote.pushDefault`,
+poi l'unico remoto, e chiedere quando ce ne sono più di uno.
+
+### 20. Errori di `git diff` mostrati come diff vuoto
+
+**Dove**: `crates/ctrlgit-core/src/ops.rs:1747`
+
+```rust
+let output = git_exec_bytes(root, &args).unwrap_or_default();
+```
+
+Un errore di git (file sparito, path non valido, repository bloccato) diventa un diff vuoto,
+mostrato come "nessuna differenza". Propagare l'errore e mostrarlo nel pannello del diff.
+
+### 21. Stage di righe su path che git quota
+
+**Dove**: `crates/ctrlgit-core/src/ops.rs:2150-2157` (`build_selected_patch`, intestazioni
+`--- a/{path}` / `+++ b/{path}`).
+
+Riprodotto: lo stage di righe funziona per `my file.txt`, `caffè.txt` e `q"uote.txt`, ma fallisce
+per un file con una tabulazione nel nome (`error: tab: does not exist in index`), perché git legge
+il nome fino alla tabulazione. Emettere le intestazioni con il path tra virgolette in stile C quando
+contiene tabulazioni, a capo, virgolette o barre rovesciate, come fa git.
+
+### 22. Manuale contraddittorio sul click dei badge
+
+**Dove**: `docs/USER_GUIDE.md:68` (*Left-Click on Any Branch Badge: Immediately checks out*) e
+`docs/USER_GUIDE.md:95` (*double-click a branch ... to check it out; a single click selects the
+commit*). La seconda descrive il comportamento attuale; la prima va corretta.
+
+---
+
+## Lacune rispetto a una GUI professionale
+
+### 23. Lacuna: nessun `GIT_ASKPASS`
+
+**Dove**: `crates/ctrlgit-core/src/git/exec.rs:250` (`GIT_TERMINAL_PROMPT=0`), `stdin` sempre
+`null`.
+
+Senza un credential helper configurato, un remoto HTTPS che chiede utente e password, o una chiave
+SSH con passphrase senza `ssh-agent`, non si possono usare da CtrlGit: git non può chiedere niente
+e fallisce. Tutte le GUI di riferimento forniscono un askpass (VS Code, GitKraken, Fork,
+SourceTree). Proposta: lo stesso eseguibile di CtrlGit come `GIT_ASKPASS` / `SSH_ASKPASS`
+(riconosciuto da un argomento o da una variabile d'ambiente) che apre un dialogo nella finestra
+principale tramite un socket locale; `SSH_ASKPASS_REQUIRE=force` per le operazioni avviate
+dall'utente, mentre il fetch in background continua a non chiedere nulla.
+
+### Altre funzioni attese
+
+- Rebase interattivo: mancano `fixup`, `edit` (fermarsi su un commit per modificarlo) ed `exec`.
+  `fixup` in particolare è d'uso quotidiano.
+- Revert di un merge con scelta della mainline (vedi 15).
+- Pull e push con scelta del remoto e del branch di destinazione.
+- `git push` con un upstream di nome diverso dal branch locale fallisce con `push.default=simple`
+  (default di git): proporre `git push <remote> HEAD:<upstream>`.
+
+---
+
+## Verificato e corretto
+
+Questi casi sono stati provati con le funzioni di `ctrlgit-core` su repository reali e funzionano
+come git:
+
+- **Cherry-pick di più commit con lo stesso timestamp**: applicati nell'ordine giusto
+  (`rev-list --no-walk=sorted` non li ha scambiati, nessun conflitto).
+- **Stage di righe su file con spazi, lettere accentate e virgolette nel nome**: la patch viene
+  applicata (vedi 21 per l'eccezione delle tabulazioni).
+- **Lati del conflitto durante un rebase**: A = `HEAD` (stage 2, `--ours`), B = il commit ripreso
+  (`REBASE_HEAD`, stage 3, `--theirs`); etichette e "Take all" coerenti.
+- **Push senza upstream**: usa `branch.<name>.pushRemote`, poi `remote.pushDefault`, poi
+  `branch.<name>.remote`, poi `origin` o l'unico remoto, con `--set-upstream`.
+- **Fast-forward di un branch non attivo**: `git fetch . <sha>:refs/heads/<branch>` rifiuta gli
+  aggiornamenti non fast-forward e i branch aperti in un altro worktree.
+- **Stash**: `--staged`, `--include-untracked`, messaggi e path passano a git così come sono; uno
+  stash non creato viene segnalato.
+- **Diff interni (gitoxide)**: i casi che il lettore integrato non sa riprodurre esattamente
+  (driver di diff con nome, textconv, CRLF già nell'indice, submodule, conflitti, intent-to-add)
+  passano a `git diff`.
+
+## Metodo e limiti
+
+- Lettura completa di `ops.rs`, `interactive_rebase.rs`, `git/exec.rs`, della parte di `inproc.rs`
+  che produce i diff, della ricerca in `repo.rs`, e delle chiamate dalla UI per commit, discard,
+  undo/redo, push, pull, merge, rebase, revert, cherry-pick, compare.
+- I casi segnati *Riprodotto* sono stati eseguiti con una suite di test temporanea
+  (`ctrlgit-core`) e un test e2e headless (`ctrlgit-ui`), poi rimossi; gli script `git` riportati
+  sopra riproducono gli stessi comandi senza l'app.
+- **Non verificato a fondo**: il lettore integrato (gitoxide) contro git su configurazioni
+  particolari (git-lfs e altri filtri, sparse checkout, `core.fileMode=false`, `skip-worktree`,
+  `assume-unchanged`, `core.ignorecase`). Esiste già `tests/inproc_vs_cli.rs`; varrebbe la pena
+  estenderlo a queste configurazioni.
+- **Non verificato**: comportamento su Windows e macOS dei punti 6 e 23, e del punto 1 con il tasto
+  ⌘ su macOS (stesso codice, `modifiers.command`).

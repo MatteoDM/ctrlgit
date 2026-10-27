@@ -5,7 +5,7 @@ use ctrlgit_core::bisect::{
 use ctrlgit_core::ops::{
     CLONE_CANCELLED, checkout, cherry_pick, cherry_pick_multiple, clone_progress_percent,
     clone_repository, clone_repository_with_progress, commit_changes, create_branch, create_tag,
-    delete_branch, delete_remote_branch, delete_remote_tag, delete_tag, discard_all, discard_files,
+    delete_branch, delete_remote_branch, delete_remote_tag, delete_tag, discard_all, discard_files, discard_unstaged_files,
     discard_hunk, discard_selected_patch, extract_repo_name_from_url, fast_forward, fetch,
     get_blame, get_commit_diff, get_compare_diff, get_compare_file_diff, get_compare_files,
     get_conflict_versions, get_file_blame, get_file_content, get_file_diff, get_merge_side_labels,
@@ -724,8 +724,8 @@ fn history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo() {
         repo.join("undo.txt").exists(),
         "undo preserves worktree content"
     );
-    assert!(status(&repo).contains("undo.txt"));
-    fs::remove_file(repo.join("undo.txt")).expect("remove preserved undo content");
+    assert_eq!(status(&repo), "A  undo.txt", "the undone commit's changes come back staged");
+    git(&repo, &["rm", "-qf", "undo.txt"]);
 
     commit_file(&repo, "reword.txt", "content\n", "old message");
     let head = git(&repo, &["rev-parse", "HEAD"]);
@@ -1047,6 +1047,126 @@ fn redo_restores_what_undo_reverted() {
 }
 
 #[test]
+fn undo_refuses_during_a_merge_stopped_at_a_conflict() {
+    // `reset HEAD@{1}` here used to delete MERGE_HEAD, drop the resolved files from the index
+    // and move the branch one commit back (docs/GIT_SEMANTICS_AUDIT.md, 2).
+    let area = TestArea::new("undo_in_merge");
+    let repo = area.repo("repo");
+    commit_file(&repo, "c.txt", "base\n", "base");
+    git(&repo, &["checkout", "-q", "-b", "incoming"]);
+    commit_file(&repo, "c.txt", "incoming\n", "incoming");
+    git(&repo, &["checkout", "-q", "main"]);
+    let head = commit_file(&repo, "c.txt", "current\n", "current");
+    assert!(!git_output(&repo, &["merge", "incoming"]).status.success(), "the merge stops");
+    fs::write(repo.join("c.txt"), "resolved\n").expect("resolve");
+    git(&repo, &["add", "c.txt"]);
+
+    let error = undo(root(&repo)).expect_err("undo during a merge");
+    assert!(error.to_string().contains("merge is in progress"), "{error}");
+    ctrlgit_core::ops::redo(root(&repo)).expect_err("redo during a merge");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+    assert!(repo.join(".git/MERGE_HEAD").exists(), "the merge is still in progress");
+    assert_eq!(git(&repo, &["show", ":c.txt"]), "resolved", "the resolution stays staged");
+}
+
+#[test]
+fn undo_refuses_a_merge_a_pull_or_a_rebase() {
+    // Moving HEAD back after them would leave the other side's changes in the working tree as
+    // local edits, ready to be committed again as the user's own.
+    let area = TestArea::new("undo_refusals");
+    let repo = area.repo("repo");
+    commit_file(&repo, "a.txt", "a\n", "base");
+    git(&repo, &["checkout", "-q", "-b", "side"]);
+    commit_file(&repo, "theirs.txt", "t\n", "theirs");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "mine.txt", "m\n", "mine");
+
+    git(&repo, &["merge", "-q", "--no-edit", "side"]);
+    let merged = git(&repo, &["rev-parse", "HEAD"]);
+    let error = undo(root(&repo)).expect_err("undo of a merge");
+    assert!(error.to_string().contains("Cannot undo \"merge side\""), "{error}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), merged);
+    assert_eq!(status(&repo), "");
+
+    git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+    git(&repo, &["pull", "-q", "--no-rebase", "--no-edit", ".", "side"]);
+    let pulled = git(&repo, &["rev-parse", "HEAD"]);
+    undo(root(&repo)).expect_err("undo of a pull");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), pulled);
+    assert_eq!(status(&repo), "");
+
+    git(&repo, &["checkout", "-q", "side"]);
+    git(&repo, &["rebase", "-q", "main"]);
+    let rebased = git(&repo, &["rev-parse", "HEAD"]);
+    undo(root(&repo)).expect_err("undo of a rebase");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), rebased);
+    assert_eq!(status(&repo), "");
+}
+
+#[test]
+fn undo_refuses_the_first_commit() {
+    let area = TestArea::new("undo_initial");
+    let repo = area.repo("repo");
+    let first = commit_file(&repo, "a.txt", "a\n", "first");
+    undo(root(&repo)).expect_err("the first commit has no HEAD@{1}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), first);
+}
+
+#[test]
+fn undo_of_a_commit_keeps_the_staging_area() {
+    let area = TestArea::new("undo_soft");
+    let repo = area.repo("repo");
+    let base = commit_file(&repo, "a.txt", "a\n", "base");
+    commit_file(&repo, "b.txt", "b\n", "second");
+    fs::write(repo.join("c.txt"), "staged later\n").expect("write c.txt");
+    git(&repo, &["add", "c.txt"]);
+
+    let message = undo(root(&repo)).expect("undo the commit");
+    assert!(message.contains("staged"), "{message}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base);
+    // The undone commit's file and the file staged afterwards are both still staged.
+    assert_eq!(status(&repo), "A  b.txt\nA  c.txt");
+
+    ctrlgit_core::ops::redo(root(&repo)).expect("redo the commit");
+    assert_eq!(status(&repo), "A  c.txt");
+}
+
+#[test]
+fn undo_of_an_amend_brings_back_the_amended_changes_staged() {
+    let area = TestArea::new("undo_amend");
+    let repo = area.repo("repo");
+    commit_file(&repo, "a.txt", "a\n", "base");
+    let before = commit_file(&repo, "b.txt", "b\n", "second");
+    fs::write(repo.join("b.txt"), "b amended\n").expect("edit b.txt");
+    git(&repo, &["commit", "-qa", "--amend", "--no-edit"]);
+
+    undo(root(&repo)).expect("undo the amend");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), before);
+    assert_eq!(status(&repo), "M  b.txt");
+    assert_eq!(fs::read_to_string(repo.join("b.txt")).expect("read"), "b amended\n");
+}
+
+#[test]
+fn undo_of_a_hard_reset_restores_the_files() {
+    let area = TestArea::new("undo_reset");
+    let repo = area.repo("repo");
+    let base = commit_file(&repo, "a.txt", "a\n", "base");
+    let second = commit_file(&repo, "b.txt", "b\n", "second");
+    reset(root(&repo), &base, "hard").expect("hard reset");
+    assert!(!repo.join("b.txt").exists());
+
+    undo(root(&repo)).expect("undo the reset");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), second);
+    assert_eq!(status(&repo), "", "the files are back as they were");
+
+    // A mixed reset leaves the files alone; undoing it leaves them alone too.
+    reset(root(&repo), &base, "mixed").expect("mixed reset");
+    undo(root(&repo)).expect("undo the mixed reset");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), second);
+    assert_eq!(status(&repo), "");
+}
+
+#[test]
 fn reword_rewrites_an_older_commit_keeping_content_author_and_merges() {
     let area = TestArea::new("reword_older");
     let repo = area.repo("repo");
@@ -1102,6 +1222,132 @@ fn reword_rewrites_an_older_commit_keeping_content_author_and_merges() {
     let error = reword_commit(root(&repo), &other_only, "nope").expect_err("not on this branch");
     assert!(error.to_string().contains("not part of 'main'"), "{error}");
     assert_eq!(git(&repo, &["rev-parse", "main"]), main_before);
+}
+
+#[test]
+fn reword_keeps_every_tree_across_an_ours_merge() {
+    // The reword replayed the later commits with `rebase --rebase-merges`, which merges again:
+    // a `-s ours` merge came out with the other side's changes (docs/GIT_SEMANTICS_AUDIT.md, 5).
+    let area = TestArea::new("reword_ours");
+    let repo = area.repo("repo");
+    commit_file(&repo, "f.txt", "base\n", "base");
+    let target = commit_file(&repo, "g.txt", "g\n", "target");
+    git(&repo, &["checkout", "-q", "-b", "side"]);
+    commit_file(&repo, "f.txt", "side change\n", "side");
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["merge", "-q", "-s", "ours", "--no-edit", "side"]);
+    commit_file(&repo, "h.txt", "h\n", "after");
+    let trees_before = git(&repo, &["log", "--format=%T %P", &format!("{target}~1..HEAD")]);
+    let side = git(&repo, &["rev-parse", "side"]);
+
+    reword_commit(root(&repo), &target, "target, reworded").expect("reword");
+
+    assert_eq!(fs::read_to_string(repo.join("f.txt")).expect("read"), "base\n", "the ours merge kept main's f.txt");
+    let trees_after: Vec<String> = git(&repo, &["log", "--format=%T", &format!("{target}~1..HEAD")])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let trees_before_only: Vec<String> = trees_before.lines().map(|l| l.split(' ').next().unwrap().to_string()).collect();
+    assert_eq!(trees_after, trees_before_only, "every commit keeps its tree");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s", "HEAD~2"]), "target, reworded");
+    // `side` starts from the reworded commit, so its commit is rewritten too: same tree and
+    // message, new parent. The `side` branch itself is not moved, as with a rebase.
+    assert_ne!(git(&repo, &["rev-parse", "HEAD~1^2"]), side);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD~1^2^{tree}"]), git(&repo, &["rev-parse", "side^{tree}"]));
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s", "HEAD~1^2"]), "side");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD~1^2~1"]), git(&repo, &["rev-parse", "HEAD~2"]));
+    assert_eq!(git(&repo, &["rev-parse", "side"]), side, "other branches are left alone");
+    assert_eq!(status(&repo), "");
+}
+
+#[test]
+fn reword_keeps_a_merge_resolved_by_hand_and_the_uncommitted_changes() {
+    let area = TestArea::new("reword_resolved");
+    let repo = area.repo("repo");
+    commit_file(&repo, "c.txt", "base\n", "base");
+    let target = commit_file(&repo, "t.txt", "t\n", "target");
+    git(&repo, &["checkout", "-q", "-b", "side"]);
+    commit_file(&repo, "c.txt", "side\n", "side");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "c.txt", "main\n", "main");
+    assert!(!git_output(&repo, &["merge", "side"]).status.success(), "conflict");
+    fs::write(repo.join("c.txt"), "resolved by hand\n").expect("resolve");
+    git(&repo, &["commit", "-qam", "merge side"]);
+    let head_tree = git(&repo, &["rev-parse", "HEAD^{tree}"]);
+    // An uncommitted change and a staged one stay exactly as they are.
+    fs::write(repo.join("t.txt"), "staged\n").expect("edit");
+    git(&repo, &["add", "t.txt"]);
+    fs::write(repo.join("t.txt"), "staged\nunstaged\n").expect("edit again");
+
+    reword_commit(root(&repo), &target, "target, reworded").expect("reword across a resolved merge");
+
+    assert_eq!(git(&repo, &["rev-parse", "HEAD^{tree}"]), head_tree);
+    assert_eq!(fs::read_to_string(repo.join("c.txt")).expect("read"), "resolved by hand\n");
+    assert_eq!(git(&repo, &["show", ":t.txt"]), "staged");
+    assert_eq!(fs::read_to_string(repo.join("t.txt")).expect("read"), "staged\nunstaged\n");
+    assert_eq!(git(&repo, &["log", "--format=%s", "-1", "HEAD~1~1"]), "target, reworded");
+    // The branch moved with a reflog entry; HEAD's reflog says it too.
+    assert!(git(&repo, &["reflog", "-1", "--format=%gs", "main"]).starts_with("reword: target, reworded"));
+    // Undo does not treat a reword as a commit to take back.
+    undo(root(&repo)).expect_err("undo of a reword");
+}
+
+#[test]
+fn reword_keeps_the_raw_message_of_the_other_commits() {
+    let area = TestArea::new("reword_raw");
+    let repo = area.repo("repo");
+    commit_file(&repo, "a.txt", "a\n", "base");
+    let target = commit_file(&repo, "b.txt", "b\n", "target");
+    // A message git would clean up if it went through `commit -m`: comment-like lines, trailing
+    // spaces, no final newline. A rewrite must copy it byte for byte.
+    fs::write(repo.join("c.txt"), "c\n").expect("write");
+    git(&repo, &["add", "c.txt"]);
+    let tree = git(&repo, &["write-tree"]);
+    let parent = git(&repo, &["rev-parse", "HEAD"]);
+    let raw = "## Summary  \n#123 kept\n\n\nbody without final newline";
+    let child = Command::new("git")
+        .args(["commit-tree", &tree, "-p", &parent])
+        .current_dir(&repo)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(raw.as_bytes())?;
+            child.wait_with_output()
+        })
+        .expect("commit-tree");
+    let id = String::from_utf8_lossy(&child.stdout).trim().to_string();
+    git(&repo, &["update-ref", "refs/heads/main", &id]);
+    git(&repo, &["reset", "-q"]);
+
+    reword_commit(root(&repo), &target, "target, reworded").expect("reword");
+    let after = git_output(&repo, &["cat-file", "commit", "HEAD"]).stdout;
+    let after = String::from_utf8_lossy(&after);
+    assert!(after.ends_with(&format!("\n\n{raw}")), "{after}");
+}
+
+#[test]
+fn reword_works_in_a_sha256_repository() {
+    // Ids that aren't SHA-1 are not computed in process: each commit is written in turn.
+    let area = TestArea::new("reword_sha256");
+    let repo = area.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    if !git_output(&repo, &["init", "-q", "-b", "main", "--object-format=sha256"]).status.success() {
+        return; // a git without SHA-256 support
+    }
+    git(&repo, &["config", "user.name", "CtrlGit E2E"]);
+    git(&repo, &["config", "user.email", "ctrlgit-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    commit_file(&repo, "a.txt", "a\n", "base");
+    let target = commit_file(&repo, "b.txt", "b\n", "target");
+    commit_file(&repo, "c.txt", "c\n", "after");
+    let tree = git(&repo, &["rev-parse", "HEAD^{tree}"]);
+
+    reword_commit(root(&repo), &target, "target, reworded").expect("reword");
+    assert_eq!(git(&repo, &["log", "--format=%s"]), "after\ntarget, reworded\nbase");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD^{tree}"]), tree);
+    git(&repo, &["fsck", "--no-progress"]);
 }
 
 /// Installs hooks like a company JIRA policy: the branch name must be readable (it is not on a
@@ -1431,6 +1677,52 @@ fn discarding_many_files_runs_a_few_git_commands() {
     assert!(!repo.join("new_3.txt").exists());
     assert!(!repo.join("new_dir").exists());
     assert!(!repo.join("staged new [x].txt").exists());
+}
+
+#[test]
+fn discard_unstaged_keeps_the_staged_part() {
+    // Discard from the unstaged list used to run `restore --source=HEAD --staged --worktree`,
+    // throwing away what was staged as well (docs/GIT_SEMANTICS_AUDIT.md, 4).
+    let area = TestArea::new("discard_unstaged");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    commit_file(&repo, "f.txt", "one\n", "base");
+    commit_file(&repo, "gone.txt", "gone\n", "gone");
+    fs::write(repo.join("f.txt"), "one\nstaged\n").expect("edit");
+    git(&repo, &["add", "f.txt"]);
+    fs::write(repo.join("f.txt"), "one\nstaged\nunstaged\n").expect("edit again");
+    // A new file staged and edited again goes back to its staged version.
+    fs::write(repo.join("new.txt"), "staged new\n").expect("write new");
+    git(&repo, &["add", "new.txt"]);
+    fs::write(repo.join("new.txt"), "staged new\nedited\n").expect("edit new");
+    // A file deleted from the folder only comes back; an untracked one is deleted.
+    fs::remove_file(repo.join("gone.txt")).expect("delete");
+    fs::write(repo.join("scratch.txt"), "scratch\n").expect("write untracked");
+    fs::write(repo.join("kept.txt"), "kept\n").expect("write kept");
+
+    let selection: Vec<String> = ["f.txt", "new.txt", "gone.txt", "scratch.txt"].map(String::from).to_vec();
+    let before = last_command_id();
+    discard_unstaged_files(root, &selection).expect("discard unstaged changes");
+    assert!(commands_since(&repo, before).len() <= 3, "{:?}", commands_since(&repo, before));
+
+    assert_eq!(fs::read_to_string(repo.join("f.txt")).expect("read"), "one\nstaged\n");
+    assert_eq!(git(&repo, &["show", ":f.txt"]), "one\nstaged", "the staged change is kept");
+    assert_eq!(fs::read_to_string(repo.join("new.txt")).expect("read"), "staged new\n");
+    assert_eq!(fs::read_to_string(repo.join("gone.txt")).expect("read"), "gone\n");
+    assert!(!repo.join("scratch.txt").exists());
+    assert_eq!(status(&repo), "M  f.txt\nA  new.txt\n?? kept.txt");
+}
+
+#[test]
+fn discard_unstaged_works_before_the_first_commit() {
+    let area = TestArea::new("discard_unstaged_unborn");
+    let repo = area.repo("repo");
+    fs::write(repo.join("a.txt"), "staged\n").expect("write");
+    git(&repo, &["add", "a.txt"]);
+    fs::write(repo.join("a.txt"), "staged\nmore\n").expect("edit");
+    discard_unstaged_files(root(&repo), &["a.txt".to_string()]).expect("discard");
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).expect("read"), "staged\n");
+    assert_eq!(status(&repo), "A  a.txt");
 }
 
 #[test]

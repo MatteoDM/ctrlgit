@@ -116,6 +116,12 @@ pub enum PromptModal {
         branch: String,
         reason: String,
     },
+    /// A push the remote refused because it has commits the branch doesn't: offers Pull first,
+    /// force push only as a second, explicit choice. `pull_action` is the configured pull.
+    PushRejected {
+        branch: String,
+        pull_action: String,
+    },
     AbortOperationConfirm {
         operation: String,
     },
@@ -4029,9 +4035,9 @@ impl eframe::App for CtrlGitApp {
                         .as_ref()
                         .and_then(|repo| repo.branch.clone())
                         .unwrap_or_else(|| "HEAD".to_string());
-                    self.prompt_modal = Some(PromptModal::ForcePushConfirm {
+                    self.prompt_modal = Some(PromptModal::PushRejected {
                         branch,
-                        reason: "Push rejected by remote (remote has commits not present locally). Force push confirmation required:".to_string(),
+                        pull_action: self.configured_pull_action(),
                     });
                     None
                 }
@@ -4202,14 +4208,19 @@ impl eframe::App for CtrlGitApp {
             }
         }
         self.update_graph_search();
+        // In a text field (commit message, conflict output, find bar) Ctrl+Z / Ctrl+Y undo and
+        // redo the typing: they must never also rewrite the repository's history.
+        let typing = ui.ctx().text_edit_focused();
         let redo_keys = ui.input(|i| {
             (i.modifiers.command || i.modifiers.ctrl)
                 && ((i.modifiers.shift && i.key_pressed(egui::Key::Z)) || i.key_pressed(egui::Key::Y))
         });
-        if redo_keys {
-            self.run_redo();
-        } else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Z)) {
-            self.run_undo();
+        if !typing {
+            if redo_keys {
+                self.run_redo();
+            } else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Z)) {
+                self.run_undo();
+            }
         }
         if ui.input(|i| {
             (i.modifiers.command || i.modifiers.ctrl)
@@ -5277,7 +5288,8 @@ impl eframe::App for CtrlGitApp {
                                             });
                                         }
                                         InspectorAction::DiscardFiles(paths) => {
-                                            let paths = self.with_renamed_from(paths);
+                                            // From the unstaged list: what is staged stays staged,
+                                            // so a staged rename's old name is left alone too.
                                             self.request_destructive(DestructiveAction::DiscardFiles(paths));
                                         }
                                         InspectorAction::DiscardAll => {
@@ -6351,7 +6363,7 @@ fn destructive_question(action: &DestructiveAction) -> (String, &'static str) {
             };
             (
                 format!(
-                    "Discard the uncommitted changes in {} file(s)? Untracked files among them will be deleted. This cannot be undone.\n\n{}{}",
+                    "Discard the unstaged changes in {} file(s)? Their staged changes are kept; untracked files among them will be deleted. This cannot be undone.\n\n{}{}",
                     paths.len(),
                     listed.join("\n"),
                     more
@@ -6391,7 +6403,7 @@ fn destructive_question(action: &DestructiveAction) -> (String, &'static str) {
 /// Runs a confirmed destructive action and returns the status message to show.
 fn run_destructive(action: &DestructiveAction, repo_root: &str) -> String {
     match action {
-        DestructiveAction::DiscardFiles(paths) => match discard_files(repo_root, paths) {
+        DestructiveAction::DiscardFiles(paths) => match discard_unstaged_files(repo_root, paths) {
             Ok(()) => format!("Discarded {} file(s)", paths.len()),
             Err(e) => format!("Discard failed: {}", e),
         },
@@ -6432,6 +6444,8 @@ fn render_prompt_modal(
 ) -> Option<String> {
     let mut status_update = None;
     let mut close = false;
+    // A dialog that hands over to another one (Push Rejected → Confirm Force Push).
+    let mut next_modal: Option<PromptModal> = None;
 
     // Text fields take focus once, when a modal opens, not on every frame.
     let focus_key = egui::Id::unique("prompt_modal_focused_title");
@@ -6456,6 +6470,7 @@ fn render_prompt_modal(
             PromptModal::AddWorktree { .. } => "Add Worktree",
             PromptModal::LockWorktree { .. } => "Lock Worktree",
             PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
+            PromptModal::PushRejected { .. } => "Push Rejected",
             PromptModal::AbortOperationConfirm { operation } => match operation.as_str() {
                 "rebase" => "Abort Rebase",
                 "cherry-pick" => "Abort Cherry-pick",
@@ -6735,7 +6750,7 @@ fn render_prompt_modal(
                             ui.add_space(4.0);
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "This rewrites the commit with a rebase and replays the {} commit{} after it; their content does not change.",
+                                    "This rewrites the commit and the {} commit{} after it with new ids; their files do not change, and neither do your uncommitted changes.",
                                     impact.commits_after,
                                     if impact.commits_after == 1 { "" } else { "s" }
                                 ))
@@ -6768,11 +6783,11 @@ fn render_prompt_modal(
                                 if ui.add_enabled(valid, egui::Button::new(label)).clicked() {
                                     let done = match impact {
                                                 Some(impact) if impact.published => format!(
-                                                    "Reworded {short_hash} and replayed {} commit(s); force push to update the remote",
+                                                    "Reworded {short_hash} and rewrote the {} commit(s) after it; force push to update the remote",
                                                     impact.commits_after
                                                 ),
                                                 Some(impact) => format!(
-                                                    "Reworded {short_hash} and replayed {} commit(s)",
+                                                    "Reworded {short_hash} and rewrote the {} commit(s) after it",
                                                     impact.commits_after
                                                 ),
                                         None => "Reworded commit message".to_string(),
@@ -6876,6 +6891,53 @@ fn render_prompt_modal(
                             });
                         });
                     }
+                    PromptModal::PushRejected { branch, pull_action } => {
+                        ui.set_min_width(400.0);
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            close = true;
+                        }
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "The remote has commits that '{branch}' doesn't have, probably pushed by someone else."
+                            ))
+                            .font(font_body())
+                            .color(text_bright()),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("Pull them into your branch, then push again. Force push only if those commits must be deleted from the remote.")
+                                .font(font_small())
+                                .color(text_muted()),
+                        );
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel (Esc)").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button("Pull", Tone::Accent)).on_hover_text("Bring the remote's commits into your branch").clicked() {
+                                    let action = pull_action.clone();
+                                    *run = DialogRun::job(queue("Pulling", None, move |root| {
+                                        pull(root, Some(&action))
+                                            .map(|_| "Pulled: push again to publish your commits".to_string())
+                                            .map_err(|e| format!("Pull failed: {e}"))
+                                    }));
+                                    close = true;
+                                }
+                                ui.add_space(4.0);
+                                let force = egui::Button::new(
+                                    egui::RichText::new("Force Push…").font(font_small()).color(danger()),
+                                )
+                                .fill(egui::Color32::TRANSPARENT);
+                                if ui.add(force).clicked() {
+                                    next_modal = Some(PromptModal::ForcePushConfirm {
+                                        branch: branch.clone(),
+                                        reason: "The remote has commits your branch doesn't have. A force push deletes them from the remote.".to_string(),
+                                    });
+                                }
+                            });
+                        });
+                    }
                     PromptModal::ForcePushConfirm { branch, reason } => {
                         ui.set_min_width(400.0);
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -6923,7 +6985,7 @@ fn render_prompt_modal(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let btn_safe = solid_button("Force with Lease (Safe)", Tone::Warning);
 
-                                if ui.add(btn_safe).on_hover_text("Safely force push only if remote ref has not been updated by someone else (--force-with-lease)").clicked() {
+                                if ui.add(btn_safe).on_hover_text("Overwrite the remote branch only if every commit on it is one your branch contained: refuses when someone else pushed commits you haven't pulled, even after a background fetch (--force-with-lease)").clicked() {
                                     let branch = branch.clone();
                                     *run = DialogRun::job(queue("Force pushing", None, move |root| {
                                         push(root, Some("--force-with-lease"))
@@ -7618,23 +7680,24 @@ fn render_prompt_modal(
             });
     }
 
-    if close {
+    if let Some(next) = next_modal {
+        *modal = Some(next);
+    } else if close {
         *modal = None;
     }
 
     status_update
 }
 
+/// Whether a push failed because the remote branch has commits the local one doesn't (git's
+/// `! [rejected] ... (fetch first)` / `(non-fast-forward)`), which a pull resolves. A
+/// `[remote rejected]` (a server hook, a protected branch) is not: no pull or force fixes it.
+/// Push runs with `LC_ALL=C`, so these are git's English messages.
 fn is_push_rejection(error: &str) -> bool {
-    [
-        "rejected",
-        "fetch first",
-        "non-fast-forward",
-        "diverged",
-        "Updates were rejected",
-    ]
-    .iter()
-    .any(|needle| error.contains(needle))
+    ["[rejected]", "(fetch first)", "(non-fast-forward)", "non-fast-forward", "Updates were rejected because"]
+        .iter()
+        .any(|needle| error.contains(needle))
+        && !error.contains("[remote rejected]")
 }
 
 #[cfg(test)]
@@ -7642,14 +7705,19 @@ mod action_tests {
     use super::is_push_rejection;
 
     #[test]
-    fn push_rejections_offer_force_push_confirmation() {
+    fn only_non_fast_forward_rejections_offer_pull_or_force() {
         assert!(is_push_rejection(
             "Updates were rejected because the remote contains work"
         ));
         assert!(is_push_rejection("non-fast-forward"));
+        assert!(is_push_rejection(" ! [rejected]        main -> main (fetch first)"));
         assert!(!is_push_rejection(
             "Could not resolve host: example.invalid"
         ));
+        assert!(!is_push_rejection(
+            " ! [remote rejected] main -> main (protected branch hook declined)"
+        ));
+        assert!(!is_push_rejection(" ! [remote rejected] main -> main (pre-receive hook declined)"));
     }
 }
 
@@ -8614,7 +8682,7 @@ mod tests {
             .is_some_and(|(status, _)| status == "Clone failed: remote unavailable"));
         assert!(matches!(
             app.prompt_modal,
-            Some(PromptModal::ForcePushConfirm { ref branch, .. }) if branch == "HEAD"
+            Some(PromptModal::PushRejected { ref branch, .. }) if branch == "HEAD"
         ));
     }
 

@@ -22,6 +22,35 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   now taken as a whole, as in VS Code.
 - Selected lines of files with CRLF line endings could not be staged, unstaged or discarded
   (`git apply` did not find them): the `\r` is now kept in the patch.
+- Ctrl+Z (and Ctrl+Y / Ctrl+Shift+Z) pressed in the commit message, the conflict editor's
+  output or any other text field also ran Undo, which reset the branch to before its last
+  commit. In a text field they now only undo and redo the typing.
+- Undo moved HEAD back to its previous position whatever had moved it. During a merge,
+  rebase, cherry-pick or revert stopped at a conflict this threw the operation away (its
+  resolved files included) and left the branch one commit behind; after a pull, a merge or a
+  rebase it left the other side's changes in the folder as if they were local edits. Undo and
+  Redo are now refused while an operation is in progress, and Undo only takes back a commit, an
+  amend, a reset or a checkout. An undone commit's changes come back staged (`reset --soft`)
+  instead of unstaging everything; an undone hard reset brings the files back.
+- Discard in the list of unstaged files also threw away the staged changes of the same file.
+  It now restores the file from the staging area, which is left as it is.
+- *Force with Lease (Safe)* overwrote commits pushed by others: the background fetch updates
+  `origin/*`, so a plain `--force-with-lease` always passed. It now refuses when the remote
+  branch has commits your branch never contained (what `git push --force-if-includes` checks,
+  with any git version). A push rejected because the remote has new commits now offers *Pull*
+  first, with *Force Push…* as a second, explicit step; a push refused by the server (a
+  protected branch, a hook) only shows the server's message.
+- Editing the message of an older commit could change the files of the commits after it: they
+  were replayed with `rebase --rebase-merges`, which merges again, so a merge made with
+  `-s ours` or fixed by hand came out different. The commits are now written again with their
+  own trees and messages, only the parents changed; the folder and the staging area are not
+  touched.
+
+### Security
+- Rebases, cherry-picks and reverts pointed `core.hooksPath` at the shared folder
+  `/tmp/ctrlgit-no-hooks`, which another user of the same machine could create first with hooks
+  in it, run with your rights. On Linux and macOS it is now `/dev/null`; on Windows a new folder
+  of the running app.
 
 ## [0.8.0] - 2026-10-27
 

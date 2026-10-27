@@ -187,6 +187,16 @@ pub fn git_exec_bytes<P: AsRef<Path>, S: AsRef<str>>(
     git_exec_raw(repo_path.as_ref(), args, None, &[])
 }
 
+/// [`git_exec_stdin`] returning the output as git wrote it (`git cat-file --batch`, whose
+/// objects may hold bytes that aren't UTF-8).
+pub fn git_exec_stdin_bytes<P: AsRef<Path>, S: AsRef<str>>(
+    repo_path: P,
+    args: &[S],
+    stdin_data: &str,
+) -> AppResult<Vec<u8>> {
+    git_exec_raw(repo_path.as_ref(), args, Some(stdin_data), &[])
+}
+
 /// Executes a git command with extra environment variables, e.g. to forbid credential prompts.
 pub fn git_exec_env<P: AsRef<Path>, S: AsRef<str>>(
     repo_path: P,
@@ -346,12 +356,26 @@ fn replays_commits(cmd: &str) -> bool {
     matches!(cmd, "rebase" | "cherry-pick" | "revert")
 }
 
-/// An empty directory for `core.hooksPath`, so no hook is found.
-fn no_hooks_dir() -> Option<&'static Path> {
+/// A `core.hooksPath` where no hook can be found, and where nobody else can put one: every hook
+/// found there runs with the user's rights. A fixed folder in the temporary directory (once
+/// `/tmp/ctrlgit-no-hooks`) can be created first by another user of the machine, with hooks in
+/// it. On Unix it is `/dev/null`, which is not a folder; elsewhere a folder of this process,
+/// created new under a name that did not exist (the temporary directory is the user's own there).
+pub fn no_hooks_dir() -> Option<&'static Path> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join("ctrlgit-no-hooks");
-        std::fs::create_dir_all(&dir).ok().map(|()| dir)
+        if cfg!(unix) {
+            return Some(PathBuf::from("/dev/null"));
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        (0..16).find_map(|attempt| {
+            let dir = std::env::temp_dir()
+                .join(format!("ctrlgit-no-hooks-{}-{nanos}-{attempt}", std::process::id()));
+            // `create_dir`, not `create_dir_all`: a folder that already exists is not ours.
+            std::fs::create_dir(&dir).ok().map(|()| dir)
+        })
     })
     .as_deref()
 }

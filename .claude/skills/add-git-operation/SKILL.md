@@ -11,6 +11,10 @@ gitoxide (`gix`), always as a stand-in for a `git` command that stays in place (
 new feature therefore has up to four layers. Do them in this order and keep each layer free of
 the one above it.
 
+Before choosing the command, check what git and the other GUIs do for the same action and the
+edge states (operation in progress, staged + unstaged file, already pushed, merges in the range):
+the `git-semantics` skill lists the rules and their regression tests.
+
 ## 1. Core function (`crates/ctrlgit-core/src/ops.rs`)
 
 Match the existing style exactly:
@@ -122,8 +126,9 @@ Pick the entry point that matches the existing ones:
 | Loses uncommitted work or history | add a `DestructiveAction` variant, map it in `request_destructive` to a `confirm_*` config flag, describe it in `destructive_question`, execute it in `run_destructive`, and add the toggle to `render_confirmations_section` in `settings.rs` (see the `add-setting` skill). Call `self.request_destructive(...)`, never the op directly. |
 
 Other conventions:
-- Push rejections must open `PromptModal::ForcePushConfirm` (`is_push_rejection`); never force
-  automatically.
+- Never force a push automatically. A rejected push (`is_push_rejection`) opens
+  `PromptModal::PushRejected`, which offers *Pull* first and force with lease only as an explicit
+  second choice (see the `git-semantics` skill).
 - Panels do not run git themselves: `render_sidebar` returns `SidebarAction`
   (`sidebar/mod.rs`), `render_graph_canvas` returns `GraphAction` (`graph/canvas.rs`) and
   `render_inspector` returns `InspectorAction` (`inspector/mod.rs`). Add a variant to the right

@@ -135,3 +135,109 @@ fn push_without_any_remote_returns_clear_error() {
 
     assert!(error.to_string().contains("No remote is configured"));
 }
+
+/// A bare `origin`, a clone `me` that pushed `base`, and a clone `other` (a colleague).
+struct Team {
+    _area: TestRepo,
+    origin: PathBuf,
+    me: PathBuf,
+    other: PathBuf,
+}
+
+fn team(name: &str) -> Team {
+    let area = TestRepo::new(name);
+    let origin = area.path().join("origin.git");
+    git(area.path(), &["init", "--bare", "-q", "-b", "main", "origin.git"]);
+    let clone = |dir: &str| {
+        let path = area.path().join(dir);
+        git(area.path(), &["clone", "-q", origin.to_str().expect("UTF-8"), dir]);
+        git(&path, &["config", "user.name", dir]);
+        git(&path, &["config", "user.email", "team@example.invalid"]);
+        git(&path, &["config", "core.autocrlf", "false"]);
+        path
+    };
+    let me = clone("me");
+    std::fs::write(me.join("f.txt"), "base\n").expect("write");
+    git(&me, &["add", "."]);
+    git(&me, &["commit", "-qm", "base"]);
+    git(&me, &["push", "-q", "-u", "origin", "main"]);
+    let other = clone("other");
+    Team { _area: area, origin, me, other }
+}
+
+fn colleague_pushes(team: &Team, file: &str) {
+    std::fs::write(team.other.join(file), "important\n").expect("write");
+    git(&team.other, &["add", "."]);
+    git(&team.other, &["commit", "-qm", "colleague work"]);
+    git(&team.other, &["pull", "-q", "--rebase"]);
+    git(&team.other, &["push", "-q"]);
+}
+
+fn amend_my_commit(team: &Team) {
+    std::fs::write(team.me.join("f.txt"), "amended\n").expect("write");
+    git(&team.me, &["commit", "-qa", "--amend", "--no-edit"]);
+}
+
+fn remote_log(team: &Team) -> String {
+    git(&team.origin, &["log", "--format=%s", "main"])
+}
+
+#[test]
+fn force_with_lease_refuses_after_a_background_fetch() {
+    // The periodic fetch moves origin/main onto the colleague's commit, so a bare
+    // `--force-with-lease` passed and deleted it (docs/GIT_SEMANTICS_AUDIT.md, 3).
+    let team = team("lease_fetch");
+    colleague_pushes(&team, "colleague.txt");
+    amend_my_commit(&team);
+    ctrlgit_core::ops::fetch_in_background(team.me.to_str().unwrap()).expect("background fetch");
+
+    push(team.me.to_str().unwrap(), None).expect_err("a plain push is rejected");
+    let error = push(team.me.to_str().unwrap(), Some("forceWithLease"))
+        .expect_err("the safe force push refuses");
+    assert!(error.to_string().contains("never contained"), "{error}");
+    assert_eq!(remote_log(&team), "colleague work\nbase", "the colleague's commit is still there");
+
+    // Force, chosen explicitly, still overwrites.
+    push(team.me.to_str().unwrap(), Some("force")).expect("force push");
+    assert_eq!(remote_log(&team), "base");
+}
+
+#[test]
+fn force_with_lease_refuses_when_the_remote_moved_since_the_last_fetch() {
+    let team = team("lease_stale");
+    amend_my_commit(&team);
+    colleague_pushes(&team, "colleague.txt");
+    // No fetch: origin/main is still `base`, which the branch contained, but the remote moved.
+    push(team.me.to_str().unwrap(), Some("forceWithLease")).expect_err("stale lease");
+    assert_eq!(remote_log(&team), "colleague work\nbase");
+}
+
+#[test]
+fn force_with_lease_pushes_a_rewritten_branch_nobody_else_touched() {
+    let team = team("lease_ok");
+    amend_my_commit(&team);
+    ctrlgit_core::ops::fetch_in_background(team.me.to_str().unwrap()).expect("background fetch");
+    push(team.me.to_str().unwrap(), Some("forceWithLease")).expect("safe force push");
+    assert_eq!(git(&team.origin, &["rev-parse", "main"]), git(&team.me, &["rev-parse", "HEAD"]));
+
+    // Pulling the colleague's work first makes it part of the branch: the lease passes again.
+    colleague_pushes(&team, "colleague.txt");
+    git(&team.me, &["pull", "-q", "--rebase"]);
+    std::fs::write(team.me.join("f.txt"), "amended twice\n").expect("write");
+    git(&team.me, &["commit", "-qa", "--amend", "--no-edit"]);
+    push(team.me.to_str().unwrap(), Some("forceWithLease")).expect("safe force push after a pull");
+    assert!(remote_log(&team).contains("colleague work"));
+}
+
+#[test]
+fn undoing_a_pushed_commit_says_it_needs_a_force_push() {
+    let team = team("undo_pushed");
+    let message = ctrlgit_core::ops::undo(team.me.to_str().unwrap()).expect_err("the first commit");
+    assert!(message.to_string().contains("Cannot undo"), "{message}");
+    std::fs::write(team.me.join("g.txt"), "g\n").expect("write");
+    git(&team.me, &["add", "."]);
+    git(&team.me, &["commit", "-qm", "second"]);
+    git(&team.me, &["push", "-q"]);
+    let message = ctrlgit_core::ops::undo(team.me.to_str().unwrap()).expect("undo");
+    assert!(message.contains("is already on origin/main"), "{message}");
+}

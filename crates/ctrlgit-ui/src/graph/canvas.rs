@@ -1341,7 +1341,7 @@ pub fn render_graph_canvas(
                     } else if on_branch
                         && ui
                             .button("✏ Edit commit message...")
-                            .on_hover_text("Reword this commit; older commits are rewritten with a rebase")
+                            .on_hover_text("Reword this commit; for an older one, the commits after it get new ids but keep their files")
                             .clicked()
                     {
                         requested_action = Some(GraphAction::RewordCommit(row.hash.clone()));

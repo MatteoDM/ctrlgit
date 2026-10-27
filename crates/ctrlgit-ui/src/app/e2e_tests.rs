@@ -1617,6 +1617,112 @@ fn e2e_discard_one_file_from_its_context_menu_after_confirmation() {
 }
 
 #[test]
+fn e2e_discard_from_the_unstaged_list_keeps_what_is_staged() {
+    run_isolated("e2e_discard_from_the_unstaged_list_keeps_what_is_staged", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("dir/b.txt"), "bee staged\n").expect("edit b.txt");
+        git(&repo, &["add", "dir/b.txt"]);
+        fs::write(repo.join("dir/b.txt"), "bee staged\nnot staged\n").expect("edit b.txt again");
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.run_until("b.txt in both lists", |app| {
+            app.repo_state.as_ref().is_some_and(|r| !r.working.staged.is_empty() && !r.working.unstaged.is_empty())
+        });
+        d.settle();
+
+        // b.txt is listed twice; the unstaged row's menu is the one with Discard.
+        let rows: Vec<Pos2> = d
+            .texts
+            .iter()
+            .filter(|hit| hit.text == "b.txt" && hit.clip.contains(hit.center))
+            .map(|hit| hit.center)
+            .collect();
+        assert_eq!(rows.len(), 2, "b.txt is staged and unstaged: {:?}", d.visible_labels());
+        let mut opened = false;
+        for row in rows {
+            d.click_with(row, PointerButton::Secondary);
+            if d.has("Discard Changes...") {
+                opened = true;
+                break;
+            }
+            d.key(Key::Escape, Modifiers::NONE);
+        }
+        assert!(opened, "the unstaged row offers Discard");
+        d.click_label("Discard Changes...");
+        assert!(
+            d.texts.iter().any(|hit| hit.text.contains("Their staged changes are kept")),
+            "the confirmation says what stays"
+        );
+        d.click_label("Discard changes");
+        d.run_until("the unstaged change to be discarded", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.working.unstaged.is_empty())
+        });
+        assert_eq!(fs::read_to_string(repo.join("dir/b.txt")).expect("read"), "bee staged\n");
+        assert_eq!(git_stdout(&repo, &["show", ":dir/b.txt"]), "bee staged\n");
+    });
+}
+
+#[test]
+fn e2e_a_rejected_push_offers_pull_before_force() {
+    run_isolated("e2e_a_rejected_push_offers_pull_before_force", |area| {
+        // A colleague pushed first. The rejected push used to open the force push dialog
+        // straight away; the way forward is a pull (docs/GIT_SEMANTICS_AUDIT.md, 3).
+        let origin = area.join("origin.git");
+        git(area, &["init", "--bare", "-q", "-b", "main", origin.to_str().expect("UTF-8")]);
+        let clone = |name: &str| {
+            let dir = area.join(name);
+            git(area, &["clone", "-q", origin.to_str().expect("UTF-8"), dir.to_str().expect("UTF-8")]);
+            git(&dir, &["config", "user.name", name]);
+            git(&dir, &["config", "user.email", "e2e@example.invalid"]);
+            git(&dir, &["config", "core.autocrlf", "false"]);
+            dir
+        };
+        let me = clone("me");
+        fs::write(me.join("a.txt"), "base\n").expect("write");
+        git(&me, &["add", "."]);
+        git(&me, &["commit", "-qm", "base"]);
+        git(&me, &["push", "-q", "-u", "origin", "main"]);
+        let other = clone("other");
+        fs::write(other.join("theirs.txt"), "theirs\n").expect("write");
+        git(&other, &["add", "."]);
+        git(&other, &["commit", "-qm", "colleague work"]);
+        git(&other, &["push", "-q"]);
+        fs::write(me.join("mine.txt"), "mine\n").expect("write");
+        git(&me, &["add", "."]);
+        git(&me, &["commit", "-qm", "my work"]);
+        fs::write(me.join("scratch.txt"), "untracked\n").expect("write");
+        let me = canonical_path(&me).expect("canonical");
+
+        let mut d = Driver::open(&me);
+        d.click_label("Push ↑1");
+        d.run_until("the push to be rejected", |app| {
+            matches!(app.prompt_modal, Some(PromptModal::PushRejected { .. }))
+        });
+        d.settle();
+        assert!(d.has("Pull") && d.has("Force Push…"), "{:?}", d.visible_labels());
+
+        // Force is a second step, with its own confirmation.
+        d.click_label("Force Push…");
+        d.settle();
+        assert!(matches!(d.app.prompt_modal, Some(PromptModal::ForcePushConfirm { .. })));
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert!(d.app.prompt_modal.is_none());
+        assert_eq!(git_stdout(&origin, &["log", "--format=%s", "main"]), "colleague work\nbase\n");
+
+        d.click_label("Push ↑1");
+        d.run_until("the push to be rejected again", |app| {
+            matches!(app.prompt_modal, Some(PromptModal::PushRejected { .. }))
+        });
+        d.settle();
+        d.click_label("Pull");
+        d.run_until("the pull", |app| app.local_jobs_pending == 0 && app.prompt_modal.is_none());
+        assert!(git_stdout(&me, &["log", "--format=%s"]).contains("colleague work"));
+        assert_eq!(git_stdout(&origin, &["log", "--format=%s", "main"]), "colleague work\nbase\n");
+    });
+}
+
+#[test]
 fn e2e_hard_reset_is_cancelled_and_then_confirmed() {
     run_isolated("e2e_hard_reset_is_cancelled_and_then_confirmed", |area| {
         let repo = fixture_repo(area);
@@ -2821,6 +2927,67 @@ fn e2e_toolbar_undo_then_redo_restores_the_commit() {
         d.run_until("the redo", |app| app.local_jobs_pending == 0);
         assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]).trim(), second);
         assert!(!d.app.redo_available);
+    });
+}
+
+#[test]
+fn e2e_ctrl_z_while_typing_does_not_undo_a_commit() {
+    run_isolated("e2e_ctrl_z_while_typing_does_not_undo_a_commit", |area| {
+        // Ctrl+Z in the commit message undoes the typing, as in every text field. It used to
+        // also run Undo, which reset the branch to before its last commit.
+        let repo = fixture_repo(area);
+        let reflog = git_stdout(&repo, &["reflog", "--format=%H %gs"]);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.type_text("Fix typo");
+        for (key, modifiers) in [
+            (Key::Z, Modifiers::COMMAND),
+            (Key::Y, Modifiers::COMMAND),
+            (Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
+        ] {
+            d.key(key, modifiers);
+            d.settle();
+            d.run_until("no Git job to be left", |app| app.local_jobs_pending == 0);
+            assert_eq!(
+                git_stdout(&repo, &["reflog", "--format=%H %gs"]),
+                reflog,
+                "{modifiers:?}+{key:?} in the message box moved HEAD"
+            );
+        }
+    });
+}
+
+#[test]
+fn e2e_ctrl_z_outside_text_fields_still_undoes_the_last_commit() {
+    run_isolated("e2e_ctrl_z_outside_text_fields_still_undoes_the_last_commit", |area| {
+        let repo = fixture_repo(area);
+        let base = git_stdout(&repo, &["rev-parse", "HEAD~1"]).trim().to_string();
+        let mut d = Driver::open(&repo);
+        d.key(Key::Z, Modifiers::COMMAND);
+        d.run_until("the undo", |app| app.local_jobs_pending == 0 && app.redo_available);
+        assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]).trim(), base);
+    });
+}
+
+#[test]
+fn e2e_ctrl_z_in_the_conflict_output_keeps_the_merge() {
+    run_isolated("e2e_ctrl_z_in_the_conflict_output_keeps_the_merge", |area| {
+        let repo = merge_conflict_repo(area);
+        let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+        d.click_label("C conflict.txt");
+        assert!(d.app.inspector_state.conflict_editor.is_some());
+        d.click_label("Merge output");
+        assert!(d.ctx.text_edit_focused(), "the click focused the output");
+        d.type_text("x");
+        d.key(Key::Z, Modifiers::COMMAND);
+        d.settle();
+        d.run_until("no Git job to be left", |app| app.local_jobs_pending == 0);
+        assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]).trim(), head, "HEAD did not move");
+        assert!(repo.join(".git/MERGE_HEAD").exists(), "the merge is still in progress");
     });
 }
 

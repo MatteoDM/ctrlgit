@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::git::exec::{git_exec, git_exec_bytes, git_exec_env, git_exec_stdin, git_exec_stdin_env};
+use crate::git::exec::{git_exec, git_exec_bytes, git_exec_env, git_exec_stdin};
 use crate::git::parse::*;
 use crate::types::*;
 use std::path::Path;
@@ -37,13 +37,16 @@ pub fn pull(root: &str, action: Option<&str>) -> AppResult<()> {
     Ok(())
 }
 
+/// Environment of the push commands: git's messages in English, so a rejection is recognised
+/// (`is_push_rejection` in the UI) whatever the user's language.
+const PUSH_ENV: [(&str, &str); 1] = [("LC_ALL", "C")];
+
 pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
-    let mut force_args = Vec::new();
+    let with_lease = matches!(force, Some("forceWithLease") | Some("--force-with-lease"));
+    let mut force_args: Vec<String> = Vec::new();
     match force {
-        Some("force") | Some("--force") => force_args.push("--force"),
-        Some("forceWithLease") | Some("--force-with-lease") => {
-            force_args.push("--force-with-lease");
-        }
+        Some("force") | Some("--force") => force_args.push("--force".into()),
+        _ if with_lease => force_args.push("--force-with-lease".into()),
         _ => {}
     }
 
@@ -64,10 +67,14 @@ pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
             &format!("refs/heads/{}", branch),
         ],
     )?;
-    if !upstream_ref.trim().is_empty() {
+    let upstream_ref = upstream_ref.trim();
+    if !upstream_ref.is_empty() {
+        if with_lease {
+            force_args = vec![lease_on_integrated_tip(root, &branch, upstream_ref)?];
+        }
         let mut args = vec!["push"];
-        args.extend(force_args);
-        git_exec(root, &args)?;
+        args.extend(force_args.iter().map(String::as_str));
+        git_exec_env(root, &args, &PUSH_ENV)?;
         return Ok(());
     }
 
@@ -102,10 +109,57 @@ pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
         })?;
 
     let mut args = vec!["push"];
-    args.extend(force_args);
+    args.extend(force_args.iter().map(String::as_str));
     args.extend(["--set-upstream", remote.as_str(), branch.as_str()]);
-    git_exec(root, &args)?;
+    git_exec_env(root, &args, &PUSH_ENV)?;
     Ok(())
+}
+
+/// The `--force-with-lease=<remote ref>:<sha>` of a safe force push of `branch`, after checking
+/// that the remote branch's last known tip (`upstream_ref`, e.g. `refs/remotes/origin/main`) is
+/// part of what `branch` has been: its tip now or any commit its reflog went through.
+///
+/// A bare `--force-with-lease` only compares the remote with `origin/main`, which every fetch
+/// moves — the background fetch included — so it would overwrite commits the user never saw.
+/// This is what git's `--force-if-includes` checks, done here so it works with any git version.
+fn lease_on_integrated_tip(root: &str, branch: &str, upstream_ref: &str) -> AppResult<String> {
+    let Ok(tip) = git_exec(root, &["rev-parse", "--verify", "--quiet", &format!("{upstream_ref}^{{commit}}")]) else {
+        // No remote-tracking branch yet: there is nothing on the remote to protect.
+        return Ok("--force-with-lease".to_string());
+    };
+    let tip = tip.trim().to_string();
+    let local = format!("refs/heads/{branch}");
+    let mut history: Vec<String> = git_exec(root, &["log", "-g", "--format=%H", &local])
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect();
+    history.push(local.clone());
+    history.sort();
+    history.dedup();
+    // `<tip> --not <history>`: prints the tip when no state of the branch contained it.
+    let mut input = format!("{tip}\n--not\n");
+    for rev in &history {
+        input.push_str(rev);
+        input.push('\n');
+    }
+    let missing = git_exec_stdin(root, &["rev-list", "-n", "1", "--stdin"], &input)?;
+    if !missing.trim().is_empty() {
+        let remote_branch = upstream_ref.strip_prefix("refs/remotes/").unwrap_or(upstream_ref);
+        let unseen = git_exec(root, &["rev-list", "--count", &tip, "--not", &local])
+            .map(|count| count.trim().to_string())
+            .unwrap_or_else(|_| "some".to_string());
+        return Err(AppError::GitError(format!(
+            "'{remote_branch}' has {unseen} commit(s) that '{branch}' never contained, probably \
+             pushed by someone else: a force push would delete them. Pull them first, or use \
+             Force (--force) if they must go."
+        )));
+    }
+    let remote_ref = git_exec(root, &["config", "--get", &format!("branch.{branch}.merge")])
+        .map(|merge| merge.trim().to_string())
+        .unwrap_or_else(|_| local.clone());
+    Ok(format!("--force-with-lease={remote_ref}:{tip}"))
 }
 
 /// Whether the reference `name` exists, read in process when possible:
@@ -1448,15 +1502,35 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
         Some(Ok(head)) => head.is_some(),
         _ => git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok(),
     };
-    let literal = literal_pathspecs(paths);
+    // A path removed from the index but still in `HEAD` (the old name of a staged rename)
+    // counts as tracked: it is restored.
+    let (tracked, untracked) = split_tracked(root, paths, has_head)?;
 
-    // Which paths git tracks (a directory counts when it holds a tracked file). A path
-    // removed from the index but still in `HEAD` (the old name of a staged rename) counts too:
-    // it is restored.
+    if !tracked.is_empty() {
+        if has_head {
+            let restore = ["restore", "--source=HEAD", "--staged", "--worktree"];
+            run_or_one_by_one(root, &restore, &tracked)?;
+        } else {
+            let unstage = ["rm", "--cached", "--force", "--ignore-unmatch", "-r"];
+            run_or_one_by_one(root, &unstage, &tracked)?;
+            run_or_one_by_one(root, &["clean", "-fd"], &tracked)?;
+        }
+    }
+    if !untracked.is_empty() {
+        run_or_one_by_one(root, &["clean", "-fd"], &untracked)?;
+    }
+    Ok(())
+}
+
+/// `paths` as `:(literal)` pathspecs, split into those git tracks (a directory counts when it
+/// holds a tracked file) and the others. Tracked means in the index, or with `with_head` also in
+/// `HEAD`.
+fn split_tracked(root: &str, paths: &[String], with_head: bool) -> AppResult<(Vec<String>, Vec<String>)> {
+    let literal = literal_pathspecs(paths);
     let mut tracked_files = std::collections::BTreeSet::new();
     for batch in command_line_batches(&literal) {
         let mut args = vec!["ls-files", "-z"];
-        if has_head {
+        if with_head {
             args.push("--with-tree=HEAD");
         }
         args.push("--");
@@ -1484,16 +1558,20 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
             untracked.push(literal);
         }
     }
+    Ok((tracked, untracked))
+}
 
+/// Throws away the unstaged changes to `paths`, as Discard does in the list of unstaged files:
+/// tracked files go back to their staged version (`git restore --worktree`, the index is left
+/// as it is) and untracked ones are deleted. A file both staged and changed again keeps what was
+/// staged; [`discard_files`] would take that back to `HEAD` too.
+pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let (tracked, untracked) = split_tracked(root, paths, false)?;
     if !tracked.is_empty() {
-        if has_head {
-            let restore = ["restore", "--source=HEAD", "--staged", "--worktree"];
-            run_or_one_by_one(root, &restore, &tracked)?;
-        } else {
-            let unstage = ["rm", "--cached", "--force", "--ignore-unmatch", "-r"];
-            run_or_one_by_one(root, &unstage, &tracked)?;
-            run_or_one_by_one(root, &["clean", "-fd"], &tracked)?;
-        }
+        run_or_one_by_one(root, &["restore", "--worktree"], &tracked)?;
     }
     if !untracked.is_empty() {
         run_or_one_by_one(root, &["clean", "-fd"], &untracked)?;
@@ -2362,9 +2440,89 @@ fn was_undo(entry: &str) -> bool {
     entry.ends_with(UNDO_TAG) || entry.starts_with(UNDO_RESET)
 }
 
-/// Undoes the last branch checkout, or moves HEAD back to where it was before the last commit,
-/// reset or merge (keeping the changes in the working tree).
+/// How a reflog move of HEAD is reversed, recorded after `ctrlgit-undo reset` / `ctrlgit-redo
+/// reset` in the entry so Redo (and an Undo after a Redo) moves back the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeadMove {
+    /// A commit or amend: `reset --soft`, so its changes come back staged and the rest of the
+    /// staging area is left as it is.
+    Commit,
+    /// A reset: `reset --keep` restores the working tree a hard reset changed, and refuses
+    /// when local changes are in the way; then `reset --mixed`, which never touches the files.
+    Reset,
+}
+
+impl HeadMove {
+    fn tag(self) -> &'static str {
+        match self {
+            HeadMove::Commit => "commit",
+            HeadMove::Reset => "reset",
+        }
+    }
+
+    /// The move recorded in an entry Undo or Redo wrote.
+    fn of_entry(entry: &str) -> Self {
+        let rest = entry
+            .strip_prefix(UNDO_RESET)
+            .or_else(|| entry.strip_prefix(REDO_RESET))
+            .unwrap_or_default();
+        if rest.trim_start().starts_with(HeadMove::Reset.tag()) {
+            HeadMove::Reset
+        } else {
+            HeadMove::Commit
+        }
+    }
+
+    /// Moves HEAD back to `HEAD@{1}`, writing `<action> <tag>` in the reflog.
+    fn run(self, root: &str, action: &str) -> AppResult<()> {
+        let reflog = format!("{action} {}", self.tag());
+        let env = [("GIT_REFLOG_ACTION", reflog.as_str())];
+        match self {
+            HeadMove::Commit => git_exec_env(root, &["reset", "--soft", "HEAD@{1}"], &env).map(|_| ()),
+            HeadMove::Reset => git_exec_env(root, &["reset", "--keep", "HEAD@{1}"], &env)
+                .or_else(|_| git_exec_env(root, &["reset", "--mixed", "HEAD@{1}"], &env))
+                .map(|_| ()),
+        }
+    }
+}
+
+/// Undo and Redo move HEAD back along the reflog, which a merge, rebase, cherry-pick, revert or
+/// bisect in progress also uses: moving it would throw the operation away (its `MERGE_HEAD`,
+/// the resolved conflicts) and leave the branch one commit behind.
+fn refuse_during_operation(root: &str, what: &str) -> AppResult<()> {
+    let dir = Path::new(root);
+    let operation = crate::git::gitdir::detect_operation(dir).or_else(|| {
+        crate::git::gitdir::resolve_git_dirs(dir)
+            .is_some_and(|dirs| dirs.git_dir.join("BISECT_LOG").is_file())
+            .then(|| "bisect".to_string())
+    });
+    match operation {
+        Some(kind) => Err(AppError::GitError(format!(
+            "A {kind} is in progress: finish or abort it before {what}."
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// `" (it is already on origin/main: pushing it again needs a force push)"` when `commit` is
+/// on a remote branch, else nothing.
+fn published_note(root: &str, commit: &str) -> String {
+    let remotes = git_exec(root, &["branch", "-r", "--contains", commit, "--format=%(refname:short)"])
+        .unwrap_or_default();
+    let short = &commit[..7.min(commit.len())];
+    match remotes.lines().map(str::trim).find(|name| !name.is_empty()) {
+        Some(remote) => format!(" ({short} is already on {remote}: pushing again needs a force push)"),
+        None => String::new(),
+    }
+}
+
+/// Undoes the last thing that moved HEAD, when CtrlGit can put it back exactly: a commit or
+/// amend (its changes come back staged), a reset, or a branch checkout. Anything else — a
+/// merge, pull, rebase, cherry-pick or revert, the first commit, or anything while one of those
+/// is in progress — is refused with the reason, since moving HEAD back would leave its changes
+/// in the working tree as if they were the user's own.
 pub fn undo(root: &str) -> AppResult<String> {
+    refuse_during_operation(root, "undoing")?;
     let last = last_head_action(root);
     if was_undo(&last) {
         return Err(AppError::GitError(
@@ -2373,11 +2531,32 @@ pub fn undo(root: &str) -> AppResult<String> {
     }
     if let Some((from, to)) = parse_checkout_entry(&last) {
         reverse_checkout(root, from, to, UNDO_TAG)?;
-        Ok("Undid branch checkout".to_string())
-    } else {
-        git_exec_env(root, &["reset", "--mixed", "HEAD@{1}"], &[("GIT_REFLOG_ACTION", UNDO_RESET)])?;
-        Ok("Undid commit / reset to previous HEAD".to_string())
+        return Ok("Undid branch checkout".to_string());
     }
+    let head_move = if last.starts_with("commit:") || last.starts_with("commit (amend):") {
+        HeadMove::Commit
+    } else if last.starts_with("reset:") {
+        HeadMove::Reset
+    } else if last.starts_with(REDO_RESET) {
+        HeadMove::of_entry(&last)
+    } else {
+        let what = last.split(':').next().unwrap_or("").trim();
+        let what = if what.is_empty() { "the last change" } else { what };
+        return Err(AppError::GitError(format!(
+            "Cannot undo \"{what}\": only a commit, an amend, a reset or a checkout can be undone. \
+             Use Reset on a commit of the graph to move the branch."
+        )));
+    };
+    let head = git_exec(root, &["rev-parse", "HEAD"])?.trim().to_string();
+    head_move.run(root, UNDO_RESET)?;
+    let note = match head_move {
+        HeadMove::Commit => published_note(root, &head),
+        HeadMove::Reset => String::new(),
+    };
+    Ok(match head_move {
+        HeadMove::Commit => format!("Undid the last commit; its changes are staged{note}"),
+        HeadMove::Reset => "Undid the reset".to_string(),
+    })
 }
 
 /// Whether the last HEAD movement was an Undo that Redo can restore.
@@ -2387,6 +2566,7 @@ pub fn can_redo(root: &str) -> bool {
 
 /// Restores what the last Undo reverted. Fails when the last HEAD movement was not an Undo.
 pub fn redo(root: &str) -> AppResult<String> {
+    refuse_during_operation(root, "redoing")?;
     let last = last_head_action(root);
     if !was_undo(&last) {
         return Err(AppError::GitError("Nothing to redo: the last action was not an undo.".to_string()));
@@ -2395,7 +2575,7 @@ pub fn redo(root: &str) -> AppResult<String> {
         reverse_checkout(root, from, to, REDO_TAG)?;
         Ok("Redid branch checkout".to_string())
     } else {
-        git_exec_env(root, &["reset", "--mixed", "HEAD@{1}"], &[("GIT_REFLOG_ACTION", REDO_RESET)])?;
+        HeadMove::of_entry(&last).run(root, REDO_RESET)?;
         Ok("Redid the undone commit / reset".to_string())
     }
 }
@@ -2428,10 +2608,13 @@ pub fn reword_impact(root: &str, hash: &str) -> AppResult<RewordImpact> {
     })
 }
 
-/// Changes a commit's message. HEAD is amended; an older commit of the current branch is
-/// recreated with the same tree, parents, author and date, and the commits after it are replayed
-/// on top (keeping merges, stashing uncommitted changes meanwhile). Their content does not
-/// change, so the replay cannot conflict.
+/// Changes a commit's message. HEAD is amended; for an older commit of the current branch, it
+/// and every commit after it are written again with the same tree, author and message (only
+/// the reworded one's message changes), their parents pointing at the new commits, and the
+/// branch is moved to the new tip. Nothing is replayed: a `rebase --rebase-merges` merges
+/// again, which changes the files when a merge was not what an automatic merge gives (`-s ours`,
+/// a merge fixed by hand). No tree changes, so the working tree and the index are left as they
+/// are and uncommitted changes need no stash.
 pub fn reword_commit(root: &str, hash: &str, message: &str) -> AppResult<()> {
     let message = message.trim();
     if message.is_empty() {
@@ -2455,46 +2638,205 @@ pub fn reword_commit(root: &str, hash: &str, message: &str) -> AppResult<()> {
         )));
     }
 
-    let info = git_exec(root, &["log", "-1", "--format=%T%x00%P%x00%an%x00%ae%x00%ad", "--date=raw", &target])?;
-    let fields: Vec<&str> = info.trim_end_matches('\n').split('\0').collect();
-    let [tree, parents, name, email, date] = fields[..] else {
-        return Err(AppError::GitError(format!("Could not read commit {target}")));
-    };
-    let mut args = vec!["commit-tree".to_string(), tree.to_string()];
-    for parent in parents.split_whitespace() {
-        args.push("-p".to_string());
-        args.push(parent.to_string());
-    }
-    args.push("-F".to_string());
-    args.push("-".to_string());
-    let reworded = git_exec_stdin_env(
-        root,
-        &args,
-        &format!("{message}\n"),
-        &[
-            ("GIT_AUTHOR_NAME", name),
-            ("GIT_AUTHOR_EMAIL", email),
-            ("GIT_AUTHOR_DATE", date),
-        ],
-    )?
-    .trim()
-    .to_string();
+    refuse_during_operation(root, "rewording a commit")?;
 
-    let result = git_exec_env(
-        root,
-        &["rebase", "--rebase-merges", "--autostash", "--onto", &reworded, &target, &branch],
-        &[("GIT_EDITOR", "true")],
+    // The reworded commit and every commit descending from it up to HEAD, parents first.
+    let mut ids = vec![target.clone()];
+    ids.extend(
+        git_exec(
+            root,
+            &["rev-list", "--topo-order", "--reverse", "--ancestry-path", &format!("{target}..{head}")],
+        )?
+        .lines()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string),
     );
-    if let Err(error) = result {
-        if crate::git::gitdir::detect_operation(Path::new(root)).as_deref() == Some("rebase") {
-            let _ = git_exec(root, &["rebase", "--abort"]);
-        }
-        return Err(AppError::GitError(format!(
-            "Could not replay the commits after {}: {error}",
-            &target[..7.min(target.len())]
-        )));
+    let objects = read_commit_objects(root, &ids)?;
+    let committer = git_exec(root, &["var", "GIT_COMMITTER_IDENT"])?.trim().to_string();
+
+    let mut new_ids: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut rewritten: Vec<(String, Vec<u8>)> = Vec::with_capacity(ids.len());
+    let message = format!("{message}\n");
+    for (id, object) in ids.iter().zip(&objects) {
+        let new_message = (*id == target).then_some(message.as_bytes());
+        let bytes = rewrite_commit_object(object, &new_ids, &committer, new_message);
+        let new_id = compute_commit_id(&bytes, id.len())
+            .unwrap_or_else(|| format!("pending-{}", rewritten.len()));
+        new_ids.insert(id.clone(), new_id.clone());
+        rewritten.push((new_id, bytes));
     }
+    let new_head = write_commit_objects(root, rewritten)?;
+
+    let subject = message.lines().next().unwrap_or_default();
+    git_exec(
+        root,
+        &[
+            "update-ref",
+            "-m",
+            &format!("reword: {subject}"),
+            &format!("refs/heads/{branch}"),
+            &new_head,
+            &head,
+        ],
+    )?;
     Ok(())
+}
+
+/// The raw content of the commit objects `ids`, in that order: `git cat-file --batch`.
+fn read_commit_objects(root: &str, ids: &[String]) -> AppResult<Vec<Vec<u8>>> {
+    let mut input = ids.join("\n");
+    input.push('\n');
+    let output = crate::git::exec::git_exec_stdin_bytes(root, &["cat-file", "--batch"], &input)?;
+    let mut objects = Vec::with_capacity(ids.len());
+    let mut rest = output.as_slice();
+    for id in ids {
+        let bad = || AppError::GitError(format!("Could not read commit {id}"));
+        let line_end = rest.iter().position(|b| *b == b'\n').ok_or_else(bad)?;
+        let header = std::str::from_utf8(&rest[..line_end]).map_err(|_| bad())?;
+        let mut fields = header.split(' ');
+        let (Some(_), Some("commit"), Some(size)) = (fields.next(), fields.next(), fields.next()) else {
+            return Err(bad());
+        };
+        let size: usize = size.parse().map_err(|_| bad())?;
+        let body_start = line_end + 1;
+        let body = rest.get(body_start..body_start + size).ok_or_else(bad)?;
+        objects.push(body.to_vec());
+        rest = rest.get(body_start + size + 1..).unwrap_or_default();
+    }
+    Ok(objects)
+}
+
+/// `object` (a commit's raw content) with its parents replaced by their rewritten ids, the
+/// committer set to `committer` (as a rebase does), its signature dropped (it signed the old
+/// content), and, when given, a new UTF-8 message (without the old `encoding` header).
+fn rewrite_commit_object(
+    object: &[u8],
+    new_ids: &std::collections::HashMap<String, String>,
+    committer: &str,
+    new_message: Option<&[u8]>,
+) -> Vec<u8> {
+    let split = object
+        .windows(2)
+        .position(|pair| pair == b"\n\n")
+        .unwrap_or(object.len());
+    let (headers, message) = (&object[..split], object.get(split + 2..).unwrap_or_default());
+    let mut out = Vec::with_capacity(object.len() + 64);
+    let mut skipping = false;
+    for line in headers.split(|b| *b == b'\n') {
+        if line.starts_with(b" ") {
+            // A continuation of a multi-line header (a signature, a merged tag).
+            if !skipping {
+                out.extend_from_slice(line);
+                out.push(b'\n');
+            }
+            continue;
+        }
+        skipping = false;
+        if let Some(parent) = line.strip_prefix(b"parent ") {
+            let parent = String::from_utf8_lossy(parent);
+            let parent = new_ids.get(parent.as_ref()).map_or(parent.as_ref(), String::as_str);
+            out.extend_from_slice(format!("parent {parent}\n").as_bytes());
+        } else if line.starts_with(b"committer ") {
+            out.extend_from_slice(format!("committer {committer}\n").as_bytes());
+        } else if line.starts_with(b"gpgsig") || (new_message.is_some() && line.starts_with(b"encoding ")) {
+            skipping = true;
+        } else {
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+    }
+    out.push(b'\n');
+    out.extend_from_slice(new_message.unwrap_or(message));
+    out
+}
+
+/// The id git will give the commit object `bytes`, computed in process so a chain of commits
+/// can be written with one `git hash-object`; `None` for an unknown hash (by id length).
+fn compute_commit_id(bytes: &[u8], hex_len: usize) -> Option<String> {
+    let kind = match hex_len {
+        40 => gix::hash::Kind::Sha1,
+        _ => return None,
+    };
+    gix::objs::compute_hash(kind, gix::objs::Kind::Commit, bytes)
+        .ok()
+        .map(|id| id.to_string())
+}
+
+/// Writes the rewritten commits (each with the id computed for it, or `pending-<n>` when it
+/// could not be computed) into the object database, and returns the id of the last one. With
+/// every id known, one `git hash-object` writes them all and its ids are checked against the
+/// computed ones; otherwise each is written in turn and the ids are patched into its children.
+fn write_commit_objects(root: &str, commits: Vec<(String, Vec<u8>)>) -> AppResult<String> {
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+        .ok_or_else(|| AppError::GitError("Could not find the .git directory".to_string()))?
+        .git_dir;
+    let work_dir = git_dir.join("ctrlgit-reword");
+    let _ = std::fs::remove_dir_all(&work_dir);
+    std::fs::create_dir_all(&work_dir)?;
+    let result = (|| {
+        let all_known = commits.iter().all(|(id, _)| !id.starts_with("pending-"));
+        if all_known {
+            let mut paths = String::new();
+            for (index, (_, bytes)) in commits.iter().enumerate() {
+                let file = work_dir.join(format!("commit-{index}"));
+                std::fs::write(&file, bytes)?;
+                paths.push_str(&file.to_string_lossy());
+                paths.push('\n');
+            }
+            let written = git_exec_stdin(
+                root,
+                &["hash-object", "-w", "-t", "commit", "--no-filters", "--stdin-paths"],
+                &paths,
+            )?;
+            let written: Vec<&str> = written.lines().map(str::trim).collect();
+            let expected: Vec<&str> = commits.iter().map(|(id, _)| id.as_str()).collect();
+            if written != expected {
+                return Err(AppError::GitError(
+                    "The rewritten commits did not get the expected ids; nothing was changed.".to_string(),
+                ));
+            }
+            return Ok(expected.last().map(|id| id.to_string()).unwrap_or_default());
+        }
+        let mut replaced: Vec<(String, String)> = Vec::new();
+        let mut last = String::new();
+        for (index, (pending, bytes)) in commits.into_iter().enumerate() {
+            let mut bytes = bytes;
+            for (from, to) in &replaced {
+                let needle = format!("parent {from}\n");
+                let replacement = format!("parent {to}\n");
+                bytes = replace_bytes(&bytes, needle.as_bytes(), replacement.as_bytes());
+            }
+            let file = work_dir.join(format!("commit-{index}"));
+            std::fs::write(&file, &bytes)?;
+            let id = git_exec(
+                root,
+                &["hash-object", "-w", "-t", "commit", "--no-filters", &file.to_string_lossy()],
+            )?
+            .trim()
+            .to_string();
+            replaced.push((pending, id.clone()));
+            last = id;
+        }
+        Ok(last)
+    })();
+    let _ = std::fs::remove_dir_all(&work_dir);
+    result
+}
+
+fn replace_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(haystack.len());
+    let mut at = 0;
+    while at < haystack.len() {
+        if haystack[at..].starts_with(needle) {
+            out.extend_from_slice(replacement);
+            at += needle.len();
+        } else {
+            out.push(haystack[at]);
+            at += 1;
+        }
+    }
+    out
 }
 
 pub fn worktree_add(
@@ -3291,6 +3633,40 @@ mod tests {
         assert_eq!(LineEnding::Auto.apply(mixed, None), mixed);
         assert_eq!(LineEnding::from_setting("CRLF"), LineEnding::Crlf);
         assert_eq!(LineEnding::from_setting("anything"), LineEnding::Auto);
+    }
+
+    #[test]
+    fn a_rewritten_commit_drops_its_signature_and_keeps_merged_tags() {
+        let object = b"tree 1111111111111111111111111111111111111111\n\
+parent aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\
+parent bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\
+author Ada <ada@example.invalid> 1000000000 +0100\n\
+committer Ada <ada@example.invalid> 1000000000 +0100\n\
+encoding ISO-8859-1\n\
+mergetag object cccccccccccccccccccccccccccccccccccccccc\n type commit\n tag v1\n\
+gpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\
+\n\
+message\n";
+        let new_ids: std::collections::HashMap<String, String> =
+            [("a".repeat(40), "d".repeat(40))].into_iter().collect();
+        let kept = rewrite_commit_object(object, &new_ids, "Me <me@example.invalid> 2 +0000", None);
+        let kept = String::from_utf8(kept).unwrap();
+        assert_eq!(
+            kept,
+            format!(
+                "tree {}\nparent {}\nparent {}\nauthor Ada <ada@example.invalid> 1000000000 +0100\n\
+committer Me <me@example.invalid> 2 +0000\nencoding ISO-8859-1\n\
+mergetag object {}\n type commit\n tag v1\n\nmessage\n",
+                "1".repeat(40),
+                "d".repeat(40),
+                "b".repeat(40),
+                "c".repeat(40)
+            )
+        );
+        // A new message is UTF-8: the old encoding header goes with the old message.
+        let reworded = rewrite_commit_object(object, &new_ids, "Me <me@example.invalid> 2 +0000", Some(b"new\n"));
+        let reworded = String::from_utf8(reworded).unwrap();
+        assert!(!reworded.contains("encoding") && reworded.ends_with("\n\nnew\n"), "{reworded}");
     }
 
     #[test]
