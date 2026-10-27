@@ -12,6 +12,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- Git and SSH can ask you what they need while they run, in a CtrlGit dialog: the user name
+  and password (or token) of an HTTPS remote without a credential helper, the passphrase of an
+  SSH key not loaded in `ssh-agent`, and whether to trust an SSH host met for the first time
+  (with its fingerprint). These used to fail at once. What you type goes to git and nowhere
+  else: it is not logged. The background fetch still never asks: a remote that needs an answer
+  is skipped until you fetch, pull or push yourself.
+
 ### Fixed
 - Staging, unstaging or discarding some of the lines of a block of modified lines put them in
   the wrong place: staging the first of two modified lines left the index with the old second

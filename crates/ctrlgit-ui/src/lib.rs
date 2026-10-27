@@ -1,4 +1,5 @@
 pub mod app;
+pub mod askpass_dialog;
 pub mod bisect_panel;
 pub mod branch_menu;
 pub mod buttons;

@@ -37,5 +37,9 @@ directories = "6"
 which = "7"
 tokio = { version = "1", features = ["full"] }
 crossbeam-channel = "0.5"
+# The token of the askpass socket (askpass.rs)
+getrandom = "0.3"
+# setsid for git commands that must not reach the terminal (askpass.rs)
+libc = "0.2"
 # In-process reads of commits, trees and blobs: no git process per click (see git/inproc.rs)
 gix = { version = "0.90", default-features = false, features = ["sha1", "blob-diff", "revision", "status", "max-control"] }

@@ -1,3 +1,4 @@
+pub mod askpass;
 pub mod bisect;
 pub mod config;
 pub mod encoding;
@@ -19,7 +20,8 @@ pub use config::CtrlGitConfig;
 pub use error::{AppError, AppResult};
 pub use git::exec::{
     GitCommandLogEntry, clear_git_command_log, get_git_command_log, get_git_command_log_summary,
-    git_exec, git_exec_bytes, git_exec_env, git_exec_stdin, git_exec_stdin_env, log_git_command,
+    git_exec, git_exec_bytes, git_exec_env, git_exec_stdin, git_exec_stdin_env, git_exec_without_prompts,
+    log_git_command,
 };
 pub use interactive_rebase::*;
 pub use ops::*;

@@ -13,14 +13,13 @@ pub fn fetch(root: &str) -> AppResult<()> {
 
 /// Fetches every remote without user interaction, for the periodic background fetch.
 ///
-/// Credential helpers and SSH may not open prompts or dialogs: a remote that needs input
-/// fails instead. `FETCH_HEAD` is not written, so a fetch that brings nothing new leaves the
+/// Nothing may ask the user — not CtrlGit's dialog, not ssh, not a credential manager: a remote
+/// that needs an answer fails instead, and the user's next fetch or pull asks. `FETCH_HEAD` is not written, so a fetch that brings nothing new leaves the
 /// repository untouched and does not trigger a refresh.
 pub fn fetch_in_background(root: &str) -> AppResult<()> {
-    git_exec_env(
+    crate::git::exec::git_exec_without_prompts(
         root,
         &["fetch", "--all", "--prune", "--no-write-fetch-head", "--quiet"],
-        &[("SSH_ASKPASS_REQUIRE", "never"), ("GCM_INTERACTIVE", "never")],
     )?;
     crate::remote_tags::refresh_remote_tags(root)
 }
@@ -3774,9 +3773,10 @@ pub fn clone_repository_with_progress(
     let mut cmd = Command::new(&git_bin);
     crate::git::exec::hide_console_window(&mut cmd);
     crate::git::exec::english_messages(&mut cmd);
+    crate::askpass::let_git_ask(&mut cmd);
     cmd.current_dir(parent_dir)
         .args(&str_args)
-        // No prompt can be answered from here: a remote that needs one fails instead of hanging.
+        // Questions go to CtrlGit's dialog, never to a terminal.
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

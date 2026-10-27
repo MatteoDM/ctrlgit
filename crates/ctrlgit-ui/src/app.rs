@@ -603,6 +603,10 @@ pub struct CtrlGitApp {
     pub open_first_file_on_detail: bool,
     /// Wakes the window when a background read finishes, instead of waiting for the next poll.
     pub repaint: egui::Context,
+    /// Receives what git and ssh ask (credentials, passphrases, unknown hosts).
+    askpass: Option<ctrlgit_core::askpass::AskpassServer>,
+    /// The question on screen.
+    pub askpass_dialog: Option<crate::askpass_dialog::AskpassDialog>,
     /// Graph column widths or visibility changed and are not saved yet.
     graph_columns_unsaved: bool,
     /// "Collapse unchanged regions" as the diffs on screen were read.
@@ -664,7 +668,13 @@ pub struct CtrlGitApp {
 impl CtrlGitApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_repo: Option<PathBuf>) -> Self {
         let config = load_config();
-        Self::from_context(&cc.egui_ctx, initial_repo, config)
+        let app = Self::from_context(&cc.egui_ctx, initial_repo, config);
+        // git and ssh ask their questions by running this executable (apps/ctrlgit/src/main.rs).
+        // Only here: in tests the executable is the test binary.
+        if let Some(server) = app.askpass.as_ref() {
+            server.set_program(std::env::current_exe().ok());
+        }
+        app
     }
 
     fn from_context(
@@ -757,6 +767,15 @@ impl CtrlGitApp {
             ..Default::default()
         };
 
+        // The questions of git and ssh (passwords, passphrases, unknown hosts) come to this
+        // window, on this thread: a git started here is never let ask.
+        let askpass = {
+            let ctx = ctx.clone();
+            ctrlgit_core::askpass::AskpassServer::start(None, move || ctx.request_repaint())
+        }
+        .map_err(|error| log::warn!("Git and SSH cannot ask for credentials: {error}"))
+        .ok();
+
         let sidebar_state = SidebarState::with_saved_sections(&config);
         let initial_refresh_interval = config.repository_refresh_interval_seconds;
         let mut app = Self {
@@ -780,6 +799,8 @@ impl CtrlGitApp {
             solo_ref: None,
             prompt_modal: None,
             branch_drop_menu: None,
+            askpass,
+            askpass_dialog: None,
 
             compare_base: "HEAD~1".to_string(),
             compare_target: "HEAD".to_string(),
@@ -2495,6 +2516,28 @@ impl CtrlGitApp {
         }
     }
 
+    /// Shows the next question git or ssh asked, one at a time. A notice (touch the security
+    /// key) waits for no answer: it goes to the status bar.
+    fn take_askpass_question(&mut self, ctx: &egui::Context) {
+        if self.askpass_dialog.is_some() {
+            return;
+        }
+        let Some(request) = self.askpass.as_ref().and_then(|server| server.next_request()) else {
+            return;
+        };
+        if request.kind == ctrlgit_core::askpass::PromptKind::Notice {
+            self.set_status(request.prompt.trim().to_string());
+            request.answer(String::new());
+            return;
+        }
+        if !self.window_focused {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
+        self.askpass_dialog = Some(crate::askpass_dialog::AskpassDialog::new(request));
+    }
+
     fn run_git_action_async<F>(&mut self, label: &'static str, action: F)
     where
         F: FnOnce(String) -> Result<(), String> + Send + 'static,
@@ -3865,6 +3908,7 @@ impl eframe::App for CtrlGitApp {
         while let Ok((root, path, result)) = self.merge_tool_rx.try_recv() {
             self.finish_merge_tool(root, path, result);
         }
+        self.take_askpass_question(ctx);
         while let Ok((root, result)) = self.auto_fetch_rx.try_recv() {
             self.auto_fetch_running = false;
             if root != self.repo_root {
@@ -4318,6 +4362,10 @@ impl eframe::App for CtrlGitApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // First, so its Enter and Escape reach no other dialog or shortcut.
+        if let Some(dialog) = self.askpass_dialog.take() {
+            self.askpass_dialog = dialog.show(&ctx);
+        }
         let mut next_open_repo = None;
         if self.inspector_state.conflict_editor.is_none() {
             self.conflict_sidebar_override = None;
@@ -6454,6 +6502,9 @@ impl eframe::App for CtrlGitApp {
     /// save (a width still being dragged, say).
     fn on_exit(&mut self) {
         let _ = ctrlgit_core::config::save_config(&self.config);
+        // Removes the askpass socket and its folder now: a question still open is cancelled.
+        self.askpass_dialog = None;
+        self.askpass = None;
         // A clone left running would go on without CtrlGit: stop it, and give it a moment
         // to remove what it downloaded.
         if self.clone_repo_modal.is_cloning {

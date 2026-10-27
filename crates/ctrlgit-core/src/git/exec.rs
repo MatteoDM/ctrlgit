@@ -178,13 +178,21 @@ pub fn git_exec<P: AsRef<Path>, S: AsRef<str>>(repo_path: P, args: &[S]) -> AppR
     git_exec_internal(repo_path.as_ref(), args, None, &[])
 }
 
+/// [`git_exec`] for what runs without the user asking for it — the periodic fetch, the remote
+/// tags read after a fetch: git, ssh and credential managers may not ask anything (see
+/// [`crate::askpass::forbid_prompts`]), a remote that needs an answer fails instead.
+pub fn git_exec_without_prompts<P: AsRef<Path>, S: AsRef<str>>(repo_path: P, args: &[S]) -> AppResult<String> {
+    git_exec_raw(repo_path.as_ref(), args, None, &[], false)
+        .map(|stdout| String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
 /// [`git_exec`] returning the output as git wrote it, for text that may not be UTF-8 (a file
 /// read in another encoding).
 pub fn git_exec_bytes<P: AsRef<Path>, S: AsRef<str>>(
     repo_path: P,
     args: &[S],
 ) -> AppResult<Vec<u8>> {
-    git_exec_raw(repo_path.as_ref(), args, None, &[])
+    git_exec_raw(repo_path.as_ref(), args, None, &[], true)
 }
 
 /// [`git_exec_stdin`] returning the output as git wrote it (`git cat-file --batch`, whose
@@ -194,7 +202,7 @@ pub fn git_exec_stdin_bytes<P: AsRef<Path>, S: AsRef<str>>(
     args: &[S],
     stdin_data: &str,
 ) -> AppResult<Vec<u8>> {
-    git_exec_raw(repo_path.as_ref(), args, Some(stdin_data), &[])
+    git_exec_raw(repo_path.as_ref(), args, Some(stdin_data), &[], true)
 }
 
 /// Executes a git command with extra environment variables, e.g. to forbid credential prompts.
@@ -231,15 +239,18 @@ fn git_exec_internal<S: AsRef<str>>(
     stdin_data: Option<&str>,
     envs: &[(&str, &str)],
 ) -> AppResult<String> {
-    git_exec_raw(repo_path, args, stdin_data, envs)
+    git_exec_raw(repo_path, args, stdin_data, envs, true)
         .map(|stdout| String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
+/// Runs git. With `prompts`, git and ssh may ask the user through CtrlGit's dialog
+/// (`askpass.rs`); without, they may ask nothing.
 fn git_exec_raw<S: AsRef<str>>(
     repo_path: &Path,
     args: &[S],
     stdin_data: Option<&str>,
     envs: &[(&str, &str)],
+    prompts: bool,
 ) -> AppResult<Vec<u8>> {
     let start_time = Instant::now();
     let git_bin = find_git()?;
@@ -256,8 +267,13 @@ fn git_exec_raw<S: AsRef<str>>(
     }
     cmd.args(&str_args);
 
-    // Disable terminal prompts
+    // No terminal prompts: questions go to CtrlGit's dialog, or nowhere.
     cmd.env("GIT_TERMINAL_PROMPT", "0");
+    if prompts {
+        crate::askpass::let_git_ask(&mut cmd);
+    } else {
+        crate::askpass::forbid_prompts(&mut cmd);
+    }
     english_messages(&mut cmd);
     cmd.envs(envs.iter().copied());
 

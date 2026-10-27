@@ -1778,6 +1778,65 @@ fn e2e_a_rejected_push_offers_pull_before_force() {
 }
 
 #[test]
+fn e2e_git_and_ssh_questions_are_answered_in_a_dialog() {
+    run_isolated("e2e_git_and_ssh_questions_are_answered_in_a_dialog", |area| {
+        // git and ssh used to fail at once when a remote wanted a password, a key its
+        // passphrase or an unknown host a confirmation (docs/GIT_SEMANTICS_AUDIT.md, 23). The
+        // questions come as the askpass client sends them (apps/ctrlgit/tests/askpass.rs
+        // covers git and ssh running it).
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let endpoint = d.app.askpass.as_ref().expect("the askpass server runs").endpoint().clone();
+        let ask = |prompt: &'static str| {
+            let endpoint = endpoint.clone();
+            std::thread::spawn(move || ctrlgit_core::askpass::ask(&endpoint, prompt, None).expect("the question reaches CtrlGit"))
+        };
+        let shows = |d: &Driver, secret: &str| {
+            d.texts.iter().any(|hit| hit.text.contains(secret)) || d.widgets.iter().any(|w| w.label.contains(secret))
+        };
+
+        // A password: masked while typed, sent with Enter.
+        let asked = ask("Password for 'https://me@example.com': ");
+        d.run_until("the password dialog", |app| app.askpass_dialog.is_some());
+        d.settle();
+        assert!(d.has("Git Credentials") && d.has("https://me@example.com"), "{:?}", d.visible_labels());
+        d.type_text("s3cret-pw");
+        assert!(!shows(&d, "s3cret-pw"), "the password is on screen");
+        d.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(asked.join().unwrap(), Some("s3cret-pw".to_string()));
+        assert!(d.app.askpass_dialog.is_none());
+
+        // Cancelled: git gets no answer.
+        let asked = ask("Username for 'https://example.com': ");
+        d.run_until("the user name dialog", |app| app.askpass_dialog.is_some());
+        d.settle();
+        d.type_text("octo-user");
+        assert!(shows(&d, "octo-user"), "a user name is shown as typed");
+        d.click_label("Cancel");
+        assert_eq!(asked.join().unwrap(), None);
+
+        // An unknown SSH host: the fingerprint to check; Escape answers no, trusting yes.
+        const HOST_KEY: &str = "The authenticity of host 'example.com (192.0.2.1)' can't be established.\n\
+            ED25519 key fingerprint is SHA256:Q2RcvsDy0Ss3m0jWvlK5Ug4aFGhZAoMa2l9wGCi9DQk.\n\
+            Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
+        let asked = ask(HOST_KEY);
+        d.run_until("the host key dialog", |app| app.askpass_dialog.is_some());
+        d.settle();
+        assert!(d.has("Unknown SSH Host") && d.has("SHA256:Q2RcvsDy0Ss3m0jWvlK5Ug4aFGhZAoMa2l9wGCi9DQk"), "{:?}", d.visible_labels());
+        d.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(asked.join().unwrap(), Some("no".to_string()));
+        let asked = ask(HOST_KEY);
+        d.run_until("the host key dialog again", |app| app.askpass_dialog.is_some());
+        d.settle();
+        d.click_label("Trust and Connect");
+        assert_eq!(asked.join().unwrap(), Some("yes".to_string()));
+
+        // Nothing typed reached the log.
+        assert!(ctrlgit_core::get_git_command_log().iter().all(|entry| !format!("{entry:?}").contains("s3cret-pw")));
+    });
+}
+
+#[test]
 fn e2e_hard_reset_is_cancelled_and_then_confirmed() {
     run_isolated("e2e_hard_reset_is_cancelled_and_then_confirmed", |area| {
         let repo = fixture_repo(area);

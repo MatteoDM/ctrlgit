@@ -2,7 +2,8 @@
 
 Audit del 2026-10-27, sul commit `cf88e2b` (dopo *fix(diff): stage selected lines in their place*).
 Stato delle correzioni aggiornato dopo il commit `140c02e` (punti 1–6), `5acad5a` (punti 8–13,
-18, 22), `8da65cc` (punto 7) e il successivo (punti 14–17 e 19–21). Resta aperto solo il 23.
+18, 22), `8da65cc` (punto 7), `e259a38` (punti 14–17 e 19–21) e il successivo (punto 23). Tutti i punti
+sono corretti.
 
 Lo scopo è diverso da `CODEBASE_AUDIT_TODO.md`: non cerca bug interni, ma i punti in cui CtrlGit
 **fa una cosa diversa da quella che farebbe `git`** o da quella che un utente abituato a VS Code,
@@ -56,7 +57,7 @@ Le regole emerse da questo audit sono raccolte nella skill di progetto
 | 19 | **Corretto** — nuova `ops::push_remote` (quella del push senza upstream: `branch.<name>.pushRemote`, `remote.pushDefault`, `branch.<name>.remote`, `origin`, l'unico remoto) e `ops::tag_remote`; `push_tag` la usa e restituisce il remoto, `delete_remote_tag` la usa con remoto vuoto, il dialogo di cancellazione lo nomina, `delete_remote_branch` non ripiega più su `origin`. Con più remoti, nessuno `origin` e nessuna configurazione, l'errore chiede di impostare `remote.pushDefault` invece di indovinare. Le voci di menu non dicono più *origin* | `tags_go_to_the_remote_the_branch_pushes_to` (`tests/ops_workflows_e2e.rs`) |
 | 20 | **Corretto** — `file_diff_cli_bytes` propaga l'errore (per un file non tracciato, quello di `--no-index` se anche il ripiego è vuoto); il pannello del diff mostra *Git could not show the changes of this file.* con il messaggio di git (`CtrlGitApp::diff_error`). L'errore nascondeva un caso: il diff rispetto a `HEAD` su un branch senza commit (`git diff HEAD` dà *bad revision*) era vuoto; ora è rispetto all'albero vuoto, e il lettore integrato lo lascia a git | `a_diff_git_cannot_give_is_an_error_not_an_empty_diff` (`tests/ops_workflows_e2e.rs`), `e2e_a_diff_git_cannot_give_is_shown_as_an_error` |
 | 21 | **Corretto** — `ops::patch_path` scrive le intestazioni `---`/`+++` tra virgolette in stile C (`\t`, `\n`, `\"`, `\\`, ottale per gli altri caratteri di controllo) quando servono, come git | `lines_of_a_file_with_a_tab_in_its_name_are_staged` (solo Unix: Windows non ammette tabulazioni nei nomi; prova anche `\` e `"`), `paths_git_would_quote_are_quoted_in_patch_headers` (`ops.rs`) |
-| 23 | Aperto: da discutere prima di implementarlo | — |
+| 23 | **Corretto** — askpass completo (`ctrlgit_core::askpass`). L'eseguibile di CtrlGit è `GIT_ASKPASS` e `SSH_ASKPASS` (con `SSH_ASKPASS_REQUIRE=force`) per i comandi avviati dall'utente: avviato da git o ssh con `CTRLGIT_ASKPASS_SOCKET`, `main` esegue `askpass::run_as_askpass` invece della finestra e passa la domanda alla finestra che ha avviato git. Socket privato: su Unix un socket in una cartella nuova `0700` sotto `XDG_RUNTIME_DIR` (o la cartella temporanea), rimossa alla chiusura; su Windows una porta TCP di loopback. In entrambi i casi un token casuale di 256 bit, confrontato in tempo costante. Dialogo (`askpass_dialog.rs`) per utente e password HTTPS, passphrase SSH e chiave di un host sconosciuto (impronta da verificare, *Trust and Connect*; Esc risponde `no`, altrimenti ssh ripeterebbe la domanda), conferme `SSH_ASKPASS_PROMPT=confirm`; i messaggi `none` (tocca la chiave) vanno nella barra di stato. Niente nel log: né domande né risposte nel log dei comandi o di debug, campo mascherato, risposte sovrascritte una volta inviate, cronologia di annullamento di egui tolta alla chiusura. Il fetch in background e la lettura dei tag remoti passano da `git_exec_without_prompts` (`GIT_ASKPASS` vuoto, `SSH_ASKPASS_REQUIRE=never`, `GCM_INTERACTIVE=never`, e su Unix `setsid` perché ssh non raggiunga il terminale da cui CtrlGit è partita); così anche ogni git avviato dal thread della UI, che aspetterebbe sé stesso | `an_https_remote_asks_the_user_name_and_password_in_ctrlgit`, `the_background_fetch_and_the_answering_thread_never_ask`, `ssh_asks_the_passphrase_of_a_key_in_ctrlgit` (solo Unix), `only_the_holder_of_the_token_is_answered` (`apps/ctrlgit/tests/askpass.rs`, con il vero eseguibile), `questions_are_read_from_what_git_and_ssh_ask`, `a_declined_ssh_question_is_answered_no_and_a_declined_confirmation_fails` (`askpass.rs`), `e2e_git_and_ssh_questions_are_answered_in_a_dialog` |
 
 Per i punti 1–7, 9, 14, 16, 17, 18, 20 e 21 il test di regressione è stato verificato due
 volte: fallisce con il comportamento vecchio (per 14, 16, 17, 20 e 21 rimettendo la riga vecchia
@@ -64,7 +65,10 @@ nel codice nuovo), passa con quello nuovo. Per 8, 10, 11, 12, 13, 15 e 19 il tes
 un'API o un comportamento che prima non esisteva (`PullMode`, il messaggio di `checkout`, il
 precompilato dell'amend, `update_submodules_after_checkout`, `oldest_first`,
 `revert_with_mainline`, il remoto restituito da `push_tag`), quindi con il codice vecchio non
-compila o fallisce per costruzione; non è stato rieseguito su quel codice.
+compila o fallisce per costruzione; non è stato rieseguito su quel codice. Per il 23 il test
+fallisce (o, per il thread della UI, si blocca nell'attesa che la regola evita) rimettendo i prompt
+nel fetch in background, lasciando chiedere il thread della UI o togliendo il mascheramento del
+campo; provato anche a mano, nella finestra vera, contro un remoto HTTP con password.
 
 ---
 
@@ -94,10 +98,10 @@ compila o fallisce per costruzione; non è stato rieseguito su quel codice.
 | [20](#20-errori-di-git-diff-mostrati-come-diff-vuoto) | Basso | Errori di `git diff` mostrati come diff vuoto | Verificato sul codice → **Corretto** |
 | [21](#21-stage-di-righe-su-path-che-git-quota) | Basso | Stage di righe su path che git mette tra virgolette | Riprodotto → **Corretto** |
 | [22](#22-manuale-contraddittorio-sul-click-dei-badge) | Basso | Manuale contraddittorio sul click dei badge | Verificato → **Corretto** |
-| [23](#23-lacuna-nessun-git_askpass) | Lacuna | Nessun `GIT_ASKPASS` | Verificato sul codice |
+| [23](#23-lacuna-nessun-git_askpass) | Lacuna | Nessun `GIT_ASKPASS` | Verificato sul codice → **Corretto** |
 
 Ordine di intervento consigliato: 1 → 2 → 4 → 3 → 6 → 5, poi 9, 8, 7, 12, 10, 11 e il resto.
-Fatti: 1–22. Resta il 23, da discutere prima di implementarlo.
+Fatti: 1–23.
 I primi quattro sono quelli in cui un'azione normale dell'utente perde lavoro senza che se ne
 accorga.
 
@@ -904,6 +908,14 @@ SourceTree). Proposta: lo stesso eseguibile di CtrlGit come `GIT_ASKPASS` / `SSH
 principale tramite un socket locale; `SSH_ASKPASS_REQUIRE=force` per le operazioni avviate
 dall'utente, mentre il fetch in background continua a non chiedere nulla.
 
+**Correzione applicata**: come proposto (vedi la tabella in cima). Il socket è privato (cartella
+`0700` creata nuova, token), le risposte non compaiono in nessun log, il fetch in background e
+la lettura dei tag remoti non chiedono nulla nemmeno a ssh sul terminale (`setsid`). Limiti
+noti: un OpenSSH anteriore alla 8.4 (senza `SSH_ASKPASS_REQUIRE`) usa l'askpass solo se trova
+`DISPLAY` o `WAYLAND_DISPLAY`; se CtrlGit viene chiusa con un segnale la cartella del socket
+resta in `XDG_RUNTIME_DIR` (svuotata al logout); niente casella *ricorda*: per non essere
+richiesti si configura un credential helper o `ssh-agent`.
+
 ### Altre funzioni attese
 
 - Rebase interattivo: mancano `fixup`, `edit` (fermarsi su un commit per modificarlo) ed `exec`.
@@ -948,5 +960,7 @@ come git:
   particolari (git-lfs e altri filtri, sparse checkout, `core.fileMode=false`, `skip-worktree`,
   `assume-unchanged`, `core.ignorecase`). Esiste già `tests/inproc_vs_cli.rs`; varrebbe la pena
   estenderlo a queste configurazioni.
-- **Non verificato**: comportamento su Windows e macOS dei punti 6 e 23, e del punto 1 con il tasto
+- **Non verificato**: comportamento su Windows e macOS dei punti 6 e 23 (per il 23: la porta di
+  loopback e il `ctrlgit.exe` con sottosistema GUI come askpass su Windows, la lunghezza del
+  percorso del socket sotto `$TMPDIR` su macOS), e del punto 1 con il tasto
   ⌘ su macOS (stesso codice, `modifiers.command`).

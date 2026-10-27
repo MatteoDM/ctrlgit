@@ -24,6 +24,12 @@ fn load_app_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result {
+    // Started by git or ssh to ask the user something (ctrlgit_core::askpass): pass the question
+    // to the CtrlGit window that started git, print the answer, and open no window.
+    if let Some(code) = ctrlgit_core::askpass::run_as_askpass() {
+        std::process::exit(code);
+    }
+
     std::panic::set_hook(Box::new(|info| {
         let backtrace = std::backtrace::Backtrace::capture();
         let msg = format!("PANIC: {}\nBacktrace:\n{:?}", info, backtrace);

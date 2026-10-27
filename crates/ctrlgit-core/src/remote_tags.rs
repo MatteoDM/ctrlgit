@@ -3,7 +3,7 @@
 //! A tag deleted locally but still on a remote can then be shown, restored or deleted there.
 
 use crate::error::{AppError, AppResult};
-use crate::git::exec::{git_exec, git_exec_env};
+use crate::git::exec::{git_exec, git_exec_without_prompts};
 use crate::git::gitdir::resolve_git_dirs;
 use crate::types::{NamedRef, RemoteTag};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -95,11 +95,8 @@ pub fn refresh_remote_tags(root: &str) -> AppResult<()> {
     let mut first_error = None;
     let mut answered = 0;
     for remote in &remotes {
-        let output = git_exec_env(
-            root,
-            &["ls-remote", "--tags", remote.as_str()],
-            &[("SSH_ASKPASS_REQUIRE", "never"), ("GCM_INTERACTIVE", "never")],
-        );
+        // Read after every fetch, the background one too: it never asks.
+        let output = git_exec_without_prompts(root, &["ls-remote", "--tags", remote.as_str()]);
         match output {
             Ok(output) => {
                 answered += 1;

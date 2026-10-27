@@ -120,6 +120,16 @@ pattern, unless the UI says *regex*. Two commits compared go from the older to t
 `git diff old new`. Tests: `searching_commits_matches_the_text_not_a_pattern`,
 `two_compared_commits_go_from_the_older_to_the_newer`.
 
+**Prompts.** git and ssh ask what a terminal would ask them (HTTPS credentials, key
+passphrases, unknown host keys) in CtrlGit's dialog, never on a terminal: commands the user
+started go through `git_exec` (or call `askpass::let_git_ask` on their own `Command`, as the
+clone does). What runs without the user asking — the background fetch, reads after a fetch —
+goes through `git_exec_without_prompts` and asks nothing. Never log a question's answer. Tests:
+`an_https_remote_asks_the_user_name_and_password_in_ctrlgit`,
+`the_background_fetch_and_the_answering_thread_never_ask`,
+`ssh_asks_the_passphrase_of_a_key_in_ctrlgit` (`apps/ctrlgit/tests/askpass.rs`),
+`e2e_git_and_ssh_questions_are_answered_in_a_dialog`.
+
 **Environment.** Anything CtrlGit writes outside the repository (temporary files, helper
 directories) goes in a per-user location and is checked to belong to the user before use.
 
