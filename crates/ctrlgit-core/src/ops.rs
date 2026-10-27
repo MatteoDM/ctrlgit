@@ -1959,7 +1959,9 @@ pub fn build_selected_patch(
     let mut current_lines = Vec::new();
     let mut in_hunk = false;
 
-    for line in diff_text.lines() {
+    // Split on `\n` only: a `\r` ending a line of a CRLF file is part of its text, and has
+    // to reach the patch as it is for git to find the line.
+    for line in diff_text.split_terminator('\n') {
         // The header (`diff --git`, `index`, `---`, `+++`) is what comes before the first
         // `@@`; inside a hunk, `--- x` is a removed line `-- x`, as the diff view reads it.
         if line.starts_with("diff ") {
@@ -2035,53 +2037,66 @@ pub fn build_selected_patch(
         let mut out_lines: Vec<String> = Vec::new();
         let mut has_changes = false;
 
-        // Lines are numbered as the diff view numbers them: "\ No newline" lines don't count.
+        // Each line with the "\ No newline at end of file" line after it, numbered as the
+        // diff view numbers them: "\" lines don't count.
+        let mut entries: Vec<(usize, &str, Option<&str>)> = Vec::new();
         for (line_idx, line) in numbered_hunk_lines(&lines) {
-            let is_sel = selected_lines.contains(&(hunk_idx, line_idx));
+            match entries.last_mut() {
+                Some(last) if line.starts_with('\\') => last.2 = Some(line),
+                _ if line.starts_with('\\') => {}
+                _ => entries.push((line_idx, line, None)),
+            }
+        }
+        let emit = |out: &mut Vec<String>, prefix: char, (_, line, no_eol): (usize, &str, Option<&str>)| {
+            out.push(format!("{prefix}{}", line.get(1..).unwrap_or_default()));
+            out.extend(no_eol.map(str::to_string));
+        };
 
-            if line.starts_with('+') {
-                match mode {
-                    SelectedPatchMode::Stage => {
-                        if is_sel {
-                            out_lines.push(line.clone());
-                            has_changes = true;
-                        }
-                    }
-                    SelectedPatchMode::Unstage | SelectedPatchMode::Discard => {
-                        if is_sel {
-                            out_lines.push(line.clone());
-                            has_changes = true;
-                        } else {
-                            out_lines.push(format!(" {}", &line[1..]));
-                        }
+        // A run of removed lines and the added lines after it pair up row by row, as the
+        // side-by-side view shows them: the k-th removed line with the k-th added one. The
+        // patch keeps that order, so what is staged or kept of a row lands where the row is,
+        // not after the rest of the run.
+        let mut at = 0;
+        while at < entries.len() {
+            let kind = |i: usize| entries.get(i).and_then(|e| e.1.chars().next());
+            if !matches!(kind(at), Some('-' | '+')) {
+                let (_, line, no_eol) = entries[at];
+                out_lines.push(if line.starts_with(' ') { line.to_string() } else { format!(" {line}") });
+                out_lines.extend(no_eol.map(str::to_string));
+                at += 1;
+                continue;
+            }
+            let dels = at;
+            while kind(at) == Some('-') {
+                at += 1;
+            }
+            let adds = at;
+            while kind(at) == Some('+') {
+                at += 1;
+            }
+            let (del_count, add_count) = (adds - dels, at - adds);
+            for k in 0..del_count.max(add_count) {
+                let old = (k < del_count).then(|| entries[dels + k]);
+                let new = (k < add_count).then(|| entries[adds + k]);
+                let is_sel = |e: &(usize, &str, Option<&str>)| selected_lines.contains(&(hunk_idx, e.0));
+                if let Some(old) = old {
+                    if is_sel(&old) {
+                        emit(&mut out_lines, '-', old);
+                        has_changes = true;
+                    } else if mode == SelectedPatchMode::Stage {
+                        // Not staged: it stays in the index.
+                        emit(&mut out_lines, ' ', old);
                     }
                 }
-            } else if line.starts_with('-') {
-                match mode {
-                    SelectedPatchMode::Stage => {
-                        if is_sel {
-                            out_lines.push(line.clone());
-                            has_changes = true;
-                        } else {
-                            out_lines.push(format!(" {}", &line[1..]));
-                        }
-                    }
-                    SelectedPatchMode::Unstage | SelectedPatchMode::Discard => {
-                        if is_sel {
-                            out_lines.push(line.clone());
-                            has_changes = true;
-                        }
+                if let Some(new) = new {
+                    if is_sel(&new) {
+                        emit(&mut out_lines, '+', new);
+                        has_changes = true;
+                    } else if mode != SelectedPatchMode::Stage {
+                        // Not unstaged or discarded: it stays in the file.
+                        emit(&mut out_lines, ' ', new);
                     }
                 }
-            } else if line.starts_with('\\') {
-                out_lines.push(line.clone());
-            } else {
-                let formatted = if line.starts_with(' ') {
-                    line.clone()
-                } else {
-                    format!(" {}", line)
-                };
-                out_lines.push(formatted);
             }
         }
 
@@ -3310,9 +3325,39 @@ index 84275f9..1913d68 100644
             .expect("patch should be generated");
 
         assert!(patch.starts_with("--- a/foo.txt\n+++ b/foo.txt\n@@ -1,4 +1,4 @@\n"));
-        assert!(patch.contains(" line1\n-line2\n line3\n+line2_mod\n line4\n"));
+        // The row -line2 | +line2_mod is staged where it is, before line3 which stays.
+        assert!(patch.contains(" line1\n-line2\n+line2_mod\n line3\n line4\n"));
         assert!(!patch.contains("+line3_mod"));
         assert!(!patch.contains("+line5_add"));
+    }
+
+    #[test]
+    fn test_build_selected_patch_crlf_preserves_line_endings() {
+        // git ends the header with `\n` and the lines of a CRLF file with `\r\n`.
+        let diff = "diff --git a/foo.txt b/foo.txt\n\
+index 84275f9..1913d68 100644\n\
+--- a/foo.txt\n\
++++ b/foo.txt\n\
+@@ -1,4 +1,5 @@\n\
+ line1\r\n\
+-line2\r\n\
+-line3\r\n\
++line2_mod\r\n\
++line3_mod\r\n\
+ line4\r\n\
++line5_add\r\n";
+
+        let mut sel = HashSet::new();
+        sel.insert((0, 1));
+        sel.insert((0, 3));
+
+        let patch = build_selected_patch(diff, "foo.txt", &sel, SelectedPatchMode::Stage)
+            .expect("patch should be generated");
+
+        assert_eq!(
+            patch,
+            "--- a/foo.txt\n+++ b/foo.txt\n@@ -1,4 +1,4 @@\n line1\r\n-line2\r\n+line2_mod\r\n line3\r\n line4\r\n"
+        );
     }
 
     #[test]
@@ -3432,7 +3477,13 @@ index 84275f9..1913d68 100644
         assert!(!staged_diff.contains("+line3_mod"));
         assert!(!staged_diff.contains("+line5_add"));
 
+        // The modified line is staged in its place, line3 after it.
+        let index = git_exec(root, &["show", ":foo.txt"]).expect("index content");
+        assert_eq!(index.as_bytes(), "line1\nline2_mod\nline3\nline4\n".as_bytes());
+
         // Now unstage line2_mod
+        // In the staged diff the row is -line2 (idx 1), +line2_mod (idx 2).
+        let sel: HashSet<(usize, usize)> = [(0, 1), (0, 2)].into_iter().collect();
         let unstage_patch =
             build_selected_patch(&staged_diff, "foo.txt", &sel, SelectedPatchMode::Unstage)
                 .expect("build unstage patch");
@@ -3460,6 +3511,89 @@ index 84275f9..1913d68 100644
         assert!(!content_after.contains("line5_add"));
         assert!(content_after.contains("line2_mod"));
         assert!(content_after.contains("line3_mod"));
+    }
+
+    #[test]
+    fn test_live_selected_patch_operations_crlf() {
+        let tmp = std::env::temp_dir().join(format!(
+            "ctrlgit_selected_patch_crlf_test_{}",
+            std::process::id()
+        ));
+        if tmp.exists() {
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+        let root = tmp.to_str().unwrap();
+
+        git_exec(root, &["init"]).expect("git init");
+        git_exec(root, &["config", "user.name", "test"]).expect("git config name");
+        git_exec(root, &["config", "user.email", "test@test.com"]).expect("git config email");
+        git_exec(root, &["config", "core.autocrlf", "false"]).expect("git config autocrlf false");
+
+        let file_path = tmp.join("crlf_file.txt");
+        std::fs::write(&file_path, b"line1\r\nline2\r\nline3\r\nline4\r\n").expect("write file");
+        git_exec(root, &["add", "crlf_file.txt"]).expect("git add");
+        git_exec(root, &["commit", "-m", "init"]).expect("git commit");
+
+        std::fs::write(
+            &file_path,
+            b"line1\r\nline2_mod\r\nline3_mod\r\nline4\r\nline5_add\r\n",
+        )
+        .expect("write modified crlf file");
+
+        let diff = get_file_diff(root, &DiffSource::Unstaged, "crlf_file.txt", "M").expect("get diff");
+        assert!(diff.contains("\r\n"), "diff must preserve CRLF line endings from repository file");
+
+        let mut sel = HashSet::new();
+        // Select line2 modification: -line2 (idx 1), +line2_mod (idx 3)
+        sel.insert((0, 1));
+        sel.insert((0, 3));
+
+        let stage_patch = build_selected_patch(&diff, "crlf_file.txt", &sel, SelectedPatchMode::Stage)
+            .expect("build stage patch");
+        assert!(stage_patch.contains("\r\n"), "patch must preserve CRLF");
+        stage_selected_patch(root, &stage_patch).expect("stage patch on CRLF file must succeed");
+
+        let staged_diff =
+            get_file_diff(root, &DiffSource::Staged, "crlf_file.txt", "M").expect("staged diff");
+        assert!(staged_diff.contains("+line2_mod"));
+        assert!(!staged_diff.contains("+line3_mod"));
+
+        // The modified line is staged in its place, line3 after it.
+        let index = git_exec(root, &["show", ":crlf_file.txt"]).expect("index content");
+        assert_eq!(index.as_bytes(), b"line1\r\nline2_mod\r\nline3\r\nline4\r\n");
+
+        // Unstage line2_mod
+        // In the staged diff the row is -line2 (idx 1), +line2_mod (idx 2).
+        let sel: HashSet<(usize, usize)> = [(0, 1), (0, 2)].into_iter().collect();
+        let unstage_patch =
+            build_selected_patch(&staged_diff, "crlf_file.txt", &sel, SelectedPatchMode::Unstage)
+                .expect("build unstage patch");
+        unstage_selected_patch(root, &unstage_patch).expect("unstage patch on CRLF file must succeed");
+
+        let staged_diff_after =
+            get_file_diff(root, &DiffSource::Staged, "crlf_file.txt", "M").unwrap_or_default();
+        assert!(!staged_diff_after.contains("+line2_mod"));
+
+        // Discard line5_add
+        let unstaged_diff =
+            get_file_diff(root, &DiffSource::Unstaged, "crlf_file.txt", "M").expect("unstaged diff");
+        let mut sel_discard = HashSet::new();
+        sel_discard.insert((0, 6)); // +line5_add
+        let discard_patch = build_selected_patch(
+            &unstaged_diff,
+            "crlf_file.txt",
+            &sel_discard,
+            SelectedPatchMode::Discard,
+        )
+        .expect("build discard patch");
+        discard_selected_patch(root, &discard_patch).expect("discard patch on CRLF file must succeed");
+
+        let content_after = std::fs::read(&file_path).expect("read content");
+        let content_str = String::from_utf8_lossy(&content_after);
+        assert!(!content_str.contains("line5_add"));
+        assert!(content_str.contains("line2_mod"));
+        assert!(content_str.contains("line3_mod"));
     }
 
     #[test]

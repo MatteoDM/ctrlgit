@@ -12,6 +12,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- Staging, unstaging or discarding some of the lines of a block of modified lines put them in
+  the wrong place: staging the first of two modified lines left the index with the old second
+  line before the new first one. A removed line and the added line beside it now stay
+  together, so each change lands where its row is.
+- In the side-by-side diff, selecting a modified row on one side took only that side (just the
+  removed line, or just the added one), leaving the other half of the change behind; a row is
+  now taken as a whole, as in VS Code.
+- Selected lines of files with CRLF line endings could not be staged, unstaged or discarded
+  (`git apply` did not find them): the `\r` is now kept in the patch.
+
 ## [0.8.0] - 2026-10-27
 
 ### Added

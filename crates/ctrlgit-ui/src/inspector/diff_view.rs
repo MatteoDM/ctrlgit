@@ -624,6 +624,26 @@ impl DiffLayout {
         (hunk, index - hunks.get(hunk).map_or(0, |h| h.lines.start as usize))
     }
 
+    /// The lines of the row `line` is on: side by side, a removed line and the added line
+    /// beside it, which are staged, unstaged and discarded together, as VS Code does; unified,
+    /// the line alone.
+    fn row_lines(&self, line: (usize, usize)) -> Vec<(usize, usize)> {
+        let row = self
+            .parsed
+            .hunks
+            .get(line.0)
+            .and_then(|h| self.line_row.get(h.lines.start as usize + line.1))
+            .and_then(|&row| self.rows.get(row as usize));
+        match row {
+            Some(row) if self.key.split => [row.left, row.right]
+                .into_iter()
+                .filter(|&l| l != NO_LINE)
+                .map(|l| (row.hunk as usize, l as usize))
+                .collect(),
+            _ => vec![line],
+        }
+    }
+
     /// The position among all the lines of the first line of `hunk`.
     fn hunk_base(&self, hunk: usize) -> u32 {
         self.parsed.hunks[hunk].lines.start
@@ -999,12 +1019,17 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                         {
                             state.picked_lines = touched_lines(doc, &sel);
                         }
-                        let key = layout.line_at(hit.at.line as usize);
-                        if !state.picked_lines.remove(&key) {
-                            state.picked_lines.insert(key);
+                        let row = layout.row_lines(layout.line_at(hit.at.line as usize));
+                        if !row.iter().any(|key| state.picked_lines.contains(key)) {
+                            state.picked_lines.extend(row);
                             state.view.selection = Some(TextSelection::caret(hit.side, hit.at));
-                        } else if state.picked_lines.is_empty() {
-                            state.view.selection = None;
+                        } else {
+                            for key in &row {
+                                state.picked_lines.remove(key);
+                            }
+                            if state.picked_lines.is_empty() {
+                                state.view.selection = None;
+                            }
                         }
                         state.view.dragging = None;
                         state.picked_version = state.picked_version.wrapping_add(1);
@@ -1066,6 +1091,9 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                     state.selected_lines.extend(touched_lines(doc, &sel));
                 }
             }
+            // Side by side, a selection on one side takes the whole rows it touches.
+            let touched: Vec<_> = state.selected_lines.iter().copied().collect();
+            state.selected_lines.extend(touched.into_iter().flat_map(|key| layout.row_lines(key)));
             state.selected_changes = state
                 .selected_lines
                 .iter()
@@ -2010,6 +2038,34 @@ mod tests {
             output.textures_delta.clear();
             assert_eq!(diff_layouts_kept(&ctx), 1, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn side_by_side_a_selection_on_one_side_takes_the_whole_rows() {
+        // Rows side by side: ` a`, `-b | +B`, `-c | +C`, ` d`.
+        let diff: Arc<str> = "@@ -1,4 +1,4 @@\n a\n-b\n-c\n+B\n+C\n d\n".into();
+        let selected = |mode: DiffMode, side: u8, line: u32| {
+            let ctx = egui::Context::default();
+            let mut selection = DiffSelectionState::default();
+            selection.view.selection = Some(TextSelection {
+                side,
+                anchor: TextPos::new(line, 0),
+                caret: TextPos::new(line, 1),
+            });
+            let mut mode = mode;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                render_diff_viewer(ui, &diff, "f.rs", &mut mode, &mut selection, true, false, DiffViewOptions::default());
+            });
+            output.textures_delta.clear();
+            let mut lines: Vec<_> = selection.selected_lines.into_iter().collect();
+            lines.sort();
+            (lines, selection.selected_changes)
+        };
+        // `-b` on the left, or `+C` on the right: the line beside it comes too.
+        assert_eq!(selected(DiffMode::SideBySide, 0, 1), (vec![(0, 1), (0, 3)], 2));
+        assert_eq!(selected(DiffMode::SideBySide, 1, 4), (vec![(0, 2), (0, 4)], 2));
+        // Unified, each line is its own row.
+        assert_eq!(selected(DiffMode::Unified, 0, 1), (vec![(0, 1)], 1));
     }
 
     #[test]

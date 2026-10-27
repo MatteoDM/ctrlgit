@@ -1653,6 +1653,108 @@ fn some_lines_of_new_and_deleted_files_are_staged_unstaged_and_discarded() {
     assert_eq!(git(&repo, &["show", ":gone.txt"]), "a");
 }
 
+/// The index content of `path`, exactly (`\r` and the last newline included).
+fn index_bytes(repo: &Path, path: &str) -> Vec<u8> {
+    let spec = format!(":{path}");
+    let output = git_output(repo, &["show", &spec]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    output.stdout
+}
+
+/// Applies `mode` to the lines `lines` of the diff of `f.txt`, which goes from `base`
+/// (committed) to `work` (the working tree; staged first for `Unstage`), and gives back the
+/// index and the working tree after it.
+fn apply_selection(
+    name: &str,
+    base: &str,
+    work: &str,
+    lines: &[(usize, usize)],
+    mode: ctrlgit_core::ops::SelectedPatchMode,
+) -> (String, String) {
+    use ctrlgit_core::ops::{SelectedPatchMode, build_selected_patch};
+    let area = TestArea::new(name);
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    commit_file(&repo, "f.txt", base, "base");
+    fs::write(repo.join("f.txt"), work).expect("edit file");
+    let source = if mode == SelectedPatchMode::Unstage {
+        git(&repo, &["add", "f.txt"]);
+        DiffSource::Staged
+    } else {
+        DiffSource::Unstaged
+    };
+    let diff = get_file_diff(root, &source, "f.txt", "M").expect("diff");
+    let patch = build_selected_patch(&diff, "f.txt", &selected(lines), mode).expect("patch");
+    match mode {
+        SelectedPatchMode::Stage => stage_selected_patch(root, &patch),
+        SelectedPatchMode::Unstage => unstage_selected_patch(root, &patch),
+        SelectedPatchMode::Discard => discard_selected_patch(root, &patch),
+    }
+    .unwrap_or_else(|e| panic!("{name}: {e:?}\n{patch}"));
+    let index = String::from_utf8(index_bytes(&repo, "f.txt")).expect("UTF-8 index");
+    (index, fs::read_to_string(repo.join("f.txt")).expect("read file"))
+}
+
+#[test]
+fn a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place() {
+    use ctrlgit_core::ops::SelectedPatchMode::{Discard, Stage, Unstage};
+    // The hunk: 0 ` a`, 1 `-b`, 2 `-c`, 3 `+B`, 4 `+C`, 5 ` d`. Side by side, its rows are
+    // `-b | +B` and `-c | +C`: the k-th removed line beside the k-th added one.
+    let (base, work) = ("a\nb\nc\nd\n", "a\nB\nC\nd\n");
+    // (name, selected lines, action, index after it, working tree after it)
+    type Case<'a> = (&'a str, &'a [(usize, usize)], ctrlgit_core::ops::SelectedPatchMode, &'a str, &'a str);
+    let cases: &[Case] = &[
+        // Staging: the index changes, the working tree stays.
+        ("stage_row_1", &[(0, 1), (0, 3)], Stage, "a\nB\nc\nd\n", work),
+        ("stage_row_2", &[(0, 2), (0, 4)], Stage, "a\nb\nC\nd\n", work),
+        ("stage_all", &[(0, 1), (0, 2), (0, 3), (0, 4)], Stage, work, work),
+        ("stage_removed_only", &[(0, 1)], Stage, "a\nc\nd\n", work),
+        ("stage_added_only", &[(0, 4)], Stage, "a\nb\nc\nC\nd\n", work),
+        // Unstaging all was staged: the index goes back for the selected rows only.
+        ("unstage_row_1", &[(0, 1), (0, 3)], Unstage, "a\nb\nC\nd\n", work),
+        ("unstage_row_2", &[(0, 2), (0, 4)], Unstage, "a\nB\nc\nd\n", work),
+        // Discarding: the working tree goes back for the selected rows, the index stays.
+        ("discard_row_1", &[(0, 1), (0, 3)], Discard, base, "a\nb\nC\nd\n"),
+        ("discard_row_2", &[(0, 2), (0, 4)], Discard, base, "a\nB\nc\nd\n"),
+        ("discard_added_only", &[(0, 3)], Discard, base, "a\nC\nd\n"),
+        ("discard_removed_only", &[(0, 2)], Discard, base, "a\nB\nc\nC\nd\n"),
+    ];
+    for &(name, lines, mode, index, file) in cases {
+        let (got_index, got_file) = apply_selection(name, base, work, lines, mode);
+        assert_eq!(got_index, index, "{name}: index");
+        assert_eq!(got_file, file, "{name}: working tree");
+    }
+
+    // More added lines than removed: `-b | +X`, then `+Y` and `+Z` with nothing on the left.
+    let (base, work) = ("a\nb\nc\n", "a\nX\nY\nZ\nc\n");
+    let (index, _) = apply_selection("uneven_row_1", base, work, &[(0, 1), (0, 2)], Stage);
+    assert_eq!(index, "a\nX\nc\n");
+    let (index, _) = apply_selection("uneven_last", base, work, &[(0, 4)], Stage);
+    assert_eq!(index, "a\nb\nZ\nc\n");
+    let (_, file) = apply_selection("uneven_discard", base, work, &[(0, 1), (0, 2)], Discard);
+    assert_eq!(file, "a\nb\nY\nZ\nc\n");
+}
+
+#[test]
+fn selected_lines_keep_their_line_endings_and_whitespace() {
+    use ctrlgit_core::ops::SelectedPatchMode::{Discard, Stage};
+    // A CRLF file: the staged line keeps its `\r\n`, the others are untouched.
+    let (base, work) = ("a\r\nb\r\nc\r\n", "a\r\nB\r\nC\r\n");
+    let (index, _) = apply_selection("crlf_stage", base, work, &[(0, 1), (0, 3)], Stage);
+    assert_eq!(index, "a\r\nB\r\nc\r\n");
+    let (_, file) = apply_selection("crlf_discard", base, work, &[(0, 2), (0, 4)], Discard);
+    assert_eq!(file, "a\r\nB\r\nc\r\n");
+
+    // An LF file with a line that only changed to CRLF, and one with trailing spaces: what is
+    // staged is the line as it is in the file.
+    let (base, work) = ("a\nb\nc\n", "a\r\nb  \nc\n");
+    let (index, _) = apply_selection("eol_change", base, work, &[(0, 0), (0, 2)], Stage);
+    assert_eq!(index, "a\r\nb\nc\n");
+    let (index, _) = apply_selection("trailing_spaces", base, work, &[(0, 1), (0, 3)], Stage);
+    assert_eq!(index, "a\nb  \nc\n");
+}
+
 #[test]
 fn lines_that_look_like_file_headers_are_staged_and_discarded_like_the_others() {
     use ctrlgit_core::ops::{SelectedPatchMode, build_selected_patch};

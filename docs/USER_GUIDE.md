@@ -128,7 +128,8 @@ Toggle between **Side-by-Side (Split)** and **Unified** modes using the buttons 
 1. Open any uncommitted file from the **WIP** row or stage inspector.
 2. Select the lines as text: drag across them, extend with `Shift` + arrows, or click (and drag over) the line numbers.
 3. `Ctrl + Click` adds or removes single lines, which needn't be next to each other.
-4. The lines the actions take are marked in the gutter.
+4. In the **Side-by-Side** view a row is taken as a whole: selecting a removed line on the left also takes the added line beside it on the right, and the other way round, so a modified line is staged as a modification (as in VS Code). Rows with a line on one side only take that line. In the **Unified** view each line is taken on its own.
+5. The lines the actions take are marked in the gutter, on both sides of a row.
 
 ### Partial Staging and Discarding
 With lines selected:
@@ -138,6 +139,8 @@ With lines selected:
   CtrlGit constructs an in-memory unified patch preserving the exact line offset headers and executes:
   - `git apply --cached` (for staging selected lines without affecting unselected lines)
   - `git apply --reverse` (for discarding selected lines in the working copy safely)
+
+  A removed line and the added line beside it stay together in the patch, so what is staged, unstaged or discarded lands where its row is: staging the first of two modified lines gives the new first line followed by the old second one, never the other way round. An unselected removed line stays in the index; an unselected added line stays in the file. Lines keep their exact bytes, line endings (`\r\n`) and trailing whitespace included.
 
 ---
 
