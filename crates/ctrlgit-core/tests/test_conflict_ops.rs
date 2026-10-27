@@ -670,3 +670,118 @@ fn operation_detail_tracks_commit_step_counter_across_rebase_and_cherry_pick() {
     }
     ctrlgit_core::git::inproc::set_enabled(true);
 }
+
+/// A conflicted `README.md` on `main`: both sides changed its first line, and `extra` (a
+/// heading underlined with seven `=`, for instance) sits below the conflict.
+fn repo_with_markdown_conflict(extra: &str) -> TestRepo {
+    let repo = TestRepo::new();
+    let path = repo.path();
+    git(path, &["init", "-q", "-b", "main"]);
+    git(path, &["config", "user.name", "CtrlGit Test"]);
+    git(path, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(path, &["config", "core.autocrlf", "false"]);
+    git(path, &["config", "rerere.enabled", "false"]);
+    std::fs::write(path.join("README.md"), format!("base\n\n{extra}")).unwrap();
+    git(path, &["add", "README.md"]);
+    git(path, &["commit", "-qm", "base"]);
+    git(path, &["checkout", "-qb", "incoming"]);
+    std::fs::write(path.join("README.md"), format!("incoming\n\n{extra}")).unwrap();
+    git(path, &["commit", "-qam", "incoming"]);
+    git(path, &["checkout", "-q", "main"]);
+    std::fs::write(path.join("README.md"), format!("current\n\n{extra}")).unwrap();
+    git(path, &["commit", "-qam", "current"]);
+    let merge = Command::new("git").args(["merge", "incoming"]).current_dir(path).output().unwrap();
+    assert!(!merge.status.success(), "the merge should conflict");
+    repo
+}
+
+#[test]
+fn a_heading_underline_or_an_indented_marker_is_not_a_conflict() {
+    // docs/GIT_SEMANTICS_AUDIT.md, 17: seven `=` under a seven-letter heading, and markers
+    // quoted in an indented example, used to block "Mark resolved".
+    let text = "Install\n=======\n\n    <<<<<<< HEAD\n    =======\n    >>>>>>> topic\n";
+    let repo = repo_with_markdown_conflict(text);
+    let root = repo.path().to_str().unwrap();
+    std::fs::write(repo.path().join("README.md"), format!("resolved\n\n{text}")).unwrap();
+    mark_conflict_resolved(root, "README.md").expect("no conflict left");
+    assert!(get_unresolved_conflict_paths(root).unwrap().is_empty());
+    assert_eq!(git(repo.path(), &["show", ":README.md"]), format!("resolved\n\n{text}"));
+}
+
+#[test]
+fn leftover_markers_block_mark_resolved_until_confirmed() {
+    let repo = repo_with_markdown_conflict("");
+    let root = repo.path().to_str().unwrap();
+    let paths = vec!["README.md".to_string()];
+
+    // The marker lines git wrote, without the `=======` (deleted by hand): still a conflict.
+    let content = std::fs::read_to_string(repo.path().join("README.md")).unwrap();
+    let without_separator: String = content.lines().filter(|line| *line != "=======").map(|line| format!("{line}\n")).collect();
+    std::fs::write(repo.path().join("README.md"), &without_separator).unwrap();
+    let failures = ctrlgit_core::ops::mark_conflicts_resolved(root, &paths);
+    assert_eq!(failures.len(), 1);
+    assert!(ctrlgit_core::ops::is_conflict_markers_error(&failures[0].1), "{:?}", failures[0].1);
+    assert_eq!(get_unresolved_conflict_paths(root).unwrap(), paths, "nothing staged");
+
+    // Confirmed in the dialog: staged as it is, like `git add`.
+    assert!(ctrlgit_core::ops::mark_conflicts_resolved_with_markers(root, &paths).is_empty());
+    assert!(get_unresolved_conflict_paths(root).unwrap().is_empty());
+    assert_eq!(git(repo.path(), &["show", ":README.md"]), without_separator);
+}
+
+#[test]
+fn markers_follow_the_conflict_marker_size_attribute() {
+    let repo = repo_with_markdown_conflict("");
+    let root = repo.path().to_str().unwrap();
+    std::fs::write(repo.path().join(".gitattributes"), "*.md conflict-marker-size=10\n").unwrap();
+    // Seven `<` are text in a file whose markers are ten long; ten are a conflict.
+    std::fs::write(repo.path().join("README.md"), "<<<<<<< not a marker here\n").unwrap();
+    mark_conflict_resolved(root, "README.md").expect("seven < with a marker size of 10");
+
+    let repo = repo_with_markdown_conflict("");
+    let root = repo.path().to_str().unwrap();
+    std::fs::write(repo.path().join(".gitattributes"), "*.md conflict-marker-size=10\n").unwrap();
+    std::fs::write(repo.path().join("README.md"), "<<<<<<<<<< HEAD\nx\n>>>>>>>>>> incoming\n").unwrap();
+    mark_conflict_resolved(root, "README.md").expect_err("ten < with a marker size of 10");
+}
+
+#[test]
+fn lines_starting_with_hash_stay_in_the_messages_written_in_the_app() {
+    // docs/GIT_SEMANTICS_AUDIT.md, 16: `## Summary` and `#123` used to be cut as comments.
+    let repo = repo_with_merge_conflict();
+    let root = repo.path().to_str().unwrap();
+    resolve_conflict_with_side(root, "conflict.txt", false).expect("take incoming");
+    ctrlgit_core::ops::continue_operation(root, "merge", Some("Merge incoming\n\n## Summary\n#123 fixed"))
+        .expect("commit the merge");
+    assert_eq!(git(repo.path(), &["log", "-1", "--format=%B"]).trim(), "Merge incoming\n\n## Summary\n#123 fixed");
+
+    // A cherry-pick stopped on a conflict: the message shown keeps the commit's own `#` lines
+    // and drops only git's `# Conflicts:` block; continued, the commit keeps them.
+    let path = repo.path();
+    git(path, &["checkout", "-q", "-b", "other", "main~1"]);
+    std::fs::write(path.join("conflict.txt"), "other\n").unwrap();
+    git(path, &["commit", "-qam", "other change\n\n## Summary\n#123 fixed"]);
+    git(path, &["checkout", "-q", "main"]);
+    let pick = Command::new("git").args(["cherry-pick", "other"]).current_dir(path).output().unwrap();
+    assert!(!pick.status.success());
+    let detail = ctrlgit_core::ops::operation_detail(root, "cherry-pick").expect("cherry-pick detail");
+    assert_eq!(detail.message.as_deref(), Some("other change\n\n## Summary\n#123 fixed"));
+    save_conflict_resolution(root, "conflict.txt", "picked\n").unwrap();
+    ctrlgit_core::ops::continue_operation(root, "cherry-pick", detail.message.as_deref()).expect("continue");
+    assert_eq!(git(path, &["log", "-1", "--format=%B"]).trim(), "other change\n\n## Summary\n#123 fixed");
+
+    // Two commits picked, stopped on the first: continued, the second is picked too.
+    git(path, &["checkout", "-q", "-b", "two", "main~2"]);
+    std::fs::write(path.join("conflict.txt"), "two\n").unwrap();
+    git(path, &["commit", "-qam", "first of two"]);
+    std::fs::write(path.join("later.txt"), "later\n").unwrap();
+    git(path, &["add", "later.txt"]);
+    git(path, &["commit", "-qm", "second of two"]);
+    git(path, &["checkout", "-q", "main"]);
+    let pick = Command::new("git").args(["cherry-pick", "two~1", "two"]).current_dir(path).output().unwrap();
+    assert!(!pick.status.success());
+    save_conflict_resolution(root, "conflict.txt", "both\n").unwrap();
+    ctrlgit_core::ops::continue_operation(root, "cherry-pick", Some("first of two\n\n#7")).expect("continue");
+    assert_eq!(git(path, &["log", "-2", "--format=%B"]).trim(), "second of two\n\nfirst of two\n\n#7");
+    assert_eq!(ctrlgit_core::git::gitdir::detect_operation(path), None, "the sequence is over");
+}

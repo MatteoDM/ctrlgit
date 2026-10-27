@@ -1258,8 +1258,8 @@ pub fn render_graph_canvas(
                                     requested_action = Some(GraphAction::DeleteTag(t.name.clone()));
                                     ui.close();
                                 }
-                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote origin...", t.name)).color(danger()))
-                                    .on_hover_text(format!("Delete tag '{}' on remote origin (git push origin --delete)", t.name))
+                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote...", t.name)).color(danger()))
+                                    .on_hover_text(format!("Delete tag '{}' on the remote this branch pushes to (git push <remote> --delete)", t.name))
                                     .clicked()
                                 {
                                     requested_action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
@@ -1405,11 +1405,18 @@ pub fn render_graph_canvas(
                     } else {
                         vec![row.hash.clone()]
                     };
+                    // "..." only when a window opens first: the cherry-pick editor, or the choice of
+                    // parent a merge needs; a revert of ordinary commits runs at once.
+                    let has_merge = repo
+                        .rows
+                        .iter()
+                        .any(|row| row.parents.len() > 1 && selection.contains(&row.hash));
                     if ui.button(format!("Cherry-Pick {} commit(s)...", selection.len())).clicked() {
                         requested_action = Some(GraphAction::CherryPick(selection.clone()));
                         ui.close();
                     }
-                    if ui.button(format!("Revert {} commit(s)...", selection.len())).clicked() {
+                    let revert_label = format!("Revert {} commit(s){}", selection.len(), if has_merge { "..." } else { "" });
+                    if ui.button(revert_label).clicked() {
                         requested_action = Some(GraphAction::Revert(selection.clone()));
                         ui.close();
                     }
@@ -2030,7 +2037,7 @@ pub fn render_graph_canvas(
                                     requested_action = Some(GraphAction::CreateBranchPrompt(row.hash.clone()));
                                     ui.close();
                                 }
-                                if ui.button(format!("⬆ Push tag '{}' to origin", t.name)).clicked() {
+                                if ui.button(format!("⬆ Push tag '{}'", t.name)).clicked() {
                                     requested_action = Some(GraphAction::PushTag(t.name.clone()));
                                     ui.close();
                                 }
@@ -2043,7 +2050,7 @@ pub fn render_graph_canvas(
                                     requested_action = Some(GraphAction::DeleteTag(t.name.clone()));
                                     ui.close();
                                 }
-                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote origin...", t.name)).color(danger())).clicked() {
+                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote...", t.name)).color(danger())).clicked() {
                                     requested_action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
                                     ui.close();
                                 }
@@ -2141,7 +2148,7 @@ pub fn render_graph_canvas(
                                 }
                                 if t.remotes.iter().any(|remote| remote == "origin") {
                                     ui.separator();
-                                    if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote origin...", t.name)).color(danger())).clicked() {
+                                    if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote...", t.name)).color(danger())).clicked() {
                                         requested_action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
                                         ui.close();
                                     }

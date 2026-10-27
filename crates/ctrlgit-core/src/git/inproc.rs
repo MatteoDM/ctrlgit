@@ -520,6 +520,12 @@ pub fn short_id(root: &str, rev: &str) -> InprocResult<Option<String>> {
     Ok(Some(gix::prelude::ObjectIdExt::attach(id, &repo).shorten().map_err(err)?.to_string()))
 }
 
+/// `git config --get <key>`: the value, `None` when it is not set.
+pub fn config_string(root: &str, key: &str) -> InprocResult<Option<String>> {
+    let repo = open(root)?;
+    Ok(repo.config_snapshot().string(key).map(|value| lossy(value.as_ref())))
+}
+
 /// `git symbolic-ref --quiet --short HEAD`: the checked-out branch, `None` when HEAD is
 /// detached. A name git would shorten differently (to stay unambiguous) is left to git.
 pub fn head_branch(root: &str) -> InprocResult<Option<String>> {
@@ -822,8 +828,9 @@ pub fn worktree_file_diff(root: &str, which: WorktreeDiff, path: &str) -> Inproc
         }
         WorktreeDiff::Head => {
             if repo.head_tree_id().is_err() {
-                // `git diff HEAD` fails on an unborn branch, and the UI shows nothing.
-                return Ok(String::new());
+                // An unborn branch: git diffs against the empty tree (`ops` does, since
+                // `git diff HEAD` fails there), with headers this reader doesn't write.
+                return Err("unborn branch".into());
             }
             let old = head()?;
             if old.is_none() && staged()?.is_none() {

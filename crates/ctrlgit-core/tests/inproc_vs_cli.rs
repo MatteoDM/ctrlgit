@@ -810,7 +810,8 @@ fn worktree_diffs_match_git_test() {
     unborn.write("first.txt", "first\n");
     unborn.git(&["add", "first.txt"]);
     unborn.write("first.txt", "first\nedited\n");
-    assert!(worktree_diffs_match_git(&unborn, "an unborn branch") >= 3);
+    // Staged and unstaged in process; the diff against HEAD, the empty tree here, goes to git.
+    assert!(worktree_diffs_match_git(&unborn, "an unborn branch") >= 2);
 }
 
 fn git_at(fx: &Fixture, date: &str, args: &[&str]) {

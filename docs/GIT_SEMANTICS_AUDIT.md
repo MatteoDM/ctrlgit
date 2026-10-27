@@ -2,7 +2,7 @@
 
 Audit del 2026-10-27, sul commit `cf88e2b` (dopo *fix(diff): stage selected lines in their place*).
 Stato delle correzioni aggiornato dopo il commit `140c02e` (punti 1–6), `5acad5a` (punti 8–13,
-18, 22) e il successivo (punto 7).
+18, 22), `8da65cc` (punto 7) e il successivo (punti 14–17 e 19–21). Resta aperto solo il 23.
 
 Lo scopo è diverso da `CODEBASE_AUDIT_TODO.md`: non cerca bug interni, ma i punti in cui CtrlGit
 **fa una cosa diversa da quella che farebbe `git`** o da quella che un utente abituato a VS Code,
@@ -49,12 +49,21 @@ Le regole emerse da questo audit sono raccolte nella skill di progetto
 | 13 | **Corretto** — `oldest_first` ordina i due commit per posizione nel grafo: base il più vecchio | `two_compared_commits_go_from_the_older_to_the_newer` (`graph/canvas.rs`) |
 | 18 | **Corretto** — `--fixed-strings` nella ricerca della barra (messaggio e autore), nel filtro per autore e in `ops::search_commits` | `searching_commits_matches_the_text_not_a_pattern` (`tests/test_repo.rs`) |
 | 22 | **Corretto** — il manuale dice doppio click sui badge in entrambi i punti | — |
-| 14–17, 19–21, 23 | Aperti. Il punto 14 è risolto solo per il push (gira con `LC_ALL=C`) | — |
+| 14 | **Corretto** — ogni git avviato da CtrlGit (`git_exec_raw` e il clone con avanzamento) passa da `git::exec::english_messages`: `LC_MESSAGES=C`, `LANGUAGE` tolta, un `LC_ALL` spostato in `LANG` (così `LC_MESSAGES` vale ancora e il resto della locale, set di caratteri di nomi e hook compresi, resta quello dell'utente). Come fa VS Code. Il `LC_ALL=C` del solo push non serve più. Non riproducibile su questa macchina (nessuna locale italiana installata): il test verifica l'ambiente che git e i suoi figli ricevono | `git_speaks_english_to_ctrlgit_in_an_italian_session` (`tests/git_messages_locale.rs`, file a sé perché imposta la locale del processo), `git_messages_are_english_and_the_rest_of_the_locale_stays` (`git/exec.rs`) |
+| 15 | **Corretto** — `ops::revert_with_mainline` / `ops::cherry_pick_with_mainline` passano `-m <n>`; senza parent un merge è rifiutato con una frase (non più l'errore di git). Nella UI, se la selezione contiene merge (`ops::merge_commits_among`), *Revert…* e *Cherry-Pick…* aprono **Revert/Cherry-Pick Merge Commit** (`PromptModal::ReplayMerge`): scelta del parent (default 1, *the branch it was merged into*) con commit e branch di ciascuno. *Revert* di commit normali non ha più i puntini (parte subito); *Cherry-Pick…* li tiene (apre l'editor). `--no-commit` non aggiunto | `a_merge_commit_is_reverted_or_cherry_picked_against_the_chosen_parent` (`tests/ops_workflows_e2e.rs`), `e2e_reverting_a_merge_asks_which_parent_to_keep` |
+| 16 | **Corretto** — `--cleanup=whitespace` per commit, amend, reword di HEAD, reword del rebase interattivo e merge commit; al *Continue* con un messaggio scritto nel pannello: rebase con `-c commit.cleanup=scissors` (git passa dall'editor e aggiunge il suo template sotto la riga `>8`), cherry-pick e revert con `git commit --no-edit --cleanup=whitespace` seguito da `--continue` se restano commit, perché `cherry-pick --continue` passa sempre `--cleanup=strip` a `git commit` (verificato con `GIT_TRACE`, git 2.56). Il messaggio mostrato toglie solo il blocco `# Conflicts:` in coda (`ops::without_conflicts_comment`, con `core.commentString`/`core.commentChar`, letto in processo) | `lines_starting_with_hash_stay_in_the_messages_written_in_the_app` (`tests/test_conflict_ops.rs`), `messages_typed_in_the_app_keep_their_lines_starting_with_hash` (con `commit.cleanup=strip`), `only_the_conflicts_block_git_appends_is_cut_from_the_message` (`ops.rs`) |
+| 17 | **Corretto** — un marker è una riga che inizia in colonna 0 con esattamente `conflict-marker-size` (default 7) `<` o `>` seguiti da spazio o fine riga, come li legge `git diff --check` (`mergetool::has_conflict_markers_of_size`, usato anche dopo il merge tool); `=======` e `|||||||` da soli non bastano. La dimensione viene letta con un solo `git check-attr --stdin` e solo per i file con righe sospette. *Mark resolved* / *Mark all resolved* su un file con marker apre **Conflict Markers Remain** con *Mark resolved anyway* (`ops::mark_conflicts_resolved_with_markers`, come `git add`) | `a_heading_underline_or_an_indented_marker_is_not_a_conflict`, `leftover_markers_block_mark_resolved_until_confirmed`, `markers_follow_the_conflict_marker_size_attribute` (`tests/test_conflict_ops.rs`), `markers_are_read_as_git_diff_check_reads_them` (`mergetool.rs`), `e2e_files_with_leftover_markers_are_marked_resolved_only_when_confirmed` |
+| 19 | **Corretto** — nuova `ops::push_remote` (quella del push senza upstream: `branch.<name>.pushRemote`, `remote.pushDefault`, `branch.<name>.remote`, `origin`, l'unico remoto) e `ops::tag_remote`; `push_tag` la usa e restituisce il remoto, `delete_remote_tag` la usa con remoto vuoto, il dialogo di cancellazione lo nomina, `delete_remote_branch` non ripiega più su `origin`. Con più remoti, nessuno `origin` e nessuna configurazione, l'errore chiede di impostare `remote.pushDefault` invece di indovinare. Le voci di menu non dicono più *origin* | `tags_go_to_the_remote_the_branch_pushes_to` (`tests/ops_workflows_e2e.rs`) |
+| 20 | **Corretto** — `file_diff_cli_bytes` propaga l'errore (per un file non tracciato, quello di `--no-index` se anche il ripiego è vuoto); il pannello del diff mostra *Git could not show the changes of this file.* con il messaggio di git (`CtrlGitApp::diff_error`). L'errore nascondeva un caso: il diff rispetto a `HEAD` su un branch senza commit (`git diff HEAD` dà *bad revision*) era vuoto; ora è rispetto all'albero vuoto, e il lettore integrato lo lascia a git | `a_diff_git_cannot_give_is_an_error_not_an_empty_diff` (`tests/ops_workflows_e2e.rs`), `e2e_a_diff_git_cannot_give_is_shown_as_an_error` |
+| 21 | **Corretto** — `ops::patch_path` scrive le intestazioni `---`/`+++` tra virgolette in stile C (`\t`, `\n`, `\"`, `\\`, ottale per gli altri caratteri di controllo) quando servono, come git | `lines_of_a_file_with_a_tab_in_its_name_are_staged` (solo Unix: Windows non ammette tabulazioni nei nomi; prova anche `\` e `"`), `paths_git_would_quote_are_quoted_in_patch_headers` (`ops.rs`) |
+| 23 | Aperto: da discutere prima di implementarlo | — |
 
-Per i punti 1–7, 9 e 18 il test di regressione è stato verificato due volte: fallisce con il
-comportamento vecchio, passa con quello nuovo. Per 8, 10, 11, 12 e 13 il test esercita un'API o
-un comportamento che prima non esisteva (`PullMode`, il messaggio di `checkout`, il precompilato
-dell'amend, `update_submodules_after_checkout`, `oldest_first`), quindi con il codice vecchio non
+Per i punti 1–7, 9, 14, 16, 17, 18, 20 e 21 il test di regressione è stato verificato due
+volte: fallisce con il comportamento vecchio (per 14, 16, 17, 20 e 21 rimettendo la riga vecchia
+nel codice nuovo), passa con quello nuovo. Per 8, 10, 11, 12, 13, 15 e 19 il test esercita
+un'API o un comportamento che prima non esisteva (`PullMode`, il messaggio di `checkout`, il
+precompilato dell'amend, `update_submodules_after_checkout`, `oldest_first`,
+`revert_with_mainline`, il remoto restituito da `push_tag`), quindi con il codice vecchio non
 compila o fallisce per costruzione; non è stato rieseguito su quel codice.
 
 ---
@@ -76,19 +85,19 @@ compila o fallisce per costruzione; non è stato rieseguito su quel codice.
 | [11](#11-submodule-update---init-dopo-ogni-checkout) | Alto | `submodule update --init` dopo ogni checkout | Verificato sul codice → **Corretto** |
 | [12](#12-checkout-di-un-branch-remoto-con-il-locale-divergente-riporta-successo) | Alto | Checkout di un remoto con locale divergente riporta successo | Riprodotto → **Corretto** |
 | [13](#13-compare-these-two-commits-ha-una-direzione-casuale) | Medio | "Compare these two commits" con direzione casuale | Verificato sul codice → **Corretto** |
-| [14](#14-errori-git-riconosciuti-dal-testo-inglese) | Medio | Errori riconosciuti dal testo inglese | Verificato sul codice |
-| [15](#15-revert-e-cherry-pick-di-un-merge-commit) | Medio | Revert/cherry-pick offerti sui merge commit | Verificato sul codice |
-| [16](#16-righe-che-iniziano-con--tolte-dai-messaggi) | Medio | Righe che iniziano con `#` tolte dai messaggi | Verificato sul codice |
-| [17](#17-controllo-dei-marker-di-conflitto-troppo-largo) | Medio | Controllo dei marker di conflitto troppo largo | Verificato sul codice |
+| [14](#14-errori-git-riconosciuti-dal-testo-inglese) | Medio | Errori riconosciuti dal testo inglese | Verificato sul codice → **Corretto** |
+| [15](#15-revert-e-cherry-pick-di-un-merge-commit) | Medio | Revert/cherry-pick offerti sui merge commit | Verificato sul codice → **Corretto** |
+| [16](#16-righe-che-iniziano-con--tolte-dai-messaggi) | Medio | Righe che iniziano con `#` tolte dai messaggi | Riprodotto (git) → **Corretto** |
+| [17](#17-controllo-dei-marker-di-conflitto-troppo-largo) | Medio | Controllo dei marker di conflitto troppo largo | Verificato sul codice → **Corretto** |
 | [18](#18-ricerca-commit-con-regex-invece-che-testo) | Basso | Ricerca commit con regex invece che testo | Riprodotto (git) → **Corretto** |
-| [19](#19-push-e-cancellazione-di-tag-sempre-su-origin) | Basso | Push dei tag sempre su `origin` | Verificato sul codice |
-| [20](#20-errori-di-git-diff-mostrati-come-diff-vuoto) | Basso | Errori di `git diff` mostrati come diff vuoto | Verificato sul codice |
-| [21](#21-stage-di-righe-su-path-che-git-quota) | Basso | Stage di righe su path che git mette tra virgolette | Riprodotto |
+| [19](#19-push-e-cancellazione-di-tag-sempre-su-origin) | Basso | Push dei tag sempre su `origin` | Verificato sul codice → **Corretto** |
+| [20](#20-errori-di-git-diff-mostrati-come-diff-vuoto) | Basso | Errori di `git diff` mostrati come diff vuoto | Verificato sul codice → **Corretto** |
+| [21](#21-stage-di-righe-su-path-che-git-quota) | Basso | Stage di righe su path che git mette tra virgolette | Riprodotto → **Corretto** |
 | [22](#22-manuale-contraddittorio-sul-click-dei-badge) | Basso | Manuale contraddittorio sul click dei badge | Verificato → **Corretto** |
 | [23](#23-lacuna-nessun-git_askpass) | Lacuna | Nessun `GIT_ASKPASS` | Verificato sul codice |
 
 Ordine di intervento consigliato: 1 → 2 → 4 → 3 → 6 → 5, poi 9, 8, 7, 12, 10, 11 e il resto.
-Fatti: 1–13, 18, 22. Restano 14–17, 19–21 e 23.
+Fatti: 1–22. Resta il 23, da discutere prima di implementarlo.
 I primi quattro sono quelli in cui un'azione normale dell'utente perde lavoro senza che se ne
 accorga.
 
@@ -727,6 +736,12 @@ inglese (`LC_ALL=C`, o almeno `LC_MESSAGES=C` e `LANGUAGE` rimosso) nell'ambient
 `git_exec_raw`; dove possibile, preferire codici di uscita e output porcelain al testo dei
 messaggi.
 
+**Correzione applicata**: `LC_MESSAGES=C` e `LANGUAGE` rimossa per *tutti* i comandi, non solo
+per quelli di cui si legge lo stderr: i messaggi mostrati restano coerenti con la UI in inglese.
+`LC_ALL=C` è stato scartato perché cambierebbe anche `LC_CTYPE` per git e per gli hook (nomi di
+file non ASCII, output degli hook); un `LC_ALL` dell'utente viene spostato in `LANG`, che ha la
+stessa forza su tutte le categorie ma lascia vincere `LC_MESSAGES`.
+
 ---
 
 ### 15. Revert e cherry-pick di un merge commit
@@ -743,6 +758,10 @@ Inoltre le voci terminano con "..." ma eseguono subito l'operazione, senza fines
 **Correzione proposta**: per i merge commit chiedere la mainline (default 1, "the branch it was
 merged into") e passare `-m 1`; togliere i puntini o aggiungere davvero un dialogo (con la
 possibilità di non committare subito, come `--no-commit`).
+
+**Correzione applicata**: dialogo con la scelta del parent e `-m <n>`; con più merge selezionati
+lo stesso numero vale per tutti (git ≥ 2.21 accetta `-m` anche per i commit normali della lista).
+`--no-commit` non è stato aggiunto: il revert resta un commit, annullabile come gli altri.
 
 ---
 
@@ -769,6 +788,18 @@ il cleanup `whitespace`.
 GUI; nel testo di `MERGE_MSG` mostrato al *Continue*, togliere solo il blocco di commento che git
 aggiunge in coda (`# Conflicts:` ...), leggendo il carattere di commento da `core.commentChar`.
 
+**Riprodotto con git 2.56**: dopo un conflitto `MERGE_MSG` e `rebase-merge/message` finiscono
+con `\n# Conflicts:\n#\t<file>`; `git cherry-pick --continue` esegue
+`git commit --no-edit --cleanup=strip` (visto con `GIT_TRACE=1`) anche con
+`-c commit.cleanup=whitespace`, quindi il `## Summary` del commit originale si perde anche da
+terminale. Con `GIT_EDITOR=true` il rebase passa dall'editor e git aggiunge il suo template di
+commenti: `whitespace` lo terrebbe nel messaggio, `scissors` lo taglia alla riga `>8`.
+
+**Correzione applicata**: come proposto, con le due eccezioni sopra (`scissors` per il rebase,
+`git commit --cleanup=whitespace` prima del `--continue` per cherry-pick e revert). Anche il
+commit normale passa ora `--cleanup=whitespace`, così un `commit.cleanup=strip` pensato per
+l'editor non taglia le righe scritte nel box.
+
 ---
 
 ### 17. Controllo dei marker di conflitto troppo largo
@@ -790,6 +821,12 @@ in documentazione, diff incollati).
 `=======` … `>>>>>>> ` con i marker a inizio riga e della lunghezza giusta (7, o l'attributo
 `conflict-marker-size`); offrire comunque "Mark resolved anyway" dopo una conferma, come fa
 `git add`.
+
+**Correzione applicata**: invece della sequenza completa contano le righe `<<<<<<<` e `>>>>>>>`
+(della lunghezza giusta, in colonna 0, seguite da spazio o fine riga), come `git diff --check`:
+così resta bloccato anche chi ha tolto solo il `=======` e lasciato gli altri due. Un `=======`
+rimasto da solo dopo aver tolto `<<<<<<<` e `>>>>>>>` non viene più segnalato: è il prezzo di
+non bloccare le sottolineature dei titoli.
 
 ---
 
@@ -813,6 +850,11 @@ In un repository senza `origin` (o con un fork, dove il remoto giusto è `upstre
 fallisce o va nel posto sbagliato. Usare il remoto del branch corrente, poi `remote.pushDefault`,
 poi l'unico remoto, e chiedere quando ce ne sono più di uno.
 
+**Correzione applicata**: stesso ordine di `git push` (e del push senza upstream di CtrlGit):
+`branch.<name>.pushRemote`, `remote.pushDefault`, `branch.<name>.remote`, poi `origin` o l'unico
+remoto. Con più remoti senza `origin` né configurazione non c'è un dialogo di scelta: un errore
+dice di impostare `remote.pushDefault`.
+
 ### 20. Errori di `git diff` mostrati come diff vuoto
 
 **Dove**: `crates/ctrlgit-core/src/ops.rs:1747`
@@ -824,6 +866,8 @@ let output = git_exec_bytes(root, &args).unwrap_or_default();
 Un errore di git (file sparito, path non valido, repository bloccato) diventa un diff vuoto,
 mostrato come "nessuna differenza". Propagare l'errore e mostrarlo nel pannello del diff.
 
+**Correzione applicata**: come proposto.
+
 ### 21. Stage di righe su path che git quota
 
 **Dove**: `crates/ctrlgit-core/src/ops.rs:2150-2157` (`build_selected_patch`, intestazioni
@@ -833,6 +877,9 @@ Riprodotto: lo stage di righe funziona per `my file.txt`, `caffè.txt` e `q"uote
 per un file con una tabulazione nel nome (`error: tab: does not exist in index`), perché git legge
 il nome fino alla tabulazione. Emettere le intestazioni con il path tra virgolette in stile C quando
 contiene tabulazioni, a capo, virgolette o barre rovesciate, come fa git.
+
+**Correzione applicata**: come proposto; i caratteri non ASCII restano senza virgolette (git
+apply li accetta così).
 
 ### 22. Manuale contraddittorio sul click dei badge
 
@@ -861,7 +908,7 @@ dall'utente, mentre il fetch in background continua a non chiedere nulla.
 
 - Rebase interattivo: mancano `fixup`, `edit` (fermarsi su un commit per modificarlo) ed `exec`.
   `fixup` in particolare è d'uso quotidiano.
-- Revert di un merge con scelta della mainline (vedi 15).
+- ~~Revert di un merge con scelta della mainline~~: fatto con il punto 15.
 - Pull e push con scelta del remoto e del branch di destinazione.
 - `git push` con un upstream di nome diverso dal branch locale fallisce con `push.default=simple`
   (default di git): proporre `git push <remote> HEAD:<upstream>`.
@@ -876,7 +923,7 @@ come git:
 - **Cherry-pick di più commit con lo stesso timestamp**: applicati nell'ordine giusto
   (`rev-list --no-walk=sorted` non li ha scambiati, nessun conflitto).
 - **Stage di righe su file con spazi, lettere accentate e virgolette nel nome**: la patch viene
-  applicata (vedi 21 per l'eccezione delle tabulazioni).
+  applicata; dal punto 21 anche con tabulazioni e barre rovesciate nel nome.
 - **Lati del conflitto durante un rebase**: A = `HEAD` (stage 2, `--ours`), B = il commit ripreso
   (`REBASE_HEAD`, stage 3, `--theirs`); etichette e "Take all" coerenti.
 - **Push senza upstream**: usa `branch.<name>.pushRemote`, poi `remote.pushDefault`, poi

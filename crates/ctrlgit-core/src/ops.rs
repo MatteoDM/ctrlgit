@@ -119,10 +119,6 @@ pub fn pull(root: &str, mode: PullMode, autostash: bool) -> AppResult<()> {
     Ok(())
 }
 
-/// Environment of the push commands: git's messages in English, so a rejection is recognised
-/// (`is_push_rejection` in the UI) whatever the user's language.
-const PUSH_ENV: [(&str, &str); 1] = [("LC_ALL", "C")];
-
 pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
     let with_lease = matches!(force, Some("forceWithLease") | Some("--force-with-lease"));
     let mut force_args: Vec<String> = Vec::new();
@@ -156,45 +152,62 @@ pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
         }
         let mut args = vec!["push"];
         args.extend(force_args.iter().map(String::as_str));
-        git_exec_env(root, &args, &PUSH_ENV)?;
+        git_exec(root, &args)?;
         return Ok(());
     }
 
-    let configured_remote = [
-        format!("branch.{}.pushRemote", branch),
-        "remote.pushDefault".to_string(),
-        format!("branch.{}.remote", branch),
-    ]
-    .iter()
-    .find_map(|key| git_exec(root, &["config", "--get", key]).ok())
-    .map(|remote| remote.trim().to_string())
-    .filter(|remote| !remote.is_empty() && remote != ".");
-
-    let remotes = git_exec(root, &["remote"])?;
-    let remote_names: Vec<&str> = remotes
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    let remote = configured_remote
-        .or_else(|| remote_names.iter().find(|remote| **remote == "origin").map(|s| (*s).to_string()))
-        .or_else(|| {
-            (remote_names.len() == 1).then(|| remote_names[0].to_string())
-        })
-        .ok_or_else(|| {
-            let message = if remote_names.is_empty() {
-                "No remote is configured; add a remote before pushing."
-            } else {
-                "This branch has no upstream and multiple remotes are configured. Set branch.<name>.pushRemote or remote.pushDefault."
-            };
-            AppError::GitError(message.to_string())
-        })?;
+    let remote = push_remote(root, Some(&branch)).map_err(|_| {
+        let message = if git_exec(root, &["remote"]).is_ok_and(|remotes| remotes.trim().is_empty()) {
+            "No remote is configured; add a remote before pushing."
+        } else {
+            "This branch has no upstream and multiple remotes are configured. Set branch.<name>.pushRemote or remote.pushDefault."
+        };
+        AppError::GitError(message.to_string())
+    })?;
 
     let mut args = vec!["push"];
     args.extend(force_args.iter().map(String::as_str));
     args.extend(["--set-upstream", remote.as_str(), branch.as_str()]);
-    git_exec_env(root, &args, &PUSH_ENV)?;
+    git_exec(root, &args)?;
     Ok(())
+}
+
+/// The remote `git push` sends `branch` to: `branch.<name>.pushRemote`, `remote.pushDefault`,
+/// `branch.<name>.remote`, then `origin`, as git chooses, or the only remote when there is no
+/// `origin`. Without a branch (detached HEAD) only `remote.pushDefault` applies. An error when
+/// none of those gives one: no remote, or several and none chosen.
+pub fn push_remote(root: &str, branch: Option<&str>) -> AppResult<String> {
+    let mut keys = vec!["remote.pushDefault".to_string()];
+    if let Some(branch) = branch {
+        keys.insert(0, format!("branch.{branch}.pushRemote"));
+        keys.push(format!("branch.{branch}.remote"));
+    }
+    let configured = keys
+        .iter()
+        .find_map(|key| git_exec(root, &["config", "--get", key]).ok())
+        .map(|remote| remote.trim().to_string())
+        .filter(|remote| !remote.is_empty() && remote != ".");
+    if let Some(remote) = configured {
+        return Ok(remote);
+    }
+    let remotes = git_exec(root, &["remote"])?;
+    let names: Vec<&str> = remotes.lines().map(str::trim).filter(|s| !s.is_empty()).collect();
+    match names[..] {
+        [] => Err(AppError::GitError("No remote is configured; add a remote first.".to_string())),
+        [only] => Ok(only.to_string()),
+        _ if names.contains(&"origin") => Ok("origin".to_string()),
+        _ => Err(AppError::GitError(format!(
+            "There are several remotes ({}) and none is set for this branch: set remote.pushDefault.",
+            names.join(", ")
+        ))),
+    }
+}
+
+/// The remote tags are pushed to and deleted from: the one `git push` uses for the current
+/// branch ([`push_remote`]), so a fork whose branch pushes to `upstream`, or a repository with no
+/// `origin`, gets its tags in the same place.
+pub fn tag_remote(root: &str) -> AppResult<String> {
+    push_remote(root, current_branch_name(root).as_deref())
 }
 
 /// The `--force-with-lease=<remote ref>:<sha>` of a safe force push of `branch`, after checking
@@ -374,12 +387,12 @@ pub fn delete_remote_branch(root: &str, remote_branch: &str) -> AppResult<()> {
         .trim();
     let parts: Vec<&str> = clean.splitn(2, '/').collect();
     let (remote, branch) = if parts.len() == 2 {
-        (parts[0], parts[1])
+        (parts[0].to_string(), parts[1])
     } else {
-        ("origin", clean)
+        (push_remote(root, Some(clean))?, clean)
     };
     if !branch.is_empty() {
-        git_exec(root, &["push", remote, "--delete", branch])?;
+        git_exec(root, &["push", &remote, "--delete", branch])?;
     }
     Ok(())
 }
@@ -398,12 +411,14 @@ pub fn delete_tag(root: &str, name: &str) -> AppResult<()> {
     Ok(())
 }
 
-pub fn push_tag(root: &str, name: &str) -> AppResult<()> {
-    git_exec(root, &["push", "origin", name])?;
+/// Pushes tag `name` to [`tag_remote`]; returns that remote.
+pub fn push_tag(root: &str, name: &str) -> AppResult<String> {
+    let remote = tag_remote(root)?;
+    git_exec(root, &["push", &remote, &format!("refs/tags/{name}")])?;
     if let Ok(commit) = git_exec(root, &["rev-parse", &format!("{name}^{{commit}}")]) {
-        let _ = crate::remote_tags::remember_remote_tag(root, "origin", name, commit.trim());
+        let _ = crate::remote_tags::remember_remote_tag(root, &remote, name, commit.trim());
     }
-    Ok(())
+    Ok(remote)
 }
 
 /// Recreates a local tag from a remote, e.g. one that was deleted only locally.
@@ -413,16 +428,16 @@ pub fn fetch_remote_tag(root: &str, remote: &str, tag: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Deletes tag `tag_name` from `remote`, or from [`tag_remote`] when `remote` is empty.
 pub fn delete_remote_tag(root: &str, remote: &str, tag_name: &str) -> AppResult<()> {
-    let remote = if remote.trim().is_empty() {
-        "origin"
-    } else {
-        remote.trim()
+    let remote = match remote.trim() {
+        "" => tag_remote(root)?,
+        remote => remote.to_string(),
     };
     let tag = tag_name.trim();
     if !tag.is_empty() {
-        git_exec(root, &["push", remote, "--delete", tag])?;
-        let _ = crate::remote_tags::forget_remote_tag(root, remote, tag);
+        git_exec(root, &["push", &remote, "--delete", &format!("refs/tags/{tag}")])?;
+        let _ = crate::remote_tags::forget_remote_tag(root, &remote, tag);
     }
     Ok(())
 }
@@ -453,35 +468,15 @@ pub fn cherry_pick(root: &str, hash: &str) -> AppResult<()> {
 }
 
 pub fn cherry_pick_multiple(root: &str, hashes: &[String]) -> AppResult<()> {
-    if hashes.is_empty() {
-        return Ok(());
-    }
-    let mut rev_list_args = vec!["rev-list", "--no-walk=sorted", "--reverse"];
-    let hash_slices: Vec<&str> = hashes.iter().map(|s| s.as_str()).collect();
-    rev_list_args.extend_from_slice(&hash_slices);
+    cherry_pick_with_mainline(root, hashes, None)
+}
 
-    let sorted_hashes: Vec<String> = match git_exec(root, &rev_list_args) {
-        Ok(output) => {
-            let list: Vec<String> = output
-                .lines()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            if list.is_empty() {
-                hashes.to_vec()
-            } else {
-                list
-            }
-        }
-        Err(_) => hashes.to_vec(),
-    };
-
-    let mut cp_args = vec!["cherry-pick"];
-    for h in &sorted_hashes {
-        cp_args.push(h.as_str());
-    }
-    git_exec(root, &cp_args)?;
-    Ok(())
+/// Cherry-picks `hashes`, oldest first. A merge commit is applied as the changes it brought to
+/// its parent number `mainline` (`git cherry-pick -m`: 1 is the branch it was merged into, so
+/// the merged branch's changes are picked); without one a merge is refused with a sentence
+/// saying so, instead of git's "is a merge but no -m option was given".
+pub fn cherry_pick_with_mainline(root: &str, hashes: &[String], mainline: Option<u32>) -> AppResult<()> {
+    replay_commits(root, "cherry-pick", hashes, mainline, true)
 }
 
 pub fn revert(root: &str, hash: &str) -> AppResult<()> {
@@ -490,13 +485,69 @@ pub fn revert(root: &str, hash: &str) -> AppResult<()> {
 }
 
 pub fn revert_multiple(root: &str, hashes: &[String]) -> AppResult<()> {
+    revert_with_mainline(root, hashes, None)
+}
+
+/// Reverts `hashes`, newest first. A merge commit is reverted against its parent number
+/// `mainline` (`git revert -m`: 1 is the branch it was merged into, so what the merge brought
+/// goes away); without one a merge is refused with a sentence saying so.
+pub fn revert_with_mainline(root: &str, hashes: &[String], mainline: Option<u32>) -> AppResult<()> {
+    replay_commits(root, "revert", hashes, mainline, false)
+}
+
+/// The merge commits among `hashes`, each with its parents, first parent first.
+pub fn merge_commits_among(root: &str, hashes: &[String]) -> AppResult<Vec<(String, Vec<String>)>> {
+    if hashes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args = vec!["rev-list", "--no-walk=unsorted", "--min-parents=2", "--parents"];
+    args.extend(hashes.iter().map(String::as_str));
+    Ok(git_exec(root, &args)?
+        .lines()
+        .filter_map(|line| {
+            let mut ids = line.split_whitespace().map(str::to_string);
+            Some((ids.next()?, ids.collect()))
+        })
+        .collect())
+}
+
+fn replay_commits(
+    root: &str,
+    command: &str,
+    hashes: &[String],
+    mainline: Option<u32>,
+    oldest_first: bool,
+) -> AppResult<()> {
     if hashes.is_empty() {
         return Ok(());
     }
-    let mut rev_list_args = vec!["rev-list", "--no-walk=sorted"];
-    let hash_slices: Vec<&str> = hashes.iter().map(|s| s.as_str()).collect();
-    rev_list_args.extend_from_slice(&hash_slices);
+    let merges = merge_commits_among(root, hashes)?;
+    let mainline_arg = match (merges.first(), mainline) {
+        (Some((merge, _)), None) => {
+            return Err(AppError::GitError(format!(
+                "Commit {} is a merge: choose which parent's side to keep to {command} it.",
+                &merge[..7.min(merge.len())]
+            )));
+        }
+        (Some(_), Some(parent)) => {
+            if let Some((merge, parents)) = merges.iter().find(|(_, parents)| parents.len() < parent as usize) {
+                return Err(AppError::GitError(format!(
+                    "Merge {} has {} parents, not {parent}.",
+                    &merge[..7.min(merge.len())],
+                    parents.len()
+                )));
+            }
+            // git >= 2.21 takes -m for the commits in the list that are not merges, too.
+            Some(parent.to_string())
+        }
+        (None, _) => None,
+    };
 
+    let mut rev_list_args = vec!["rev-list", "--no-walk=sorted"];
+    if oldest_first {
+        rev_list_args.push("--reverse");
+    }
+    rev_list_args.extend(hashes.iter().map(String::as_str));
     let sorted_hashes: Vec<String> = match git_exec(root, &rev_list_args) {
         Ok(output) => {
             let list: Vec<String> = output
@@ -513,11 +564,15 @@ pub fn revert_multiple(root: &str, hashes: &[String]) -> AppResult<()> {
         Err(_) => hashes.to_vec(),
     };
 
-    let mut rev_args = vec!["revert", "--no-edit"];
-    for h in &sorted_hashes {
-        rev_args.push(h.as_str());
+    let mut args = vec![command];
+    if command == "revert" {
+        args.push("--no-edit");
     }
-    git_exec(root, &rev_args)?;
+    if let Some(parent) = mainline_arg.as_deref() {
+        args.extend(["-m", parent]);
+    }
+    args.extend(sorted_hashes.iter().map(String::as_str));
+    git_exec(root, &args)?;
     Ok(())
 }
 
@@ -640,6 +695,44 @@ fn branch_at(root: &str, rev: &str) -> Option<String> {
     })
 }
 
+/// The string that starts a comment line in a commit message: `core.commentString`, else
+/// `core.commentChar`, else `#`. `auto` (git picks a character the message does not use) is
+/// returned as is.
+fn comment_string(root: &str) -> String {
+    let get = |key: &str| {
+        if crate::git::inproc::enabled() {
+            match crate::git::inproc::config_string(root, key) {
+                Ok(value) => return value,
+                Err(e) => log::debug!("in-process config --get {key} fell back to git: {e}"),
+            }
+        }
+        git_exec(root, &["config", "--get", key]).ok()
+    };
+    ["core.commentString", "core.commentChar"]
+        .iter()
+        .find_map(|key| get(key))
+        .map(|value| value.trim_end_matches(['\r', '\n']).to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "#".to_string())
+}
+
+/// The message git prepared for a stopped merge, rebase, cherry-pick or revert without the
+/// comment block it appends at the end (`# Conflicts:` and the conflicted files). Only that
+/// block goes: lines of the message itself that start with the comment character, such as a
+/// `## Summary` heading or `#123`, stay. `comment` is [`comment_string`]; with `auto`, the
+/// character in front of `Conflicts:` is taken.
+pub fn without_conflicts_comment(text: &str, comment: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let block = (0..lines.len()).rev().find(|&index| {
+        lines[index].strip_suffix(" Conflicts:").is_some_and(|prefix| {
+            !prefix.is_empty()
+                && (comment == "auto" || prefix == comment)
+                && lines[index + 1..].iter().all(|after| after.trim().is_empty() || after.starts_with(prefix))
+        })
+    });
+    lines[..block.unwrap_or(lines.len())].join("\n").trim().to_string()
+}
+
 fn current_branch_name(root: &str) -> Option<String> {
     if crate::git::inproc::enabled() {
         match crate::git::inproc::head_branch(root) {
@@ -664,14 +757,7 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
         "MERGE_MSG"
     };
     let message = read(message_file)
-        .map(|text| {
-            text.lines()
-                .filter(|line| !line.starts_with('#'))
-                .collect::<Vec<_>>()
-                .join("\n")
-                .trim()
-                .to_string()
-        })
+        .map(|text| without_conflicts_comment(&text, &comment_string(root)))
         .filter(|text| !text.is_empty());
     let current = || current_branch_name(root).unwrap_or_else(|| "HEAD".to_string());
     let (source, target) = match kind {
@@ -895,7 +981,8 @@ fn continue_operation_with(root: &str, kind: &str, message: Option<&str>, skip_h
     match kind {
         "merge" => match message.map(str::trim).filter(|message| !message.is_empty()) {
             Some(message) => {
-                git_exec_stdin(root, &["commit", "--cleanup=strip", "-F", "-"], message)?;
+                // As typed in the box: its lines starting with `#` are part of it.
+                git_exec_stdin(root, &["commit", "--cleanup=whitespace", "-F", "-"], message)?;
             }
             None => {
                 git_exec_env(root, &["commit", "--no-edit"], &no_editor)?;
@@ -909,12 +996,36 @@ fn continue_operation_with(root: &str, kind: &str, message: Option<&str>, skip_h
             } else {
                 None
             };
-            let mut args: Vec<&str> = match &hooks_path {
+            let hooks: Vec<&str> = match &hooks_path {
                 Some(hooks_path) => vec!["-c", hooks_path.as_str()],
                 None => Vec::new(),
             };
-            args.extend([kind, "--continue"]);
-            let result = git_exec_env(root, &args, &no_editor);
+            // The message written above is the one typed in the box, without git's comments:
+            // its lines starting with `#` are kept. A rebase commits it through the editor, so
+            // `scissors` cuts only the template git appends below its `>8` line. A cherry-pick
+            // or revert continued by git commits with `--cleanup=strip` whatever the
+            // configuration says: the stopped commit is committed here, as git does it but with
+            // `whitespace`, and git goes on with the commits left, if any.
+            let typed = message.is_some_and(|message| !message.trim().is_empty());
+            let result = if typed && kind != "rebase" {
+                let mut commit = hooks.clone();
+                commit.extend(["commit", "--no-edit", "--cleanup=whitespace"]);
+                git_exec_env(root, &commit, &no_editor).and_then(|_| {
+                    if crate::git::gitdir::detect_operation(Path::new(root)).as_deref() != Some(kind) {
+                        return Ok(String::new());
+                    }
+                    let mut next = hooks.clone();
+                    next.extend([kind, "--continue"]);
+                    git_exec_env(root, &next, &no_editor)
+                })
+            } else {
+                let mut args = hooks.clone();
+                if typed {
+                    args.extend(["-c", "commit.cleanup=scissors"]);
+                }
+                args.extend([kind, "--continue"]);
+                git_exec_env(root, &args, &no_editor)
+            };
             if kind == "rebase" {
                 crate::interactive_rebase::clean_rebase_work_dir(root);
             }
@@ -1267,7 +1378,8 @@ pub fn resolve_conflict_with_side(root: &str, path: &str, use_current: bool) -> 
 
 pub fn mark_conflict_resolved(root: &str, path: &str) -> AppResult<()> {
     let literal_path = format!(":(literal){path}");
-    if resolved_file_exists(root, path)? {
+    let marker_size = conflict_marker_sizes_to_check(root, &[path]).get(path).copied().unwrap_or(7);
+    if resolved_file_exists(root, path, Some(marker_size))? {
         git_exec(root, &["add", "--", &literal_path])?;
     } else {
         git_exec(root, &["rm", "-f", "--", &literal_path])?;
@@ -1275,25 +1387,27 @@ pub fn mark_conflict_resolved(root: &str, path: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// The error of a file marked resolved with conflict markers still in it; see
+/// [`is_conflict_markers_error`].
+const CONFLICT_MARKERS_REMAIN: &str =
+    "Conflict markers remain in the working file; resolve them before staging.";
+
+/// Whether `error` is the refusal to mark a file resolved because it still has conflict
+/// markers, which [`mark_conflicts_resolved_with_markers`] can override.
+pub fn is_conflict_markers_error(error: &AppError) -> bool {
+    matches!(error, AppError::General(message) if message == CONFLICT_MARKERS_REMAIN)
+}
+
 /// Checks that `path` is a conflict that can be staged as it is on disk: whether it still
-/// exists (staged with `git add`) or was deleted (`git rm`). Conflict markers left in it are an
-/// error.
-fn resolved_file_exists(root: &str, path: &str) -> AppResult<bool> {
+/// exists (staged with `git add`) or was deleted (`git rm`). Conflict markers of `marker_size`
+/// left in it are an error; with `None` they are allowed.
+fn resolved_file_exists(root: &str, path: &str, marker_size: Option<usize>) -> AppResult<bool> {
     conflict_stage_numbers(root, path)?;
     let file_path = std::path::Path::new(root).join(path);
     match std::fs::read_to_string(file_path) {
         Ok(content) => {
-            if content.lines().any(|line| {
-                let marker = line.trim_start();
-                marker.starts_with("<<<<<<<")
-                    || marker.starts_with("|||||||")
-                    || marker == "======="
-                    || marker.starts_with(">>>>>>>")
-            }) {
-                return Err(AppError::General(
-                    "Conflict markers remain in the working file; resolve them before staging."
-                        .to_string(),
-                ));
+            if marker_size.is_some_and(|size| crate::mergetool::has_conflict_markers_of_size(&content, size)) {
+                return Err(AppError::General(CONFLICT_MARKERS_REMAIN.to_string()));
             }
             Ok(true)
         }
@@ -1308,10 +1422,40 @@ fn resolved_file_exists(root: &str, path: &str) -> AppResult<bool> {
 /// refuses is retried file by file, so the others are still staged. Returns the files that
 /// could not be marked, with why.
 pub fn mark_conflicts_resolved(root: &str, paths: &[String]) -> Vec<(String, AppError)> {
+    mark_conflicts_resolved_checked(root, paths, false)
+}
+
+/// [`mark_conflicts_resolved`] even when conflict markers remain in them, as `git add` does:
+/// for a file whose content really has marker-like lines, after the user confirmed.
+pub fn mark_conflicts_resolved_with_markers(root: &str, paths: &[String]) -> Vec<(String, AppError)> {
+    mark_conflicts_resolved_checked(root, paths, true)
+}
+
+/// The marker size of those of `paths` that have a line that could be a conflict marker, read
+/// with one `git check-attr` and only when there is such a file; the others use the default.
+fn conflict_marker_sizes_to_check(root: &str, paths: &[&str]) -> std::collections::HashMap<String, usize> {
+    let suspects: Vec<&str> = paths
+        .iter()
+        .copied()
+        .filter(|path| {
+            std::fs::read_to_string(Path::new(root).join(path))
+                .is_ok_and(|text| crate::mergetool::may_have_conflict_markers(&text))
+        })
+        .collect();
+    crate::mergetool::conflict_marker_sizes(root, &suspects)
+}
+
+fn mark_conflicts_resolved_checked(root: &str, paths: &[String], allow_markers: bool) -> Vec<(String, AppError)> {
     let mut failures = Vec::new();
     let (mut add, mut remove) = (Vec::new(), Vec::new());
+    let sizes = if allow_markers {
+        Default::default()
+    } else {
+        conflict_marker_sizes_to_check(root, &paths.iter().map(String::as_str).collect::<Vec<_>>())
+    };
     for path in paths {
-        match resolved_file_exists(root, path) {
+        let marker_size = (!allow_markers).then(|| sizes.get(path).copied().unwrap_or(7));
+        match resolved_file_exists(root, path, marker_size) {
             Ok(true) => add.push(path.clone()),
             Ok(false) => remove.push(path.clone()),
             Err(error) => failures.push((path.clone(), error)),
@@ -1720,8 +1864,10 @@ pub fn discard_all(root: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Commits with `message` as typed: lines starting with `#` are kept, whatever
+/// `commit.cleanup` says (it is meant for the editor, where such lines are git's comments).
 pub fn commit_changes(root: &str, message: &str, amend: bool) -> AppResult<()> {
-    let mut args = vec!["commit", "-m", message];
+    let mut args = vec!["commit", "--cleanup=whitespace", "-m", message];
     if amend {
         args.push("--amend");
     }
@@ -1934,7 +2080,7 @@ fn file_diff_cli_bytes(
     args.push(file_path);
 
     if status == "?" {
-        if let Ok(untracked_diff) = git_exec_bytes(
+        let untracked_diff = git_exec_bytes(
             root,
             &[
                 "diff",
@@ -1945,13 +2091,28 @@ fn file_diff_cli_bytes(
                 "/dev/null",
                 file_path,
             ],
-        ) {
-            return Ok(untracked_diff);
+        );
+        match untracked_diff {
+            Ok(diff) => return Ok(diff),
+            // Added to the index since the list was read: its diff is the staged one below.
+            Err(error) => {
+                let output = git_exec_bytes(root, &args)?;
+                return if output.is_empty() { Err(error) } else { Ok(output) };
+            }
         }
     }
 
-    let output = git_exec_bytes(root, &args).unwrap_or_default();
-    Ok(output)
+    // An error (a path git refuses, a repository it cannot read) is not "no differences".
+    git_exec_bytes(root, &args).or_else(|error| {
+        // Against HEAD on a branch with no commit yet: against the empty tree, which is what
+        // HEAD holds (`git diff HEAD` says "bad revision").
+        if !matches!(source, DiffSource::Worktree) || git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
+            return Err(error);
+        }
+        let empty_tree = git_exec_stdin(root, &["hash-object", "-t", "tree", "--stdin"], "")?;
+        let args: Vec<&str> = args.iter().map(|arg| if *arg == "HEAD" { empty_tree.trim() } else { arg }).collect();
+        git_exec_bytes(root, &args)
+    })
 }
 
 /// [`get_change_diff`] read in another encoding than UTF-8: `encoding` names it, or is
@@ -2143,6 +2304,34 @@ fn numbered_hunk_lines(lines: &[String]) -> impl Iterator<Item = (usize, &String
         }
         (index, line)
     })
+}
+
+/// A path in a `---`/`+++` line as git writes it: between double quotes, with C escapes, when
+/// it has a tab, a newline, another control character, a double quote or a backslash; as it is
+/// otherwise. Unquoted, `git apply` reads a name only up to a tab, so `a\tb.txt` became `a`.
+fn patch_path(prefix: &str, path: &str) -> String {
+    if !path.chars().any(|c| c.is_control() || c == '"' || c == '\\') {
+        return format!("{prefix}{path}");
+    }
+    let mut quoted = format!("\"{prefix}");
+    for c in path.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\t' => quoted.push_str("\\t"),
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            c if c.is_control() => {
+                let mut bytes = [0; 4];
+                for byte in c.encode_utf8(&mut bytes).bytes() {
+                    quoted.push_str(&format!("\\{byte:03o}"));
+                }
+            }
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 pub fn build_selected_patch(
@@ -2353,13 +2542,14 @@ pub fn build_selected_patch(
         return None;
     }
 
+    let (old_name, new_name) = (patch_path("a/", file_path), patch_path("b/", file_path));
     let mut full_patch = String::new();
     if is_new_file {
-        full_patch.push_str(&format!("--- /dev/null\n+++ b/{}\n", file_path));
+        full_patch.push_str(&format!("--- /dev/null\n+++ {new_name}\n"));
     } else if is_deleted_file {
-        full_patch.push_str(&format!("--- a/{}\n+++ /dev/null\n", file_path));
+        full_patch.push_str(&format!("--- {old_name}\n+++ /dev/null\n"));
     } else {
-        full_patch.push_str(&format!("--- a/{}\n+++ b/{}\n", file_path, file_path));
+        full_patch.push_str(&format!("--- {old_name}\n+++ {new_name}\n"));
     }
 
     for h in patch_hunks {
@@ -2754,7 +2944,7 @@ pub fn reword_commit(root: &str, hash: &str, message: &str) -> AppResult<()> {
         .to_string();
     let head = git_exec(root, &["rev-parse", "HEAD"])?.trim().to_string();
     if target == head {
-        git_exec_stdin(root, &["commit", "--amend", "--cleanup=strip", "-F", "-"], message)?;
+        git_exec_stdin(root, &["commit", "--amend", "--cleanup=whitespace", "-F", "-"], message)?;
         return Ok(());
     }
     let branch = current_branch_name(root).ok_or_else(|| {
@@ -3583,6 +3773,7 @@ pub fn clone_repository_with_progress(
     let git_bin = crate::git::exec::find_git()?;
     let mut cmd = Command::new(&git_bin);
     crate::git::exec::hide_console_window(&mut cmd);
+    crate::git::exec::english_messages(&mut cmd);
     cmd.current_dir(parent_dir)
         .args(&str_args)
         // No prompt can be answered from here: a remote that needs one fails instead of hanging.
@@ -3731,6 +3922,27 @@ fn log_git_command_for_clone(
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn only_the_conflicts_block_git_appends_is_cut_from_the_message() {
+        let git_wrote = "Fix it\n\n## Summary\n#123 fixed\n\n# Conflicts:\n#\ta.txt\n#\tb.txt\n";
+        assert_eq!(without_conflicts_comment(git_wrote, "#"), "Fix it\n\n## Summary\n#123 fixed");
+        // core.commentChar=; and auto: the block starts with that character.
+        let semicolon = "Fix it\n#123\n\n; Conflicts:\n;\ta.txt\n";
+        assert_eq!(without_conflicts_comment(semicolon, ";"), "Fix it\n#123");
+        assert_eq!(without_conflicts_comment(semicolon, "auto"), "Fix it\n#123");
+        assert_eq!(without_conflicts_comment(semicolon, "#"), semicolon.trim(), "another character's block is text");
+        // No block: nothing is cut, not even a last line starting with `#`.
+        assert_eq!(without_conflicts_comment("Merge x\n\n#7\n", "#"), "Merge x\n\n#7");
+    }
+
+    #[test]
+    fn paths_git_would_quote_are_quoted_in_patch_headers() {
+        assert_eq!(patch_path("a/", "my file.txt"), "a/my file.txt");
+        assert_eq!(patch_path("b/", "caffè.txt"), "b/caffè.txt");
+        assert_eq!(patch_path("a/", "tab\there.txt"), r#""a/tab\there.txt""#);
+        assert_eq!(patch_path("b/", "q\"uote\\x\u{1}"), r#""b/q\"uote\\x\001""#);
+    }
 
     #[test]
     fn autocrlf_is_set_and_removed_in_the_repository_config() {

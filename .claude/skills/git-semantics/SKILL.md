@@ -63,9 +63,39 @@ cherry-pick); skipping them is the user's choice — the opt-in
 
 **Commit messages.** A message typed in the GUI is never lost to a refused commit: the commit
 job carries it (`JobFollowUp::Commit`) and puts it back when git fails (a hook, no identity).
-Amend starts from the last commit's message and warns when that commit is pushed. Tests:
+Amend starts from the last commit's message and warns when that commit is pushed. A message
+typed in a box is recorded as typed: `--cleanup=whitespace` (never `strip`, which cuts `## Summary`
+and `#123`), `-c commit.cleanup=scissors` for a continued rebase, and for a continued cherry-pick
+or revert a `git commit --no-edit --cleanup=whitespace` before `--continue` (git's own continue
+forces `--cleanup=strip`). From git's prepared message only the trailing `# Conflicts:` block is
+removed (`ops::without_conflicts_comment`, with `core.commentChar`). Tests:
 `e2e_a_refused_commit_keeps_its_message`,
-`e2e_amend_starts_from_the_last_message_and_warns_when_pushed`.
+`e2e_amend_starts_from_the_last_message_and_warns_when_pushed`,
+`messages_typed_in_the_app_keep_their_lines_starting_with_hash`,
+`lines_starting_with_hash_stay_in_the_messages_written_in_the_app`.
+
+**Merge commits.** `git revert` and `git cherry-pick` of a merge need `-m <parent>`: the UI asks
+which parent's side to keep (`PromptModal::ReplayMerge`, default 1) and calls
+`ops::revert_with_mainline` / `ops::cherry_pick_with_mainline`; without a parent a merge is refused
+with a sentence. A menu entry ends with "..." only when a window opens before git runs. Tests:
+`a_merge_commit_is_reverted_or_cherry_picked_against_the_chosen_parent`,
+`e2e_reverting_a_merge_asks_which_parent_to_keep`.
+
+**Conflict markers.** A conflict marker is a line starting at column 0 with exactly
+`conflict-marker-size` (default 7) `<` or `>` followed by a space or the end of the line, as
+`git diff --check` reads them (`mergetool::has_conflict_markers_of_size`); `=======` alone is a
+heading underline. A file that still has one is staged only after **Mark resolved anyway**.
+Tests: `a_heading_underline_or_an_indented_marker_is_not_a_conflict`,
+`leftover_markers_block_mark_resolved_until_confirmed`,
+`e2e_files_with_leftover_markers_are_marked_resolved_only_when_confirmed`.
+
+**Remotes.** Never hard-code `origin`: use `ops::push_remote` (what `git push` picks for the
+branch) or `ops::tag_remote`, and say so when several remotes leave it ambiguous. Test:
+`tags_go_to_the_remote_the_branch_pushes_to`.
+
+**Patches.** Paths in `---`/`+++` lines are written as git writes them (`ops::patch_path`: C
+quotes for tabs, newlines, control characters, `"` and `\`). Test:
+`lines_of_a_file_with_a_tab_in_its_name_are_staged`.
 
 **User configuration wins.** Don't pass flags that override what the user configured in git
 (`pull.rebase`, `pull.ff`, `push.default`, `submodule.recurse`) unless the user chose so in
@@ -78,8 +108,12 @@ git's `submodule.recurse` unless *Update submodules after checkout* is on, and e
 **Errors.** Never `let _ =` the result of a step the user believes happened (a fast-forward, a
 submodule update): report it — `ops::checkout` returns the status line, saying when the local
 branch was not moved and why. Don't recognise git errors by their English text without forcing
-the messages to English (`LC_ALL=C`, as `ops::push` does), since git is localised.
-*(Open elsewhere: audit item 14.)* Tests: `checkout_of_a_remote_branch_*`.
+the messages to English, since git is localised: every git CtrlGit starts goes through
+`git::exec::english_messages` (`LC_MESSAGES=C`, `LANGUAGE` removed, a `LC_ALL` moved to `LANG`),
+so a new `Command::new(git)` must call it too. A `git diff` that fails is an error shown in the
+diff panel, never an empty diff. Tests: `checkout_of_a_remote_branch_*`,
+`git_speaks_english_to_ctrlgit_in_an_italian_session` (`tests/git_messages_locale.rs`),
+`a_diff_git_cannot_give_is_an_error_not_an_empty_diff`.
 
 **Searching and comparing.** A query typed by the user is text (`--fixed-strings`), not a
 pattern, unless the UI says *regex*. Two commits compared go from the older to the newer, as

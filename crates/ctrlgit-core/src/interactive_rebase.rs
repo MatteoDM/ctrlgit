@@ -245,7 +245,7 @@ fn build_todo(steps: &[PlanStep], message_dir: &Path) -> AppResult<String> {
                 std::fs::write(&file, format!("{message}\n"))?;
                 todo.push_str(&format!("pick {}\n", step.hash));
                 todo.push_str(&format!(
-                    "exec git commit --amend --allow-empty --cleanup=strip --no-verify -F {}\n",
+                    "exec git commit --amend --allow-empty --cleanup=whitespace --no-verify -F {}\n",
                     shell_quote(&file)
                 ));
             }

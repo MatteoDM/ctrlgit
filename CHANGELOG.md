@@ -65,6 +65,30 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the time; the older commit is now always the base.
 - Commit search read the query as a regular expression: `[WIP]` found every commit with a w, i
   or p, and `[fix` found nothing. It is now plain text.
+- With git in another language (`LANG=it_IT.UTF-8`), CtrlGit did not recognise the errors it
+  reacts to: no offer to force-delete a branch that is not fully merged, to remove a stale
+  `index.lock` or to skip an empty cherry-pick. git now runs with its messages in English
+  (`LC_MESSAGES=C`), the rest of the locale unchanged.
+- Revert and cherry-pick of a merge commit failed (*is a merge but no -m option was given*).
+  They now ask which parent's side to keep (parent 1, the branch it was merged into, by
+  default) and pass `-m`. *Revert* of ordinary commits no longer ends with "..." since it opens
+  no window.
+- Lines starting with `#` (`## Summary`, `#123 fixed`) were cut from messages typed for a
+  reword, a merge commit or a continued rebase, cherry-pick or revert, and from the message
+  shown while one is stopped. Messages typed in CtrlGit are now recorded as typed
+  (`--cleanup=whitespace`); only the `# Conflicts:` block git appends is left out, read with
+  `core.commentChar`.
+- A heading underlined with `=======`, or conflict markers quoted in an indented example,
+  blocked *Mark resolved*. Markers are now read as `git diff --check` reads them, with the
+  `conflict-marker-size` attribute; a file that still has some can be staged anyway after a
+  confirmation.
+- Pushing or deleting a tag always used `origin`: it failed in a repository without one and
+  went to the wrong place in a fork. Tags now go to the remote the branch pushes to, and the
+  confirmation names it.
+- An error of `git diff` showed as an empty diff (*Binary file or no differences*); the diff
+  panel now shows git's error.
+- Selected lines of a file with a tab in its name could not be staged (`git apply` read the
+  name only up to the tab): such names are now quoted in the patch, as git writes them.
 
 ### Changed
 - Rebase, cherry-pick and revert run the repository's hooks, as git does; they used to skip

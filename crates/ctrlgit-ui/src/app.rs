@@ -131,6 +131,22 @@ pub enum PromptModal {
         path: String,
         minutes: u64,
     },
+    /// Revert or cherry-pick of a selection with merge commits: which parent's side is kept
+    /// (`-m <mainline>`). `parents` lists the first merge's parents, labelled, first parent
+    /// first; `merges` is how many of `hashes` are merges.
+    ReplayMerge {
+        revert: bool,
+        hashes: Vec<String>,
+        merge: String,
+        merges: usize,
+        parents: Vec<String>,
+        mainline: u32,
+    },
+    /// Files marked resolved that still have lines git writes as conflict markers: stage them
+    /// as they are?
+    MarkResolvedWithMarkers {
+        paths: Vec<String>,
+    },
     SkipCommitConfirm {
         operation: String,
         /// The commit being skipped (short hash), when known.
@@ -154,6 +170,8 @@ pub enum PromptModal {
     },
     DeleteRemoteTagConfirm {
         tag: String,
+        /// The remote it is deleted from: [`tag_remote`].
+        remote: String,
     },
     DeleteAllBranchesConfirm {
         commit_hash: String,
@@ -212,6 +230,8 @@ enum DialogRun {
     Job(QueuedJob),
     /// Leave the repository or quit, confirmed; `wait` quits once the running Git command ends.
     Leave { target: LeaveTarget, wait: bool },
+    /// Stage these conflicted files although conflict markers remain in them.
+    MarkResolvedWithMarkers(Vec<String>),
 }
 
 /// Where the user is going when work would be lost on the way.
@@ -494,6 +514,9 @@ pub struct CtrlGitApp {
     pub diff_encoding: Option<&'static str>,
     /// The open diff, read as UTF-8, has bytes UTF-8 can't read (shown as U+FFFD).
     pub diff_has_invalid_utf8: bool,
+    /// Why git could not give the diff of the file named first, shown in the diff panel in place
+    /// of "no differences".
+    pub diff_error: Option<(String, String)>,
     /// When the open diff is shown without its whitespace-only changes: the diff shown, the
     /// diff as git gave it and where each shown line is in it, so selected lines are staged,
     /// unstaged or discarded from the real diff.
@@ -796,6 +819,7 @@ impl CtrlGitApp {
             file_encodings: HashMap::new(),
             diff_encoding: None,
             diff_has_invalid_utf8: false,
+            diff_error: None,
             diff_whitespace_hidden: None,
             views_open: (false, false),
             editor_view: CodeViewState::default(),
@@ -1840,23 +1864,37 @@ impl CtrlGitApp {
     }
 
     /// Stages conflicted files as they are on disk, then opens the next unresolved one, if any.
-    fn mark_conflicts_resolved(&mut self, paths: Vec<String>) {
-        let failures: Vec<String> = ctrlgit_core::mark_conflicts_resolved(&self.repo_root, &paths)
-            .into_iter()
-            .map(|(path, error)| format!("{path}: {error}"))
-            .collect();
-        let resolved = paths.len() - failures.len();
-        if failures.is_empty() {
+    /// Files that still look conflicted are not staged; they are listed in a dialog that can
+    /// stage them anyway (`with_markers`), as `git add` would.
+    fn mark_conflicts_resolved(&mut self, paths: Vec<String>, with_markers: bool) {
+        let failed = if with_markers {
+            ctrlgit_core::mark_conflicts_resolved_with_markers(&self.repo_root, &paths)
+        } else {
+            ctrlgit_core::mark_conflicts_resolved(&self.repo_root, &paths)
+        };
+        let (with_markers_left, other): (Vec<_>, Vec<_>) =
+            failed.into_iter().partition(|(_, error)| ctrlgit_core::is_conflict_markers_error(error));
+        let failures: Vec<String> = other.iter().map(|(path, error)| format!("{path}: {error}")).collect();
+        let resolved = paths.len() - failures.len() - with_markers_left.len();
+        let all_resolved = failures.is_empty() && with_markers_left.is_empty();
+        if all_resolved {
             self.set_status(format!("Marked {resolved} file(s) as resolved"));
+        } else if failures.is_empty() {
+            self.set_status(format!("Marked {resolved} file(s) as resolved; conflict markers remain in the others"));
         } else {
             self.set_status(format!("Could not mark as resolved: {}", failures.join("; ")));
+        }
+        if !with_markers_left.is_empty() {
+            self.prompt_modal = Some(PromptModal::MarkResolvedWithMarkers {
+                paths: with_markers_left.into_iter().map(|(path, _)| path).collect(),
+            });
         }
         let open_resolved = self
             .inspector_state
             .conflict_editor
             .as_ref()
             .is_some_and(|editor| paths.contains(&editor.path));
-        if open_resolved && failures.is_empty() {
+        if open_resolved && all_resolved {
             match get_unresolved_conflict_paths(&self.repo_root) {
                 Ok(remaining) => {
                     if let Some(next_path) = remaining.first() {
@@ -2054,6 +2092,63 @@ impl CtrlGitApp {
 
     /// Opens the interactive cherry-pick editor for `hashes`, applied on top of HEAD, or applies
     /// them right away when cherry-picks are not to be confirmed.
+    /// Asks to delete `tag` from the remote tags go to ([`tag_remote`]), or says why there is
+    /// none.
+    fn confirm_delete_remote_tag(&mut self, tag: String) {
+        match tag_remote(&self.repo_root) {
+            Ok(remote) => self.prompt_modal = Some(PromptModal::DeleteRemoteTagConfirm { tag, remote }),
+            Err(error) => self.set_status(format!("Cannot delete remote tag '{tag}': {error}")),
+        }
+    }
+
+    /// When `hashes` has merge commits, opens the dialog that asks which parent's side a revert
+    /// (`revert`) or cherry-pick keeps, as `git revert -m` / `git cherry-pick -m` need, and
+    /// returns true; a merge cannot be replayed without it.
+    fn ask_merge_parent(&mut self, revert: bool, hashes: &[String]) -> bool {
+        let merges = match merge_commits_among(&self.repo_root, hashes) {
+            Ok(merges) if !merges.is_empty() => merges,
+            Ok(_) => return false,
+            Err(error) => {
+                self.set_status(format!("Could not read the selected commits: {error}"));
+                return true;
+            }
+        };
+        let (merge, parent_ids) = merges[0].clone();
+        let branches = |hash: &str| -> Vec<String> {
+            self.repo_state
+                .as_ref()
+                .map(|repo| {
+                    repo.branches
+                        .iter()
+                        .filter(|branch| branch.hash == hash)
+                        .map(|branch| branch.name.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let parents = parent_ids
+            .iter()
+            .map(|parent| {
+                let subject = commit_message(&self.repo_root, parent)
+                    .ok()
+                    .and_then(|message| message.lines().next().map(str::to_string))
+                    .unwrap_or_default();
+                let at = branches(parent);
+                let at = if at.is_empty() { String::new() } else { format!(" ({})", at.join(", ")) };
+                format!("{} {subject}{at}", &parent[..7.min(parent.len())])
+            })
+            .collect();
+        self.prompt_modal = Some(PromptModal::ReplayMerge {
+            revert,
+            hashes: hashes.to_vec(),
+            merge,
+            merges: merges.len(),
+            parents,
+            mainline: 1,
+        });
+        true
+    }
+
     fn open_cherry_pick_editor(&mut self, hashes: &[String]) {
         let commits = match cherry_pick_plan(&self.repo_root, hashes) {
             Ok(commits) if !commits.is_empty() => commits,
@@ -3914,10 +4009,12 @@ impl eframe::App for CtrlGitApp {
             let close_if_empty = self.diff_close_if_empty.take() == Some(id);
             match result {
                 Ok(diff) if close_if_empty && diff.trim().is_empty() => {
+                    self.diff_error = None;
                     self.inspector_state.selected_file = None;
                     self.inspector_state.diff_content = None;
                 }
                 Ok(diff) => {
+                    self.diff_error = None;
                     self.diff_encoding = read_in;
                     self.diff_has_invalid_utf8 = read_in.is_none() && diff.contains('\u{FFFD}');
                     let diff: std::sync::Arc<str> = if self.config.diff_ignore_trim_whitespace && self.inspector_state.conflict_editor.is_none() {
@@ -3934,6 +4031,7 @@ impl eframe::App for CtrlGitApp {
                 Err(error) => {
                     self.inspector_state.diff_content = Some("".into());
                     self.set_status(format!("Could not load the diff of {}: {}", path, error));
+                    self.diff_error = Some((path.clone(), error));
                 }
             }
             ctx.request_repaint();
@@ -4972,7 +5070,7 @@ impl eframe::App for CtrlGitApp {
                                 self.restore_remote_tag(remote, tag);
                             }
                             SidebarAction::DeleteRemoteTagPrompt(tag) => {
-                                self.prompt_modal = Some(PromptModal::DeleteRemoteTagConfirm { tag });
+                                self.confirm_delete_remote_tag(tag);
                             }
                             SidebarAction::DeleteTag(name) => {
                                 self.queue_local_job(&format!("Deleting tag '{name}'"), None, move |root| {
@@ -4984,7 +5082,7 @@ impl eframe::App for CtrlGitApp {
                             SidebarAction::PushTag(name) => {
                                 self.queue_local_job(&format!("Pushing tag '{name}'"), None, move |root| {
                                     push_tag(root, &name)
-                                        .map(|_| format!("Pushed tag '{name}'"))
+                                        .map(|remote| format!("Pushed tag '{name}' to {remote}"))
                                         .map_err(|e| format!("Push tag failed: {e}"))
                                 });
                             }
@@ -5313,7 +5411,7 @@ impl eframe::App for CtrlGitApp {
                                             self.prompt_modal = Some(PromptModal::AbortOperationConfirm { operation });
                                         }
                                         InspectorAction::MarkResolved(paths) => {
-                                            self.mark_conflicts_resolved(paths);
+                                            self.mark_conflicts_resolved(paths, false);
                                         }
                                         InspectorAction::RestartConflicts(paths) => {
                                             self.restart_conflicts(paths);
@@ -5677,6 +5775,21 @@ impl eframe::App for CtrlGitApp {
                                 ui.centered_and_justified(|ui| {
                                     ui.spinner();
                                 });
+                            } else if let Some((_, error)) = self
+                                .diff_error
+                                .as_ref()
+                                .filter(|(path, _)| *path == file.path && diff.trim().is_empty())
+                            {
+                                ui.vertical_centered(|ui| {
+                                    ui.add_space(40.0);
+                                    ui.label(
+                                        egui::RichText::new("Git could not show the changes of this file.")
+                                            .font(font_heading())
+                                            .color(danger()),
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.label(egui::RichText::new(error).font(font_small()).color(text_muted()));
+                                });
                             } else {
                                 // Lines read in another encoding than UTF-8 can't be staged one by one.
                                 // With whitespace changes hidden, the lines are mapped back to the real diff.
@@ -5987,7 +6100,7 @@ impl eframe::App for CtrlGitApp {
                                     });
                                 }
                                 GraphAction::DeleteRemoteTagPrompt(tag) => {
-                                    self.prompt_modal = Some(PromptModal::DeleteRemoteTagConfirm { tag });
+                                    self.confirm_delete_remote_tag(tag);
                                 }
                                 GraphAction::FetchRemoteTag { remote, tag } => {
                                     self.restore_remote_tag(remote, tag);
@@ -6008,7 +6121,7 @@ impl eframe::App for CtrlGitApp {
                                 GraphAction::PushTag(name) => {
                                     self.queue_local_job(&format!("Pushing tag '{name}'"), None, move |root| {
                                         push_tag(root, &name)
-                                            .map(|_| format!("Pushed tag '{name}' to origin"))
+                                            .map(|remote| format!("Pushed tag '{name}' to {remote}"))
                                             .map_err(|e| format!("Failed to push tag '{name}': {e}"))
                                     });
                                 }
@@ -6038,7 +6151,9 @@ impl eframe::App for CtrlGitApp {
                                     self.request_destructive(DestructiveAction::DiscardAll);
                                 }
                                 GraphAction::CherryPick(hashes) => {
-                                    self.open_cherry_pick_editor(&hashes);
+                                    if !self.ask_merge_parent(false, &hashes) {
+                                        self.open_cherry_pick_editor(&hashes);
+                                    }
                                 }
                                 GraphAction::RewordCommits(hashes) => {
                                     self.open_branch_rebase_editor(&hashes, true);
@@ -6047,11 +6162,13 @@ impl eframe::App for CtrlGitApp {
                                     self.open_branch_rebase_editor(&[hash], false);
                                 }
                                 GraphAction::Revert(hashes) => {
-                                    self.queue_local_job("Reverting", None, move |root| {
-                                        revert_multiple(root, &hashes)
-                                            .map(|_| format!("Reverted {} commit(s)", hashes.len()))
-                                            .map_err(|e| format!("Revert failed: {e}"))
-                                    });
+                                    if !self.ask_merge_parent(true, &hashes) {
+                                        self.queue_local_job("Reverting", None, move |root| {
+                                            revert_multiple(root, &hashes)
+                                                .map(|_| format!("Reverted {} commit(s)", hashes.len()))
+                                                .map_err(|e| format!("Revert failed: {e}"))
+                                        });
+                                    }
                                 }
                                 GraphAction::Merge(hash) => {
                                     self.queue_local_job("Merging", None, move |root| {
@@ -6183,6 +6300,10 @@ impl eframe::App for CtrlGitApp {
                 self.queue_local_job(&label, follow_up, job);
             }
             Some(DialogRun::Destructive(action)) => self.queue_destructive(action),
+            Some(DialogRun::MarkResolvedWithMarkers(paths)) => {
+                self.mark_conflicts_resolved(paths, true);
+                self.refresh_after_git_action();
+            }
             Some(DialogRun::Leave { target: LeaveTarget::OpenRepository(path), .. }) => {
                 self.open_repository_now(path);
             }
@@ -6529,6 +6650,9 @@ fn render_prompt_modal(
                 _ => "Abort Merge",
             },
             PromptModal::SkipCommitConfirm { .. } => "Skip Commit",
+            PromptModal::MarkResolvedWithMarkers { .. } => "Conflict Markers Remain",
+            PromptModal::ReplayMerge { revert: true, .. } => "Revert Merge Commit",
+            PromptModal::ReplayMerge { revert: false, .. } => "Cherry-Pick Merge Commit",
             PromptModal::RemoveStaleLock { .. } => "Remove Git Lock File",
             PromptModal::StashSave { .. } => "Stash Changes",
             PromptModal::BranchFromStash { .. } => "Branch from Stash",
@@ -6659,6 +6783,89 @@ fn render_prompt_modal(
                                         Ok(path) => format!("Removed {path}; try again"),
                                         Err(error) => format!("Could not remove the lock file: {error}"),
                                     });
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::ReplayMerge { revert, hashes, merge, merges, parents, mainline } => {
+                        let (verb, done) = if *revert { ("Revert", "Reverted") } else { ("Cherry-pick", "Cherry-picked") };
+                        let short = &merge[..7.min(merge.len())];
+                        let what = if *merges == 1 {
+                            format!("Commit {short} is a merge.")
+                        } else {
+                            format!("{merges} of the selected commits are merges; the parent number chosen applies to each.")
+                        };
+                        ui.label(egui::RichText::new(what).color(text_primary()));
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(if *revert {
+                                "Keep the side of the parent below and undo what the merge brought from the others (git revert -m)."
+                            } else {
+                                "Apply what the merge brought to the parent below (git cherry-pick -m)."
+                            })
+                            .color(text_dim()),
+                        );
+                        ui.add_space(8.0);
+                        for (index, parent) in parents.iter().enumerate() {
+                            let number = index as u32 + 1;
+                            let hint = match number {
+                                1 => " — the branch it was merged into",
+                                2 => " — the branch that was merged",
+                                _ => "",
+                            };
+                            ui.radio_value(mainline, number, format!("Parent {number}: {parent}{hint}"));
+                        }
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button(format!("{verb} (parent {mainline})"), Tone::Accent)).clicked() {
+                                    let (revert, hashes, mainline) = (*revert, hashes.clone(), *mainline);
+                                    let count = hashes.len();
+                                    *run = DialogRun::job(queue(format!("{verb} {count} commit(s)"), None, move |root| {
+                                        let result = if revert {
+                                            revert_with_mainline(root, &hashes, Some(mainline))
+                                        } else {
+                                            cherry_pick_with_mainline(root, &hashes, Some(mainline))
+                                        };
+                                        result
+                                            .map(|()| format!("{done} {count} commit(s), keeping parent {mainline}"))
+                                            .map_err(|error| format!("{verb} failed: {error}"))
+                                    }));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::MarkResolvedWithMarkers { paths } => {
+                        ui.label(
+                            egui::RichText::new(match paths.as_slice() {
+                                [path] => format!("'{path}' still has lines that look like conflict markers (<<<<<<< or >>>>>>>)."),
+                                _ => format!("{} files still have lines that look like conflict markers (<<<<<<< or >>>>>>>).", paths.len()),
+                            })
+                            .color(text_primary()),
+                        );
+                        if paths.len() > 1 {
+                            for path in paths.iter().take(8) {
+                                ui.label(egui::RichText::new(format!("• {path}")).font(font_small()).color(text_dim()));
+                            }
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("Stage them as they are only if those lines belong to the file; otherwise resolve them first.")
+                                .color(text_dim()),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Keep resolving").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button("Mark resolved anyway", Tone::Warning)).clicked() {
+                                    *run = Some(DialogRun::MarkResolvedWithMarkers(paths.clone()));
                                     close = true;
                                 }
                             });
@@ -7260,7 +7467,7 @@ fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::DeleteRemoteTagConfirm { tag } => {
+                    PromptModal::DeleteRemoteTagConfirm { tag, remote } => {
                         ui.horizontal(|ui| {
                             let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                             paint_codicon(ui.painter(), ic_rect, Codicon::Warning, warning());
@@ -7277,15 +7484,14 @@ fn render_prompt_modal(
 
                         ui.label(
                             egui::RichText::new(format!(
-                                "Are you sure you want to delete tag '{}' from the remote origin server?",
-                                tag
+                                "Are you sure you want to delete tag '{tag}' from the remote '{remote}'?"
                             ))
                             .font(font_body())
                             .color(text_primary()),
                         );
                         ui.add_space(4.0);
                         ui.label(
-                            egui::RichText::new("⚠️ Warning: This will delete the tag from the remote repository (git push origin --delete).")
+                            egui::RichText::new(format!("⚠️ Warning: This will delete the tag from the remote repository (git push {remote} --delete)."))
                                 .font(font_small())
                                 .color(text_muted()),
                         );
@@ -7299,10 +7505,10 @@ fn render_prompt_modal(
                                 let btn_delete = solid_button("Delete Tag from Remote", Tone::Danger);
 
                                 if ui.add(btn_delete).clicked() {
-                                    let tag = tag.clone();
+                                    let (tag, remote) = (tag.clone(), remote.clone());
                                     *run = DialogRun::job(queue(format!("Deleting remote tag '{tag}'"), None, move |root| {
-                                        delete_remote_tag(root, "origin", &tag)
-                                            .map(|_| format!("Deleted remote tag '{tag}' from origin"))
+                                        delete_remote_tag(root, &remote, &tag)
+                                            .map(|_| format!("Deleted remote tag '{tag}' from {remote}"))
                                             .map_err(|e| format!("Failed to delete remote tag: {e}"))
                                     }));
                                     close = true;

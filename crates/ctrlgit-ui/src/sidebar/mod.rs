@@ -1698,7 +1698,7 @@ pub fn render_sidebar(
                         }
                         if on_origin {
                             ui.separator();
-                            if ui.button(egui::RichText::new("🗑 Delete Tag from origin...").color(danger())).clicked() {
+                            if ui.button(egui::RichText::new("🗑 Delete Tag from Remote...").color(danger())).clicked() {
                                 requested_action = Some(SidebarAction::DeleteRemoteTagPrompt(tag_name.clone()));
                                 ui.close();
                             }

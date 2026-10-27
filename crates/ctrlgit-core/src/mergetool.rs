@@ -286,11 +286,63 @@ pub struct MergeToolOutcome {
     pub markers_remain: bool,
 }
 
+/// [`has_conflict_markers_of_size`] with git's default marker size, 7.
 pub fn has_conflict_markers(text: &str) -> bool {
-    text.lines().any(|line| {
-        let line = line.trim_start();
-        line.starts_with("<<<<<<<") || line.starts_with(">>>>>>>") || line == "======="
+    has_conflict_markers_of_size(text, 7)
+}
+
+/// Whether `text` still has a conflict as git writes one: a line that starts, at its first
+/// column, with exactly `size` `<` or `>` followed by a space or the end of the line, as
+/// `git diff --check` reads markers. The `=======` and `|||||||` lines between them are not
+/// enough alone: seven `=` also underline a Markdown or reStructuredText heading, and an
+/// indented marker is text (a diff or an example in documentation).
+pub fn has_conflict_markers_of_size(text: &str, size: usize) -> bool {
+    marker_runs(text).any(|run| run == size)
+}
+
+/// The length of each run of `<` or `>` that starts a line and is followed by a space or the end
+/// of the line, at least 3 long: the lines that are conflict markers for some marker size.
+fn marker_runs(text: &str) -> impl Iterator<Item = usize> + '_ {
+    text.lines().filter_map(|line| {
+        let mark = line.chars().next().filter(|c| matches!(c, '<' | '>'))?;
+        let run = line.chars().take_while(|c| *c == mark).count();
+        (run >= 3 && line[run..].chars().next().is_none_or(char::is_whitespace)).then_some(run)
     })
+}
+
+/// Whether `text` has a line that is a conflict marker for some marker size: only then does
+/// the `conflict-marker-size` attribute need to be read.
+pub fn may_have_conflict_markers(text: &str) -> bool {
+    marker_runs(text).next().is_some()
+}
+
+/// [`has_conflict_markers_of_size`] with the marker size git uses for `path`, read only when
+/// `text` has a line that could be one.
+pub fn file_has_conflict_markers(root: &str, path: &str, text: &str) -> bool {
+    may_have_conflict_markers(text) && has_conflict_markers_of_size(text, conflict_marker_size(root, path))
+}
+
+/// The size of the conflict markers git writes in `path`: its `conflict-marker-size`
+/// attribute, or 7.
+pub fn conflict_marker_size(root: &str, path: &str) -> usize {
+    conflict_marker_sizes(root, &[path]).get(path).copied().unwrap_or(7)
+}
+
+/// [`conflict_marker_size`] of each of `paths`, with one `git check-attr`; a path whose
+/// attribute is unset is left out.
+pub fn conflict_marker_sizes(root: &str, paths: &[&str]) -> std::collections::HashMap<String, usize> {
+    if paths.is_empty() {
+        return Default::default();
+    }
+    let input: String = paths.iter().map(|path| format!("{path}\0")).collect();
+    let output = crate::git::exec::git_exec_stdin(root, &["check-attr", "-z", "--stdin", "conflict-marker-size"], &input)
+        .unwrap_or_default();
+    // `-z` prints `<path> NUL <attribute> NUL <value> NUL` for each path.
+    let fields: Vec<&str> = output.split('\0').collect();
+    fields
+        .chunks_exact(3)
+        .filter_map(|record| Some((record[0].to_string(), record[2].parse().ok().filter(|size| *size > 0)?)))
+        .collect()
 }
 
 /// Opens `path`'s conflict in the merge tool `command` and waits until the tool is closed.
@@ -312,13 +364,26 @@ pub fn run_merge_tool(root: &str, path: &str, command: &str) -> AppResult<MergeT
     Ok(MergeToolOutcome {
         tool: merge_tool_name(command),
         exit_success: status.success(),
-        markers_remain: has_conflict_markers(&merged),
+        markers_remain: file_has_conflict_markers(root, path, &merged),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markers_are_read_as_git_diff_check_reads_them() {
+        assert!(has_conflict_markers("a\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> topic\n"));
+        assert!(has_conflict_markers("<<<<<<<\n"), "a marker without a label");
+        assert!(has_conflict_markers("x\n>>>>>>> topic\r\n"), "a CRLF file");
+        assert!(!has_conflict_markers("Install\n=======\n"), "a heading underline");
+        assert!(!has_conflict_markers("    <<<<<<< HEAD\n    >>>>>>> topic\n"), "indented: an example");
+        assert!(!has_conflict_markers("<<<<<<<< eight\n<<<<<<<x\n"), "not seven followed by a space");
+        assert!(has_conflict_markers_of_size("<<<<<<<<<< HEAD\n", 10));
+        assert!(!has_conflict_markers_of_size("<<<<<<< HEAD\n", 10));
+        assert!(may_have_conflict_markers("<<<<<<<<<< HEAD\n") && !may_have_conflict_markers("=======\n"));
+    }
 
     #[test]
     fn commands_split_like_a_shell_without_running_one() {

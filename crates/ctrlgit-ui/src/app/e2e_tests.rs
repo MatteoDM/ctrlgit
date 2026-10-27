@@ -5917,3 +5917,70 @@ fn e2e_graph_search_highlights_matching_commits_and_steps_through_them() {
         });
     });
 }
+
+#[test]
+fn e2e_reverting_a_merge_asks_which_parent_to_keep() {
+    // docs/GIT_SEMANTICS_AUDIT.md, 15: git refuses to revert a merge without `-m`.
+    run_isolated("e2e_reverting_a_merge_asks_which_parent_to_keep", |area| {
+        // The uncommitted change to dir/b.txt comes along: no commit here touches it.
+        let repo = fixture_repo(area);
+        git(&repo, &["checkout", "-qb", "topic", "HEAD~1"]);
+        fs::write(repo.join("topic.txt"), "topic\n").unwrap();
+        git(&repo, &["add", "topic.txt"]);
+        git(&repo, &["commit", "-qm", "topic work"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        git(&repo, &["merge", "-q", "--no-ff", "-m", "Merge topic", "topic"]);
+        let mut d = Driver::open(&repo);
+
+        d.context_click_label("Merge topic");
+        d.click_label("Revert 1 commit(s)...");
+        assert!(matches!(d.app.prompt_modal, Some(PromptModal::ReplayMerge { revert: true, mainline: 1, .. })));
+        d.settle();
+        assert!(d.visible_labels().iter().any(|label| label.starts_with("Parent 1:") && label.contains("second") && label.ends_with("the branch it was merged into")), "{:?}", d.visible_labels());
+        assert!(d.visible_labels().iter().any(|label| label.starts_with("Parent 2:") && label.contains("topic")));
+        d.click_label("Revert (parent 1)");
+        d.run_until("the revert", |app| app.prompt_modal.is_none() && !app.git_action_running);
+
+        assert!(!repo.join("topic.txt").exists(), "what the merge brought is gone");
+        assert_eq!(git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(), "Revert \"Merge topic\"");
+    });
+}
+
+#[test]
+fn e2e_files_with_leftover_markers_are_marked_resolved_only_when_confirmed() {
+    // docs/GIT_SEMANTICS_AUDIT.md, 17.
+    run_isolated("e2e_files_with_leftover_markers_are_marked_resolved_only_when_confirmed", |area| {
+        let repo = merge_conflict_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+
+        d.click_label("Mark all resolved");
+        d.run_until("the question", |app| matches!(app.prompt_modal, Some(PromptModal::MarkResolvedWithMarkers { .. })));
+        d.settle();
+        assert!(git_stdout(&repo, &["ls-files", "-u"]).contains("conflict.txt"), "nothing staged yet");
+        d.click_label("Mark resolved anyway");
+        d.run_until("the file to be staged", |app| {
+            app.prompt_modal.is_none() && app.repo_state.as_ref().is_some_and(|r| r.working.conflicts.is_empty())
+        });
+        assert!(git_stdout(&repo, &["show", ":conflict.txt"]).contains("<<<<<<<"), "staged as it is, like git add");
+    });
+}
+
+#[test]
+fn e2e_a_diff_git_cannot_give_is_shown_as_an_error() {
+    // docs/GIT_SEMANTICS_AUDIT.md, 20: it used to read "Binary file or no differences.".
+    run_isolated("e2e_a_diff_git_cannot_give_is_shown_as_an_error", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.settle();
+        let file = FileChange { status: "M".to_string(), path: "a.txt".to_string(), old_path: None };
+        d.app.inspector_state.selected_file = Some(file.clone());
+        let source = DiffSource::Compare { from: "no-such-revision".to_string(), to: "HEAD".to_string() };
+        d.app.request_file_diff(source, &file, true);
+        d.run_until("the diff to fail", |app| app.diff_error.is_some());
+        d.settle();
+        assert!(d.has("Git could not show the changes of this file."), "{:?}", d.visible_labels());
+        assert!(!d.has("Binary file or no differences."));
+    });
+}

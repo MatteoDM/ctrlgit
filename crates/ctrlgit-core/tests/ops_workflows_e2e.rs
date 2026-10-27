@@ -1887,7 +1887,9 @@ fn marking_many_conflicts_resolved_runs_a_few_git_commands() {
     let before = last_command_id();
     let failures = mark_conflicts_resolved(root, &paths);
     let commands = commands_since(&repo, before);
-    assert!(commands.len() <= 2, "{} git commands: {commands:?}", commands.len());
+    // `git add`, `git rm`, and one `git check-attr` for the marker size of the file that still
+    // looks conflicted.
+    assert!(commands.len() <= 3, "{} git commands: {commands:?}", commands.len());
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert_eq!(failures[0].0, "c29.txt", "its conflict markers are still there");
     assert_eq!(get_unresolved_conflict_paths(root).expect("list"), vec!["c29.txt".to_string()]);
@@ -2182,4 +2184,140 @@ fn a_selection_reaching_the_root_commit_compares_from_the_empty_tree() {
     let source = DiffSource::Compare { from: base.to_string(), to: head };
     let diff = get_file_diff(root, &source, "first.txt", "A").expect("diff of a root file");
     assert!(diff.contains("+first"), "{diff}");
+}
+
+/// `main` with `feature` merged into it (a merge commit adding `feature.txt`), and the
+/// merge's hash.
+fn repo_with_a_merge(area: &TestArea) -> (PathBuf, String) {
+    let repo = area.repo("repo");
+    commit_file(&repo, "base.txt", "base\n", "base");
+    git(&repo, &["checkout", "-qb", "feature"]);
+    commit_file(&repo, "feature.txt", "feature\n", "feature");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "main.txt", "main\n", "main");
+    git(&repo, &["merge", "-q", "--no-ff", "--no-edit", "feature"]);
+    let merge = git(&repo, &["rev-parse", "HEAD"]);
+    (repo, merge)
+}
+
+#[test]
+fn a_merge_commit_is_reverted_or_cherry_picked_against_the_chosen_parent() {
+    // docs/GIT_SEMANTICS_AUDIT.md, 15: git refuses a merge without -m.
+    let area = TestArea::new("merge_mainline");
+    let (repo, merge) = repo_with_a_merge(&area);
+    let root = root(&repo);
+
+    let error = revert_multiple(root, std::slice::from_ref(&merge)).expect_err("a merge needs a parent");
+    assert!(error.to_string().contains("is a merge"), "{error}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), merge, "nothing changed");
+    let merges = ctrlgit_core::ops::merge_commits_among(root, &[merge.clone(), git(&repo, &["rev-parse", "main~1"])])
+        .expect("read merges");
+    assert_eq!(merges.len(), 1);
+    assert_eq!(merges[0].1.len(), 2, "both parents, first parent first");
+    assert_eq!(merges[0].1[0], git(&repo, &["rev-parse", "main~1"]));
+    ctrlgit_core::ops::revert_with_mainline(root, std::slice::from_ref(&merge), Some(3))
+        .expect_err("there is no third parent");
+
+    // Parent 1, the branch it was merged into: what the merge brought goes away.
+    ctrlgit_core::ops::revert_with_mainline(root, std::slice::from_ref(&merge), Some(1)).expect("revert the merge");
+    assert!(!repo.join("feature.txt").exists());
+    assert!(repo.join("main.txt").exists());
+    assert_eq!(status(&repo), "");
+
+    // Cherry-picked on another branch with parent 1: the merged branch's changes arrive.
+    git(&repo, &["checkout", "-q", "-b", "elsewhere", &format!("{merge}~2")]);
+    ctrlgit_core::ops::cherry_pick_with_mainline(root, std::slice::from_ref(&merge), Some(1))
+        .expect("cherry-pick the merge");
+    assert_eq!(fs::read_to_string(repo.join("feature.txt")).unwrap(), "feature\n");
+    assert!(!repo.join("main.txt").exists());
+    assert_eq!(git(&repo, &["rev-list", "--parents", "-1", "HEAD"]).split_whitespace().count(), 2, "an ordinary commit");
+}
+
+#[test]
+fn messages_typed_in_the_app_keep_their_lines_starting_with_hash() {
+    // docs/GIT_SEMANTICS_AUDIT.md, 16, with a commit.cleanup meant for the editor.
+    let area = TestArea::new("hash_lines");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    git(&repo, &["config", "commit.cleanup", "strip"]);
+    let message = "Squashed change\n\n## Summary\n#123 fixed";
+
+    fs::write(repo.join("a.txt"), "a\n").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    commit_changes(root, message, false).expect("commit");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%B"]), message);
+
+    reword_commit(root, "HEAD", "Reworded\n\n## Notes\n#456").expect("reword HEAD");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%B"]), "Reworded\n\n## Notes\n#456");
+
+    commit_file(&repo, "b.txt", "b\n", "second");
+    let first = git(&repo, &["rev-parse", "HEAD~1"]);
+    let (base, commits) = branch_rebase_plan(root, std::slice::from_ref(&first)).expect("plan");
+    let steps: Vec<PlanStep> = commits
+        .iter()
+        .map(|commit| PlanStep {
+            hash: commit.hash.clone(),
+            action: if commit.hash == first { RebaseAction::Reword } else { RebaseAction::Pick },
+            message: (commit.hash == first).then(|| "Reworded again\n\n## Notes\n#789".to_string()),
+        })
+        .collect();
+    run_interactive_rebase(root, &RebaseTarget::Branch { base }, &steps).expect("interactive reword");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%B", "HEAD~1"]), "Reworded again\n\n## Notes\n#789");
+}
+
+#[test]
+fn tags_go_to_the_remote_the_branch_pushes_to() {
+    // docs/GIT_SEMANTICS_AUDIT.md, 19: a fork with no `origin`.
+    let area = TestArea::new("tag_remote");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    commit_file(&repo, "a.txt", "a\n", "base");
+    let bare = area.path().join("upstream.git");
+    git(area.path(), &["init", "--bare", "-q", bare.to_str().unwrap()]);
+    git(&repo, &["remote", "add", "upstream", bare.to_str().unwrap()]);
+    create_tag(root, "v1", "HEAD", None).expect("tag");
+
+    assert_eq!(push_tag(root, "v1").expect("push the tag"), "upstream");
+    assert!(git(&repo, &["ls-remote", "--tags", "upstream"]).contains("refs/tags/v1"));
+    delete_remote_tag(root, "", "v1").expect("delete it from the same remote");
+    assert!(git(&repo, &["ls-remote", "--tags", "upstream"]).is_empty());
+
+    // Two remotes, neither `origin` nor chosen: said, not guessed.
+    let other = area.path().join("other.git");
+    git(area.path(), &["init", "--bare", "-q", other.to_str().unwrap()]);
+    git(&repo, &["remote", "add", "mirror", other.to_str().unwrap()]);
+    let error = push_tag(root, "v1").expect_err("which remote?");
+    assert!(error.to_string().contains("several remotes"), "{error}");
+    git(&repo, &["config", "remote.pushDefault", "mirror"]);
+    assert_eq!(push_tag(root, "v1").expect("push to the chosen remote"), "mirror");
+    assert!(git(&repo, &["ls-remote", "--tags", "mirror"]).contains("refs/tags/v1"));
+}
+
+#[test]
+fn a_diff_git_cannot_give_is_an_error_not_an_empty_diff() {
+    // docs/GIT_SEMANTICS_AUDIT.md, 20.
+    let area = TestArea::new("diff_error");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    let head = commit_file(&repo, "a.txt", "a\n", "base");
+    let source = DiffSource::Compare { from: "no-such-revision".to_string(), to: head };
+    get_file_diff(root, &source, "a.txt", "M").expect_err("git cannot read that revision");
+}
+
+#[cfg(unix)]
+#[test]
+fn lines_of_a_file_with_a_tab_in_its_name_are_staged() {
+    // docs/GIT_SEMANTICS_AUDIT.md, 21: git reads an unquoted name only up to a tab.
+    use ctrlgit_core::ops::{SelectedPatchMode, build_selected_patch};
+    let area = TestArea::new("tab_path");
+    let repo = area.repo("repo");
+    let root = root(&repo);
+    for name in ["tab\there.txt", "back\\slash.txt", "q\"uote.txt"] {
+        commit_file(&repo, name, "one\ntwo\n", "add");
+        fs::write(repo.join(name), "one\nTWO\nthree\n").unwrap();
+        let diff = get_file_diff(root, &DiffSource::Unstaged, name, "M").expect("diff");
+        let patch = build_selected_patch(&diff, name, &selected(&[(0, 3)]), SelectedPatchMode::Stage).expect("patch");
+        stage_selected_patch(root, &patch).unwrap_or_else(|error| panic!("{name}: {error}\n{patch}"));
+        assert_eq!(git(&repo, &["show", &format!(":{name}")]), "one\ntwo\nthree", "{name}");
+    }
 }

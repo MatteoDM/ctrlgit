@@ -258,6 +258,7 @@ fn git_exec_raw<S: AsRef<str>>(
 
     // Disable terminal prompts
     cmd.env("GIT_TERMINAL_PROMPT", "0");
+    english_messages(&mut cmd);
     cmd.envs(envs.iter().copied());
 
     // Disable optional locks on read-only inspection commands to avoid contention
@@ -347,6 +348,33 @@ fn git_exec_raw<S: AsRef<str>>(
     }
 }
 
+/// git's messages in English whatever the user's language, as VS Code runs git: the errors
+/// CtrlGit recognises by their text (`not fully merged`, `File exists`, a rejected push, `is now
+/// empty`) are recognised in every locale, and match the English of the UI. Only the language of
+/// the messages changes: every other category (the character set of file names, of what hooks
+/// print) stays the user's. A `LC_ALL`, which overrides every category, moves to `LANG`, the
+/// lowest level, so `LC_MESSAGES` can override it.
+pub fn english_messages(cmd: &mut Command) {
+    english_messages_from(cmd, std::env::var_os("LC_ALL"), std::env::vars_os().map(|(name, _)| name));
+}
+
+fn english_messages_from(
+    cmd: &mut Command,
+    lc_all: Option<std::ffi::OsString>,
+    names: impl Iterator<Item = std::ffi::OsString>,
+) {
+    if let Some(all) = lc_all.filter(|all| !all.is_empty()) {
+        // Under LC_ALL every category had its value: the other LC_* no longer apply either.
+        for name in names.filter(|name| name.to_str().is_some_and(|name| name.starts_with("LC_"))) {
+            cmd.env_remove(name);
+        }
+        cmd.env("LANG", all);
+    }
+    cmd.env("LC_MESSAGES", "C");
+    // GNU gettext reads LANGUAGE before LC_MESSAGES unless the messages are "C"; gone either way.
+    cmd.env_remove("LANGUAGE");
+}
+
 static SKIP_HOOKS_WHEN_REPLAYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Follows the "Skip hooks when replaying commits" setting (`ctrlgit.git.skipHooksWhenReplaying`,
@@ -430,5 +458,37 @@ mod tests {
         log_git_command(Path::new("/tmp"), &["log"], 10, true, Some(0), &s, "");
         let logs = get_git_command_log();
         assert!(!logs.is_empty());
+    }
+
+    #[test]
+    fn git_messages_are_english_and_the_rest_of_the_locale_stays() {
+        let envs = |lc_all: Option<&str>, names: &[&str]| {
+            let mut cmd = Command::new("git");
+            english_messages_from(&mut cmd, lc_all.map(Into::into), names.iter().map(Into::into));
+            let mut envs: Vec<(String, Option<String>)> = cmd
+                .get_envs()
+                .map(|(name, value)| {
+                    (name.to_string_lossy().into_owned(), value.map(|value| value.to_string_lossy().into_owned()))
+                })
+                .collect();
+            envs.sort();
+            envs
+        };
+        let set = |name: &str, value: &str| (name.to_string(), Some(value.to_string()));
+        let removed = |name: &str| (name.to_string(), None);
+
+        // LANG=it_IT.UTF-8 alone: only the messages change.
+        assert_eq!(envs(None, &["LANG"]), vec![removed("LANGUAGE"), set("LC_MESSAGES", "C")]);
+        // LC_ALL=it_IT.UTF-8 overrode every category: it becomes LANG, which LC_MESSAGES overrides.
+        assert_eq!(
+            envs(Some("it_IT.UTF-8"), &["LANG", "LC_ALL", "LC_CTYPE"]),
+            vec![
+                set("LANG", "it_IT.UTF-8"),
+                removed("LANGUAGE"),
+                removed("LC_ALL"),
+                removed("LC_CTYPE"),
+                set("LC_MESSAGES", "C"),
+            ]
+        );
     }
 }
