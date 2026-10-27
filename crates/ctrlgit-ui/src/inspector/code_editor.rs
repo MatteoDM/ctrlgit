@@ -392,7 +392,11 @@ pub fn render_code_editor(ui: &mut Ui, editor: &mut CodeEditor, wrap: bool) -> O
             .map(|line| SyntaxLine { keep: true, ..line })
             .collect()
     }) {
-        editor.colours = Some((snapshot.clone(), found));
+        // The first lines' colours, while the rest are being found, don't take the place of an
+        // earlier text's colours of every line.
+        if found.complete || editor.colours.as_ref().is_none_or(|(earlier, _)| Arc::ptr_eq(earlier, &snapshot)) {
+            editor.colours = Some((snapshot.clone(), found));
+        }
     }
 
     let line_count = editor.text.split('\n').count().max(1);
