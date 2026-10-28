@@ -12,6 +12,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- The changed parts of a diff's lines are marked as in VS Code, with whitespace shown or
+  hidden: a line only indented anew keeps its counterpart and shows just the whitespace it
+  changed, long blocks take the same characters VS Code marks, tabs are compared as written
+  instead of as spaces, and with whitespace hidden the lines inside a change spanning several
+  lines are marked from their start, indentation included.
+
 ## [0.9.1] - 2026-10-27
 
 ### Changed

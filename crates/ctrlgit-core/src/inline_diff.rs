@@ -1,17 +1,18 @@
 //! Which characters changed inside a block of replaced lines, found the way VS Code's diff
-//! editor finds them: one character diff over the whole block (every line followed by its line
+//! editor finds them: the lines matched by their text without the whitespace at their ends,
+//! then one character diff over each run of unmatched lines (every line followed by its line
 //! break), then the same clean-ups, so a change reads as whole words, and lines with little in
 //! common come out changed as a whole.
 //!
 //! Ported from VS Code (MIT License, Copyright (c) Microsoft Corporation),
-//! `src/vs/editor/common/diff/defaultLinesDiffComputer/`: `refineDiff` in
-//! `defaultLinesDiffComputer.ts`, `heuristicSequenceOptimizations.ts`,
-//! `linesSliceCharSequence.ts` and `algorithms/dynamicProgrammingDiffing.ts`. Whitespace at the
-//! start and end of lines counts unless asked otherwise, like VS Code's
-//! `diffEditor.ignoreTrimWhitespace`.
+//! `src/vs/editor/common/diff/defaultLinesDiffComputer/`: `computeDiff` and `refineDiff` in
+//! `defaultLinesDiffComputer.ts`, `heuristicSequenceOptimizations.ts`, `lineSequence.ts`,
+//! `linesSliceCharSequence.ts`, `algorithms/dynamicProgrammingDiffing.ts` and
+//! `algorithms/myersDiffAlgorithm.ts`. Whitespace at the start and end of lines counts unless
+//! asked otherwise, like VS Code's `diffEditor.ignoreTrimWhitespace`.
 
 use gix::diff::blob::{Algorithm, Diff, InternedInput, TokenSource};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
 /// A highlight that reaches this end runs on through the line break: it fills the rest of the
@@ -58,29 +59,122 @@ pub struct BlockDiff {
 /// inserted in the middle of a modified block takes a row of its own instead of pushing every
 /// following line out of line. Ported from `computeRangeAlignment` in VS Code's
 /// `diffEditorViewZones.ts`.
+///
+/// As VS Code does, the lines are first matched by their text without the whitespace at
+/// their ends (`computeDiff`'s line alignment, in the block only), and the characters are
+/// compared in each run of unmatched lines; a matched line whose whitespace changed is compared
+/// on its own, unless whitespace at the ends is ignored. So a line only indented anew keeps its
+/// counterpart and shows just the whitespace that changed.
 pub fn inline_block_diff(old: &[&str], new: &[&str], ignore_trim_whitespace: bool) -> BlockDiff {
-    #[allow(clippy::single_range_in_vec_init)]
-    let whole = |lines: &[&str]| {
-        lines
-            .iter()
-            .map(|_| vec![0..TO_LINE_END])
-            .collect::<Vec<_>>()
-    };
+    let trim = ignore_trim_whitespace;
     let as_a_whole = || BlockDiff {
-        removed: whole(old),
-        added: whole(new),
+        removed: whole(old.len()),
+        added: whole(new.len()),
         alignment: vec![(old.len(), new.len())],
     };
     if old.is_empty() || new.is_empty() {
         return as_a_whole();
     }
-    let s1 = Slice::new(old, ignore_trim_whitespace);
-    let s2 = Slice::new(new, ignore_trim_whitespace);
-    if s1.len() + s2.len() > MAX_BLOCK_CHARS as isize {
+    let chars = |lines: &[&str]| -> usize {
+        lines
+            .iter()
+            .map(|line| if trim { line.trim() } else { line }.chars().count() + 1)
+            .sum()
+    };
+    if chars(old) + chars(new) > MAX_BLOCK_CHARS {
         return as_a_whole();
     }
+    let mut block = BlockDiff {
+        removed: vec![Vec::new(); old.len()],
+        added: vec![Vec::new(); new.len()],
+        alignment: Vec::new(),
+    };
+    // VS Code's line changes: runs of lines with changes, joined when they touch; the lines
+    // matched and left as they are come between them.
+    let mut groups: Vec<Group> = Vec::new();
+    let mut at = (0, 0);
+    let hunks = line_alignment(old, new)
+        .into_iter()
+        .map(|hunk| (hunk.a.start as usize, Some(hunk)));
+    for (until, hunk) in hunks.chain([(old.len(), None)]) {
+        for (i, j) in (at.0..until).zip(at.1..) {
+            if !trim && old[i] != new[j] {
+                // Equal but for the whitespace at their ends: compared on their own.
+                let inner = refine(old, new, i..i + 1, j..j + 1, false, &mut block);
+                Group::add(&mut groups, i..i + 1, j..j + 1, inner);
+            }
+        }
+        let Some(hunk) = hunk else { break };
+        let (a, b) = (
+            hunk.a.start as usize..hunk.a.end as usize,
+            hunk.b.start as usize..hunk.b.end as usize,
+        );
+        let inner = refine(old, new, a.clone(), b.clone(), trim, &mut block);
+        at = (a.end, b.end);
+        Group::add(&mut groups, a, b, inner);
+    }
+    // A change of whole lines only (nothing on one side) is shown as whole lines, as VS Code's
+    // `diffWholeLineAddDecoration` shows it, the whitespace at their start included.
+    #[allow(clippy::single_range_in_vec_init)]
+    for group in &groups {
+        if group.a.is_empty() || group.b.is_empty() {
+            block.removed[group.a.clone()].fill(vec![0..TO_LINE_END]);
+            block.added[group.b.clone()].fill(vec![0..TO_LINE_END]);
+        }
+    }
+    block.alignment = align(&groups, old, new.len());
+    block
+}
+
+#[allow(clippy::single_range_in_vec_init)]
+fn whole(lines: usize) -> LineChanges {
+    vec![vec![0..TO_LINE_END]; lines]
+}
+
+/// One of VS Code's line changes in a block: the lines `a` replaced by the lines `b`, and the
+/// changes of characters found in them.
+struct Group {
+    a: Range<usize>,
+    b: Range<usize>,
+    inner: Vec<InnerChange>,
+}
+
+impl Group {
+    /// Adds a change after the last one, joined to it when they touch.
+    fn add(groups: &mut Vec<Group>, a: Range<usize>, b: Range<usize>, inner: Vec<InnerChange>) {
+        match groups.last_mut() {
+            Some(last) if last.a.end == a.start && last.b.end == b.start => {
+                last.a.end = a.end;
+                last.b.end = b.end;
+                last.inner.extend(inner);
+            }
+            _ => groups.push(Group { a, b, inner }),
+        }
+    }
+}
+
+/// Where a change of characters starts and ends on each side, as (line in the block, column
+/// in characters of the whole line), as VS Code's `translateRange` places them.
+struct InnerChange {
+    a: ((usize, usize), (usize, usize)),
+    b: ((usize, usize), (usize, usize)),
+}
+
+/// Compares the characters of the lines `a` of `old` with the lines `b` of `new` (VS Code's
+/// `refineDiff`), adds the changed parts to `block`, and returns where the changes are.
+fn refine(
+    old: &[&str],
+    new: &[&str],
+    a: Range<usize>,
+    b: Range<usize>,
+    trim: bool,
+    block: &mut BlockDiff,
+) -> Vec<InnerChange> {
+    let (old, new) = (&old[a.clone()], &new[b.clone()]);
+    let s1 = Slice::new(old, trim);
+    let s2 = Slice::new(new, trim);
     let mut diffs = if s1.len() + s2.len() < 500 {
-        dynamic_programming_diff(&s1, &s2)
+        dynamic_programming_diff(&s1.chars, &s2.chars, |_, _| 1.0)
     } else {
         myers_diff(&s1, &s2)
     };
@@ -88,63 +182,67 @@ pub fn inline_block_diff(old: &[&str], new: &[&str], ignore_trim_whitespace: boo
     diffs = extend_diffs_to_entire_word(&s1, &s2, diffs);
     diffs = remove_short_matches(diffs);
     diffs = remove_very_short_matching_text_between_long_diffs(&s1, &s2, diffs);
-
-    let (mut removed, mut added) = (vec![Vec::new(); old.len()], vec![Vec::new(); new.len()]);
-    for diff in &diffs {
-        s1.translate(diff.a, old, &mut removed);
-        s2.translate(diff.b, new, &mut added);
-    }
-    let alignment = align(&s1, &s2, old, new, &diffs);
-    BlockDiff { removed, added, alignment }
+    let shift = |((line, column), end): ((usize, usize), (usize, usize)), by: usize| {
+        ((line + by, column), (end.0 + by, end.1))
+    };
+    diffs
+        .iter()
+        .map(|diff| {
+            s1.translate(diff.a, old, &mut block.removed[a.clone()]);
+            s2.translate(diff.b, new, &mut block.added[b.clone()]);
+            InnerChange {
+                a: shift(s1.position_range(diff.a), a.start),
+                b: shift(s2.position_range(diff.b), b.start),
+            }
+        })
+        .collect()
 }
 
-/// Where the groups of lines that start on the same row end (see `BlockDiff::alignment`):
-/// before the line of each change that has kept text before it on both sides, and before the
-/// line where it ends when the removed side keeps text after it, as VS Code aligns them.
-fn align(s1: &Slice, s2: &Slice, old: &[&str], new: &[&str], diffs: &[SeqDiff]) -> Vec<(usize, usize)> {
-    // The line and the column (in characters of the whole line, trimmed whitespace included)
-    // of an offset; the line is the side's length past its last line break.
-    let position = |slice: &Slice, offset: isize| {
-        let line = slice.line_of(offset);
-        let column = match slice.trimmed.get(line) {
-            Some(lead) => (offset - slice.line_starts[line]) as usize + lead,
-            None => 0,
-        };
-        (line, column)
-    };
+/// Where the groups of lines that start on the same row end (see `BlockDiff::alignment`): in
+/// each line change, before the line of each change of characters that has kept text before it
+/// on both sides, before the line where it ends when the removed side keeps text after it, and
+/// at the end of the line change, as VS Code's `computeRangeAlignment` aligns them.
+fn align(groups: &[Group], old: &[&str], new_len: usize) -> Vec<(usize, usize)> {
     let mut points: Vec<(usize, usize)> = Vec::new();
-    let (mut last, mut first) = ((0, 0), true);
-    let mut emit = |at: (usize, usize), force: bool| {
-        if at.0 < last.0 || at.1 < last.1 {
-            return;
+    for group in groups {
+        let mut last = (group.a.start, group.b.start);
+        if points.last().is_none_or(|p| *p != last) && last != (0, 0) {
+            // The lines left as they are before it go side by side.
+            points.push(last);
         }
-        if first {
-            first = false;
-        } else if !force && (at.0 == last.0 || at.1 == last.1) {
-            // It would cut a line that is already aligned.
-            return;
+        let mut first = true;
+        let mut emit = |at: (usize, usize), force: bool| {
+            if at.0 < last.0 || at.1 < last.1 {
+                return;
+            }
+            if first {
+                first = false;
+            } else if !force && (at.0 == last.0 || at.1 == last.1) {
+                // It would cut a line that is already aligned.
+                return;
+            }
+            if at == last {
+                return;
+            }
+            points.push(at);
+            last = at;
+        };
+        for change in &group.inner {
+            let (a, b) = (change.a.0, change.b.0);
+            if a.1 > 0 && b.1 > 0 {
+                // Kept text before the change on this line: the line goes beside its counterpart.
+                emit((a.0, b.0), false);
+            }
+            let (a, b) = (change.a.1, change.b.1);
+            if old.get(a.0).is_some_and(|line| a.1 < line.chars().count()) {
+                // Kept text after the change: the line it ends on goes beside its counterpart.
+                emit((a.0, b.0), false);
+            }
         }
-        if at == last {
-            return;
-        }
-        points.push(at);
-        last = at;
-    };
-    for diff in diffs {
-        let (a, b) = (position(s1, diff.a.start), position(s2, diff.b.start));
-        if a.1 > 0 && b.1 > 0 {
-            // Kept text before the change on this line: the line goes beside its counterpart.
-            emit((a.0, b.0), false);
-        }
-        let (a, b) = (position(s1, diff.a.end), position(s2, diff.b.end));
-        if old.get(a.0).is_some_and(|line| a.1 < line.chars().count()) {
-            // Kept text after the change: the line it ends on goes beside its counterpart.
-            emit((a.0, b.0), false);
-        }
+        emit((group.a.end, group.b.end), true);
     }
-    emit((old.len(), new.len()), true);
-    if points.last() != Some(&(old.len(), new.len())) {
-        points.push((old.len(), new.len()));
+    if points.last() != Some(&(old.len(), new_len)) {
+        points.push((old.len(), new_len));
     }
     points
 }
@@ -286,6 +384,33 @@ impl Slice {
             .collect()
     }
 
+    /// The line and the column (in characters of the whole line, whitespace left out
+    /// included) of an offset, as VS Code's `translateOffset`: an end (`left`) right at the
+    /// start of a line stays before the whitespace left out there. The line past the last line
+    /// break is the side's length.
+    fn position(&self, offset: isize, left: bool) -> (usize, usize) {
+        let line = self.line_of(offset);
+        let in_line = (offset - self.line_starts[line]) as usize;
+        let lead = match self.trimmed.get(line) {
+            Some(lead) if !(left && in_line == 0) => *lead,
+            _ => 0,
+        };
+        (line, in_line + lead)
+    }
+
+    /// Where a range starts and ends, as VS Code's `translateRange`.
+    fn position_range(&self, range: OffsetRange) -> ((usize, usize), (usize, usize)) {
+        let (start, end) = (
+            self.position(range.start, false),
+            self.position(range.end, true),
+        );
+        if end < start {
+            (end, end)
+        } else {
+            (start, end)
+        }
+    }
+
     fn line_of(&self, offset: isize) -> usize {
         self.line_starts
             .partition_point(|start| *start <= offset)
@@ -328,6 +453,70 @@ impl Slice {
         Some(OffsetRange::new(start, end))
     }
 
+    /// Adds the characters `range` covers to the lines they are on, as byte ranges; a range
+    /// that covers a line's line break fills the rest of that row.
+    fn translate(&self, range: OffsetRange, lines: &[&str], out: &mut [Vec<Range<usize>>]) {
+        if range.is_empty() {
+            return;
+        }
+        let first = self.line_of(range.start);
+        let last = self.line_of(range.end - 1);
+        for line in first..=last.min(lines.len().saturating_sub(1)) {
+            let line_start = self.line_starts[line];
+            let break_at = self.line_starts[line + 1] - 1;
+            let from = (range.start.max(line_start) - line_start) as usize;
+            let to = range.end.min(break_at + 1) - line_start;
+            let text = lines[line];
+            let byte = |chars: usize| {
+                text.char_indices()
+                    .nth(chars)
+                    .map_or(text.len(), |(i, _)| i)
+            };
+            // Positions in the line count the whitespace left out at its start, except an end
+            // right at the start of the line; a range that began on a line above takes the
+            // whole line from its start, whitespace included, as VS Code's one range does.
+            let lead = self.trimmed[line];
+            let end = if range.end > break_at {
+                TO_LINE_END
+            } else if to == 0 {
+                byte(0)
+            } else {
+                byte(to as usize + lead)
+            };
+            let start = if line == first { byte(from + lead) } else { 0 };
+            if start < end {
+                push_range(&mut out[line], start..end);
+            }
+        }
+    }
+}
+
+/// What VS Code's clean-ups of a diff (`optimizeSequenceDiffs`) need of the characters or the
+/// lines compared: its `ISequence`.
+trait Sequence {
+    fn len(&self) -> isize;
+    /// What is compared at `offset`; `None` outside, so two offsets outside compare equal, as
+    /// in JavaScript.
+    fn element(&self, offset: isize) -> Option<u32>;
+    /// Whether the elements at both offsets are the same, not only compared as the same.
+    fn strongly_equal(&self, a: isize, b: isize) -> bool;
+    /// How good a place it is for a change to start or end, after `length` elements.
+    fn boundary_score(&self, length: isize) -> i32;
+}
+
+impl Sequence for Slice {
+    fn len(&self) -> isize {
+        self.chars.len() as isize
+    }
+
+    fn element(&self, offset: isize) -> Option<u32> {
+        self.at(offset).map(u32::from)
+    }
+
+    fn strongly_equal(&self, a: isize, b: isize) -> bool {
+        self.at(a) == self.at(b)
+    }
+
     fn boundary_score(&self, length: isize) -> i32 {
         let prev = category(if length > 0 {
             self.at(length - 1)
@@ -355,42 +544,132 @@ impl Slice {
         }
         score + category_score(prev) + category_score(next)
     }
+}
 
-    /// Adds the characters `range` covers to the lines they are on, as byte ranges; a range
-    /// that covers a line's line break fills the rest of that row.
-    fn translate(&self, range: OffsetRange, lines: &[&str], out: &mut [Vec<Range<usize>>]) {
-        if range.is_empty() {
-            return;
-        }
-        let first = self.line_of(range.start);
-        let last = self.line_of(range.end - 1);
-        for line in first..=last.min(lines.len().saturating_sub(1)) {
-            let line_start = self.line_starts[line];
-            let break_at = self.line_starts[line + 1] - 1;
-            let from = (range.start.max(line_start) - line_start) as usize;
-            let to = range.end.min(break_at + 1) - line_start;
-            let text = lines[line];
-            let byte = |chars: usize| {
-                text.char_indices()
-                    .nth(chars)
-                    .map_or(text.len(), |(i, _)| i)
-            };
-            // Positions in the line count the whitespace left out at its start, except an end
-            // right at the start of the line.
-            let lead = self.trimmed[line];
-            let end = if range.end > break_at {
-                TO_LINE_END
-            } else if to == 0 {
-                byte(0)
+/// The lines of a block, compared by their text without the whitespace at their ends: VS
+/// Code's `LineSequence`.
+struct Lines<'a> {
+    lines: &'a [&'a str],
+    trimmed: Vec<u32>,
+}
+
+impl Sequence for Lines<'_> {
+    fn len(&self) -> isize {
+        self.lines.len() as isize
+    }
+
+    fn element(&self, offset: isize) -> Option<u32> {
+        usize::try_from(offset)
+            .ok()
+            .and_then(|i| self.trimmed.get(i).copied())
+    }
+
+    fn strongly_equal(&self, a: isize, b: isize) -> bool {
+        let line = |o: isize| usize::try_from(o).ok().and_then(|i| self.lines.get(i));
+        line(a) == line(b)
+    }
+
+    /// A change is best between the lines indented the least.
+    fn boundary_score(&self, length: isize) -> i32 {
+        let indentation = |o: isize| {
+            usize::try_from(o)
+                .ok()
+                .and_then(|i| self.lines.get(i))
+                .map_or(0, |line| {
+                    line.bytes()
+                        .take_while(|b| matches!(b, b' ' | b'\t'))
+                        .count() as i32
+                })
+        };
+        let before = if length == 0 {
+            0
+        } else {
+            indentation(length - 1)
+        };
+        let after = if length == self.len() {
+            0
+        } else {
+            indentation(length)
+        };
+        1000 - (before + after)
+    }
+}
+
+/// Which lines of a block replaced which, the lines matched by their text without the
+/// whitespace at their ends, as VS Code's `computeDiff` matches the lines of a file: the
+/// longest run of matched lines preferred, exactly equal lines more than lines equal but for
+/// their whitespace, and long lines more than short ones.
+fn line_alignment(old: &[&str], new: &[&str]) -> Vec<SeqDiff> {
+    fn ids<'a>(ids: &mut HashMap<&'a str, u32>, lines: &[&'a str]) -> Vec<u32> {
+        lines
+            .iter()
+            .map(|line| {
+                let next = ids.len() as u32;
+                *ids.entry(line.trim()).or_insert(next)
+            })
+            .collect()
+    }
+    let mut known = HashMap::new();
+    let s1 = Lines {
+        lines: old,
+        trimmed: ids(&mut known, old),
+    };
+    let s2 = Lines {
+        lines: new,
+        trimmed: ids(&mut known, new),
+    };
+    let whole = || vec![SeqDiff::from_pairs((0, 0), (s1.len(), s2.len()))];
+    let diffs = if old.len() + new.len() < 1700 {
+        dynamic_programming_diff(&s1.trimmed, &s2.trimmed, |i, j| {
+            if old[i] != new[j] {
+                0.99
+            } else if new[j].is_empty() {
+                0.1
             } else {
-                byte(to as usize + lead)
-            };
-            let start = byte(from + lead);
-            if start < end {
-                push_range(&mut out[line], start..end);
+                1.0 + (1.0 + new[j].encode_utf16().count() as f64).ln()
+            }
+        })
+    } else {
+        vscode_myers_diff(&s1.trimmed, &s2.trimmed).unwrap_or_else(whole)
+    };
+    let diffs = optimize_sequence_diffs(&s1, &s2, diffs);
+    remove_very_short_matching_lines_between_diffs(&s1, diffs)
+}
+
+/// Joins changes of lines separated by matched lines with at most four characters other than
+/// whitespace, when one of them is longer than five lines.
+fn remove_very_short_matching_lines_between_diffs(
+    s1: &Lines,
+    mut diffs: Vec<SeqDiff>,
+) -> Vec<SeqDiff> {
+    if diffs.is_empty() {
+        return diffs;
+    }
+    for _ in 0..=10 {
+        let mut repeat = false;
+        let mut result = vec![diffs[0]];
+        for &current in &diffs[1..] {
+            let last = *result.last().expect("not empty");
+            let between = &s1.lines[last.a.end as usize..current.a.start as usize];
+            let text: usize = between
+                .iter()
+                .map(|line| line.chars().filter(|c| !c.is_whitespace()).count())
+                .sum();
+            if text <= 4
+                && (last.a.len() + last.b.len() > 5 || current.a.len() + current.b.len() > 5)
+            {
+                repeat = true;
+                *result.last_mut().expect("not empty") = last.join(current);
+            } else {
+                result.push(current);
             }
         }
+        diffs = result;
+        if !repeat {
+            break;
+        }
     }
+    diffs
 }
 
 fn push_range(ranges: &mut Vec<Range<usize>>, range: Range<usize>) {
@@ -444,31 +723,38 @@ fn category_score(category: Category) -> i32 {
     }
 }
 
-/// The longest common subsequence, preferring long runs of equal characters (O(n·m), used for
-/// short blocks).
-fn dynamic_programming_diff(s1: &Slice, s2: &Slice) -> Vec<SeqDiff> {
-    let (n, m) = (s1.chars.len(), s2.chars.len());
+/// The longest common subsequence, preferring long runs of equal elements (O(n·m), used for
+/// short sequences); `score` is what a pair of equal elements is worth.
+fn dynamic_programming_diff<T: PartialEq>(
+    x: &[T],
+    y: &[T],
+    score: impl Fn(usize, usize) -> f64,
+) -> Vec<SeqDiff> {
+    let (n, m) = (x.len(), y.len());
+    if n == 0 || m == 0 {
+        return vec![SeqDiff::from_pairs((0, 0), (n as isize, m as isize))];
+    }
     let at = |i: usize, j: usize| i * m + j;
-    let mut lcs = vec![0i32; n * m];
+    let mut lcs = vec![0f64; n * m];
     let mut directions = vec![0u8; n * m];
-    let mut lengths = vec![0i32; n * m];
+    let mut lengths = vec![0u32; n * m];
     for i in 0..n {
         for j in 0..m {
-            let horizontal = if i == 0 { 0 } else { lcs[at(i - 1, j)] };
-            let vertical = if j == 0 { 0 } else { lcs[at(i, j - 1)] };
-            let extended = if s1.chars[i] == s2.chars[j] {
-                let mut score = if i == 0 || j == 0 {
-                    0
+            let horizontal = if i == 0 { 0.0 } else { lcs[at(i - 1, j)] };
+            let vertical = if j == 0 { 0.0 } else { lcs[at(i, j - 1)] };
+            let extended = if x[i] == y[j] {
+                let mut extended = if i == 0 || j == 0 {
+                    0.0
                 } else {
                     lcs[at(i - 1, j - 1)]
                 };
                 if i > 0 && j > 0 && directions[at(i - 1, j - 1)] == 3 {
                     // Prefer consecutive diagonals.
-                    score += lengths[at(i - 1, j - 1)];
+                    extended += f64::from(lengths[at(i - 1, j - 1)]);
                 }
-                score + 1
+                extended + score(i, j)
             } else {
-                -1
+                -1.0
             };
             let best = horizontal.max(vertical).max(extended);
             if best == extended {
@@ -529,8 +815,19 @@ impl<'a> TokenSource for Chars<'a> {
     }
 }
 
-/// Myers' diff of the characters, for longer blocks.
+/// The most differences [`vscode_myers_diff`] looks for: it takes about D² steps and keeps up
+/// to D²/2 runs of equal elements (16 bytes each) for D differences, so very different long
+/// blocks are left to a diff in linear space (some 15 ms and 32 MB at most).
+const MAX_DIFFERENCES: isize = 2_000;
+
+/// Myers' diff of the characters, for longer blocks: VS Code's `MyersDiffAlgorithm`, which
+/// takes the first of equally short paths that it meets, so the same characters are marked.
+/// Past [`MAX_DIFFERENCES`], gix's Myers (another of the shortest paths, at times a longer
+/// one).
 fn myers_diff(s1: &Slice, s2: &Slice) -> Vec<SeqDiff> {
+    if let Some(diffs) = vscode_myers_diff(&s1.chars, &s2.chars) {
+        return diffs;
+    }
     let input = InternedInput::new(Chars(&s1.chars), Chars(&s2.chars));
     let diff = Diff::compute(Algorithm::Myers, &input);
     diff.hunks()
@@ -541,14 +838,117 @@ fn myers_diff(s1: &Slice, s2: &Slice) -> Vec<SeqDiff> {
         .collect()
 }
 
-fn optimize_sequence_diffs(s1: &Slice, s2: &Slice, diffs: Vec<SeqDiff>) -> Vec<SeqDiff> {
+/// A run of equal characters, from `(x, y)`, after the snakes of the path before it.
+struct Snake {
+    prev: Option<u32>,
+    x: u32,
+    y: u32,
+    len: u32,
+}
+
+/// VS Code's greedy O(ND) Myers, `None` past [`MAX_DIFFERENCES`].
+fn vscode_myers_diff<T: PartialEq>(x: &[T], y: &[T]) -> Option<Vec<SeqDiff>> {
+    let (n, m) = (x.len() as isize, y.len() as isize);
+    if n == 0 || m == 0 {
+        return Some(vec![SeqDiff::from_pairs((0, 0), (n, m))]);
+    }
+    let after_snake = |mut i: isize, mut j: isize| {
+        while i < n && j < m && x[i as usize] == y[j as usize] {
+            i += 1;
+            j += 1;
+        }
+        i
+    };
+    // Diagonal k (x - y) is at k + offset; diagonals never reached read as 0 and no path, as
+    // VS Code's arrays do.
+    let offset = m + 2;
+    let mut v = vec![0isize; (n + m + 5) as usize];
+    let mut paths: Vec<Option<u32>> = vec![None; v.len()];
+    let mut snakes: Vec<Snake> = Vec::new();
+    let at = |k: isize| (k + offset) as usize;
+    v[at(0)] = after_snake(0, 0);
+    if v[at(0)] > 0 {
+        snakes.push(Snake {
+            prev: None,
+            x: 0,
+            y: 0,
+            len: v[at(0)] as u32,
+        });
+        paths[at(0)] = Some(0);
+    }
+    let mut d = 0isize;
+    let mut k;
+    'search: loop {
+        d += 1;
+        if d > MAX_DIFFERENCES {
+            return None;
+        }
+        let lower = -d.min(m + d % 2);
+        let upper = d.min(n + d % 2);
+        k = lower;
+        while k <= upper {
+            let top = if k == upper { -1 } else { v[at(k + 1)] };
+            let left = if k == lower { -1 } else { v[at(k - 1)] + 1 };
+            let i = top.max(left).min(n);
+            let j = i - k;
+            if i > n || j > m {
+                k += 2;
+                continue;
+            }
+            let end = after_snake(i, j);
+            v[at(k)] = end;
+            let last = if i == top {
+                paths[at(k + 1)]
+            } else {
+                paths[at(k - 1)]
+            };
+            paths[at(k)] = if end != i {
+                snakes.push(Snake {
+                    prev: last,
+                    x: i as u32,
+                    y: j as u32,
+                    len: (end - i) as u32,
+                });
+                Some(snakes.len() as u32 - 1)
+            } else {
+                last
+            };
+            if end == n && end - k == m {
+                break 'search;
+            }
+            k += 2;
+        }
+    }
+    let mut result = Vec::new();
+    let (mut last1, mut last2) = (n, m);
+    let mut path = paths[at(k)];
+    loop {
+        let snake = path.map(|p| &snakes[p as usize]);
+        let (end1, end2) =
+            snake.map_or((0, 0), |s| ((s.x + s.len) as isize, (s.y + s.len) as isize));
+        if end1 != last1 || end2 != last2 {
+            result.push(SeqDiff::from_pairs((end1, end2), (last1, last2)));
+        }
+        let Some(snake) = snake else { break };
+        (last1, last2) = (snake.x as isize, snake.y as isize);
+        path = snake.prev;
+    }
+    result.reverse();
+    Some(result)
+}
+
+fn optimize_sequence_diffs<S: Sequence>(s1: &S, s2: &S, diffs: Vec<SeqDiff>) -> Vec<SeqDiff> {
     let diffs = join_sequence_diffs_by_shifting(s1, s2, diffs);
     // Sometimes, calling this twice improves the result.
     let diffs = join_sequence_diffs_by_shifting(s1, s2, diffs);
     shift_sequence_diffs(s1, s2, diffs)
 }
 
-fn join_sequence_diffs_by_shifting(s1: &Slice, s2: &Slice, diffs: Vec<SeqDiff>) -> Vec<SeqDiff> {
+fn join_sequence_diffs_by_shifting<S: Sequence>(
+    s1: &S,
+    s2: &S,
+    diffs: Vec<SeqDiff>,
+) -> Vec<SeqDiff> {
     if diffs.is_empty() {
         return diffs;
     }
@@ -561,8 +961,8 @@ fn join_sequence_diffs_by_shifting(s1: &Slice, s2: &Slice, diffs: Vec<SeqDiff>) 
             let length = current.a.start - previous.a.end;
             let mut d = 1;
             while d <= length {
-                if s1.at(current.a.start - d) != s1.at(current.a.end - d)
-                    || s2.at(current.b.start - d) != s2.at(current.b.end - d)
+                if s1.element(current.a.start - d) != s1.element(current.a.end - d)
+                    || s2.element(current.b.start - d) != s2.element(current.b.end - d)
                 {
                     break;
                 }
@@ -590,8 +990,8 @@ fn join_sequence_diffs_by_shifting(s1: &Slice, s2: &Slice, diffs: Vec<SeqDiff>) 
             let length = next.a.start - current.a.end;
             let mut d = 0;
             while d < length {
-                if s1.at(current.a.start + d) != s1.at(current.a.end + d)
-                    || s2.at(current.b.start + d) != s2.at(current.b.end + d)
+                if !s1.strongly_equal(current.a.start + d, current.a.end + d)
+                    || !s2.strongly_equal(current.b.start + d, current.b.end + d)
                 {
                     break;
                 }
@@ -614,7 +1014,7 @@ fn join_sequence_diffs_by_shifting(s1: &Slice, s2: &Slice, diffs: Vec<SeqDiff>) 
     joined
 }
 
-fn shift_sequence_diffs(s1: &Slice, s2: &Slice, mut diffs: Vec<SeqDiff>) -> Vec<SeqDiff> {
+fn shift_sequence_diffs<S: Sequence>(s1: &S, s2: &S, mut diffs: Vec<SeqDiff>) -> Vec<SeqDiff> {
     for i in 0..diffs.len() {
         let previous = i.checked_sub(1).map(|p| diffs[p]);
         let next = diffs.get(i + 1).copied();
@@ -636,10 +1036,10 @@ fn shift_sequence_diffs(s1: &Slice, s2: &Slice, mut diffs: Vec<SeqDiff>) -> Vec<
     diffs
 }
 
-fn shift_diff_to_better_position(
+fn shift_diff_to_better_position<S: Sequence>(
     diff: SeqDiff,
-    s1: &Slice,
-    s2: &Slice,
+    s1: &S,
+    s2: &S,
     valid1: OffsetRange,
     valid2: OffsetRange,
 ) -> SeqDiff {
@@ -647,7 +1047,7 @@ fn shift_diff_to_better_position(
     let mut before = 1;
     while diff.a.start - before >= valid1.start
         && diff.b.start - before >= valid2.start
-        && s2.at(diff.b.start - before) == s2.at(diff.b.end - before)
+        && s2.strongly_equal(diff.b.start - before, diff.b.end - before)
         && before < MAX_SHIFT
     {
         before += 1;
@@ -656,7 +1056,7 @@ fn shift_diff_to_better_position(
     let mut after = 0;
     while diff.a.start + after < valid1.end
         && diff.b.end + after < valid2.end
-        && s2.at(diff.b.start + after) == s2.at(diff.b.end + after)
+        && s2.strongly_equal(diff.b.start + after, diff.b.end + after)
         && after < MAX_SHIFT
     {
         after += 1;
@@ -1029,6 +1429,58 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["già"]
         );
+    }
+
+    #[test]
+    fn a_line_only_indented_anew_keeps_its_counterpart() {
+        // VS Code matches the lines by their text without the whitespace at their ends first:
+        // `run(a, b);` keeps its row and shows only the indentation it gained.
+        let old = ["if ready {", "    run(a, b);"];
+        let new = ["if ready && ok {", "        run(a, b);", "    log();"];
+        let (removed, added) = inline_block_changes(&old, &new, false);
+        assert_eq!(changed(&old, &removed), [Vec::<&str>::new(), vec![]]);
+        assert_eq!(changed(&new, &added), [vec!["&& ok "], vec!["    "], vec!["    log();"]]);
+        assert_eq!(
+            rows(&old, &new, false),
+            [(Some(old[0]), Some(new[0])), (Some(old[1]), Some(new[1])), (None, Some(new[2]))]
+        );
+        // Whitespace at the ends ignored, the line has no change.
+        let (_, added) = inline_block_changes(&old, &new, true);
+        assert_eq!(changed(&new, &added), [vec!["&& ok "], vec![], vec!["    log();"]]);
+    }
+
+    #[test]
+    fn a_change_running_over_lines_marks_them_from_their_start() {
+        // Whitespace at the ends ignored, the lines after the first one of a change are marked
+        // from their start, indentation included, as VS Code's single range covers them.
+        let old = ["    foo();"];
+        let new = ["    bar(", "        first,", "    );"];
+        let (removed, added) = inline_block_changes(&old, &new, true);
+        assert_eq!(changed(&old, &removed), [["foo("]]);
+        assert_eq!(added[1], vec![0..TO_LINE_END]);
+        assert_eq!(changed(&new, &added), [vec!["bar("], vec!["        first,"], vec![]]);
+    }
+
+    #[test]
+    fn myers_takes_the_path_vs_code_takes() {
+        // What VS Code's `MyersDiffAlgorithm` answers for the same characters.
+        let diffs = |a: &str, b: &str| {
+            let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+            vscode_myers_diff(&a, &b)
+                .expect("few differences")
+                .iter()
+                .map(|d| (d.a.start, d.a.end, d.b.start, d.b.end))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(diffs("abcabba", "cbabac"), [(0, 2, 0, 0), (3, 3, 1, 2), (5, 6, 4, 4), (7, 7, 5, 6)]);
+        assert_eq!(
+            diffs("the quick brown fox", "a quick brown dog"),
+            [(0, 3, 0, 1), (16, 17, 14, 15), (18, 19, 16, 17)]
+        );
+        assert_eq!(diffs("xaxbx", "axbxa"), [(0, 1, 0, 0), (5, 5, 4, 5)]);
+        // Too many differences: left to the diff in linear space.
+        let (a, b) = (vec!['a'; 2_100], vec!['b'; 2_100]);
+        assert!(vscode_myers_diff(&a, &b).is_none());
     }
 
     #[test]

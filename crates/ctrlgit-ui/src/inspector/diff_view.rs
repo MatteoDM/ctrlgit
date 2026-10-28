@@ -1201,8 +1201,7 @@ fn compare_block(
     if removed.is_empty() || added.is_empty() {
         return (BlockChanges::Whole, None);
     }
-    // At least the characters the comparison counts: tabs only grow when expanded, and
-    // trimming the expanded line leaves the inner tabs at a character or more.
+    // The characters the comparison counts, so a block over the limit is never copied.
     let mut chars = 0;
     for index in removed.clone().chain(added.clone()) {
         let line = lines[index as usize].text(text);
@@ -1211,15 +1210,27 @@ fn compare_block(
             return (BlockChanges::Whole, None);
         }
     }
-    let texts = |range: Range<u32>| -> Vec<String> {
-        range.map(|index| expand_tabs(lines[index as usize].text(text)).into_owned()).collect()
-    };
+    // The lines are compared as written, tabs included, as VS Code compares them; the changed
+    // parts are then placed in the lines as shown, tabs expanded.
+    let texts = |range: Range<u32>| -> Vec<&str> { range.map(|index| lines[index as usize].text(text)).collect() };
     let (old, new) = (texts(removed), texts(added));
-    let old: Vec<&str> = old.iter().map(String::as_str).collect();
-    let new: Vec<&str> = new.iter().map(String::as_str).collect();
     let diff = inline_block_diff(&old, &new, trim);
-    let ranges = |lines: Vec<Vec<Range<usize>>>| lines.into_iter().map(Vec::into_boxed_slice).collect();
-    (BlockChanges::Lines(ranges(diff.removed), ranges(diff.added)), Some(diff.alignment))
+    let ranges = |lines: &[&str], changes: Vec<Vec<Range<usize>>>| {
+        lines.iter().zip(changes).map(|(line, ranges)| expanded_ranges(line, ranges)).collect()
+    };
+    (BlockChanges::Lines(ranges(&old, diff.removed), ranges(&new, diff.added)), Some(diff.alignment))
+}
+
+/// The byte ranges `ranges` of `line` as written, in the line with its tabs expanded; an end of
+/// `TO_LINE_END` stays one.
+fn expanded_ranges(line: &str, mut ranges: Vec<Range<usize>>) -> Box<[Range<usize>]> {
+    if line.contains('\t') {
+        let at = |offset: usize| expanded_len(&line[..offset.min(line.len())]);
+        for range in &mut ranges {
+            *range = at(range.start)..if range.end == TO_LINE_END { TO_LINE_END } else { at(range.end) };
+        }
+    }
+    ranges.into_boxed_slice()
 }
 
 /// The cache slots of the diff view's layouts and of the Compare stream's.
@@ -3192,16 +3203,24 @@ index 1234567..89abcdef 100644
             assert_eq!(&*layout.inline_ranges(&text, index as u32), expected.as_slice(), "line {index}");
         }
         assert_eq!(layout.inline.lock().unwrap().blocks.len(), 1);
+
+        // A tab is compared as written, as VS Code compares it: replaced by four spaces it is
+        // a change, marked over its width once expanded (tabs of 4 columns).
+        let text: Arc<str> = "@@ -1 +1 @@\n-\tlet a = 1;\n+    let a = 2;\n".into();
+        let layout = DiffLayout::build(&text, key, 22.0);
+        assert_eq!(&*layout.inline_ranges(&text, 0), &[0..4, 12..13]);
+        assert_eq!(&*layout.inline_ranges(&text, 1), &[0..4, 12..13]);
     }
 
     #[test]
     fn the_size_check_agrees_with_the_comparison_near_the_limit() {
-        // Blocks just under and just over the limit, with tabs (wider once expanded) and with
-        // whitespace at the ends (not counted when ignored): the same answer as comparing them.
+        // Blocks just under and just over the limit, with tabs (compared as written, shown
+        // expanded) and with whitespace at the ends (not counted when ignored): the same answer
+        // as comparing them.
         let key = |trim| LayoutKey { split: false, wrap: (0, 0), row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: trim };
-        // "x\ty" is 4 characters with its line break as written, 6 expanded: over the limit
-        // from 1 539 pairs of lines, by its length as written only from 2 223.
-        let cases = [("x\ty", 1_500), ("x\ty", 1_600), ("x\ty", 2_300), ("  word  ", 1_000), ("  word  ", 1_600), ("ab", 2_800), ("ab", 2_900)];
+        // A pair of "x\ty" lines is 9 characters with their line breaks: over the limit from
+        // 2 223 pairs.
+        let cases = [("x\ty", 2_200), ("x\ty", 2_300), ("  word  ", 1_000), ("  word  ", 1_600), ("ab", 2_800), ("ab", 2_900)];
         for (line, count) in cases {
             for trim in [false, true] {
                 let mut diff = format!("@@ -1,{count} +1,{count} @@\n");
@@ -3213,14 +3232,13 @@ index 1234567..89abcdef 100644
                 }
                 let text: Arc<str> = diff.into();
                 let layout = DiffLayout::build(&text, key(trim), 22.0);
-                let expanded = |l: &str| expand_tabs(l).into_owned();
-                let old = vec![expanded(line); count];
-                let new = vec![expanded(&format!("{line}z")); count];
-                let old: Vec<&str> = old.iter().map(String::as_str).collect();
-                let new: Vec<&str> = new.iter().map(String::as_str).collect();
+                let changed = format!("{line}z");
+                let old = vec![line; count];
+                let new = vec![changed.as_str(); count];
                 let (removed, added) = inline_block_changes(&old, &new, trim);
-                assert_eq!(&*layout.inline_ranges(&text, 0), removed[0].as_slice(), "{line:?} x{count}, trim {trim}");
-                assert_eq!(&*layout.inline_ranges(&text, count as u32), added[0].as_slice(), "{line:?} x{count}, trim {trim}");
+                let (removed, added) = (expanded_ranges(line, removed[0].clone()), expanded_ranges(&changed, added[0].clone()));
+                assert_eq!(&*layout.inline_ranges(&text, 0), &*removed, "{line:?} x{count}, trim {trim}");
+                assert_eq!(&*layout.inline_ranges(&text, count as u32), &*added, "{line:?} x{count}, trim {trim}");
             }
         }
     }
