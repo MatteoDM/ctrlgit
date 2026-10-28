@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-10-28
+
 ### Fixed
 - The changed parts of a diff's lines are marked as in VS Code, with whitespace shown or
   hidden: a line only indented anew keeps its counterpart and shows just the whitespace it
@@ -667,7 +669,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.7.1...v0.8.0
