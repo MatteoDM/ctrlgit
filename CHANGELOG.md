@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-10-28
+
 ### Fixed
 - Side by side, a selection on one side takes the rows with no line on that side too (lines
   added or removed only on the other side), as VS Code and GitKraken do: *Stage/Unstage/Discard
@@ -675,7 +677,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.8.0...v0.9.0
