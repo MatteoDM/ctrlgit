@@ -1,6 +1,7 @@
 pub mod askpass;
 pub mod bisect;
 pub mod config;
+pub mod credential_cache;
 pub mod encoding;
 pub mod error;
 pub mod git;

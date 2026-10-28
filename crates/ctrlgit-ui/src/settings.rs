@@ -124,6 +124,8 @@ pub struct SettingsState {
     pub request_import_settings_picker: bool,
     pub git_executable_input: String,
     pub request_git_executable_picker: bool,
+    /// **Forget Saved Credentials** was clicked: the app forgets them (`askpass::AskpassServer`).
+    pub request_forget_credentials: bool,
     /// Whether the custom git path names a file, checked when the path changes rather than
     /// every frame: `(path, is_file)`.
     pub git_executable_check: Option<(String, bool)>,
@@ -152,6 +154,7 @@ impl Default for SettingsState {
             request_export_settings_picker: false,
             request_import_settings_picker: false,
             git_executable_input: String::new(),
+            request_forget_credentials: false,
             request_git_executable_picker: false,
             git_executable_check: None,
             system_git: None,
@@ -1835,6 +1838,35 @@ fn render_git_identity_section(
                         state.feedback_message =
                             Some(("Updated global git identity".to_string(), Instant::now()));
                         changed = true;
+                    }
+                });
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &["credentials", "credential", "password", "token", "keychain", "keyring", "https", "login", "azure"],
+    ) {
+        card_frame(
+            ui,
+            "Credentials",
+            "User names and passwords (or tokens) of HTTPS remotes, asked in a dialog when no credential helper of yours answers",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Save credentials in the system keychain",
+                    "What a remote accepted is saved in the Secret Service, Keychain or Credential Manager and not asked again, until the remote refuses it. Off: remembered while CtrlGit is open",
+                    &mut config.git_save_credentials,
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Forget Saved Credentials")
+                        .on_hover_text("Forget the credentials CtrlGit saved in the keychain and those of this session: the next command asks again")
+                        .clicked()
+                    {
+                        state.request_forget_credentials = true;
                     }
                 });
             },

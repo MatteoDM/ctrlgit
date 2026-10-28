@@ -12,6 +12,27 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- *Create Worktree...* in the right-click menu of local and remote branches.
+- HTTPS credentials a remote accepted are saved in the system's keychain (Secret Service on
+  Linux, Keychain on macOS, Credential Manager on Windows) and not asked again after a restart,
+  until the remote refuses them. *Settings → Git & Identity → Save credentials in the system
+  keychain* (`ctrlgit.git.saveCredentials`, on by default) and **Forget Saved Credentials**.
+
+### Changed
+- **Add Worktree** asks what to check out (a branch, a remote branch, a tag or a commit), the
+  branch to create there, and the folder, which is now optional: by default the worktree goes
+  next to the repository, in `<repo>.worktrees/<branch>`, as VS Code does (the existing
+  *Worktree folder pattern* setting). A branch already checked out elsewhere is said before Git
+  refuses it, and the submodules of the new worktree are cloned recursively (an option of the
+  dialog, on when the repository has submodules).
+
+### Fixed
+- A user name and password (or token) typed for an HTTPS remote is no longer asked again for
+  every submodule, fetch or repository of the same host and account: CtrlGit remembers what the
+  remote accepted while it is open (in memory, after your own credential helpers) and forgets it
+  when the remote refuses it.
+
 ## [0.9.3] - 2026-10-28
 
 ### Fixed

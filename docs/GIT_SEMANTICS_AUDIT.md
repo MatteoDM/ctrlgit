@@ -63,6 +63,8 @@ Le regole emerse da questo audit sono raccolte nella skill di progetto
 | 25 | **Corretto** — `ops::push_to` (`git push [--set-upstream] <remote> refs/heads/<branch>:refs/heads/<target>`, nome validato con `check-ref-format --branch`) e `ops::pull_from` (`pull_args` del `PullMode` scelto + `<remote> <branch>`; l'upstream non cambia). Dialoghi **Push To…** (menu *Repository* e clic destro su Push) e **Pull From…** (menu *Repository*), con il remoto da una lista e il branch scritto o scelto tra quelli noti del remoto | `a_branch_whose_upstream_has_another_name_is_pushed_where_the_user_says`, `pull_from_brings_the_branch_the_user_picks` (`tests/test_push_ops.rs`) |
 | 26 | **Corretto** — CtrlGit non passa `push.default`: lascia decidere git. Quando `git push` rifiuta con *The upstream branch of your current branch does not match the name of your current branch* (`ops::is_upstream_name_mismatch`, messaggi in inglese dal punto 14) si apre **Where to Push?**: *Push to the upstream, origin/main* (`git push origin HEAD:main`, l'upstream resta) o *Push to origin/feature and make it the upstream*. Con `push.default` `upstream`, `current` o `matching` git non rifiuta e il dialogo non compare | `a_branch_whose_upstream_has_another_name_is_pushed_where_the_user_says` (`tests/test_push_ops.rs`), `e2e_a_push_git_refuses_for_the_upstream_name_asks_where_to_push` |
 | 23 | **Corretto** — askpass completo (`ctrlgit_core::askpass`). L'eseguibile di CtrlGit è `GIT_ASKPASS` e `SSH_ASKPASS` (con `SSH_ASKPASS_REQUIRE=force`) per i comandi avviati dall'utente: avviato da git o ssh con `CTRLGIT_ASKPASS_SOCKET`, `main` esegue `askpass::run_as_askpass` invece della finestra e passa la domanda alla finestra che ha avviato git. Socket privato: su Unix un socket in una cartella nuova `0700` sotto `XDG_RUNTIME_DIR` (o la cartella temporanea), rimossa alla chiusura; su Windows una porta TCP di loopback. In entrambi i casi un token casuale di 256 bit, confrontato in tempo costante. Dialogo (`askpass_dialog.rs`) per utente e password HTTPS, passphrase SSH e chiave di un host sconosciuto (impronta da verificare, *Trust and Connect*; Esc risponde `no`, altrimenti ssh ripeterebbe la domanda), conferme `SSH_ASKPASS_PROMPT=confirm`; i messaggi `none` (tocca la chiave) vanno nella barra di stato. Niente nel log: né domande né risposte nel log dei comandi o di debug, campo mascherato, risposte sovrascritte una volta inviate, cronologia di annullamento di egui tolta alla chiusura. Il fetch in background e la lettura dei tag remoti passano da `git_exec_without_prompts` (`GIT_ASKPASS` vuoto, `SSH_ASKPASS_REQUIRE=never`, `GCM_INTERACTIVE=never`, e su Unix `setsid` perché ssh non raggiunga il terminale da cui CtrlGit è partita); così anche ogni git avviato dal thread della UI, che aspetterebbe sé stesso | `an_https_remote_asks_the_user_name_and_password_in_ctrlgit`, `the_background_fetch_and_the_answering_thread_never_ask`, `ssh_asks_the_passphrase_of_a_key_in_ctrlgit` (solo Unix), `only_the_holder_of_the_token_is_answered` (`apps/ctrlgit/tests/askpass.rs`, con il vero eseguibile), `questions_are_read_from_what_git_and_ssh_ask`, `a_declined_ssh_question_is_answered_no_and_a_declined_confirmation_fails` (`askpass.rs`), `e2e_git_and_ssh_questions_are_answered_in_a_dialog` |
+| 27 | **Corretto** — CtrlGit è anche l'ultimo `credential.helper` di ogni git che avvia (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`, dopo le voci già presenti; ereditato dai cloni dei submodule, che conservano `GIT_CONFIG_*`). Avviato con `--git-credential <azione>`, `main` esegue `askpass::run_as_credential_helper`, che passa lo scambio alla finestra (`credential_cache::CredentialCache`, solo in memoria): `get` restituisce utente e password salvati per protocollo, host, path (con `useHttpPath`) e utente, come `credential_match` di git; `store` (credenziale accettata dal remoto) li ricorda; `erase` (rifiutata) li dimentica, solo se la password è quella rifiutata. Con `ctrlgit.git.saveCredentials` anche nel portachiavi del sistema (`SystemKeychain`), letto quando la memoria non ha la risposta; un portachiavi irraggiungibile lascia la sola memoria per la sessione. Gli helper dell'utente vengono prima e continuano a rispondere. Gli scambi sono serviti dai thread del server senza dialogo, con un token che permette solo questo (`CTRLGIT_CREDENTIAL_TOKEN`): anche il fetch in background e il thread della UI usano le credenziali della sessione, senza poter chiedere nulla | `a_credential_the_remote_accepted_is_not_asked_again_until_it_is_refused`, `submodules_on_the_same_host_ask_the_password_once` (`apps/ctrlgit/tests/askpass.rs`, con `git http-backend` dietro autenticazione Basic: 4 repository, una domanda), `a_stored_credential_answers_the_same_host_until_it_is_refused`, `a_saved_credential_answers_after_a_restart_until_it_is_refused`, `forgetting_removes_every_saved_entry`, `an_unreachable_keychain_leaves_the_session_memory` e vicini (`credential_cache.rs`, con un portachiavi finto), `a_credential_saved_in_the_system_keychain_is_not_asked_after_a_restart` (ignorato in CI: col portachiavi vero), `e2e_saving_credentials_in_the_keychain_can_be_turned_off` |
+| 28 | **Corretto** — **Add Worktree** chiede il riferimento da cui fare checkout (branch locale o remoto, tag, commit; *Pick…* li elenca), il branch da creare (`-b`, vuoto = il riferimento stesso: un branch locale è usato com'è, il resto resta detached) e la cartella, che vuota vale `<cartella superiore>/<repo>.worktrees/<branch con / → ->` (`ops::default_worktree_path`, da `ctrlgit.worktrees.folder`), come VS Code. Un branch remoto propone un branch locale con lo stesso nome (tracking per `branch.autoSetupMerge`). Un branch già aperto in un worktree o un nome già preso sono segnalati prima di git. *Initialize and update submodules (recursive)*, attivo se il repository ne ha, esegue `git submodule update --init --recursive` nel nuovo worktree (`ops::worktree_update_submodules`); l'esito è riportato. Anche dal menu di un branch locale o remoto: *Create Worktree...* | `a_worktree_checks_out_a_branch_a_new_branch_or_a_detached_tag`, `a_new_branch_from_a_remote_branch_tracks_it` (`tests/test_worktree_ops.rs`), `the_submodules_of_a_new_worktree_are_cloned` (`tests/worktree_submodules.rs`), `a_new_worktree_goes_next_to_the_repository_by_default` (`ops.rs`), test del form (`modals/add_worktree.rs`), `e2e_a_worktree_is_added_next_to_the_repository_from_a_branch` |
 
 Per i punti 1–7, 9, 14, 16, 17, 18, 20 e 21 il test di regressione è stato verificato due
 volte: fallisce con il comportamento vecchio (per 14, 16, 17, 20 e 21 rimettendo la riga vecchia
@@ -107,9 +109,11 @@ campo; provato anche a mano, nella finestra vera, contro un remoto HTTP con pass
 | [24](#24-lacuna-rebase-interattivo-senza-fixup-edit-ed-exec) | Lacuna | Rebase interattivo senza `fixup`, `edit` ed `exec` | Verificato sul codice → **Corretto** |
 | [25](#25-lacuna-pull-e-push-senza-scelta-del-remoto-e-del-branch) | Lacuna | Pull e push senza scelta del remoto e del branch | Verificato sul codice → **Corretto** |
 | [26](#26-push-con-un-upstream-di-nome-diverso) | Basso | Push con un upstream di nome diverso fallisce | Riprodotto (git) → **Corretto** |
+| [27](#27-credenziali-chieste-per-ogni-submodule) | Alto | Credenziali chieste per ogni submodule e ogni comando | Riprodotto → **Corretto** |
+| [28](#28-add-worktree-senza-riferimento-cartella-di-default-e-submodule) | Medio | *Add Worktree* senza riferimento, cartella di default e submodule | Verificato sul codice → **Corretto** |
 
 Ordine di intervento consigliato: 1 → 2 → 4 → 3 → 6 → 5, poi 9, 8, 7, 12, 10, 11 e il resto.
-Fatti: 1–26.
+Fatti: 1–28.
 I primi quattro sono quelli in cui un'azione normale dell'utente perde lavoro senza che se ne
 accorga.
 
@@ -969,6 +973,38 @@ VS Code in questo caso chiede dove pubblicare; GitKraken spinge verso l'upstream
 
 **Correzione applicata**: CtrlGit non forza `push.default` (la configurazione dell'utente vince):
 riconosce il rifiuto di git e chiede, con le due strade che git stesso suggerisce.
+
+### 27. Credenziali chieste per ogni submodule
+
+**Dove**: `askpass.rs`: CtrlGit chiedeva utente e password e li passava a git, senza ricordarli.
+
+Senza un `credential.helper` configurato per l'host (Azure DevOps, un GitLab aziendale), git
+chiede di nuovo a ogni processo: `git submodule update --init --recursive` clona ogni submodule
+con un git suo, quindi utente e password (o token) venivano chiesti una volta per submodule, e
+di nuovo al fetch, al pull, in un altro repository dello stesso account. Il test
+`submodules_on_the_same_host_ask_the_password_once`, senza la correzione, registra 4 coppie di
+domande per un repository con tre submodule (uno annidato). VS Code tiene le credenziali per la
+durata di una richiesta, GitKraken e GitHub Desktop le salvano.
+
+**Correzione applicata**: CtrlGit è l'ultimo credential helper (`credential_cache.rs`): quello che
+il remoto ha accettato resta in memoria e, con `ctrlgit.git.saveCredentials` (attivo di default),
+nel portachiavi del sistema (Secret Service, Keychain, Credential Manager, crate `keyring`), e
+risponde alle richieste per lo stesso host e utente anche dopo un riavvio; un rifiuto lo cancella
+da entrambi e il comando dopo chiede di nuovo. *Forget Saved Credentials* li dimentica tutti. Gli
+helper dell'utente (`gh`, `libsecret`, Git Credential Manager) hanno la precedenza.
+
+### 28. *Add Worktree* senza riferimento, cartella di default e submodule
+
+**Dove**: `PromptModal::AddWorktree`, `ops::worktree_add`.
+
+Il dialogo chiedeva una cartella obbligatoria e un "branch" ambiguo (con `-b` o senza), non il
+punto di partenza: `git worktree add -b x <path>` partiva sempre da `HEAD`. Nessuna cartella
+proposta, e i submodule del nuovo worktree restavano vuoti (un worktree ha i propri cloni dei
+submodule, sotto `.git/worktrees/<nome>/modules`), quindi inutilizzabile per un progetto che ne ha.
+
+**Correzione applicata**: vedi la tabella; il comportamento segue `git.createWorktree` di VS Code
+(riferimento, poi branch, poi cartella `<repo>.worktrees/<nome>`) con in più il clone ricorsivo
+dei submodule, attivabile nel dialogo.
 
 ---
 

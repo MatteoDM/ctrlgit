@@ -24,6 +24,12 @@ fn load_app_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result {
+    // Started by git as its credential helper (ctrlgit_core::askpass): read or store the
+    // credentials of the CtrlGit window that started git. Checked first: that git also has the
+    // askpass socket.
+    if let Some(code) = ctrlgit_core::askpass::run_as_credential_helper() {
+        std::process::exit(code);
+    }
     // Started by git or ssh to ask the user something (ctrlgit_core::askpass): pass the question
     // to the CtrlGit window that started git, print the answer, and open no window.
     if let Some(code) = ctrlgit_core::askpass::run_as_askpass() {

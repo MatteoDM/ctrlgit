@@ -144,6 +144,24 @@ goes through `git_exec_without_prompts` and asks nothing. Never log a question's
 `ssh_asks_the_passphrase_of_a_key_in_ctrlgit` (`apps/ctrlgit/tests/askpass.rs`),
 `e2e_git_and_ssh_questions_are_answered_in_a_dialog`.
 
+**Credentials.** A credential the remote accepted is not asked again while CtrlGit is open:
+CtrlGit is the *last* `credential.helper` of every git it starts (`GIT_CONFIG_COUNT`, inherited
+by submodule clones), after the user's own helpers, and keeps what git `store`s in memory and,
+with `ctrlgit.git.saveCredentials` (on by default), in the system's keychain; an `erase` (the
+remote refused it) forgets it in both. Never put it before the user's helpers, never write a
+secret to CtrlGit's own files or logs, and never let a test touch the real keychain unless it is
+`#[ignore]`d. Tests: `submodules_on_the_same_host_ask_the_password_once`,
+`a_credential_the_remote_accepted_is_not_asked_again_until_it_is_refused`
+(`apps/ctrlgit/tests/askpass.rs`), `a_saved_credential_answers_after_a_restart_until_it_is_refused`
+(`credential_cache.rs`).
+
+**Worktrees.** *Add Worktree* works like VS Code's `git.createWorktree`: a reference to start
+from, an optional new branch, a folder defaulting to `<repo>.worktrees/<branch>` next to the
+main worktree (`ops::default_worktree_path`), and the new worktree's submodules cloned with
+`--init --recursive` when the dialog's option is on (a linked worktree has its own submodule
+clones). Tests: `tests/test_worktree_ops.rs`, `tests/worktree_submodules.rs`,
+`e2e_a_worktree_is_added_next_to_the_repository_from_a_branch`.
+
 **Environment.** Anything CtrlGit writes outside the repository (temporary files, helper
 directories) goes in a per-user location and is checked to belong to the user before use.
 

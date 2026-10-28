@@ -16,14 +16,22 @@
 //! Only commands the user started may ask. The periodic fetch and the reads that follow it run
 //! with prompts forbidden ([`forbid_prompts`]), and so does any git started on the thread that
 //! answers the questions, which would otherwise wait for itself.
+//!
+//! The same executable is also the last `credential.helper` of every git CtrlGit starts (started
+//! with [`CREDENTIAL_HELPER_ARG`], it runs [`run_as_credential_helper`]): what the user typed and
+//! the remote accepted is given back to the next git asking for the same host and account, for
+//! as long as CtrlGit is open ([`crate::credential_cache`]). Those exchanges are answered by the
+//! server's own threads, never shown, so a git that may not ask can still use them, with a token
+//! that allows nothing else ([`CREDENTIAL_TOKEN_ENV`]).
 
+use crate::credential_cache::{CredentialCache, Keychain, SystemKeychain};
 use crossbeam_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::ThreadId;
 use std::time::Duration;
 
@@ -32,6 +40,14 @@ use std::time::Duration;
 pub const SOCKET_ENV: &str = "CTRLGIT_ASKPASS_SOCKET";
 /// The token the client presents, so that no other program can ask the user in CtrlGit's name.
 pub const TOKEN_ENV: &str = "CTRLGIT_ASKPASS_TOKEN";
+/// Where the credential helper finds the CtrlGit whose credentials it reads; given also to the
+/// git that may not ask.
+pub const CREDENTIAL_SOCKET_ENV: &str = "CTRLGIT_CREDENTIAL_SOCKET";
+/// The token of the credential helper: it reads and stores credentials, and asks nothing.
+pub const CREDENTIAL_TOKEN_ENV: &str = "CTRLGIT_CREDENTIAL_TOKEN";
+/// The first argument git passes when it runs CtrlGit as its credential helper, before the
+/// action (`get`, `store`, `erase`).
+pub const CREDENTIAL_HELPER_ARG: &str = "--git-credential";
 
 /// A question or an answer longer than this is not one.
 const MAX_MESSAGE: u64 = 64 * 1024;
@@ -177,6 +193,13 @@ pub struct Endpoint {
     pub token: String,
 }
 
+/// The tokens a server accepts: one to ask the user, one only to read and store credentials.
+#[derive(Clone)]
+struct Tokens {
+    askpass: String,
+    credential: String,
+}
+
 impl std::fmt::Debug for Endpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Endpoint").field("address", &self.address).finish_non_exhaustive()
@@ -187,17 +210,34 @@ impl std::fmt::Debug for Endpoint {
 struct Active {
     program: Option<PathBuf>,
     endpoint: Endpoint,
+    credential_token: String,
     /// The thread that answers the questions: a git it starts must not ask.
     answering: ThreadId,
 }
 
 static ACTIVE: RwLock<Option<Active>> = RwLock::new(None);
 
+/// `ctrlgit.git.saveCredentials`: credentials also go to the system's keychain.
+static SAVE_CREDENTIALS: AtomicBool = AtomicBool::new(false);
+
+/// Follows `ctrlgit.git.saveCredentials`: credentials the remote accepted are also saved in the
+/// system's keychain, and read from it in later sessions.
+pub fn set_save_credentials(save: bool) {
+    SAVE_CREDENTIALS.store(save, Ordering::Relaxed);
+}
+
+/// The keychain the credentials go to, when they are saved.
+fn keychain() -> Option<&'static dyn Keychain> {
+    SAVE_CREDENTIALS.load(Ordering::Relaxed).then_some(&SystemKeychain as &'static dyn Keychain)
+}
+
 /// Receives the questions of the git processes CtrlGit starts. Created by the thread that
 /// shows them ([`AskpassServer::next_request`]); dropping it stops it and removes its socket.
 pub struct AskpassServer {
     requests: Receiver<AskpassRequest>,
     endpoint: Endpoint,
+    credential_token: String,
+    credentials: Arc<Mutex<CredentialCache>>,
     stop: Arc<AtomicBool>,
     /// The private folder holding the socket.
     #[cfg(unix)]
@@ -210,6 +250,7 @@ impl AskpassServer {
     /// when a question arrives, from another thread.
     pub fn start(program: Option<PathBuf>, wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<Self> {
         let token = random_hex(32)?;
+        let credential_token = random_hex(32)?;
         #[cfg(unix)]
         let (listener, address, dir) = bind()?;
         #[cfg(not(unix))]
@@ -218,19 +259,21 @@ impl AskpassServer {
         let (tx, requests) = crossbeam_channel::unbounded();
         let stop = Arc::new(AtomicBool::new(false));
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        let credentials = Arc::new(Mutex::new(CredentialCache::default()));
         {
-            let (token, stop) = (endpoint.token.clone(), stop.clone());
+            let tokens = Tokens { askpass: endpoint.token.clone(), credential: credential_token.clone() };
+            let (stop, credentials) = (stop.clone(), credentials.clone());
             std::thread::Builder::new().name("ctrlgit-askpass".into()).spawn(move || {
                 for stream in listener.incoming() {
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
                     let Ok(stream) = stream else { continue };
-                    let (token, tx, wake) = (token.clone(), tx.clone(), wake.clone());
+                    let (tokens, tx, wake, credentials) = (tokens.clone(), tx.clone(), wake.clone(), credentials.clone());
                     let _ = std::thread::Builder::new()
                         .name("ctrlgit-askpass-question".into())
                         .spawn(move || {
-                            if let Err(error) = serve(stream, &token, &tx, &*wake) {
+                            if let Err(error) = serve(stream, &tokens, &tx, &*wake, &credentials) {
                                 // The error only: never the question, never the answer.
                                 log::debug!("askpass: question refused: {error}");
                             }
@@ -242,12 +285,15 @@ impl AskpassServer {
             *active = Some(Active {
                 program,
                 endpoint: endpoint.clone(),
+                credential_token: credential_token.clone(),
                 answering: std::thread::current().id(),
             });
         }
         Ok(Self {
             requests,
             endpoint,
+            credential_token,
+            credentials,
             stop,
             #[cfg(unix)]
             dir,
@@ -270,6 +316,28 @@ impl AskpassServer {
 
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
+    }
+
+    /// Forgets every credential, of this session and saved in the system's keychain, on a
+    /// thread of its own (the keychain may be slow to answer); `done` gets the outcome.
+    pub fn forget_credentials(&self, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+        let credentials = self.credentials.clone();
+        let spawned = std::thread::Builder::new().name("ctrlgit-forget-credentials".into()).spawn(move || {
+            let result = match credentials.lock() {
+                Ok(mut cache) => cache.forget_all(&SystemKeychain),
+                Err(_) => Err("the credentials are unavailable".to_string()),
+            };
+            done(result);
+        });
+        if let Err(error) = spawned {
+            log::warn!("Could not forget the credentials: {error}");
+        }
+    }
+
+    /// Where the credential helper connects, with the token that only reads and stores
+    /// credentials.
+    pub fn credential_endpoint(&self) -> Endpoint {
+        Endpoint { address: self.endpoint.address.clone(), token: self.credential_token.clone() }
     }
 }
 
@@ -297,6 +365,16 @@ struct Question {
     token: String,
     prompt: String,
     hint: Option<String>,
+    /// Sent by the credential helper instead of a question.
+    #[serde(default)]
+    credential: Option<CredentialExchange>,
+}
+
+/// One exchange of git's credential helper protocol: the action and the lines git wrote.
+#[derive(Serialize, Deserialize)]
+struct CredentialExchange {
+    action: String,
+    input: String,
 }
 
 /// What the server sends back: one JSON line; `None` when the user cancelled.
@@ -305,26 +383,44 @@ struct Answer {
     answer: Option<String>,
 }
 
-fn serve(stream: Stream, token: &str, requests: &Sender<AskpassRequest>, wake: &dyn Fn()) -> std::io::Result<()> {
+fn serve(
+    stream: Stream,
+    tokens: &Tokens,
+    requests: &Sender<AskpassRequest>,
+    wake: &dyn Fn(),
+    credentials: &Mutex<CredentialCache>,
+) -> std::io::Result<()> {
     // The question comes at once; only the user's answer may take its time.
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut line = String::new();
     BufReader::new((&stream).take(MAX_MESSAGE)).read_line(&mut line)?;
-    let question: Question = serde_json::from_str(&line).map_err(std::io::Error::other)?;
-    if !same_secret(question.token.as_bytes(), token.as_bytes()) {
-        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "wrong token"));
-    }
-    let (reply, answers) = crossbeam_channel::bounded(1);
-    let request = AskpassRequest {
-        kind: classify(&question.prompt, question.hint.as_deref()),
-        prompt: question.prompt,
-        reply,
-    };
-    let answer = if requests.send(request).is_ok() {
-        wake();
-        answers.recv().ok().flatten()
+    let parsed = serde_json::from_str::<Question>(&line).map_err(std::io::Error::other);
+    wipe(line);
+    let mut question = parsed?;
+    let may_ask = same_secret(question.token.as_bytes(), tokens.askpass.as_bytes());
+    let answer = if let Some(exchange) = question.credential.take() {
+        if !may_ask && !same_secret(question.token.as_bytes(), tokens.credential.as_bytes()) {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "wrong token"));
+        }
+        let answer = credentials.lock().ok().and_then(|mut cache| cache.handle(&exchange.action, &exchange.input, keychain()));
+        wipe(exchange.input);
+        answer
     } else {
-        None
+        if !may_ask {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "wrong token"));
+        }
+        let (reply, answers) = crossbeam_channel::bounded(1);
+        let request = AskpassRequest {
+            kind: classify(&question.prompt, question.hint.as_deref()),
+            prompt: question.prompt,
+            reply,
+        };
+        if requests.send(request).is_ok() {
+            wake();
+            answers.recv().ok().flatten()
+        } else {
+            None
+        }
     };
     // Room for the longest escaped form, so the secret is never copied by a reallocation.
     let answer = Answer { answer };
@@ -372,15 +468,65 @@ pub fn run_as_askpass() -> Option<i32> {
 
 /// Asks the CtrlGit at `endpoint`, and waits for the user's answer. `None` when cancelled.
 pub fn ask(endpoint: &Endpoint, prompt: &str, hint: Option<&str>) -> std::io::Result<Option<String>> {
+    exchange(
+        endpoint,
+        Question { token: endpoint.token.clone(), prompt: prompt.to_string(), hint: hint.map(str::to_string), credential: None },
+    )
+}
+
+/// Runs as git's credential helper when git started this executable with
+/// [`CREDENTIAL_HELPER_ARG`] (see [`let_git_ask`]): passes the exchange to the CtrlGit that
+/// started git and prints its answer. `None` when it was started otherwise. Always succeeds:
+/// a helper that knows nothing lets git ask, or try the next way.
+pub fn run_as_credential_helper() -> Option<i32> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next()? != CREDENTIAL_HELPER_ARG {
+        return None;
+    }
+    let action = args.next().map(|action| action.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut input = String::new();
+    let read = std::io::stdin().lock().take(MAX_MESSAGE).read_to_string(&mut input);
+    let endpoint = std::env::var(CREDENTIAL_SOCKET_ENV)
+        .ok()
+        .map(|address| Endpoint { address, token: std::env::var(CREDENTIAL_TOKEN_ENV).unwrap_or_default() });
+    if let (Ok(_), Some(endpoint)) = (read, endpoint) {
+        match credential_exchange(&endpoint, &action, &input) {
+            Ok(Some(answer)) => {
+                let mut out = std::io::stdout().lock();
+                let _ = out.write_all(answer.as_bytes()).and_then(|()| out.flush());
+                wipe(answer);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let _ = writeln!(std::io::stderr(), "CtrlGit could not read its credentials: {error}");
+            }
+        }
+    }
+    wipe(input);
+    Some(0)
+}
+
+/// One exchange of git's credential helper protocol with the CtrlGit at `endpoint`: what `get`
+/// finds, as lines for git; `None` otherwise.
+pub fn credential_exchange(endpoint: &Endpoint, action: &str, input: &str) -> std::io::Result<Option<String>> {
+    let credential = CredentialExchange { action: action.to_string(), input: input.to_string() };
+    exchange(
+        endpoint,
+        Question { token: endpoint.token.clone(), prompt: String::new(), hint: None, credential: Some(credential) },
+    )
+}
+
+fn exchange(endpoint: &Endpoint, mut question: Question) -> std::io::Result<Option<String>> {
     let stream = connect(&endpoint.address)?;
-    let question = Question {
-        token: endpoint.token.clone(),
-        prompt: prompt.to_string(),
-        hint: hint.map(str::to_string),
-    };
     let mut message = serde_json::to_vec(&question).map_err(std::io::Error::other)?;
+    if let Some(credential) = question.credential.take() {
+        wipe(credential.input);
+    }
     message.push(b'\n');
-    (&stream).write_all(&message)?;
+    let written = (&stream).write_all(&message);
+    message.fill(0);
+    std::hint::black_box(&message);
+    written?;
     let mut line = String::new();
     BufReader::new((&stream).take(MAX_MESSAGE)).read_line(&mut line)?;
     let parsed = serde_json::from_str::<Answer>(&line).map_err(std::io::Error::other);
@@ -401,10 +547,11 @@ pub fn wipe(secret: String) {
 /// (passphrases, unknown hosts), even when CtrlGit was started from a terminal. Without a
 /// server, or on the thread that answers, git is left as it was / forbidden to ask.
 pub fn let_git_ask(cmd: &mut Command) {
-    let Ok(active) = ACTIVE.read() else { return };
-    let Some(active) = active.as_ref() else { return };
+    let Ok(guard) = ACTIVE.read() else { return };
+    let Some(active) = guard.as_ref() else { return };
     if active.answering == std::thread::current().id() {
         // Nobody would show the question while this thread waits for git.
+        drop(guard);
         forbid_prompts(cmd);
         return;
     }
@@ -414,6 +561,31 @@ pub fn let_git_ask(cmd: &mut Command) {
         .env("SSH_ASKPASS_REQUIRE", "force")
         .env(SOCKET_ENV, &active.endpoint.address)
         .env(TOKEN_ENV, &active.endpoint.token);
+    use_session_credentials(cmd, active);
+}
+
+/// Makes CtrlGit the last credential helper of the git started by `cmd` (and of the git it
+/// starts in turn: a submodule's clone inherits the environment), after the user's own helpers.
+/// `GIT_CONFIG_COUNT` adds to the configuration without touching the command line, and after
+/// any entries it already holds.
+fn use_session_credentials(cmd: &mut Command, active: &Active) {
+    let Some(program) = active.program.as_ref() else { return };
+    let index = std::env::var("GIT_CONFIG_COUNT").ok().and_then(|count| count.parse::<usize>().ok()).unwrap_or(0);
+    cmd.env("GIT_CONFIG_COUNT", (index + 1).to_string())
+        .env(format!("GIT_CONFIG_KEY_{index}"), "credential.helper")
+        .env(format!("GIT_CONFIG_VALUE_{index}"), credential_helper_command(program))
+        .env(CREDENTIAL_SOCKET_ENV, &active.endpoint.address)
+        .env(CREDENTIAL_TOKEN_ENV, &active.credential_token);
+}
+
+/// The `credential.helper` value that runs `program` as the helper: a shell snippet (`!`),
+/// since git runs helpers through the shell (Git for Windows' own on Windows), with the path
+/// single-quoted and, on Windows, written with forward slashes.
+fn credential_helper_command(program: &std::path::Path) -> String {
+    let path = program.to_string_lossy();
+    #[cfg(windows)]
+    let path = path.replace('\\', "/");
+    format!("!'{}' {CREDENTIAL_HELPER_ARG}", path.replace('\'', r"'\''"))
 }
 
 /// Makes sure the git started by `cmd` asks nothing: no askpass program (an empty
@@ -426,6 +598,12 @@ pub fn forbid_prompts(cmd: &mut Command) {
         .env("GCM_INTERACTIVE", "never")
         .env_remove(SOCKET_ENV)
         .env_remove(TOKEN_ENV);
+    // The credentials of this session ask nothing: a background fetch uses them too.
+    if let Ok(active) = ACTIVE.read()
+        && let Some(active) = active.as_ref()
+    {
+        use_session_credentials(cmd, active);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

@@ -29,6 +29,8 @@ pub enum BranchAction {
     RebaseCurrentOnto(String),
     CreateBranchPrompt(String),
     CreateTagPrompt(String),
+    /// Add a worktree checking out the branch, or a new branch from it.
+    CreateWorktreePrompt(String),
     Solo(String),
     /// Leave solo mode and show every branch again.
     ExitSolo,
@@ -449,6 +451,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
     ui.separator();
     item(ui, "+ Create Branch Here...".into(), BranchAction::CreateBranchPrompt(name.clone()));
     item(ui, "🏷 Create Tag Here...".into(), BranchAction::CreateTagPrompt(name.clone()));
+    item(ui, "Create Worktree...".into(), BranchAction::CreateWorktreePrompt(name.clone()));
     if is_solo(repo, name) {
         item(ui, "✕ Show All Branches (exit solo)".into(), BranchAction::ExitSolo);
     } else {

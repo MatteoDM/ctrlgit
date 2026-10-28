@@ -221,3 +221,301 @@ fn only_the_holder_of_the_token_is_answered() {
         assert!(!socket_dir.exists(), "the socket and its folder go with the server");
     }
 }
+
+/// No configuration of the machine's (a credential helper that would answer, or keep the test's
+/// password in the user's keyring): only the repository's and what CtrlGit adds.
+fn isolated_config(dir: &Path) -> Vec<(String, String)> {
+    let empty = dir.join("empty-gitconfig");
+    std::fs::write(&empty, "").unwrap();
+    vec![
+        ("GIT_CONFIG_GLOBAL".to_string(), empty.to_string_lossy().into_owned()),
+        ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
+    ]
+}
+
+fn envs(pairs: &[(String, String)]) -> Vec<(&str, &str)> {
+    pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
+}
+
+#[test]
+fn a_credential_the_remote_accepted_is_not_asked_again_until_it_is_refused() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (first, second) = (temp_dir("cred_a"), temp_dir("cred_b"));
+    init_repo(&first);
+    init_repo(&second);
+    let config = isolated_config(&first);
+    let server = start_server();
+    let fill = |root: PathBuf, config: Vec<(String, String)>| {
+        move || {
+            ctrlgit_core::git_exec_stdin_env(&root, &["credential", "fill"], "protocol=https\nhost=dev.azure.com\n\n", &envs(&config))
+        }
+    };
+    let typed = |kind: &PromptKind| match kind {
+        PromptKind::Username { .. } => Some("me".to_string()),
+        PromptKind::Password { .. } => Some("pat-1".to_string()),
+        _ => None,
+    };
+
+    let (filled, asked) = answering(&server, fill(first.clone(), config.clone()), typed);
+    let filled = filled.unwrap();
+    assert_eq!(asked.len(), 2, "user name and password are asked the first time: {asked:?}");
+    assert!(filled.contains("username=me\n") && filled.contains("password=pat-1\n"), "{filled}");
+    // The remote accepted it: git hands it to every helper.
+    ctrlgit_core::git_exec_stdin_env(&first, &["credential", "approve"], &filled, &envs(&config)).unwrap();
+
+    // Another repository of the same host: answered by CtrlGit, nobody asked.
+    let (again, asked) = answering(&server, fill(second.clone(), config.clone()), typed);
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(again.unwrap().contains("password=pat-1\n"));
+    // Also for a git that may not ask (here the thread that answers questions).
+    let quiet = ctrlgit_core::git_exec_stdin_env(&second, &["credential", "fill"], "protocol=https\nhost=dev.azure.com\n\n", &envs(&config));
+    assert!(quiet.unwrap().contains("password=pat-1\n"));
+    // Another host is still asked.
+    let other_host = {
+        let (root, config) = (second.clone(), config.clone());
+        move || ctrlgit_core::git_exec_stdin_env(&root, &["credential", "fill"], "protocol=https\nhost=example.com\n\n", &envs(&config))
+    };
+    let (_, asked) = answering(&server, other_host, |_| None);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+
+    // The remote refused it: forgotten, and the next command asks again.
+    ctrlgit_core::git_exec_stdin_env(&second, &["credential", "reject"], &filled, &envs(&config)).unwrap();
+    let (_, asked) = answering(&server, fill(first.clone(), config.clone()), typed);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    // Never in the command log.
+    for entry in get_git_command_log() {
+        assert!(!entry.command.contains("pat-1") && !entry.stderr.contains("pat-1"), "{}", entry.command);
+    }
+    drop(server);
+    let _ = std::fs::remove_dir_all(first);
+    let _ = std::fs::remove_dir_all(second);
+}
+
+/// A Git server over HTTP (`git http-backend` as CGI) for the bare repositories under `root`,
+/// which answers only `user:password` with Basic authentication.
+fn git_http_server(root: PathBuf, user: &'static str, password: &'static str) -> String {
+    use base64_basic::encode;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let expected = format!("Basic {}", encode(format!("{user}:{password}").as_bytes()));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let (root, expected) = (root.clone(), expected.clone());
+            std::thread::spawn(move || serve_git_http(stream, &root, &expected, user));
+        }
+    });
+    base
+}
+
+fn serve_git_http(mut stream: std::net::TcpStream, root: &Path, expected: &str, user: &str) {
+    use std::io::Read;
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+        return;
+    }
+    let mut parts = request_line.split_whitespace();
+    let (method, target) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
+    let mut headers = std::collections::HashMap::new();
+    let mut line = String::new();
+    while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+        }
+        line.clear();
+    }
+    let length = headers.get("content-length").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    if headers.get("authorization").map(String::as_str) != Some(expected) {
+        let _ = stream.write_all(
+            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"git\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        return;
+    }
+    let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+    let header = |name: &str| headers.get(name).cloned().unwrap_or_default();
+    let mut cgi = Command::new("git")
+        .arg("http-backend")
+        .env("GIT_PROJECT_ROOT", root)
+        .env("GIT_HTTP_EXPORT_ALL", "1")
+        .env("REQUEST_METHOD", &method)
+        .env("PATH_INFO", path)
+        .env("QUERY_STRING", query)
+        .env("CONTENT_TYPE", header("content-type"))
+        .env("CONTENT_LENGTH", length.to_string())
+        .env("HTTP_CONTENT_ENCODING", header("content-encoding"))
+        .env("GIT_PROTOCOL", header("git-protocol"))
+        .env("REMOTE_USER", user)
+        .env("REMOTE_ADDR", "127.0.0.1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    cgi.stdin.take().unwrap().write_all(&body).unwrap();
+    let output = cgi.wait_with_output().unwrap().stdout;
+    let split = output.windows(4).position(|w| w == b"\r\n\r\n").map(|at| (at, 4));
+    let split = split.or_else(|| output.windows(2).position(|w| w == b"\n\n").map(|at| (at, 2)));
+    let (at, gap) = split.expect("CGI headers");
+    let mut status = "200 OK".to_string();
+    let mut response = Vec::new();
+    for header in String::from_utf8_lossy(&output[..at]).lines() {
+        match header.strip_prefix("Status:") {
+            Some(value) => status = value.trim().to_string(),
+            None => response.extend_from_slice(format!("{header}\r\n").as_bytes()),
+        }
+    }
+    let content = &output[at + gap..];
+    let mut message = format!("HTTP/1.1 {status}\r\n").into_bytes();
+    message.extend_from_slice(&response);
+    message.extend_from_slice(format!("Content-Length: {}\r\nConnection: close\r\n\r\n", content.len()).as_bytes());
+    message.extend_from_slice(content);
+    let _ = stream.write_all(&message);
+}
+
+/// Minimal base64, to build the expected `Authorization` header.
+mod base64_basic {
+    pub fn encode(bytes: &[u8]) -> String {
+        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    out.push(TABLE[((n >> (18 - 6 * i)) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Runs plain git in `dir` for the fixtures, failing the test when it fails.
+fn fixture_git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// A repository with one file and the given submodules (name, URL, commit), published as the
+/// bare `<served>/<name>.git`; returns its commit.
+fn publish(work: &Path, served: &Path, name: &str, submodules: &[(&str, String, String)]) -> String {
+    let dir = work.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    fixture_git(&dir, &["init", "-q"]);
+    std::fs::write(dir.join(format!("{name}.txt")), name).unwrap();
+    let mut gitmodules = String::new();
+    for (path, url, _) in submodules {
+        gitmodules.push_str(&format!("[submodule \"{path}\"]\n\tpath = {path}\n\turl = {url}\n"));
+    }
+    if !gitmodules.is_empty() {
+        std::fs::write(dir.join(".gitmodules"), gitmodules).unwrap();
+    }
+    fixture_git(&dir, &["add", "."]);
+    // After `add .`, which would drop a gitlink whose folder isn't there.
+    for (path, _, commit) in submodules {
+        fixture_git(&dir, &["update-index", "--add", "--cacheinfo", &format!("160000,{commit},{path}")]);
+    }
+    fixture_git(&dir, &["commit", "-q", "-m", name]);
+    fixture_git(&dir, &["clone", "-q", "--bare", ".", served.join(format!("{name}.git")).to_str().unwrap()]);
+    fixture_git(&dir, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn submodules_on_the_same_host_ask_the_password_once() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("submodules_http");
+    let (work, served) = (dir.join("work"), dir.join("served"));
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&served).unwrap();
+    let base = git_http_server(served.clone(), "me", "pat-1");
+    let nested = publish(&work, &served, "nested", &[]);
+    let first = publish(&work, &served, "first", &[("nested", format!("{base}/nested.git"), nested)]);
+    let second = publish(&work, &served, "second", &[]);
+    publish(&work, &served, "main", &[("first", format!("{base}/first.git"), first), ("second", format!("{base}/second.git"), second)]);
+    let config = isolated_config(&dir);
+    let server = start_server();
+    let typed = |kind: &PromptKind| match kind {
+        PromptKind::Username { .. } => Some("me".to_string()),
+        PromptKind::Password { .. } => Some("pat-1".to_string()),
+        _ => None,
+    };
+
+    let clone = {
+        let (dir, config, url) = (dir.clone(), config.clone(), format!("{base}/main.git"));
+        move || {
+            ctrlgit_core::git_exec_env(&dir, &["clone", "-q", &url, "checkout"], &envs(&config))?;
+            ctrlgit_core::git_exec_env(dir.join("checkout"), &["submodule", "update", "--init", "--recursive"], &envs(&config))
+        }
+    };
+    let (result, asked) = answering(&server, clone, typed);
+    result.expect("clone and submodules");
+    let kinds: Vec<&PromptKind> = asked.iter().map(|(_, kind)| kind).collect();
+    assert!(
+        matches!(kinds.as_slice(), [PromptKind::Username { .. }, PromptKind::Password { .. }]),
+        "asked once for four repositories: {asked:?}"
+    );
+    let checkout = dir.join("checkout");
+    assert!(checkout.join("first/nested/nested.txt").is_file(), "the nested submodule is checked out");
+    assert!(checkout.join("second/second.txt").is_file());
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Against the real keychain of the machine (a Secret Service on Linux, the Keychain on macOS,
+/// the Credential Manager on Windows): ignored where there is none, as on CI.
+/// `cargo test -p ctrlgit --test askpass -- --ignored saved_in_the_system_keychain`
+#[test]
+#[ignore]
+fn a_credential_saved_in_the_system_keychain_is_not_asked_after_a_restart() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("keychain");
+    init_repo(&dir);
+    let config = isolated_config(&dir);
+    // A host of its own, so the test touches no real entry.
+    let host = format!("ctrlgit-test-{}.invalid", std::process::id());
+    let request = format!("protocol=https\nhost={host}\n\n");
+    let fill = |root: PathBuf, config: Vec<(String, String)>, request: String| {
+        move || ctrlgit_core::git_exec_stdin_env(&root, &["credential", "fill"], &request, &envs(&config))
+    };
+    ctrlgit_core::askpass::set_save_credentials(true);
+
+    let server = start_server();
+    let (filled, asked) = answering(&server, fill(dir.clone(), config.clone(), request.clone()), |kind| match kind {
+        PromptKind::Username { .. } => Some("me".into()),
+        PromptKind::Password { .. } => Some("keychain-pat".into()),
+        _ => None,
+    });
+    assert_eq!(asked.len(), 2);
+    let filled = filled.unwrap();
+    ctrlgit_core::git_exec_stdin_env(&dir, &["credential", "approve"], &filled, &envs(&config)).unwrap();
+    drop(server);
+
+    // CtrlGit restarted: its memory is empty, the keychain answers.
+    let server = start_server();
+    let (again, asked) = answering(&server, fill(dir.clone(), config.clone(), request.clone()), |_| None);
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(again.unwrap().contains("password=keychain-pat\n"));
+
+    // Forgotten: asked again, in this session and the next.
+    let (tx, rx) = std::sync::mpsc::channel();
+    server.forget_credentials(move |result| tx.send(result).unwrap());
+    rx.recv_timeout(Duration::from_secs(30)).unwrap().expect("forget");
+    drop(server);
+    let server = start_server();
+    let (_, asked) = answering(&server, fill(dir.clone(), config.clone(), request), |_| None);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    ctrlgit_core::askpass::set_save_credentials(false);
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}

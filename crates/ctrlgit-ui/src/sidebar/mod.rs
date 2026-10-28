@@ -46,7 +46,8 @@ pub enum SidebarAction {
     CloneRepoPrompt,
     // Worktree Actions
     OpenWorktree(String),
-    AddWorktreePrompt,
+    /// Add a worktree checking out this reference (the current branch when `None`).
+    AddWorktreePrompt(Option<String>),
     RemoveWorktree { path: String, force: bool },
     LockWorktreePrompt(String),
     UnlockWorktree(String),
@@ -1382,6 +1383,11 @@ pub fn render_sidebar(
                             ui.close();
                         }
                         ui.separator();
+                        if ui.button("Create Worktree...").clicked() {
+                            requested_action = Some(SidebarAction::AddWorktreePrompt(Some(rb_name.clone())));
+                            ui.close();
+                        }
+                        ui.separator();
                         if ui.button("🗑 Delete Remote Branch").clicked() {
                             requested_action = Some(SidebarAction::DeleteRemoteBranch(rb_name.clone()));
                             ui.close();
@@ -1866,7 +1872,7 @@ pub fn render_sidebar(
             });
             state.worktrees_open = body_opt.is_some();
             if add_wt_clicked {
-                requested_action = Some(SidebarAction::AddWorktreePrompt);
+                requested_action = Some(SidebarAction::AddWorktreePrompt(None));
             }
             ui.add_space(6.0);
         }

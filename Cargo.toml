@@ -41,6 +41,9 @@ directories = "6"
 which = "7"
 tokio = { version = "1", features = ["full"] }
 crossbeam-channel = "0.5"
+# The credentials git used, saved in the system's keychain (Secret Service, Keychain, Credential
+# Manager) by credential_cache.rs
+keyring = "4.2"
 # The token of the askpass socket (askpass.rs)
 getrandom = "0.3"
 # setsid for git commands that must not reach the terminal (askpass.rs)

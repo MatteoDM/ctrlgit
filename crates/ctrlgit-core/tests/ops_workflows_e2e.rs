@@ -851,12 +851,7 @@ fn rebase_abort_continue_and_worktree_lifecycle_are_end_to_end() {
     );
 
     let worktree = area.path().join("linked-worktree");
-    worktree_add(
-        root(&repo),
-        worktree.to_str().unwrap(),
-        Some("linked"),
-        true,
-    )
+    worktree_add(root(&repo), worktree.to_str().unwrap(), "HEAD", Some("linked"))
     .expect("add worktree with new branch");
     assert!(worktree.join(".git").exists());
     worktree_lock(root(&repo), worktree.to_str().unwrap(), Some("e2e lock"))

@@ -2,7 +2,7 @@ use crate::error::{AppError, AppResult};
 use crate::git::exec::{git_exec, git_exec_bytes, git_exec_env, git_exec_stdin, git_exec_stdin_raw};
 use crate::git::parse::*;
 use crate::types::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub fn fetch(root: &str) -> AppResult<()> {
     git_exec(root, &["fetch", "--all", "--prune"])?;
@@ -3300,33 +3300,55 @@ fn replace_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> 
     out
 }
 
-pub fn worktree_add(
-    root: &str,
-    path: &str,
-    branch: Option<&str>,
-    create_branch: bool,
-) -> AppResult<()> {
-    let mut args = vec!["worktree", "add"];
-    if create_branch {
-        if let Some(b) = branch {
-            let trimmed = b.trim();
-            if !trimmed.is_empty() {
-                args.push("-b");
-                args.push(trimmed);
-            }
-        }
-        args.push(path);
-    } else {
-        args.push(path);
-        if let Some(b) = branch {
-            let trimmed = b.trim();
-            if !trimmed.is_empty() {
-                args.push(trimmed);
-            }
-        }
+/// Adds a linked worktree at `path` checked out at `reference` (a branch, a remote branch, a tag
+/// or a commit; empty for `HEAD`), as `git worktree add` does: with `new_branch`, a new branch
+/// starts there (`-b`, tracking `reference` when it is a remote branch, per
+/// `branch.autoSetupMerge`); without, a local branch is checked out as itself and anything else
+/// is detached. Missing parent folders are created by git.
+pub fn worktree_add(root: &str, path: &str, reference: &str, new_branch: Option<&str>) -> AppResult<()> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err(AppError::GitError("Name the folder of the new worktree".to_string()));
     }
+    let reference = Some(reference.trim()).filter(|r| !r.is_empty()).unwrap_or("HEAD");
+    let mut args = vec!["worktree", "add"];
+    if let Some(branch) = new_branch.map(str::trim).filter(|b| !b.is_empty()) {
+        args.extend(["-b", branch]);
+    }
+    args.extend([path, reference]);
     git_exec(root, &args)?;
     Ok(())
+}
+
+/// The folder name of a worktree for `name` (a branch or a ref): `feature/login` becomes
+/// `feature-login`, one folder rather than two, as VS Code names them.
+pub fn worktree_folder_name(name: &str) -> String {
+    name.trim().trim_start_matches("refs/heads/").replace(['/', '\\'], "-")
+}
+
+/// Where a new worktree goes when the user names no folder: in the folder `template`
+/// (`ctrlgit.worktrees.folder`, `${repo}.worktrees` by default, `${repo}` being the main
+/// worktree's folder name) next to the main worktree, or at `template` itself when absolute,
+/// then [`worktree_folder_name`]: `~/src/app` puts `feature/login` in
+/// `~/src/app.worktrees/feature-login`, as VS Code does.
+pub fn default_worktree_path(main_root: &Path, template: &str, name: &str) -> PathBuf {
+    let repo = main_root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let template = Some(template.trim()).filter(|t| !t.is_empty()).unwrap_or("${repo}.worktrees");
+    let folder = PathBuf::from(template.replace("${repo}", &repo));
+    let base = if folder.is_absolute() { folder } else { main_root.parent().unwrap_or(main_root).join(folder) };
+    base.join(worktree_folder_name(name))
+}
+
+/// Clones and checks out every submodule of the new worktree at `worktree`, recursively
+/// (`git submodule update --init --recursive`): a linked worktree starts with empty submodule
+/// folders, its own clones of them living in its own Git directory. `false` when the worktree
+/// has no submodules.
+pub fn worktree_update_submodules(worktree: &str) -> AppResult<bool> {
+    if !Path::new(worktree).join(".gitmodules").is_file() {
+        return Ok(false);
+    }
+    update_submodules(worktree, None, true)?;
+    Ok(true)
 }
 
 pub fn worktree_remove(root: &str, path: &str, force: bool) -> AppResult<()> {
@@ -4147,6 +4169,16 @@ fn log_git_command_for_clone(
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn a_new_worktree_goes_next_to_the_repository_by_default() {
+        let main = Path::new("/src/app");
+        assert_eq!(default_worktree_path(main, "${repo}.worktrees", "feature/login"), PathBuf::from("/src/app.worktrees/feature-login"));
+        assert_eq!(default_worktree_path(main, "", "main"), PathBuf::from("/src/app.worktrees/main"));
+        assert_eq!(default_worktree_path(main, "trees/${repo}", "x"), PathBuf::from("/src/trees/app/x"));
+        #[cfg(unix)]
+        assert_eq!(default_worktree_path(main, "/wt/${repo}", "refs/heads/a/b"), PathBuf::from("/wt/app/a-b"));
+    }
 
     #[test]
     fn only_the_conflicts_block_git_appends_is_cut_from_the_message() {

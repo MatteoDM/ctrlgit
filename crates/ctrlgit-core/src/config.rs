@@ -213,6 +213,12 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.git.skipHooksWhenReplaying", default = "default_false")]
     pub git_skip_hooks_when_replaying: bool,
 
+    /// Save the HTTPS credentials a remote accepted in the system's keychain (Secret Service,
+    /// Keychain, Credential Manager), so later sessions don't ask again. Off: kept in memory
+    /// while CtrlGit is open (`credential_cache.rs`).
+    #[serde(rename = "ctrlgit.git.saveCredentials", default = "default_true")]
+    pub git_save_credentials: bool,
+
     /// Run the `git` at `git_executable_path` instead of the one found on PATH.
     #[serde(rename = "ctrlgit.git.useCustomExecutable", default = "default_false")]
     pub git_use_custom_executable: bool,
@@ -786,6 +792,7 @@ impl Default for AppConfig {
             submodules_update_on_checkout: default_true(),
             submodules_update_after_checkout: default_false(),
             git_skip_hooks_when_replaying: default_false(),
+            git_save_credentials: default_true(),
             submodules_update_in_background: default_true(),
             submodules_recurse: default_true(),
             submodules_show_status_badges: default_true(),
@@ -1088,6 +1095,7 @@ mod tests {
         assert_eq!(config.ui_zoom_factor, 1.2);
         assert_eq!(config.pull_mode, "gitConfig");
         assert!(!config.git_skip_hooks_when_replaying);
+        assert!(config.git_save_credentials);
         // The old updateOnCheckout default (true) no longer turns submodule updates on.
         assert!(!config.submodules_update_after_checkout);
         assert_eq!(config.repository_refresh_interval_seconds, 5);

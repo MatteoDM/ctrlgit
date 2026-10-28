@@ -1503,6 +1503,44 @@ fn e2e_sidebar_deletes_a_merged_branch_from_its_context_menu() {
     );
 }
 
+#[test]
+fn e2e_a_worktree_is_added_next_to_the_repository_from_a_branch() {
+    run_isolated("e2e_a_worktree_is_added_next_to_the_repository_from_a_branch", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["branch", "topic"]);
+        let name = repo.file_name().unwrap().to_string_lossy().into_owned();
+        let trees = repo.parent().unwrap().join(format!("{name}.worktrees"));
+        let mut d = Driver::open(&repo);
+
+        // An existing branch, checked out as itself in <repo>.worktrees/<branch>.
+        d.context_click_label("Local branch topic");
+        d.click_label("Create Worktree...");
+        assert!(matches!(&d.app.prompt_modal, Some(PromptModal::AddWorktree(form)) if form.reference == "topic"));
+        d.click_label("Create Worktree");
+        d.run_until("the worktree to be listed", |app| {
+            app.prompt_modal.is_none() && app.repo_state.as_ref().is_some_and(|r| r.worktrees.len() == 2)
+        });
+        assert_eq!(git_stdout(&trees.join("topic"), &["symbolic-ref", "HEAD"]).trim(), "refs/heads/topic");
+
+        // Checked out there now: refused before git runs, until a new branch is named.
+        d.context_click_label("Local branch topic");
+        d.click_label("Create Worktree...");
+        d.settle();
+        assert!(d.texts.iter().any(|hit| hit.text.contains("'topic' is already checked out in")));
+        d.click_label("Create Worktree");
+        assert!(d.app.prompt_modal.is_some(), "a refused worktree keeps the dialog open");
+        d.click_label("empty: check out the reference itself");
+        d.type_text("feature/e2e");
+        d.click_label("Create Worktree");
+        d.run_until("the second worktree", |app| {
+            app.prompt_modal.is_none() && app.repo_state.as_ref().is_some_and(|r| r.worktrees.len() == 3)
+        });
+        let feature = trees.join("feature-e2e");
+        assert_eq!(git_stdout(&feature, &["symbolic-ref", "HEAD"]).trim(), "refs/heads/feature/e2e");
+        assert_eq!(head_hash(&feature), head_hash(&repo), "topic starts at main's commit");
+    });
+}
+
 fn head_hash(repo: &Path) -> String {
     git_stdout(repo, &["rev-parse", "HEAD"]).trim().to_string()
 }
@@ -2003,6 +2041,20 @@ fn e2e_sidebar_drop_stash_is_confirmed_before_it_runs() {
             assert_eq!(git_stdout(&repo, &["stash", "list"]).trim(), "");
         },
     );
+}
+
+#[test]
+fn e2e_saving_credentials_in_the_keychain_can_be_turned_off() {
+    run_isolated("e2e_saving_credentials_in_the_keychain_can_be_turned_off", |area| {
+        let mut d = Driver::open(&fixture_repo(area));
+        assert!(d.app.config.git_save_credentials, "on by default");
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.click_label("Git & Identity");
+        d.click_label("Save credentials in the system keychain");
+        assert!(!d.app.config.git_save_credentials);
+        // Not clicked here: it would forget the credentials saved on the machine running the test.
+        assert!(d.has("Forget Saved Credentials"));
+    });
 }
 
 #[test]

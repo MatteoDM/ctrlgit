@@ -27,6 +27,7 @@ ctrlgit-app/
     ├── ctrlgit-core/             # Headless domain engine
     │   ├── src/
     │   │   ├── askpass.rs        # Questions of git and ssh (passwords, passphrases, host keys) answered in the window
+    │   │   ├── credential_cache.rs # Credentials the remote accepted, in memory and in the system keychain
     │   │   ├── bisect.rs         # git bisect: start, mark, reset, and where the search stands
     │   │   ├── config.rs         # Persistent settings & JSON serialization
     │   │   ├── encoding.rs       # Text encodings offered by the views, and guessing one
@@ -65,7 +66,7 @@ ctrlgit-app/
             │   ├── file_tree.rs  # Stage file tree & flat file list
             │   ├── history_view.rs # A file's history: its commits and the diff of the one selected
             │   └── mod.rs        # Stage controls & commit details
-            ├── modals/           # Clone, open-repository and preferences modals
+            ├── modals/           # Add Worktree, clone, open-repository and preferences modals
             │                     # (prompt/confirmation modals live in app.rs)
             ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
             ├── settings.rs       # Settings content, category navigation, search filter
@@ -98,6 +99,7 @@ ctrlgit-app/
   ```
 - Command Diagnostic Log: Every execution is logged to a thread-safe ring buffer recording command line, timestamp, execution latency in milliseconds, exit status, and truncated stdout/stderr.
 - Questions (`askpass.rs`): git never prompts on a terminal (`GIT_TERMINAL_PROMPT=0`). A command the user started gets `GIT_ASKPASS` and `SSH_ASKPASS` pointing at the CtrlGit executable, with `SSH_ASKPASS_REQUIRE=force`; started that way (`CTRLGIT_ASKPASS_SOCKET` set), `main` runs `askpass::run_as_askpass` instead of the window: it sends the question and a 256-bit token to the `AskpassServer` of the window that started git — a Unix socket in a new `0700` folder under `XDG_RUNTIME_DIR` (or the temporary directory), a loopback TCP port on Windows — and prints the answer. The UI thread shows one question at a time (`askpass_dialog.rs`). Nothing typed is logged, and answers are overwritten once sent. `git_exec_without_prompts` (background fetch, remote tags) and any git started on the UI thread (which would wait for itself) forbid every prompt instead: empty `GIT_ASKPASS`, `SSH_ASKPASS_REQUIRE=never`, `GCM_INTERACTIVE=never`, and on Unix a session of its own (`setsid`) so ssh can't reach a terminal.
+- Session credentials (`credential_cache.rs`): every git CtrlGit starts, prompts allowed or not, also gets CtrlGit as its last `credential.helper`, added through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` (after any entries already there, and inherited by the git processes it starts, such as a submodule's clone) as `!'<ctrlgit>' --git-credential`. Started with that argument, `main` runs `askpass::run_as_credential_helper`, which sends git's `get`/`store`/`erase` lines to the same server with `CTRLGIT_CREDENTIAL_TOKEN` — a second token that allows only these exchanges, so the git that may not ask gets it too. The server's own threads answer them from a `CredentialCache` in memory (matched as git's `credential_match` does; an `erase` removes the entry only with the refused password), never through the UI thread, and, with `ctrlgit.git.saveCredentials` (`askpass::set_save_credentials`, set every frame like the other git switches), from the system's keychain through the `keyring` crate (`credential_cache::SystemKeychain`, service `CtrlGit`): per URL, an entry `git:<protocol>://<host>[/<path>] <user>` with the password, one `git:<protocol>://<host>[/<path>]` naming the last user (git asks without one unless the URL has it), and `git:saved` listing them for **Forget Saved Credentials** (`AskpassServer::forget_credentials`, on a thread of its own). A credential read from the keychain and stored again is not rewritten; a keychain error is logged once and leaves the memory only for the session. The user's helpers come first; nothing is written to CtrlGit's own files.
 
 ### 3.2 In-Process Reads (`git/inproc.rs`)
 Starting a `git` process has a fixed cost: a few milliseconds on Linux, but up to a second on

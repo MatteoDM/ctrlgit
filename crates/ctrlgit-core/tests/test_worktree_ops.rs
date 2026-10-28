@@ -1,0 +1,147 @@
+//! Adding linked worktrees as `git worktree add` does: from a reference, with or without a new
+//! branch. The submodules of a new worktree: `worktree_submodules.rs`.
+
+use ctrlgit_core::ops::worktree_add;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+struct TestArea(PathBuf);
+
+impl TestArea {
+    fn new(name: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "ctrlgit_wt_{name}_{}_{nanos}_{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        Self(root)
+    }
+
+    fn repo(&self, name: &str) -> PathBuf {
+        let path = self.0.join(name);
+        fs::create_dir_all(&path).unwrap();
+        git(&path, &["init", "-q", "-b", "main"]);
+        git(&path, &["config", "user.name", "CtrlGit"]);
+        git(&path, &["config", "user.email", "ctrlgit@example.invalid"]);
+        git(&path, &["config", "commit.gpgsign", "false"]);
+        git(&path, &["config", "core.autocrlf", "false"]);
+        path
+    }
+}
+
+impl Drop for TestArea {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn commit(repo: &Path, file: &str, message: &str) -> String {
+    fs::write(repo.join(file), message).unwrap();
+    git(repo, &["add", "--", file]);
+    git(repo, &["commit", "-qm", message]);
+    git(repo, &["rev-parse", "HEAD"])
+}
+
+fn s(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+#[test]
+fn a_worktree_checks_out_a_branch_a_new_branch_or_a_detached_tag() {
+    let area = TestArea::new("refs");
+    let repo = area.repo("app");
+    let base = commit(&repo, "a.txt", "base");
+    git(&repo, &["tag", "v1"]);
+    git(&repo, &["branch", "topic"]);
+    let tip = commit(&repo, "b.txt", "tip");
+    let trees = area.0.join("app.worktrees");
+
+    // A new branch from a reference: it starts there and is checked out.
+    let feature = trees.join("feature-login");
+    worktree_add(s(&repo), s(&feature), "v1", Some("feature/login"))
+        .expect("new branch from a tag");
+    assert_eq!(
+        git(&feature, &["symbolic-ref", "HEAD"]),
+        "refs/heads/feature/login"
+    );
+    assert_eq!(git(&feature, &["rev-parse", "HEAD"]), base);
+
+    // An existing local branch: checked out as itself.
+    let topic = trees.join("topic");
+    worktree_add(s(&repo), s(&topic), "topic", None).expect("existing branch");
+    assert_eq!(git(&topic, &["symbolic-ref", "HEAD"]), "refs/heads/topic");
+
+    // A tag without a new branch: detached at its commit.
+    let tag = trees.join("v1");
+    worktree_add(s(&repo), s(&tag), "v1", None).expect("tag");
+    assert!(
+        Command::new("git")
+            .args(["symbolic-ref", "-q", "HEAD"])
+            .current_dir(&tag)
+            .status()
+            .unwrap()
+            .code()
+            == Some(1)
+    );
+    assert_eq!(git(&tag, &["rev-parse", "HEAD"]), base);
+
+    // No reference: HEAD, here with a new branch.
+    let from_head = trees.join("from-head");
+    worktree_add(s(&repo), s(&from_head), "", Some("from-head")).expect("from HEAD");
+    assert_eq!(git(&from_head, &["rev-parse", "HEAD"]), tip);
+
+    // The branch checked out here can't be checked out twice: git refuses, nothing is created.
+    let twice = trees.join("main");
+    let error = worktree_add(s(&repo), s(&twice), "main", None)
+        .expect_err("main is checked out here")
+        .to_string();
+    assert!(error.contains("already"), "{error}");
+    assert!(!twice.join(".git").exists());
+    assert!(
+        worktree_add(s(&repo), "  ", "main", Some("x")).is_err(),
+        "a folder is required"
+    );
+}
+
+#[test]
+fn a_new_branch_from_a_remote_branch_tracks_it() {
+    let area = TestArea::new("remote");
+    let origin = area.repo("origin");
+    let tip = commit(&origin, "a.txt", "remote");
+    let repo = area.0.join("clone");
+    git(&area.0, &["clone", "-q", s(&origin), s(&repo)]);
+    let worktree = area.0.join("clone.worktrees").join("review");
+    worktree_add(s(&repo), s(&worktree), "origin/main", Some("review"))
+        .expect("from a remote branch");
+    assert_eq!(
+        git(
+            &worktree,
+            &["rev-parse", "--abbrev-ref", "review@{upstream}"]
+        ),
+        "origin/main"
+    );
+    assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), tip);
+}

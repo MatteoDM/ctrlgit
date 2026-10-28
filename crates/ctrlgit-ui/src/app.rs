@@ -37,7 +37,8 @@ use crate::inspector::diff_view::{DiffAction, DiffMode, DiffViewOptions, render_
 use crate::inspector::file_tree::TreeNode;
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
 use crate::modals::{
-    CloneRepoModal, PreferencesModalState, render_preferences_modal,
+    AddWorktreeForm, AddWorktreeOutcome, CloneRepoModal, PreferencesModalState, render_add_worktree,
+    render_preferences_modal,
 };
 use crate::rebase_editor::{
     RebaseEditorAction, RebaseEditorKind, RebaseEditorState, render_rebase_editor,
@@ -105,11 +106,7 @@ pub enum PromptModal {
         /// For a commit older than HEAD: what the rewrite involves.
         impact: Option<RewordImpact>,
     },
-    AddWorktree {
-        path: String,
-        branch: String,
-        create_branch: bool,
-    },
+    AddWorktree(Box<AddWorktreeForm>),
     LockWorktree {
         path: String,
         reason: String,
@@ -713,6 +710,9 @@ pub struct CtrlGitApp {
     pub import_settings_pick_rx: crossbeam_channel::Receiver<PathBuf>,
     pub git_executable_pick_tx: crossbeam_channel::Sender<PathBuf>,
     pub git_executable_pick_rx: crossbeam_channel::Receiver<PathBuf>,
+    /// The outcome of **Forget Saved Credentials**, from the thread that talks to the keychain.
+    credentials_forgotten_tx: crossbeam_channel::Sender<Result<(), String>>,
+    credentials_forgotten_rx: crossbeam_channel::Receiver<Result<(), String>>,
 }
 
 impl CtrlGitApp {
@@ -737,6 +737,7 @@ impl CtrlGitApp {
         ctrlgit_core::git::exec::set_git_executable(config.custom_git_executable());
         ctrlgit_core::git::inproc::set_enabled(config.git_in_process_reads);
         ctrlgit_core::git::exec::set_skip_hooks_when_replaying(config.git_skip_hooks_when_replaying);
+        ctrlgit_core::askpass::set_save_credentials(config.git_save_credentials);
         let initial_zoom = normalize_zoom_factor(config.ui_zoom_factor);
         ctx.set_zoom_factor(initial_zoom);
         let limit = config.initial_load_commits as usize;
@@ -799,6 +800,7 @@ impl CtrlGitApp {
         let (export_settings_pick_tx, export_settings_pick_rx) = unbounded();
         let (import_settings_pick_tx, import_settings_pick_rx) = unbounded();
         let (git_executable_pick_tx, git_executable_pick_rx) = unbounded();
+        let (credentials_forgotten_tx, credentials_forgotten_rx) = unbounded();
 
         let clone_dir = if !config.clone_default_folder.trim().is_empty() {
             Some(PathBuf::from(config.clone_default_folder.trim()))
@@ -996,6 +998,8 @@ impl CtrlGitApp {
             import_settings_pick_rx,
             git_executable_pick_tx,
             git_executable_pick_rx,
+            credentials_forgotten_tx,
+            credentials_forgotten_rx,
         };
 
         if !root_str.is_empty() {
@@ -3938,6 +3942,7 @@ impl CtrlGitApp {
             BranchAction::CreateTagPrompt(at) => {
                 self.prompt_modal = Some(PromptModal::CreateTag { at, name: String::new() });
             }
+            BranchAction::CreateWorktreePrompt(branch) => self.open_add_worktree(Some(branch)),
             BranchAction::Solo(branch) => {
                 self.set_solo(Some(crate::branch_menu::local_solo_ref(&branch)));
             }
@@ -4021,6 +4026,28 @@ impl CtrlGitApp {
                     .map_err(|e| format!("Checkout failed: {}", e))
             },
         );
+    }
+
+    /// Opens **Add Worktree**, checking out `reference` (the current branch when `None`).
+    fn open_add_worktree(&mut self, reference: Option<String>) {
+        let Some(repo) = self.repo_state.as_ref() else { return };
+        let main_root = repo.worktrees.iter().find(|w| w.main).map_or_else(|| self.repo_root.clone(), |w| w.path.clone());
+        let mut form = AddWorktreeForm {
+            local_branches: repo.branches.iter().map(|b| b.name.clone()).collect(),
+            remote_branches: repo.remote_branches.iter().map(|r| r.name.clone()).filter(|n| !n.ends_with("/HEAD")).collect(),
+            tags: repo.tags.iter().map(|t| t.name.clone()).collect(),
+            checked_out: repo.worktrees.iter().filter_map(|w| Some((w.branch.clone()?, w.path.clone()))).collect(),
+            init_submodules: (!repo.submodules.is_empty()).then_some(true),
+            main_root,
+            folder_template: self.config.worktrees_folder.clone(),
+            repo_root: self.repo_root.clone(),
+            ..Default::default()
+        };
+        match reference {
+            Some(reference) => form.choose_reference(&reference),
+            None => form.reference = repo.branch.clone().unwrap_or_else(|| "HEAD".to_string()),
+        }
+        self.prompt_modal = Some(PromptModal::AddWorktree(Box::new(form)));
     }
 
     /// Runs `git submodule update` after a checkout when the user asked for it in Settings, as a
@@ -4167,6 +4194,7 @@ impl eframe::App for CtrlGitApp {
         self.handle_close_request(ctx, close_requested);
         ctrlgit_core::git::inproc::set_enabled(self.config.git_in_process_reads);
         ctrlgit_core::git::exec::set_skip_hooks_when_replaying(self.config.git_skip_hooks_when_replaying);
+        ctrlgit_core::askpass::set_save_credentials(self.config.git_save_credentials);
         ctrlgit_core::git::exec::set_git_executable(self.config.custom_git_executable());
         // The Settings page and the diff toolbar both change the diff style.
         self.inspector_state.diff_mode = diff_mode_of(&self.config.diff_style);
@@ -4601,9 +4629,9 @@ impl eframe::App for CtrlGitApp {
         }
 
         while let Ok(path) = self.clone_dest_pick_rx.try_recv() {
-            if let Some(PromptModal::AddWorktree { path: wt_path, .. }) = self.prompt_modal.as_mut() {
+            if let Some(PromptModal::AddWorktree(form)) = self.prompt_modal.as_mut() {
                 if path.is_dir() {
-                    *wt_path = path.to_string_lossy().to_string();
+                    form.picked_folder(&path);
                 }
             } else if !self.clone_repo_modal.is_open && self.active_tab == AppTab::Settings {
                 if path.is_dir() {
@@ -4652,6 +4680,16 @@ impl eframe::App for CtrlGitApp {
             self.config.git_use_custom_executable = true;
             self.config.git_executable_path = chosen;
             let _ = ctrlgit_core::config::save_config(&self.config);
+            ctx.request_repaint();
+        }
+
+        while let Ok(result) = self.credentials_forgotten_rx.try_recv() {
+            let message = match result {
+                Ok(()) => "Forgot the saved credentials: the next command asks again".to_string(),
+                Err(e) => format!("Could not forget the saved credentials: {e}"),
+            };
+            self.settings_state.feedback_message = Some((message.clone(), Instant::now()));
+            self.set_status(message);
             ctx.request_repaint();
         }
 
@@ -5590,13 +5628,7 @@ impl eframe::App for CtrlGitApp {
                             SidebarAction::OpenWorktree(path) => {
                                 next_open_repo = Some(path);
                             }
-                            SidebarAction::AddWorktreePrompt => {
-                                self.prompt_modal = Some(PromptModal::AddWorktree {
-                                    path: String::new(),
-                                    branch: String::new(),
-                                    create_branch: false,
-                                });
-                            }
+                            SidebarAction::AddWorktreePrompt(reference) => self.open_add_worktree(reference),
                             SidebarAction::RemoveWorktree { path, force } => {
                                 self.queue_local_job("Removing worktree", None, move |root| {
                                     worktree_remove(root, &path, force)
@@ -6844,6 +6876,19 @@ impl eframe::App for CtrlGitApp {
                 "Export CtrlGit Settings",
             );
         }
+        if self.settings_state.request_forget_credentials {
+            self.settings_state.request_forget_credentials = false;
+            match self.askpass.as_ref() {
+                Some(server) => {
+                    let (tx, ctx) = (self.credentials_forgotten_tx.clone(), ctx.clone());
+                    server.forget_credentials(move |result| {
+                        let _ = tx.send(result);
+                        ctx.request_repaint();
+                    });
+                }
+                None => self.set_status("No credentials to forget: CtrlGit could not start asking for them"),
+            }
+        }
         if self.settings_state.request_git_executable_picker {
             self.settings_state.request_git_executable_picker = false;
             let start = std::path::Path::new(self.config.git_executable_path.trim())
@@ -7104,7 +7149,7 @@ fn render_prompt_modal(
             PromptModal::CreateTag { .. } => "Create Tag",
             PromptModal::RenameBranch { .. } => "Rename Branch",
             PromptModal::RewordCommit { .. } => "Reword Commit",
-            PromptModal::AddWorktree { .. } => "Add Worktree",
+            PromptModal::AddWorktree(_) => "Add Worktree",
             PromptModal::LockWorktree { .. } => "Lock Worktree",
             PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
             PromptModal::PushRejected { .. } => "Push Rejected",
@@ -7529,67 +7574,27 @@ fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::AddWorktree { path, branch, create_branch } => {
-                        ui.label(egui::RichText::new("Add a new linked worktree").color(text_dim()));
-                        ui.add_space(6.0);
-                        ui.label("Worktree Directory Path:");
-                        ui.horizontal(|ui| {
-                            let browse_w = 88.0;
-                            let path_resp = ui.add(
-                                egui::TextEdit::singleline(path)
-                                    .desired_width((ui.available_width() - browse_w - ui.spacing().item_spacing.x).max(80.0)),
-                            );
-                            if focus_now {
-                                path_resp.request_focus();
-                            }
-                            if ui
-                                .add_sized(vec2(browse_w, ui.spacing().interact_size.y), egui::Button::new("Browse…"))
-                                .on_hover_text("Choose the worktree folder with the system file dialog")
-                                .clicked()
-                            {
-                                let start = std::path::Path::new(path.trim())
-                                    .parent()
-                                    .filter(|p| p.is_dir())
-                                    .map(std::path::Path::to_path_buf)
-                                    .or_else(|| {
-                                        std::path::Path::new(repo_root)
-                                            .parent()
-                                            .filter(|p| p.is_dir())
-                                            .map(std::path::Path::to_path_buf)
-                                    });
-                                spawn_safe_folder_dialog_with_title(
-                                    folder_pick_tx.clone(),
-                                    start,
-                                    "Select Worktree Directory",
-                                );
-                            }
-                        });
-                        ui.add_space(6.0);
-                        ui.label("Branch (optional):");
-                        ui.add(egui::TextEdit::singleline(branch).desired_width(f32::INFINITY));
-                        ui.add_space(4.0);
-                        ui.checkbox(create_branch, "Create new branch (-b)");
-                        let valid = !path.trim().is_empty();
-                        let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid;
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("Cancel").clicked() {
-                                close = true;
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add_enabled(valid, egui::Button::new("Add Worktree")).clicked() || enter_pressed {
-                                    let branch = Some(branch.trim().to_string()).filter(|b| !b.is_empty());
-                                    let (path, create) = (path.trim().to_string(), *create_branch);
-                                    *run = DialogRun::job(queue("Adding worktree", None, move |root| {
-                                        worktree_add(root, &path, branch.as_deref(), create)
-                                            .map(|_| format!("Added worktree at '{path}'"))
-                                            .map_err(|e| format!("Error: {e}"))
-                                    }));
-                                    close = true;
+                    PromptModal::AddWorktree(form) => match render_add_worktree(ui, form, focus_now, folder_pick_tx) {
+                        AddWorktreeOutcome::Open => {}
+                        AddWorktreeOutcome::Cancel => close = true,
+                        AddWorktreeOutcome::Create(request) => {
+                            *run = DialogRun::job(queue("Creating worktree", None, move |root| {
+                                let path = request.path;
+                                worktree_add(root, &path, &request.reference, request.new_branch.as_deref())
+                                    .map_err(|e| format!("Could not create the worktree: {e}"))?;
+                                if !request.init_submodules {
+                                    return Ok(format!("Created worktree at '{path}'"));
                                 }
-                            });
-                        });
-                    }
+                                match worktree_update_submodules(&path) {
+                                    Ok(true) => Ok(format!("Created worktree at '{path}' with its submodules")),
+                                    Ok(false) => Ok(format!("Created worktree at '{path}'")),
+                                    // The failure first: the status bar cuts long messages.
+                                    Err(e) => Err(format!("Submodules failed in the new worktree at '{path}': {e}")),
+                                }
+                            }));
+                            close = true;
+                        }
+                    },
                     PromptModal::LockWorktree { path, reason } => {
                         ui.add(egui::Label::new(egui::RichText::new(format!("Lock worktree '{}'", path)).color(text_dim())).wrap());
                         ui.add_space(6.0);
