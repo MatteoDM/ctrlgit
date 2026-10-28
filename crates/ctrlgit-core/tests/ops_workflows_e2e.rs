@@ -553,8 +553,10 @@ fn configured_editor_launches_with_repository_as_argument() {
     open_in_editor(root(&repo), editor.to_str().expect("UTF-8 editor path"))
         .expect("launch configured editor");
     let marker = repo.join("editor-launched");
+    // The launcher creates the marker before `printf` writes into it, so wait for content.
+    let written = |marker: &PathBuf| fs::read_to_string(marker).is_ok_and(|text| !text.is_empty());
     let deadline = SystemTime::now() + std::time::Duration::from_secs(2);
-    while !marker.exists() && SystemTime::now() < deadline {
+    while !written(&marker) && SystemTime::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert_eq!(
