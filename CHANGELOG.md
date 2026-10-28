@@ -12,6 +12,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- Side by side, a selection on one side takes the rows with no line on that side too (lines
+  added or removed only on the other side), as VS Code and GitKraken do: *Stage/Unstage/Discard
+  Selected Lines* no longer skip them. A drag or a `Ctrl`+click on such an empty row takes that
+  row, rather than the line above it, and the empty rows inside a selection are marked.
+
 ## [0.9.2] - 2026-10-28
 
 ### Fixed

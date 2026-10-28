@@ -144,7 +144,7 @@ Next to *Toggle Git Blame* in the diff header:
 1. Open any uncommitted file from the **WIP** row or stage inspector.
 2. Select the lines as text: drag across them, extend with `Shift` + arrows, or click (and drag over) the line numbers.
 3. `Ctrl + Click` adds or removes single lines, which needn't be next to each other.
-4. In the **Side-by-Side** view a row is taken as a whole: selecting a removed line on the left also takes the added line beside it on the right, and the other way round, so a modified line is staged as a modification (as in VS Code). Rows with a line on one side only take that line. In the **Unified** view each line is taken on its own.
+4. In the **Side-by-Side** view a row is taken as a whole: selecting a removed line on the left also takes the added line beside it on the right, and the other way round, so a modified line is staged as a modification (as in VS Code). Rows with a line on one side only take that line, whichever side you select on: a selection on the left that crosses (or a drag that ends on) the empty rows beside lines added on the right takes those added lines too, and the other way round. In the **Unified** view each line is taken on its own.
 5. The lines the actions take are marked in the gutter, on both sides of a row.
 
 ### Partial Staging and Discarding

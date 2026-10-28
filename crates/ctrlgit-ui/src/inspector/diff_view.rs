@@ -37,11 +37,25 @@ pub struct DiffSelectionState {
     pub initial_focus: bool,
     /// Counts the changes of `picked_lines`.
     pub picked_version: u64,
-    /// The selection, `picked_version` and layout `selected_lines` was derived from.
-    pub selection_seen: Option<(Option<TextSelection>, u64, u64)>,
+    /// The selection, its gap rows, `picked_version` and layout `selected_lines` was derived
+    /// from.
+    selection_seen: Option<(Option<TextSelection>, Option<SelectionGaps>, u64, u64)>,
+    /// Side by side, the rows with no line on the selection's side that its ends were dragged
+    /// to, while the selection is still the one they were dragged with.
+    gaps: Option<SelectionGaps>,
     /// The line at the top of the view, kept so that a new layout (another width with word
     /// wrap, wrap toggled, the other mode, the whole file, whitespace shown) opens on it.
     anchor: Option<ScrollAnchor>,
+}
+
+/// Side by side, where the ends of a selection are when the pointer left them on a row with no
+/// line on its side (beside lines added or removed on the other): the row itself, which the
+/// selection takes as VS Code and GitKraken do, rather than the line above it its caret is at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SelectionGaps {
+    selection: TextSelection,
+    anchor: Option<usize>,
+    caret: Option<usize>,
 }
 
 /// Where the view is scrolled, by line rather than by pixel: the line of the first row in view
@@ -80,6 +94,12 @@ impl DiffSelectionState {
         self.view.selection = None;
         self.view.dragging = None;
         self.selection_seen = None;
+        self.gaps = None;
+    }
+
+    /// The gap rows of the selection on screen, unless it changed since (a key, a click).
+    fn gaps(&self) -> Option<SelectionGaps> {
+        self.gaps.filter(|g| Some(g.selection) == self.view.selection)
     }
 
     /// The line at the top of the view: its number in the new file (in the old one for a
@@ -1035,16 +1055,21 @@ impl DiffLayout {
             .parsed
             .hunks
             .get(line.0)
-            .and_then(|h| self.line_row.get(h.lines.start as usize + line.1))
-            .and_then(|&row| self.rows.get(row as usize));
+            .and_then(|h| self.line_row.get(h.lines.start as usize + line.1));
         match row {
-            Some(row) if self.key.split => [row.left, row.right]
-                .into_iter()
-                .filter(|&l| l != NO_LINE)
-                .map(|l| (row.hunk as usize, l as usize))
-                .collect(),
+            Some(&row) if self.key.split => self.lines_of_row(row as usize).collect(),
             _ => vec![line],
         }
+    }
+
+    /// The lines (hunk, line) on the row at `index`: one or, side by side, two.
+    fn lines_of_row(&self, index: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.rows
+            .get(index)
+            .into_iter()
+            .flat_map(|row| [row.left, row.right].map(|l| (row.hunk as usize, l)))
+            .filter(|&(_, l)| l != NO_LINE)
+            .map(|(hunk, l)| (hunk, l as usize))
     }
 
     /// The position among all the lines of the first line of `hunk`.
@@ -1373,6 +1398,15 @@ fn touched_lines(doc: &DiffDoc, selection: &TextSelection) -> HashSet<(usize, us
     lines
 }
 
+/// The lines the stage actions take for `selection`: side by side, every line of the rows it
+/// covers, those with no line on its side included; unified, the lines it touches.
+fn selection_lines(doc: &DiffDoc, selection: &TextSelection, gaps: Option<SelectionGaps>) -> HashSet<(usize, usize)> {
+    match selection_rows(doc.layout, selection, gaps).filter(|_| doc.split) {
+        Some((rows, _)) => rows.flat_map(|index| doc.layout.lines_of_row(index)).collect(),
+        None => touched_lines(doc, selection),
+    }
+}
+
 /// What `paint_rows` draws: the diff, its layout, where its content starts on screen and its
 /// columns.
 struct RowsView<'a> {
@@ -1398,6 +1432,8 @@ struct Hit {
     side: u8,
     at: TextPos,
     in_gutter: bool,
+    /// Side by side, the row under the pointer when it has no line on `side`.
+    gap: Option<usize>,
 }
 
 /// The place in the diff under `pos`; with `side`, on that side whatever the column (a drag
@@ -1433,7 +1469,7 @@ fn hit_test(ui: &Ui, view: &RowsView, pos: Pos2, side: Option<u8>) -> Option<Hit
             tokens: &[],
         };
         let col = nearest_byte(ui.painter(), editor_row_height(), &code, pos);
-        return Some(Hit { side, at: TextPos::new(line, col), in_gutter });
+        return Some(Hit { side, at: TextPos::new(line, col), in_gutter, gap: None });
     }
     // No line on this side here (an addition seen from the left): the end of the line above,
     // else the start of the line below. Side by side the layout knows those rows; a run of
@@ -1449,10 +1485,11 @@ fn hit_test(ui: &Ui, view: &RowsView, pos: Pos2, side: Option<u8>) -> Option<Hit
             layout.rows[index..].iter().find_map(line_of),
         ),
     };
+    let gap = Some(index);
     if let Some(line) = above {
-        return Some(Hit { side, at: TextPos::new(line, view.doc.text(line).len()), in_gutter });
+        return Some(Hit { side, at: TextPos::new(line, view.doc.text(line).len()), in_gutter, gap });
     }
-    Some(Hit { side, at: TextPos::new(below?, 0), in_gutter })
+    Some(Hit { side, at: TextPos::new(below?, 0), in_gutter, gap })
 }
 
 /// Draws the hunk banners and the rows of the diff that are inside the clip rect, and turns
@@ -1512,12 +1549,18 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                         if state.picked_lines.is_empty()
                             && let Some(sel) = state.view.selection
                         {
-                            state.picked_lines = touched_lines(doc, &sel);
+                            state.picked_lines = selection_lines(doc, &sel, state.gaps());
                         }
-                        let row = layout.row_lines(layout.line_at(hit.at.line as usize));
+                        // On a row with no line on this side, the row itself, not the one above.
+                        let row: Vec<_> = match hit.gap {
+                            Some(index) => layout.lines_of_row(index).collect(),
+                            None => layout.row_lines(layout.line_at(hit.at.line as usize)),
+                        };
                         if !row.iter().any(|key| state.picked_lines.contains(key)) {
                             state.picked_lines.extend(row);
-                            state.view.selection = Some(TextSelection::caret(hit.side, hit.at));
+                            let caret = TextSelection::caret(hit.side, hit.at);
+                            state.view.selection = Some(caret);
+                            state.gaps = Some(SelectionGaps { selection: caret, anchor: hit.gap, caret: hit.gap });
                         } else {
                             for key in &row {
                                 state.picked_lines.remove(key);
@@ -1533,19 +1576,27 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                             state.picked_lines.clear();
                             state.picked_version = state.picked_version.wrapping_add(1);
                         }
+                        // Shift extends the selection from where it was started, gap row and all.
+                        let anchor = match state.gaps() {
+                            Some(gaps) if shift && gaps.selection.side == hit.side => gaps.anchor,
+                            _ => hit.gap,
+                        };
                         state.view.press(doc, hit.side, hit.at, hit.in_gutter, shift);
+                        state.gaps = state.view.selection.map(|selection| SelectionGaps { selection, anchor, caret: hit.gap });
                     }
                     let block = layout.block_of.get(hit.at.line as usize).copied().unwrap_or(NO_LINE);
                     state.active_change = (block != NO_LINE).then_some(block as usize);
                 }
             } else if down
                 && let Some(selection) = state.view.selection.filter(|_| state.view.dragging.is_some())
-                && let Some(at) = match &hovered {
-                    Some(hit) if hit.side == selection.side => Some(hit.at),
-                    _ => hit_test(ui, view, pos, Some(selection.side)).map(|hit| hit.at),
+                && let Some((at, gap)) = match &hovered {
+                    Some(hit) if hit.side == selection.side => Some((hit.at, hit.gap)),
+                    _ => hit_test(ui, view, pos, Some(selection.side)).map(|hit| (hit.at, hit.gap)),
                 }
             {
+                let anchor = state.gaps().and_then(|gaps| gaps.anchor);
                 state.view.drag_to(doc, at);
+                state.gaps = state.view.selection.map(|selection| SelectionGaps { selection, anchor, caret: gap });
             }
             if let Some(hit) = hovered {
                 if !ctrl {
@@ -1575,15 +1626,16 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
         }
         // What the actions take, derived again only when the selection, the picked lines or
         // the diff change: a whole-file selection touches every line.
-        let seen = (state.view.selection, state.picked_version, layout.serial);
+        let gaps = state.gaps();
+        let seen = (state.view.selection, gaps, state.picked_version, layout.serial);
         if view.selectable && state.selection_seen != Some(seen) {
             state.selection_seen = Some(seen);
             if state.picked_lines.is_empty() {
-                state.selected_lines = state.view.selection.map(|s| touched_lines(doc, &s)).unwrap_or_default();
+                state.selected_lines = state.view.selection.map(|s| selection_lines(doc, &s, gaps)).unwrap_or_default();
             } else {
                 state.selected_lines = state.picked_lines.clone();
                 if let Some(sel) = state.view.selection.filter(|s| !s.is_empty()) {
-                    state.selected_lines.extend(touched_lines(doc, &sel));
+                    state.selected_lines.extend(selection_lines(doc, &sel, gaps));
                 }
             }
             // Side by side, a selection on one side takes the whole rows it touches.
@@ -1598,18 +1650,19 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
         selection_menu(&response, view, state, &mut requested_action);
     }
 
-    // Side by side, the rows a selection on one side covers are marked on the other side too.
+    // Side by side, the rows a selection on one side covers are marked on the other side too,
+    // and on its own side where it has no line.
     let mirror = match view.columns {
         [_, _] => state
             .view
             .selection
-            .and_then(|selection| mirrored_rows(layout, &selection)),
+            .and_then(|selection| mirrored_rows(layout, &selection, state.gaps())),
         _ => None,
     };
-    let mirrored = |side: Side, index: usize| {
+    let mirrored = |side: Side, index: usize, line: u32| {
         mirror
             .as_ref()
-            .filter(|m| m.side == side.index() && m.rows.contains(&index))
+            .filter(|m| (m.side == side.index() || line == NO_LINE) && m.rows.contains(&index))
             .map(|m| m.caret_only)
     };
     let rows = &layout.rows;
@@ -1635,7 +1688,7 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                     Side::Left,
                     row.hunk,
                     row.left,
-                    mirrored(Side::Left, index),
+                    mirrored(Side::Left, index, row.left),
                 );
                 let divider = Rect::from_min_max(
                     pos2(left.left + left.width, top),
@@ -1655,7 +1708,7 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                     Side::Right,
                     row.hunk,
                     row.right,
-                    mirrored(Side::Right, index),
+                    mirrored(Side::Right, index, row.right),
                 );
             }
             [only, ..] => {
@@ -1686,27 +1739,42 @@ struct Mirror {
     caret_only: bool,
 }
 
-/// The rows `selection` covers, by the rule the stage actions follow: a selection ending at the
-/// very start of a line leaves that line out.
-fn mirrored_rows(layout: &DiffLayout, selection: &TextSelection) -> Option<Mirror> {
+/// The rows `selection` covers, which the other side marks.
+fn mirrored_rows(layout: &DiffLayout, selection: &TextSelection, gaps: Option<SelectionGaps>) -> Option<Mirror> {
+    let (rows, caret_only) = selection_rows(layout, selection, gaps)?;
+    Some(Mirror { side: 1 - selection.side.min(1), rows, caret_only })
+}
+
+/// Side by side, the rows `selection` covers, and whether it is only a caret: from the row of
+/// one end to the row of the other, each end on the row with no line it was dragged to if it
+/// was, else on its line's row; a selection ending at the very start of a line leaves that line
+/// out, with the rows above it that have no line on its side.
+fn selection_rows(
+    layout: &DiffLayout,
+    selection: &TextSelection,
+    gaps: Option<SelectionGaps>,
+) -> Option<(std::ops::RangeInclusive<usize>, bool)> {
     let row = |line: u32| layout.line_row.get(line as usize).map(|&r| r as usize);
-    let (start, end) = (selection.start(), selection.end());
-    let first = row(start.line)?;
-    let mut last = row(end.line)?;
-    if end.line > start.line && end.col == 0 {
+    let gaps = gaps.filter(|g| g.selection == *selection);
+    let (anchor_gap, caret_gap) = gaps.map_or((None, None), |g| (g.anchor, g.caret));
+    let ((start, start_gap), (end, end_gap)) = if selection.caret >= selection.anchor {
+        ((selection.anchor, anchor_gap), (selection.caret, caret_gap))
+    } else {
+        ((selection.caret, caret_gap), (selection.anchor, anchor_gap))
+    };
+    let first = start_gap.map_or_else(|| row(start.line), Some)?;
+    let mut last = end_gap.map_or_else(|| row(end.line), Some)?;
+    if end_gap.is_none() && end.line > start.line && end.col == 0 {
         // The nearest row above with a line on the selection's side.
         last = last
             .checked_sub(1)
             .and_then(|above| layout.prev_on_side.get(above))
             .map(|prev| prev[selection.side.min(1) as usize])
             .filter(|&r| r != NO_LINE)
-            .map_or(first, |r| r as usize);
+            .map_or(first, |r| r as usize)
+            .max(first);
     }
-    Some(Mirror {
-        side: 1 - selection.side.min(1),
-        rows: first..=last.max(first),
-        caret_only: selection.is_empty(),
-    })
+    Some((first.min(last)..=first.max(last), selection.is_empty() && first == last))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2723,6 +2791,65 @@ mod tests {
         assert_eq!(selected(DiffMode::SideBySide, 1, 4), (vec![(0, 2), (0, 4)], 2));
         // Unified, each line is its own row.
         assert_eq!(selected(DiffMode::Unified, 0, 1), (vec![(0, 1)], 1));
+    }
+
+    #[test]
+    fn side_by_side_a_drag_takes_the_rows_with_no_line_on_its_side() {
+        // Rows side by side: ` top`, `-a | +a2`, `   | +x`, `   | +y`, ` end`.
+        let diff: Arc<str> = "@@ -1,3 +1,5 @@\n top\n-a\n+a2\n+x\n+y\n end\n".into();
+        let rows = split_sides(&diff);
+        assert_eq!(rows.len(), 5);
+        assert!(rows[2][0].is_none() && rows[3][0].is_none(), "{rows:?}");
+        let ctx = egui::Context::default();
+        let mut mode = DiffMode::SideBySide;
+        let mut selection = DiffSelectionState::default();
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                render_diff_viewer(ui, &diff, "f.txt", &mut mode, &mut selection, true, false, DiffViewOptions::default());
+            });
+            output.textures_delta.clear();
+            let mut lines: Vec<_> = selection.selected_lines.iter().map(|&(_, line)| line).collect();
+            lines.sort();
+            let texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some((text.galley.text().to_string(), text.visual_bounding_rect().center().y)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            (texts, lines)
+        };
+        let (texts, _) = frame(Vec::new());
+        let row_y = |text: &str| texts.iter().find(|(t, _)| t == text).map(|(_, y)| *y).unwrap();
+        let (top, a, x, y) = (row_y("top"), row_y("a"), row_y("x"), row_y("y"));
+        // A drag on the left side from `from` to `to` (rows, by the text on them).
+        let mut drag = |from: f32, to: f32| {
+            let (from, to) = (pos2(200.0, from), pos2(200.0, to));
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(from)]);
+            frame(vec![button(from, true)]);
+            frame(vec![egui::Event::PointerMoved(to)]);
+            frame(vec![button(to, false)]);
+            frame(Vec::new()).1
+        };
+        // Over `+x` and `+y`, which have no line on the left: they come with `-a | +a2`.
+        assert_eq!(drag(a, y), vec![1, 2, 3, 4]);
+        // Up from a row with no line on the left: that row and those above, not ` top`.
+        assert_eq!(drag(x, a), vec![1, 2, 3]);
+        // Across them: every row, not only the left side's lines and those beside them.
+        let end = y + (y - x);
+        assert_eq!(drag(top, end), vec![0, 1, 2, 3, 4, 5]);
     }
 
     #[test]
