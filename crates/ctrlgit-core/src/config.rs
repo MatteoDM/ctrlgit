@@ -1367,6 +1367,19 @@ mod tests {
     }
 
     #[test]
+    fn up_to_fifty_thousand_commits_can_be_loaded_at_first() {
+        let mut config = CtrlGitConfig {
+            initial_load_commits: 50_000,
+            ..CtrlGitConfig::default()
+        };
+        assert!(!config.sanitize(), "50 000 is a valid limit");
+        assert_eq!(config.initial_load_commits, 50_000);
+        config.initial_load_commits = 50_001;
+        assert!(config.sanitize());
+        assert_eq!(config.initial_load_commits, 50_000);
+    }
+
+    #[test]
     fn corrupt_single_theme_slot_or_non_finite_numbers_recover_without_losing_other_slots() {
         let raw = r##"{
             "ctrlgit.ui.theme": "custom-3",

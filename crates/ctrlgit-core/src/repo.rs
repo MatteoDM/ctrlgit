@@ -2,10 +2,12 @@ use crate::config::CtrlGitConfig;
 use crate::error::{AppError, AppResult};
 use crate::git::exec::git_exec;
 use crate::git::inproc_state;
+use crate::git::inproc_state::LogWalk;
 use crate::git::parse::*;
 use crate::types::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Everything a refresh needs to tell whether the repository changed since the last one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -84,7 +86,8 @@ fn refresh(
     let history = crate::git::gitdir::history_fingerprint(root_path);
 
     let Some(previous) = cursor.filter(|c| history.is_some() && c.history == history) else {
-        let (state, status) = assemble_repo_state_with_status(root, limit, filter, scope, config)?;
+        let (state, status) =
+            assemble_repo_state_with_status(root, limit, filter, scope, config, history)?;
         let submodule_paths: Vec<String> =
             state.submodules.iter().map(|s| s.path.clone()).collect();
         let next = RefreshCursor {
@@ -198,18 +201,21 @@ pub fn assemble_repo_state(
     config: &CtrlGitConfig,
 ) -> AppResult<RepoState> {
     crate::git::inproc::config_checked_once(|| {
-        assemble_repo_state_with_status(root, limit, filter, scope, config)
+        let fingerprint = crate::git::gitdir::history_fingerprint(Path::new(root));
+        assemble_repo_state_with_status(root, limit, filter, scope, config, fingerprint)
     })
     .map(|(state, _)| state)
 }
 
-/// Builds the full state and returns the `git status` output it used.
+/// Builds the full state and returns the `git status` output it used. `fingerprint` is the
+/// history's, taken before anything was read; the state's [`HistoryCursor`] keeps it.
 fn assemble_repo_state_with_status(
     root: &str,
     limit: usize,
     filter: Option<&Filter>,
     scope: Option<&Scope>,
     config: &CtrlGitConfig,
+    fingerprint: Option<u64>,
 ) -> AppResult<(RepoState, String)> {
     let repo_path = Path::new(root);
     if !repo_path.exists() {
@@ -328,26 +334,18 @@ fn assemble_repo_state_with_status(
     });
 
     let internal_stash_hashes = internal_stash_commit_hashes(&stashes);
-    let (commits, has_more) = if let Some(Filter::Message { query }) = filter {
+    let (commits, has_more, history) = if let Some(Filter::Message { query }) = filter {
         let search_cap = limit.max(2000);
         let mut matched =
             search_commits_universal(root, query, search_cap, &parsed_refs, &stashes, scope);
         matched.retain(|commit| !internal_stash_hashes.contains(&commit.hash));
         let more = matched.len() > search_cap;
         matched.truncate(search_cap);
-        (matched, more)
+        // Several searches merged by date: no walk to continue, the next page reads them again.
+        (matched, more, None)
     } else {
-        // Fetch enough rows to survive filtering synthetic stash snapshots,
-        // plus one visible sentinel row to determine whether more exists.
-        let count_to_fetch = limit + internal_stash_hashes.len() + 1;
-        let walk = |scope: Option<&Scope>| -> Vec<Commit> {
-            let count_arg = format!("--max-count={}", count_to_fetch);
-            let mut log_args: Vec<String> = vec![
-                "log".to_string(),
-                "-z".to_string(),
-                count_arg,
-                format!("--format={}", LOG_FORMAT),
-            ];
+        let start = |scope: Option<&Scope>| -> HistoryWalk {
+            let mut log_args: Vec<String> = Vec::new();
 
             let mut path_arg: Option<String> = None;
             if let Some(f) = filter {
@@ -406,49 +404,49 @@ fn assemble_repo_state_with_status(
                 log_args.push(p);
             }
 
-            match graph_log_inproc(root, filter, scope, &stashes, count_to_fetch) {
-                Some(commits) => commits,
-                None => {
-                    let str_log_args: Vec<&str> = log_args.iter().map(|s| s.as_str()).collect();
-                    parse_log(&git_exec(root, &str_log_args).unwrap_or_default())
-                }
+            let source = match graph_walk_inproc(root, filter, scope, &stashes) {
+                Some(walk) => WalkSource::InProcess(walk),
+                None => WalkSource::Git {
+                    shown_hashes: HashSet::new(),
+                },
+            };
+            HistoryWalk {
+                fingerprint,
+                source,
+                git_args: log_args,
+                walked: 0,
+                exhausted: false,
+                pending: VecDeque::new(),
+                shown: 0,
+                internal: internal_stash_hashes.clone(),
+                solo_stashes: Vec::new(),
             }
         };
-        let mut parsed = walk(scope);
+        let mut walk = start(scope);
+        let mut parsed = walk.first_page(root, limit);
         // Solo mode walks only the soloed refs; a stash made on a commit of that history is
         // part of it too, so the walk is repeated with it as one more tip.
         if let Some(Scope::Refs { refs }) = scope
             && !matches!(filter, Some(Filter::Ref { .. }))
         {
-            let based = stashes_based_on(&stashes, &parsed);
+            let based = walk.stashes_based_on(&stashes, &parsed);
             if !based.is_empty() {
-                let refs = refs.iter().cloned().chain(based).collect();
-                parsed = walk(Some(&Scope::Refs { refs }));
+                let refs = refs.iter().cloned().chain(based.iter().cloned()).collect();
+                walk = start(Some(&Scope::Refs { refs }));
+                parsed = walk.first_page(root, limit);
             }
+            walk.solo_stashes = stashes
+                .iter()
+                .take(25)
+                .filter(|s| !based.contains(&s.hash))
+                .cloned()
+                .collect();
         }
-        parsed.retain(|commit| !internal_stash_hashes.contains(&commit.hash));
-        let more = parsed.len() > limit;
-        parsed.truncate(limit);
-        (parsed, more)
+        let more = walk.has_more();
+        (parsed, more, more.then(|| HistoryCursor(Arc::new(walk))))
     };
 
-    let rows: Vec<Row> = children_before_parents(commits)
-        .into_iter()
-        .map(|commit| Row {
-            hash: commit.hash,
-            parents: commit.parents,
-            author: commit.author,
-            email: commit.email,
-            date: commit.date,
-            subject: commit.subject,
-            graph: GraphRow {
-                col: 0,
-                color: 0,
-                top: Vec::new(),
-                bottom: Vec::new(),
-            },
-        })
-        .collect();
+    let rows: Vec<Row> = children_before_parents(commits).into_iter().map(commit_row).collect();
 
     let conflict_files = conflict_files_from(&working);
     let submodules = detect_submodules_with_status(root, &working);
@@ -470,6 +468,7 @@ fn assemble_repo_state_with_status(
         remotes,
         rows,
         has_more,
+        history,
         changes: changes_count,
         working,
         conflict_files,
@@ -489,6 +488,223 @@ fn assemble_repo_state_with_status(
         parent_repo,
     };
     Ok((state, status_out))
+}
+
+/// A graph row of `commit`, its lanes not laid out yet.
+fn commit_row(commit: Commit) -> Row {
+    Row {
+        hash: commit.hash,
+        parents: commit.parents,
+        author: commit.author,
+        email: commit.email,
+        date: commit.date,
+        subject: commit.subject,
+        graph: GraphRow {
+            col: 0,
+            color: 0,
+            top: Vec::new(),
+            bottom: Vec::new(),
+        },
+    }
+}
+
+/// Where the graph's history stopped, kept with the rows it was read with
+/// ([`RepoState::history`]): [`load_more_history`] reads the commits that follow without
+/// walking, reading or laying out the ones already shown again.
+#[derive(Clone)]
+pub struct HistoryCursor(Arc<HistoryWalk>);
+
+impl std::fmt::Debug for HistoryCursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let source = match &self.0.source {
+            WalkSource::InProcess(_) => "in process",
+            WalkSource::Git { .. } => "git",
+        };
+        f.debug_struct("HistoryCursor")
+            .field("walked", &self.0.walked)
+            .field("source", &source)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What [`load_more_history`] found.
+#[derive(Debug)]
+pub enum HistoryPage {
+    /// The rows that follow the ones the cursor was taken with, to append to them: the same
+    /// rows, in the same order, as reading the whole history again with a larger limit.
+    More {
+        rows: Vec<Row>,
+        has_more: bool,
+        /// Where these rows end; `None` at the end of the history.
+        cursor: Option<HistoryCursor>,
+    },
+    /// The history moved since the cursor was taken, or appending would not give what a full
+    /// read gives (a commit dated before a parent already shown, a stash based on a commit of
+    /// the page in solo mode, an in-process read that git must take over): read the state
+    /// again with the larger limit.
+    Reload,
+}
+
+/// The `count` rows that follow the ones `cursor` was taken with.
+pub fn load_more_history(root: &str, cursor: HistoryCursor, count: usize) -> HistoryPage {
+    crate::git::inproc::config_checked_once(|| {
+        let fingerprint = crate::git::gitdir::history_fingerprint(Path::new(root));
+        let mut walk = Arc::unwrap_or_clone(cursor.0);
+        if fingerprint.is_none() || fingerprint != walk.fingerprint {
+            return HistoryPage::Reload;
+        }
+        let Ok(page) = walk.advance(root, count) else {
+            return HistoryPage::Reload;
+        };
+        if walk.misplaced(&page) || !walk.stashes_based_on(&walk.solo_stashes, &page).is_empty() {
+            return HistoryPage::Reload;
+        }
+        if let WalkSource::Git { shown_hashes } = &mut walk.source {
+            shown_hashes.extend(page.iter().map(|c| c.hash.clone()));
+        }
+        let has_more = walk.has_more();
+        HistoryPage::More {
+            rows: children_before_parents(page).into_iter().map(commit_row).collect(),
+            has_more,
+            cursor: has_more.then(|| HistoryCursor(Arc::new(walk))),
+        }
+    })
+}
+
+/// The graph's walk of the history: what was given, what waits to be shown, and how to go on.
+#[derive(Clone)]
+struct HistoryWalk {
+    /// The history fingerprint the walk started at; another history is not continued.
+    fingerprint: Option<u64>,
+    source: WalkSource,
+    /// The `git log` arguments after the count and the format: revisions, filter and path.
+    git_args: Vec<String>,
+    /// Commits the walk gave, shown or not: where git's `--skip` resumes.
+    walked: usize,
+    /// The walk gave fewer commits than asked: there are no more.
+    exhausted: bool,
+    /// Commits walked but not shown yet, in walk order.
+    pending: VecDeque<Commit>,
+    /// Commits shown, the stash snapshots left out.
+    shown: usize,
+    /// Stash snapshot commits (index, untracked files), walked but never shown.
+    internal: HashSet<String>,
+    /// Solo mode: the stashes not among the tips; one based on a commit walked later would
+    /// have been a tip of a full read.
+    solo_stashes: Vec<Stash>,
+}
+
+#[derive(Clone)]
+enum WalkSource {
+    InProcess(LogWalk),
+    /// `git log --skip` with the walk's `git_args`; `shown_hashes` are the rows' commits,
+    /// which the in-process walk knows itself.
+    Git { shown_hashes: HashSet<String> },
+}
+
+impl HistoryWalk {
+    /// The first `limit` commits shown: what one `git log --max-count=<limit + snapshots + 1>`
+    /// gives, without the stash snapshots. An in-process walk that fails hands it to git.
+    fn first_page(&mut self, root: &str, limit: usize) -> Vec<Commit> {
+        let page = match self.advance(root, limit) {
+            Ok(page) => page,
+            Err(e) => {
+                log::debug!("in-process log fell back to git: {e}");
+                *self = HistoryWalk {
+                    source: WalkSource::Git {
+                        shown_hashes: HashSet::new(),
+                    },
+                    walked: 0,
+                    exhausted: false,
+                    pending: VecDeque::new(),
+                    shown: 0,
+                    ..self.clone()
+                };
+                self.advance(root, limit).unwrap_or_default()
+            }
+        };
+        if let WalkSource::Git { shown_hashes } = &mut self.source {
+            shown_hashes.extend(page.iter().map(|c| c.hash.clone()));
+        }
+        page
+    }
+
+    /// The next `count` commits to show. The walk reaches as far as a full read of all the
+    /// rows shown so far would: `shown + snapshots + 1` commits, the last one telling whether
+    /// there are more.
+    fn advance(&mut self, root: &str, count: usize) -> Result<Vec<Commit>, String> {
+        let shown_after = self.shown + count;
+        let target = shown_after + self.internal.len() + 1;
+        if !self.exhausted && self.walked < target {
+            let want = target - self.walked;
+            let commits = match &mut self.source {
+                WalkSource::InProcess(walk) => walk.next(root, want)?,
+                WalkSource::Git { .. } => {
+                    let mut log_args = vec!["log".to_string(), "-z".to_string()];
+                    if self.walked > 0 {
+                        log_args.push(format!("--skip={}", self.walked));
+                    }
+                    log_args.push(format!("--max-count={}", want));
+                    log_args.push(format!("--format={}", LOG_FORMAT));
+                    log_args.extend(self.git_args.iter().cloned());
+                    let str_log_args: Vec<&str> = log_args.iter().map(String::as_str).collect();
+                    parse_log(&git_exec(root, &str_log_args).unwrap_or_default())
+                }
+            };
+            self.exhausted = commits.len() < want;
+            self.walked += commits.len();
+            self.pending.extend(commits);
+        }
+        let mut page = Vec::new();
+        while page.len() < count
+            && let Some(commit) = self.pending.pop_front()
+        {
+            if !self.internal.contains(&commit.hash) {
+                page.push(commit);
+            }
+        }
+        self.shown += page.len();
+        Ok(page)
+    }
+
+    /// Whether a commit walked after the rows shown so far is still to be shown.
+    fn has_more(&self) -> bool {
+        self.pending.iter().any(|c| !self.internal.contains(&c.hash))
+    }
+
+    /// Whether a commit of `page` has a parent among the rows shown before it: git's order
+    /// put a commit dated before its parent after it, and the full read would have moved
+    /// that parent below the commit ([`children_before_parents`]), which appending can't do.
+    fn misplaced(&self, page: &[Commit]) -> bool {
+        let in_page: HashSet<&str> = page.iter().map(|c| c.hash.as_str()).collect();
+        let shown_before = |hash: &str| match &self.source {
+            WalkSource::InProcess(walk) => {
+                walk.gave(hash)
+                    && !self.internal.contains(hash)
+                    && !self.pending.iter().any(|c| c.hash == hash)
+            }
+            WalkSource::Git { shown_hashes } => shown_hashes.contains(hash),
+        };
+        page.iter()
+            .flat_map(|c| &c.parents)
+            .any(|p| !in_page.contains(p.as_str()) && shown_before(p))
+    }
+
+    /// The stashes (of the first 25, as the other scopes walk) based on a commit of `page`
+    /// or waiting to be shown.
+    fn stashes_based_on(&self, stashes: &[Stash], page: &[Commit]) -> Vec<String> {
+        let walked: HashSet<&str> = page
+            .iter()
+            .chain(&self.pending)
+            .map(|c| c.hash.as_str())
+            .collect();
+        stashes
+            .iter()
+            .take(25)
+            .filter(|s| s.parent_hash.as_deref().is_some_and(|p| walked.contains(p)))
+            .map(|s| s.hash.clone())
+            .collect()
+    }
 }
 
 /// `commits` reordered so every commit comes after all of its children in the list, otherwise
@@ -533,17 +749,6 @@ fn children_before_parents(commits: Vec<Commit>) -> Vec<Commit> {
     order.into_iter().filter_map(|i| slots[i].take()).collect()
 }
 
-/// The stashes (of the first 25, as the other scopes walk) whose base commit is in `commits`.
-fn stashes_based_on(stashes: &[Stash], commits: &[Commit]) -> Vec<String> {
-    let loaded: HashSet<&str> = commits.iter().map(|c| c.hash.as_str()).collect();
-    stashes
-        .iter()
-        .take(25)
-        .filter(|s| s.parent_hash.as_deref().is_some_and(|p| loaded.contains(p)))
-        .map(|s| s.hash.clone())
-        .collect()
-}
-
 fn internal_stash_commit_hashes(stashes: &[Stash]) -> HashSet<String> {
     // A stash commit's first parent is the base commit; later parents are
     // Git's synthetic index and optional untracked-file snapshots.
@@ -556,16 +761,15 @@ fn internal_stash_commit_hashes(stashes: &[Stash]) -> HashSet<String> {
 /// HEAD is walked too: during a rebase or cherry-pick it is detached, and the commits replayed so
 /// far belong to no branch until the operation ends. `--ignore-missing` keeps an unborn HEAD from
 /// failing the log.
-/// The graph's `git log` read in process, for the filters and scopes it reproduces: the same
+/// The graph's `git log` walked in process, for the filters and scopes it reproduces: the same
 /// start points as the arguments built in [`assemble_repo_state`]. `None` runs git.
-fn graph_log_inproc(
+fn graph_walk_inproc(
     root: &str,
     filter: Option<&Filter>,
     scope: Option<&Scope>,
     stashes: &[Stash],
-    max_count: usize,
-) -> Option<Vec<Commit>> {
-    use crate::git::inproc_state::{LogTip, log};
+) -> Option<LogWalk> {
+    use crate::git::inproc_state::LogTip;
     if !crate::git::inproc::enabled() {
         return None;
     }
@@ -585,8 +789,8 @@ fn graph_log_inproc(
             .collect(),
         (None, Some(Scope::Refs { refs })) => refs.iter().map(|r| LogTip::Required(r)).collect(),
     };
-    match log(root, &tips, max_count) {
-        Ok(commits) => Some(commits),
+    match LogWalk::start(root, &tips) {
+        Ok(walk) => Some(walk),
         Err(e) => {
             log::debug!("in-process log fell back to git: {e}");
             None
@@ -630,25 +834,7 @@ pub fn get_commits(root: &str, offset: usize, limit: usize) -> AppResult<Vec<Row
         .skip(offset)
         .take(limit)
         .collect();
-    let rows: Vec<Row> = commits
-        .into_iter()
-        .map(|commit| Row {
-            hash: commit.hash,
-            parents: commit.parents,
-            author: commit.author,
-            email: commit.email,
-            date: commit.date,
-            subject: commit.subject,
-            graph: GraphRow {
-                col: 0,
-                color: 0,
-                top: Vec::new(),
-                bottom: Vec::new(),
-            },
-        })
-        .collect();
-
-    Ok(rows)
+    Ok(commits.into_iter().map(commit_row).collect())
 }
 
 /// The output of `git <args>`, read in process by `read` when possible; the git command runs

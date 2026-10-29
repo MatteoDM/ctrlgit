@@ -769,6 +769,20 @@ fn setting_u32_slider_row(
     range: std::ops::RangeInclusive<u32>,
     suffix: &str,
 ) -> bool {
+    setting_u32_slider_row_scaled(ui, title, desc, value, range, suffix, false)
+}
+
+/// [`setting_u32_slider_row`] whose slider is logarithmic when `logarithmic`, for ranges over
+/// several orders of magnitude, where a linear one can't pick the small values.
+fn setting_u32_slider_row_scaled(
+    ui: &mut Ui,
+    title: &str,
+    desc: &str,
+    value: &mut u32,
+    range: std::ops::RangeInclusive<u32>,
+    suffix: &str,
+    logarithmic: bool,
+) -> bool {
     let mut changed = false;
     let total_w = ui.available_width();
     let left_w = (total_w - 220.0).max(120.0);
@@ -796,7 +810,9 @@ fn setting_u32_slider_row(
             },
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let slider = egui::Slider::new(value, range).suffix(suffix);
+            let slider = egui::Slider::new(value, range)
+                .suffix(suffix)
+                .logarithmic(logarithmic);
             if ui.add(slider).changed() {
                 changed = true;
             }
@@ -2073,13 +2089,14 @@ fn render_graph_view_section(
             "Commit History Loading",
             "Control number of commits fetched and drawn in the graph canvas",
             |ui| {
-                changed |= setting_u32_slider_row(
+                changed |= setting_u32_slider_row_scaled(
                     ui,
                     "Initial Commits to Load",
                     "Maximum number of commits parsed and rendered on repository open",
                     &mut config.initial_load_commits,
-                    50..=5000,
+                    50..=50_000,
                     " commits",
+                    true,
                 );
             },
         );

@@ -7,7 +7,8 @@ use ctrlgit_core::mergetool::{MergeToolOutcome, effective_merge_tool, merge_tool
 use ctrlgit_core::ops::*;
 use ctrlgit_core::prefetch::{PrefetchTask, prefetch};
 use ctrlgit_core::repo::{
-    RefreshCursor, RefreshOutcome, cached_commit_detail, get_commit_detail, refresh_repo_state,
+    HistoryPage, RefreshCursor, RefreshOutcome, cached_commit_detail, get_commit_detail,
+    load_more_history, refresh_repo_state,
 };
 use ctrlgit_core::types::{CommitDetail, DiffSource, FileChange, Filter, RepoState, Row, Scope};
 use ctrlgit_core::watcher::{WatcherHandle, start_watcher};
@@ -225,6 +226,13 @@ pub enum PromptModal {
 
 /// (epoch, repository root, refresh result, announce) sent by the background refresh thread.
 type RefreshMessage = (u64, String, Option<(RefreshOutcome, RefreshCursor)>, bool);
+
+/// (repository root, `graph_rows_epoch` of the rows continued, commits asked, the page) sent by
+/// the thread that loads more commits into the graph.
+type MoreCommitsMessage = (String, u64, usize, HistoryPage);
+
+/// The commits loaded each time the graph is scrolled to its end.
+const MORE_COMMITS_PAGE: usize = 500;
 
 /// A local Git job (stage, commit, checkout, ...) run on the serial worker. It returns the
 /// status message to show, or the error message.
@@ -621,6 +629,11 @@ pub struct CtrlGitApp {
     pub refresh_cursor: Option<RefreshCursor>,
     /// A full refresh was requested while another refresh was running.
     pub pending_full_refresh: bool,
+    pub more_commits_tx: crossbeam_channel::Sender<MoreCommitsMessage>,
+    pub more_commits_rx: crossbeam_channel::Receiver<MoreCommitsMessage>,
+    /// The `graph_rows_epoch` of the rows more commits are being loaded after; rows read again
+    /// since then make the page stale, and another can be asked.
+    pub more_commits_epoch: Option<u64>,
     /// Recently left repositories, most recent last.
     pub repo_cache: Vec<CachedRepo>,
 
@@ -773,6 +786,7 @@ impl CtrlGitApp {
         };
 
         let (refresh_tx, refresh_rx) = unbounded();
+        let (more_commits_tx, more_commits_rx) = unbounded();
         let (auto_fetch_tx, auto_fetch_rx) = unbounded();
         let (merge_tool_tx, merge_tool_rx) = unbounded();
         let (diff_tx, diff_rx) = unbounded();
@@ -950,6 +964,9 @@ impl CtrlGitApp {
             refresh_rx,
             refresh_cursor: None,
             pending_full_refresh: false,
+            more_commits_tx,
+            more_commits_rx,
+            more_commits_epoch: None,
             repo_cache: Vec::new(),
             diff_tx,
             diff_rx,
@@ -3456,6 +3473,73 @@ impl CtrlGitApp {
             .ok();
     }
 
+    /// Loads `count` more commits into the graph: the history continues where its rows end,
+    /// on a background thread, and the page is appended to them. Rows that can only be read
+    /// again whole (a message search, a history that moved) are, with the larger limit.
+    fn load_more_commits(&mut self, count: usize) {
+        let busy = self.more_commits_epoch == Some(self.graph_rows_epoch);
+        let Some(repo) = self.repo_state.as_mut() else {
+            return;
+        };
+        if !repo.has_more || count == 0 {
+            return;
+        }
+        let cursor = if self.is_refreshing || busy {
+            None
+        } else {
+            repo.history.take()
+        };
+        let Some(cursor) = cursor else {
+            self.commit_limit += count;
+            self.refresh_state();
+            return;
+        };
+        let root = self.repo_root.clone();
+        let epoch = self.graph_rows_epoch;
+        let tx = self.more_commits_tx.clone();
+        self.more_commits_epoch = Some(epoch);
+        std::thread::Builder::new()
+            .name("ctrlgit-bg-history".into())
+            .spawn(move || {
+                let page = load_more_history(&root, cursor, count);
+                let _ = tx.send((root, epoch, count, page));
+            })
+            .ok();
+    }
+
+    /// Appends a page of commits loaded by [`Self::load_more_commits`] to the rows it continues.
+    fn apply_more_commits(&mut self, ctx: &egui::Context) {
+        while let Ok((root, epoch, count, page)) = self.more_commits_rx.try_recv() {
+            if self.more_commits_epoch == Some(epoch) {
+                self.more_commits_epoch = None;
+            }
+            if root != self.repo_root || epoch != self.graph_rows_epoch {
+                continue; // the rows were read again meanwhile, with a cursor of their own
+            }
+            let Some(repo) = self.repo_state.as_mut() else {
+                continue;
+            };
+            match page {
+                HistoryPage::More {
+                    rows,
+                    has_more,
+                    cursor,
+                } => {
+                    repo.rows.extend(rows);
+                    repo.has_more = has_more;
+                    repo.history = cursor;
+                    self.commit_limit += count;
+                    self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
+                }
+                HistoryPage::Reload => {
+                    self.commit_limit += count;
+                    self.refresh_state();
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+
     /// What the graph walks for the solo setting: the soloed branch and its counterpart, as
     /// known from the loaded refs.
     fn solo_scope(&self) -> Option<Scope> {
@@ -4138,8 +4222,7 @@ impl CtrlGitApp {
                         Ok(out) => out.trim().parse::<usize>().unwrap_or(1000) + 150,
                         Err(_) => 1000,
                     };
-                    self.commit_limit = self.commit_limit.max(needed_count);
-                    self.refresh_state();
+                    self.load_more_commits(needed_count.saturating_sub(self.commit_limit));
                     self.graph_state.scroll_to_hash = Some(hash);
                 }
             }
@@ -4739,12 +4822,15 @@ impl eframe::App for CtrlGitApp {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
 
+        self.apply_more_commits(ctx);
+
         if self.pending_full_refresh && !self.is_refreshing {
             self.refresh_state_with_status(false);
         }
 
         if self.git_action_running
             || self.is_refreshing
+            || self.more_commits_epoch.is_some()
             || self.auto_fetch_running
             || self.diff_loading
             || self.local_jobs_pending > 0
@@ -6769,9 +6855,9 @@ impl eframe::App for CtrlGitApp {
                                     self.graph_state.scroll_anim_start_time = None;
                                 }
                                 GraphAction::LoadMore => {
-                                    if !self.is_refreshing && repo.has_more {
-                                        self.commit_limit += 500;
-                                        self.refresh_state();
+                                    let busy = self.more_commits_epoch == Some(self.graph_rows_epoch);
+                                    if !self.is_refreshing && !busy && repo.has_more {
+                                        self.load_more_commits(MORE_COMMITS_PAGE);
                                     }
                                 }
                             }

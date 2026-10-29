@@ -32,7 +32,133 @@ pub enum LogTip<'a> {
 /// same date leave in the order they arrived (the tips in argument order, then parents as their
 /// children are shown).
 pub fn log(root: &str, tips: &[LogTip<'_>], max_count: usize) -> InprocResult<Vec<Commit>> {
-    let repo = open(root)?;
+    LogWalk::start(root, tips)?.next(root, max_count)
+}
+
+/// The walk of [`log`], kept between reads: [`LogWalk::next`] gives the commits that follow
+/// the ones already given, as `git log --skip=<given>` would, without walking those again.
+#[derive(Debug, Clone, Default)]
+pub struct LogWalk {
+    /// (committer date, arrival order) → newest first, then first arrived.
+    queue: BinaryHeap<(i64, Reverse<u64>, gix::ObjectId)>,
+    /// The commits in `queue`.
+    queued: HashSet<gix::ObjectId>,
+    /// Every commit that reached the queue, given or still in it.
+    seen: HashSet<gix::ObjectId>,
+    arrival: u64,
+    /// The repository was just checked by [`LogWalk::start`]; later reads check it again.
+    checked: bool,
+}
+
+impl LogWalk {
+    /// The walk of `git log <tips>`, before its first commit. A [`LogTip::Required`] that
+    /// doesn't exist gives a walk with no commits, as git gives no output.
+    pub fn start(root: &str, tips: &[LogTip<'_>]) -> InprocResult<Self> {
+        let repo = open(root)?;
+        walk_supported(&repo)?;
+        let refs = repo.references().map_err(err)?;
+
+        let mut starts = Vec::new();
+        for tip in tips {
+            match tip {
+                LogTip::Prefix(prefix) => {
+                    let mut found = Vec::new();
+                    for reference in refs.prefixed(prefix.as_bytes().as_bstr()).map_err(err)? {
+                        let mut reference = reference.map_err(err)?;
+                        let name = reference.name().as_bstr().to_owned();
+                        let id = reference.peel_to_id().map_err(err)?.detach();
+                        found.push((name, id));
+                    }
+                    found.sort();
+                    starts.extend(found.into_iter().map(|(_, id)| id));
+                }
+                LogTip::Rev(spec) => {
+                    if let Ok(id) = repo.rev_parse_single(*spec) {
+                        starts.push(id.detach());
+                    }
+                }
+                LogTip::Required(spec) => match repo.rev_parse_single(*spec) {
+                    Ok(id) => starts.push(id.detach()),
+                    Err(_) => {
+                        return Ok(Self {
+                            checked: true,
+                            ..Self::default()
+                        });
+                    }
+                },
+            }
+        }
+
+        let mut walk = Self {
+            checked: true,
+            ..Self::default()
+        };
+        for id in starts {
+            walk.push(&repo, id)?;
+        }
+        Ok(walk)
+    }
+
+    /// The next `count` commits of the walk, fewer at its end. After an error the walk is
+    /// left part way through a commit and must not be used again.
+    pub fn next(&mut self, root: &str, count: usize) -> InprocResult<Vec<Commit>> {
+        let repo = open(root)?;
+        if !std::mem::take(&mut self.checked) {
+            walk_supported(&repo)?;
+        }
+        let mut commits = Vec::new();
+        while commits.len() < count {
+            let Some((_, _, id)) = self.queue.pop() else {
+                break;
+            };
+            self.queued.remove(&id);
+            let commit = repo.find_commit(id).map_err(err)?;
+            let decoded = commit.decode().map_err(err)?;
+            if decoded.encoding.is_some_and(|e| {
+                !e.eq_ignore_ascii_case(b"utf-8") && !e.eq_ignore_ascii_case(b"utf8")
+            }) {
+                return Err("commit message is not UTF-8; git re-encodes it".into());
+            }
+            let author = decoded.author().map_err(err)?;
+            let parents: Vec<gix::ObjectId> = decoded.parents().collect();
+            commits.push(Commit {
+                hash: id.to_string(),
+                parents: parents.iter().map(ToString::to_string).collect(),
+                author: lossy(author.name),
+                email: lossy(author.email),
+                date: author.seconds(),
+                subject: subject(decoded.message),
+            });
+            for parent in parents {
+                self.push(&repo, parent)?;
+            }
+        }
+        Ok(commits)
+    }
+
+    /// Whether the walk already gave the commit `hash`.
+    pub fn gave(&self, hash: &str) -> bool {
+        gix::ObjectId::from_hex(hash.as_bytes())
+            .is_ok_and(|id| self.seen.contains(&id) && !self.queued.contains(&id))
+    }
+
+    fn push(&mut self, repo: &gix::Repository, id: gix::ObjectId) -> InprocResult<()> {
+        let Some(commit) = peel_to_commit(repo, id)? else {
+            return Ok(()); // a tag of a tree or blob: not part of the history
+        };
+        if self.seen.insert(commit.id) {
+            let date = commit.committer().map_err(err)?.seconds();
+            self.queue.push((date, Reverse(self.arrival), commit.id));
+            self.queued.insert(commit.id);
+            self.arrival += 1;
+        }
+        Ok(())
+    }
+}
+
+/// An error where git's walk gives other parents than the commits record: a shallow clone,
+/// grafts or replace refs.
+fn walk_supported(repo: &gix::Repository) -> InprocResult<()> {
     let common = repo.common_dir();
     if common.join("shallow").exists() || repo.git_dir().join("shallow").exists() {
         return Err("shallow clone: git hides the cut-off parents".into());
@@ -49,80 +175,7 @@ pub fn log(root: &str, tips: &[LogTip<'_>], max_count: usize) -> InprocResult<Ve
     {
         return Err("replace refs change parents".into());
     }
-
-    let mut starts = Vec::new();
-    for tip in tips {
-        match tip {
-            LogTip::Prefix(prefix) => {
-                let mut found = Vec::new();
-                for reference in refs.prefixed(prefix.as_bytes().as_bstr()).map_err(err)? {
-                    let mut reference = reference.map_err(err)?;
-                    let name = reference.name().as_bstr().to_owned();
-                    let id = reference.peel_to_id().map_err(err)?.detach();
-                    found.push((name, id));
-                }
-                found.sort();
-                starts.extend(found.into_iter().map(|(_, id)| id));
-            }
-            LogTip::Rev(spec) => {
-                if let Ok(id) = repo.rev_parse_single(*spec) {
-                    starts.push(id.detach());
-                }
-            }
-            LogTip::Required(spec) => match repo.rev_parse_single(*spec) {
-                Ok(id) => starts.push(id.detach()),
-                Err(_) => return Ok(Vec::new()),
-            },
-        }
-    }
-
-    // (committer date, arrival order) → newest first, then first arrived.
-    let mut queue: BinaryHeap<(i64, Reverse<u64>, gix::ObjectId)> = BinaryHeap::new();
-    let mut seen: HashSet<gix::ObjectId> = HashSet::new();
-    let mut arrival = 0u64;
-    let mut push = |id: gix::ObjectId, queue: &mut BinaryHeap<_>| -> InprocResult<()> {
-        let Some(commit) = peel_to_commit(&repo, id)? else {
-            return Ok(()); // a tag of a tree or blob: not part of the history
-        };
-        if seen.insert(commit.id) {
-            let date = commit.committer().map_err(err)?.seconds();
-            queue.push((date, Reverse(arrival), commit.id));
-            arrival += 1;
-        }
-        Ok(())
-    };
-    for id in starts {
-        push(id, &mut queue)?;
-    }
-
-    let mut commits = Vec::new();
-    while commits.len() < max_count {
-        let Some((_, _, id)) = queue.pop() else {
-            break;
-        };
-        let commit = repo.find_commit(id).map_err(err)?;
-        let decoded = commit.decode().map_err(err)?;
-        if decoded
-            .encoding
-            .is_some_and(|e| !e.eq_ignore_ascii_case(b"utf-8") && !e.eq_ignore_ascii_case(b"utf8"))
-        {
-            return Err("commit message is not UTF-8; git re-encodes it".into());
-        }
-        let author = decoded.author().map_err(err)?;
-        let parents: Vec<gix::ObjectId> = decoded.parents().collect();
-        commits.push(Commit {
-            hash: id.to_string(),
-            parents: parents.iter().map(ToString::to_string).collect(),
-            author: lossy(author.name),
-            email: lossy(author.email),
-            date: author.seconds(),
-            subject: subject(decoded.message),
-        });
-        for parent in parents {
-            push(parent, &mut queue)?;
-        }
-    }
-    Ok(commits)
+    Ok(())
 }
 
 /// The commit `id` points to, through tags; `None` for a tag of something else.

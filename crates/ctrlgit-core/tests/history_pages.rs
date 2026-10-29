@@ -1,0 +1,336 @@
+//! Loading more commits into the graph continues the history where its rows end: each page
+//! must give the rows a full read with the larger limit gives, in process and with git, or
+//! ask for that full read. In-process reads are a setting global to the process, so these
+//! checks live in their own test binary.
+
+use ctrlgit_core::git::inproc;
+use ctrlgit_core::repo::{HistoryPage, assemble_repo_state, load_more_history};
+use ctrlgit_core::types::{Filter, RepoState, Scope};
+use ctrlgit_core::{CtrlGitConfig, clear_git_command_log, get_git_command_log};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The settings are global to the process: the tests take turns.
+static SETTINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct TestRepo(PathBuf);
+
+impl TestRepo {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_history_pages_{name}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create repository");
+        git(&dir, &["init", "-q", "-b", "main"], None);
+        for (key, value) in [
+            ("user.name", "CtrlGit Test"),
+            ("user.email", "ctrlgit-test@example.invalid"),
+            ("commit.gpgsign", "false"),
+            ("core.autocrlf", "false"),
+        ] {
+            git(&dir, &["config", key, value], None);
+        }
+        Self(dir)
+    }
+
+    fn root(&self) -> &str {
+        self.0.to_str().expect("UTF-8 temp path")
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        git(&self.0, args, None)
+    }
+
+    /// Commits a change to `file` dated `date` (seconds since the epoch).
+    fn commit(&self, file: &str, message: &str, date: i64) {
+        std::fs::write(self.0.join(file), format!("{message}\n")).expect("write file");
+        git(&self.0, &["add", file], None);
+        git(&self.0, &["commit", "-qm", message], Some(date));
+    }
+}
+
+impl Drop for TestRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git(dir: &Path, args: &[&str], date: Option<i64>) -> String {
+    let mut command = Command::new("git");
+    command.args(args).current_dir(dir);
+    if let Some(date) = date {
+        let date = format!("@{date} +0000");
+        command
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date);
+    }
+    let out = command.output().expect("run git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A history with branches, merges, tags and stashes (with their snapshot commits), each
+/// commit a minute after the one before.
+fn branchy_history(name: &str) -> TestRepo {
+    let repo = TestRepo::new(name);
+    let mut date = 1_700_000_000;
+    let mut tick = || {
+        date += 60;
+        date
+    };
+    for i in 0..12 {
+        repo.commit("main.txt", &format!("main {i}"), tick());
+    }
+    for branch in ["feature/a", "feature/b"] {
+        repo.git(&["checkout", "-q", "-b", branch, "main~6"]);
+        for i in 0..5 {
+            repo.commit(
+                &format!("{}.txt", branch.replace('/', "_")),
+                &format!("{branch} {i}"),
+                tick(),
+            );
+        }
+    }
+    repo.git(&["checkout", "-q", "main"]);
+    for i in 0..4 {
+        repo.commit("main.txt", &format!("main after {i}"), tick());
+    }
+    repo.git(&["merge", "-q", "--no-ff", "-m", "merge a", "feature/a"]);
+    repo.git(&["tag", "v1", "main~3"]);
+    for i in 0..6 {
+        repo.commit("main.txt", &format!("main late {i}"), tick());
+    }
+    // A stash with untracked files: three parents, two of them snapshot commits never shown.
+    std::fs::write(repo.0.join("main.txt"), "edited\n").expect("edit");
+    std::fs::write(repo.0.join("new.txt"), "untracked\n").expect("untracked");
+    repo.git(&[
+        "stash",
+        "push",
+        "-q",
+        "--include-untracked",
+        "-m",
+        "work in progress",
+    ]);
+    repo.commit("main.txt", "after the stash", tick());
+    repo
+}
+
+/// (hash, parents, subject) of every row, and whether there are more.
+fn rows(state: &RepoState) -> (Vec<(String, Vec<String>, String)>, bool) {
+    let rows = state
+        .rows
+        .iter()
+        .map(|r| (r.hash.clone(), r.parents.clone(), r.subject.clone()))
+        .collect();
+    (rows, state.has_more)
+}
+
+fn full_read(
+    repo: &TestRepo,
+    limit: usize,
+    filter: Option<&Filter>,
+    scope: Option<&Scope>,
+) -> RepoState {
+    assemble_repo_state(repo.root(), limit, filter, scope, &CtrlGitConfig::default())
+        .expect("read the repository")
+}
+
+/// Pages of `sizes` after the first `limit` rows give the rows of a full read with the
+/// larger limit, without ever asking for that full read.
+fn assert_pages_match_full_reads(
+    repo: &TestRepo,
+    limit: usize,
+    sizes: &[usize],
+    filter: Option<&Filter>,
+    scope: Option<&Scope>,
+) {
+    let mut state = full_read(repo, limit, filter, scope);
+    let mut loaded = limit;
+    for &size in sizes.iter().cycle() {
+        if !state.has_more {
+            break;
+        }
+        let cursor = state
+            .history
+            .take()
+            .expect("a cursor while there are more rows");
+        match load_more_history(repo.root(), cursor, size) {
+            HistoryPage::More {
+                rows,
+                has_more,
+                cursor,
+            } => {
+                state.rows.extend(rows);
+                state.has_more = has_more;
+                state.history = cursor;
+            }
+            HistoryPage::Reload => {
+                panic!("page of {size} after {loaded} rows asked for a full read")
+            }
+        }
+        loaded += size;
+        assert_eq!(
+            rows(&state),
+            rows(&full_read(repo, loaded, filter, scope)),
+            "{loaded} rows loaded in pages ({filter:?}, {scope:?})"
+        );
+        assert_eq!(state.history.is_some(), state.has_more);
+    }
+    assert!(!state.has_more, "the pages reached the end of the history");
+}
+
+#[test]
+fn pages_give_the_rows_of_a_full_read_in_process_and_with_git() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let repo = branchy_history("pages");
+    let stash = repo.git(&["rev-parse", "stash@{0}"]);
+    let all = full_read(&repo, 1000, None, None);
+    assert!(
+        all.rows.iter().any(|r| r.hash == stash),
+        "the stash is in the graph"
+    );
+    assert!(
+        all.rows
+            .iter()
+            .all(|r| !r.subject.starts_with("index on main"))
+    );
+
+    let solo = Scope::Refs {
+        refs: vec!["refs/heads/main".to_string()],
+    };
+    let author = Filter::Author {
+        query: "CtrlGit".to_string(),
+    };
+    let path = Filter::Path {
+        path: "main.txt".to_string(),
+        renamed_from: Vec::new(),
+    };
+    let reference = Filter::Ref {
+        r#ref: "feature/b".to_string(),
+        lost: false,
+    };
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        for (limit, sizes) in [(1, &[1][..]), (3, &[2, 5]), (7, &[4]), (10, &[500])] {
+            assert_pages_match_full_reads(&repo, limit, sizes, None, None);
+            assert_pages_match_full_reads(&repo, limit, sizes, None, Some(&Scope::Current));
+            assert_pages_match_full_reads(&repo, limit, sizes, None, Some(&Scope::Local));
+            assert_pages_match_full_reads(&repo, limit, sizes, None, Some(&solo));
+            assert_pages_match_full_reads(&repo, limit, sizes, Some(&author), None);
+            assert_pages_match_full_reads(&repo, limit, sizes, Some(&path), None);
+            assert_pages_match_full_reads(&repo, limit, sizes, Some(&reference), None);
+        }
+    }
+    inproc::set_enabled(true);
+}
+
+#[test]
+fn a_page_read_in_process_starts_no_git_and_one_read_by_git_skips_what_is_shown() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let repo = branchy_history("processes");
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        let mut state = full_read(&repo, 5, None, None);
+        clear_git_command_log();
+        let page = load_more_history(repo.root(), state.history.take().unwrap(), 4);
+        assert!(matches!(page, HistoryPage::More { .. }));
+        let commands: Vec<String> = get_git_command_log()
+            .into_iter()
+            .map(|e| e.command)
+            .collect();
+        if in_process {
+            assert!(commands.is_empty(), "{commands:?}");
+        } else {
+            assert_eq!(commands.len(), 1, "{commands:?}");
+            assert!(commands[0].contains("--skip="), "{commands:?}");
+        }
+    }
+    inproc::set_enabled(true);
+}
+
+#[test]
+fn a_commit_dated_before_a_parent_already_shown_reads_the_history_again() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let repo = TestRepo::new("skew");
+    repo.commit("a.txt", "base", 1_700_000_100);
+    repo.git(&["checkout", "-q", "-b", "skewed"]);
+    // Dated before its parent: git's order lists it after the parent.
+    repo.commit("b.txt", "skewed child", 1_700_000_050);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit("a.txt", "newest", 1_700_000_200);
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        let mut state = full_read(&repo, 2, None, None);
+        let subjects: Vec<&str> = state.rows.iter().map(|r| r.subject.as_str()).collect();
+        assert_eq!(subjects, ["newest", "base"]);
+        let page = load_more_history(repo.root(), state.history.take().unwrap(), 1);
+        assert!(matches!(page, HistoryPage::Reload), "{page:?}");
+        // What the full read gives instead: the child moved above its parent.
+        let full = full_read(&repo, 3, None, None);
+        let subjects: Vec<&str> = full.rows.iter().map(|r| r.subject.as_str()).collect();
+        assert_eq!(subjects, ["newest", "skewed child", "base"]);
+    }
+    inproc::set_enabled(true);
+}
+
+#[test]
+fn a_page_of_a_history_that_moved_reads_it_again() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let repo = branchy_history("moved");
+    let mut state = full_read(&repo, 5, None, None);
+    repo.commit("main.txt", "made meanwhile", 1_800_000_000);
+    let page = load_more_history(repo.root(), state.history.take().unwrap(), 5);
+    assert!(matches!(page, HistoryPage::Reload), "{page:?}");
+}
+
+#[test]
+fn in_solo_mode_a_stash_based_on_a_commit_of_the_page_reads_the_history_again() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let repo = TestRepo::new("solo_stash");
+    for i in 0..8 {
+        repo.commit("a.txt", &format!("c{i}"), 1_700_000_000 + i * 60);
+    }
+    repo.git(&["checkout", "-q", "main~6"]);
+    std::fs::write(repo.0.join("a.txt"), "edited\n").expect("edit");
+    git(
+        &repo.0,
+        &["stash", "push", "-q", "-m", "old work"],
+        Some(1_700_001_000),
+    );
+    repo.git(&["checkout", "-q", "main"]);
+    let solo = Scope::Refs {
+        refs: vec!["refs/heads/main".to_string()],
+    };
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        let mut state = full_read(&repo, 3, None, Some(&solo));
+        let stash = repo.git(&["rev-parse", "stash@{0}"]);
+        assert!(state.rows.iter().all(|r| r.hash != stash));
+        let page = load_more_history(repo.root(), state.history.take().unwrap(), 5);
+        assert!(matches!(page, HistoryPage::Reload), "{page:?}");
+        // The full read takes the stash as a tip: it is listed by its date, at the top.
+        let full = full_read(&repo, 8, None, Some(&solo));
+        assert_eq!(full.rows[0].hash, stash);
+    }
+    inproc::set_enabled(true);
+}
+
+#[test]
+fn a_message_search_has_no_cursor_and_the_end_of_the_history_none_either() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let repo = branchy_history("search");
+    let search = Filter::Message {
+        query: "main".to_string(),
+    };
+    let state = full_read(&repo, 2, Some(&search), None);
+    assert!(state.history.is_none());
+    let all = full_read(&repo, 1000, None, None);
+    assert!(!all.has_more);
+    assert!(all.history.is_none());
+}

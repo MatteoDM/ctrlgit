@@ -243,6 +243,7 @@ machine, after the work that introduced this skill:
 | Benchmark | Number |
 | --- | --- |
 | idle frame on the graph | 0.2 ms (was 37 ms) |
+| scroll to the end of a 30 000-commit history, 500 more at a time / worst frame (Linux) | 0.67 s / 5.4 ms (was 11 s / 23 ms: each page a full refresh and every row laid out again) |
 | Compare, 5 000 files: scroll frame / jump until shown | 0.5 ms / 7 ms (was 22 ms / 69 ms) |
 | Compare, scrolling through every file | 0.9 ms (was 172 ms with all loaded) |
 | heap after leaving Compare | 5 MB (was 235 MB) |

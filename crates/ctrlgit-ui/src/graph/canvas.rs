@@ -1,5 +1,5 @@
 use crate::branch_menu::{BranchAction, branch_drag_and_drop, local_branch_menu};
-use crate::graph::lanes::{GraphRowLayout, compute_graph_lanes, max_lane_count};
+use crate::graph::lanes::{GraphLanes, GraphRowLayout, max_lane_count};
 use crate::icons::*;
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -299,6 +299,11 @@ pub enum GraphAction {
 
 pub struct GraphCanvasState {
     pub layouts: Vec<GraphRowLayout>,
+    /// Where the lanes of `layouts` stand after their last row, to lay out rows appended to
+    /// the history without laying out the others again.
+    pub lanes: Option<GraphLanes>,
+    /// The last row laid out, to tell rows appended from rows read again.
+    pub last_row_hash: String,
     /// Row index of each commit, for keyboard navigation.
     pub hash_to_idx: HashMap<String, usize>,
     pub last_repo_root: String,
@@ -337,6 +342,8 @@ impl Default for GraphCanvasState {
     fn default() -> Self {
         Self {
             layouts: Vec::new(),
+            lanes: None,
+            last_row_hash: String::new(),
             hash_to_idx: HashMap::new(),
             last_repo_root: String::new(),
             last_rows_len: 0,
@@ -376,6 +383,8 @@ impl GraphCanvasState {
     /// (reopening the same repository, or returning to a cached one).
     pub fn invalidate_cache(&mut self) {
         self.layouts.clear();
+        self.lanes = None;
+        self.last_row_hash.clear();
         self.max_lanes = 0;
         self.last_repo_root.clear();
         self.last_rows_len = 0;
@@ -395,20 +404,51 @@ impl GraphCanvasState {
         let first_hash = repo.rows.first().map(|r| r.hash.as_str()).unwrap_or("");
         let head_hash = repo.head.as_deref().unwrap_or("");
         let has_wip = repo.changes > 0;
-        if self.last_repo_root != repo.root
-            || self.last_rows_len != repo.rows.len()
-            || self.last_head != head_hash
-            || self.last_first_hash != first_hash
-            || self.last_has_wip != has_wip
-        {
+        let same_top = self.last_repo_root == repo.root
+            && self.last_head == head_hash
+            && self.last_first_hash == first_hash
+            && self.last_has_wip == has_wip;
+        if !same_top || self.last_rows_len != repo.rows.len() {
             let stash_hashes: HashSet<String> =
                 repo.stashes.iter().map(|s| s.hash.clone()).collect();
-            self.layouts =
-                compute_graph_lanes(&repo.rows, repo.head.as_deref(), has_wip, &stash_hashes);
-            self.max_lanes = max_lane_count(&self.layouts);
-            self.hash_to_idx = repo.rows.iter().enumerate().map(|(i, r)| (r.hash.clone(), i)).collect();
+            // More commits loaded: the rows laid out are still the first ones.
+            let laid_out = self.last_rows_len;
+            let appended = same_top
+                && laid_out > 0
+                && repo.rows.len() > laid_out
+                && repo.rows[laid_out - 1].hash == self.last_row_hash;
+            let extended = match self.lanes.as_mut() {
+                Some(lanes) if appended => lanes.extend(&repo.rows[laid_out..], &stash_hashes),
+                _ => None,
+            };
+            match extended {
+                Some(layouts) => {
+                    self.max_lanes = self.max_lanes.max(max_lane_count(&layouts));
+                    self.layouts.extend(layouts);
+                    self.hash_to_idx.extend(
+                        repo.rows[laid_out..]
+                            .iter()
+                            .enumerate()
+                            .map(|(i, r)| (r.hash.clone(), laid_out + i)),
+                    );
+                }
+                None => {
+                    let (lanes, layouts) = GraphLanes::lay_out(
+                        &repo.rows,
+                        repo.head.as_deref(),
+                        has_wip,
+                        &stash_hashes,
+                    );
+                    self.lanes = Some(lanes);
+                    self.layouts = layouts;
+                    self.max_lanes = max_lane_count(&self.layouts);
+                    self.hash_to_idx =
+                        repo.rows.iter().enumerate().map(|(i, r)| (r.hash.clone(), i)).collect();
+                }
+            }
             self.last_repo_root = repo.root.clone();
             self.last_rows_len = repo.rows.len();
+            self.last_row_hash = repo.rows.last().map(|r| r.hash.clone()).unwrap_or_default();
             self.last_head = head_hash.to_string();
             self.last_first_hash = first_hash.to_string();
             self.last_has_wip = has_wip;

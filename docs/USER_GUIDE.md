@@ -58,6 +58,9 @@ CtrlGit's layout is structured for maximum productivity without clutter:
 - **`Shift + Click`**: Selects the range from the last clicked commit to the target one, as GitKraken does: only the commits in the history of the newer of the two, so the commits of other branches drawn in between are left out. When the older one is not in that history, only the two are selected and compared.
 - **Mouse Back Button (Button 4)**: Navigates back to the previous commit selection or view.
 
+### Loading More History
+The graph opens with the newest commits (*Settings → Graph View → Initial Commits to Load*, 1 000 by default, from 50 up to 50 000). Scrolling near its end, or clicking *Load more commits...*, loads the next 500 in the background, continuing from the last row shown; selecting a commit that is not loaded yet loads the commits up to it. A commit search with the funnel on, or a history that changed meanwhile, is read again whole with the larger limit.
+
 ### Interactive Column Splitters
 Hover between the column headers (**Commit Graph**, **Author**, **Date**, **SHA**) in the graph to see the resize cursor. Click and drag left/right to resize columns. Widths are automatically remembered in configuration.
 

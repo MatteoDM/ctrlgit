@@ -261,6 +261,10 @@ pub struct RepoState {
     pub rows: Vec<Row>,
     #[serde(rename = "hasMore")]
     pub has_more: bool,
+    /// Where `rows` end, to load the next ones ([`crate::repo::load_more_history`]); `None`
+    /// when there are no more, or when they can only be read again whole (a message search).
+    #[serde(skip)]
+    pub history: Option<crate::repo::HistoryCursor>,
     pub changes: usize,
     pub working: WorkingState,
     #[serde(rename = "conflictFiles")]

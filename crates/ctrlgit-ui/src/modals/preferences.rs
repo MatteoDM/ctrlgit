@@ -69,7 +69,7 @@ pub fn render_preferences_modal(
             ui.horizontal(|ui| {
                 ui.label("Default commits to load:");
                 if ui
-                    .add(egui::DragValue::new(&mut config.initial_load_commits).range(50..=1000))
+                    .add(egui::DragValue::new(&mut config.initial_load_commits).range(50..=50_000))
                     .changed()
                 {
                     changed = true;

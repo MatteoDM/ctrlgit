@@ -42,6 +42,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   newer of the two clicked ones: the commits of other branches drawn in between are left out.
 - Two selected commits (`Ctrl + Click`, on any branch) are compared with each other, from the
   older to the newer, instead of showing the changes of both from the parent of the older.
+- Scrolling to the end of the graph loads the next 500 commits by continuing the history where
+  it stopped, in the background, instead of reading the whole repository again with a larger
+  limit and laying out every row again: reaching the end of a 30 000-commit history takes a
+  fraction of the time, and the graph no longer stutters at each page. Selecting a commit past
+  the loaded ones loads the pages up to it the same way.
+- *Initial Commits to Load* (*Settings → Graph View*) goes up to 50 000 commits (it stopped at
+  5 000), on a logarithmic slider; *Preferences* accepts the same range.
 
 ### Fixed
 - Text drawn over other text or cut at larger interface font sizes: branch and tag chips in the

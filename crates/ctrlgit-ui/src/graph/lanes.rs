@@ -9,7 +9,7 @@ pub struct GraphLine {
     pub is_dashed: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphRowLayout {
     pub col: usize,
     pub color: usize,
@@ -178,20 +178,70 @@ pub fn compute_graph_lanes(
     has_wip: bool,
     stash_hashes: &HashSet<String>,
 ) -> Vec<GraphRowLayout> {
-    let mut layout = GraphLayout::new();
-    let mut layouts = Vec::with_capacity(rows.len() + if has_wip { 1 } else { 0 });
-    if has_wip {
-        let parents = match head {
-            Some(h) if rows.iter().any(|r| r.hash == h) => vec![h.to_string()],
-            _ => Vec::new(),
+    GraphLanes::lay_out(rows, head, has_wip, stash_hashes).1
+}
+
+/// The lanes of the graph's rows, kept after laying them out so that rows appended to the
+/// history continue from where the last ones left the lanes: the same layouts as laying out
+/// all the rows at once.
+pub struct GraphLanes {
+    layout: GraphLayout,
+    /// HEAD, when the working-tree row waits for it and it is not among the rows laid out:
+    /// once it comes, the working-tree row above links to it and everything is laid out again.
+    wip_waits_for: Option<String>,
+}
+
+impl GraphLanes {
+    /// The layouts of `rows`, after the working-tree row when `has_wip`.
+    pub fn lay_out(
+        rows: &[Row],
+        head: Option<&str>,
+        has_wip: bool,
+        stash_hashes: &HashSet<String>,
+    ) -> (Self, Vec<GraphRowLayout>) {
+        let mut lanes = Self {
+            layout: GraphLayout::new(),
+            wip_waits_for: None,
         };
-        layouts.push(layout.next("WORKTREE", &parents, false));
+        let mut layouts = Vec::with_capacity(rows.len() + if has_wip { 1 } else { 0 });
+        if has_wip {
+            let parents = match head {
+                Some(h) if rows.iter().any(|r| r.hash == h) => vec![h.to_string()],
+                Some(h) => {
+                    lanes.wip_waits_for = Some(h.to_string());
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
+            layouts.push(lanes.layout.next("WORKTREE", &parents, false));
+        }
+        layouts.extend(lanes.next_rows(rows, stash_hashes));
+        (lanes, layouts)
     }
-    for row in rows {
-        let is_stash = stash_hashes.contains(&row.hash);
-        layouts.push(layout.next(&row.hash, &row.parents, is_stash));
+
+    /// The layouts of `rows`, appended to the rows laid out so far; `None` when the rows above
+    /// would change too and all of them must be laid out again.
+    pub fn extend(
+        &mut self,
+        rows: &[Row],
+        stash_hashes: &HashSet<String>,
+    ) -> Option<Vec<GraphRowLayout>> {
+        if let Some(head) = &self.wip_waits_for
+            && rows.iter().any(|r| &r.hash == head)
+        {
+            return None;
+        }
+        Some(self.next_rows(rows, stash_hashes))
     }
-    layouts
+
+    fn next_rows(&mut self, rows: &[Row], stash_hashes: &HashSet<String>) -> Vec<GraphRowLayout> {
+        rows.iter()
+            .map(|row| {
+                let is_stash = stash_hashes.contains(&row.hash);
+                self.layout.next(&row.hash, &row.parents, is_stash)
+            })
+            .collect()
+    }
 }
 
 pub fn max_lane_count(layouts: &[GraphRowLayout]) -> usize {
@@ -303,6 +353,66 @@ mod tests {
         assert_eq!(layouts[1].top.len(), 1);
         assert_eq!(layouts[1].top[0].from, 0);
         assert_eq!(layouts[1].top[0].to, 0);
+    }
+
+    fn row(hash: &str, parents: &[&str]) -> Row {
+        Row {
+            hash: hash.into(),
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            author: "".into(),
+            email: "".into(),
+            date: 0,
+            subject: "".into(),
+            graph: ctrlgit_core::types::GraphRow {
+                col: 0,
+                color: 0,
+                top: Vec::new(),
+                bottom: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn rows_appended_in_pages_get_the_layouts_of_laying_out_all_at_once() {
+        // Two branches merged, a stash, a side branch left open across the pages.
+        let rows = vec![
+            row("s1", &["m1", "i1"]),
+            row("m1", &["c4", "f2"]),
+            row("c4", &["c3"]),
+            row("f2", &["f1"]),
+            row("x2", &["x1"]),
+            row("c3", &["c2"]),
+            row("f1", &["c2"]),
+            row("c2", &["c1"]),
+            row("x1", &["c1"]),
+            row("c1", &[]),
+        ];
+        let stashes: HashSet<String> = ["s1".to_string()].into();
+        for has_wip in [false, true] {
+            let all = compute_graph_lanes(&rows, Some("m1"), has_wip, &stashes);
+            // The working-tree row links to HEAD (m1, the second row) once it is laid out.
+            let first = if has_wip { 2 } else { 1 };
+            for page in first..rows.len() {
+                let (mut lanes, mut layouts) =
+                    GraphLanes::lay_out(&rows[..page], Some("m1"), has_wip, &stashes);
+                for chunk in rows[page..].chunks(page) {
+                    layouts.extend(lanes.extend(chunk, &stashes).expect("rows appended"));
+                }
+                assert_eq!(layouts, all, "pages of {page} rows, wip {has_wip}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_working_tree_row_waiting_for_head_lays_everything_out_again_when_it_comes() {
+        let rows = [row("c3", &["c2"]), row("c2", &["c1"]), row("c1", &[])];
+        let (mut lanes, _) = GraphLanes::lay_out(&rows[..1], Some("c2"), true, &HashSet::new());
+        assert!(lanes.extend(&rows[1..], &HashSet::new()).is_none());
+        // Without a working-tree row, or with HEAD already laid out, the rows just continue.
+        let (mut lanes, _) = GraphLanes::lay_out(&rows[..1], Some("c2"), false, &HashSet::new());
+        assert!(lanes.extend(&rows[1..], &HashSet::new()).is_some());
+        let (mut lanes, _) = GraphLanes::lay_out(&rows[..1], Some("c3"), true, &HashSet::new());
+        assert!(lanes.extend(&rows[1..], &HashSet::new()).is_some());
     }
 
     #[test]

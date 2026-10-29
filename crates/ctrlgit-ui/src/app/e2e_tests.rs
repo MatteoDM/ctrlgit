@@ -3145,6 +3145,125 @@ fn e2e_graph_is_laid_out_again_after_every_history_reload() {
     });
 }
 
+/// The fixture with 700 commits more on main, over a side branch forked at the bottom and
+/// merged at the top, so a lane stays open across every page the graph loads.
+fn long_history_repo(area: &Path) -> PathBuf {
+    let repo = fixture_repo(area);
+    let mut import = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start git fast-import");
+    let mut stream = String::new();
+    let date = 1_900_000_000;
+    stream.push_str(&format!(
+        "commit refs/heads/side\nmark :1\ncommitter E2E <e2e@example.invalid> {date} +0000\ndata 4\nside\nfrom refs/heads/main^0\n\n"
+    ));
+    for i in 0..700 {
+        let message = format!("main {i}");
+        let from = if i == 0 { "from refs/heads/main^0\n".to_string() } else { String::new() };
+        stream.push_str(&format!(
+            "commit refs/heads/main\nmark :{}\ncommitter E2E <e2e@example.invalid> {} +0000\ndata {}\n{message}\n{from}\n",
+            i + 2,
+            date + 60 * (i + 1),
+            message.len()
+        ));
+    }
+    stream.push_str(&format!(
+        "commit refs/heads/main\ncommitter E2E <e2e@example.invalid> {} +0000\ndata 5\nmerge\nfrom :701\nmerge :1\n\n",
+        date + 60 * 702
+    ));
+    use std::io::Write;
+    import.stdin.take().unwrap().write_all(stream.as_bytes()).expect("write the history");
+    assert!(import.wait().expect("git fast-import").success());
+
+    repo
+}
+
+#[test]
+fn e2e_scrolling_to_the_end_of_the_graph_appends_pages_without_reading_the_history_again() {
+    run_isolated(
+        "e2e_scrolling_to_the_end_of_the_graph_appends_pages_without_reading_the_history_again",
+        |area| {
+            let repo = long_history_repo(area);
+            let config = CtrlGitConfig {
+                initial_load_commits: 50,
+                repository_refresh_interval_seconds: 3600,
+                ..CtrlGitConfig::default()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            d.settle();
+            assert_eq!(d.app.repo_state.as_ref().unwrap().rows.len(), 50);
+            let refreshes = d.app.refresh_epoch;
+
+            d.step(vec![Event::PointerMoved(pos2(VIEWPORT.x / 2.0, VIEWPORT.y / 2.0))]);
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while d.app.repo_state.as_ref().is_some_and(|r| r.has_more) {
+                assert!(std::time::Instant::now() < deadline, "the end of the history was not reached");
+                d.step(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -100_000.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }]);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            d.settle();
+            assert_eq!(d.app.refresh_epoch, refreshes, "the pages were appended, not read again whole");
+
+            let state = d.app.repo_state.as_ref().unwrap();
+            let full = ctrlgit_core::repo::assemble_repo_state(&d.app.repo_root, 10_000, None, None, &CtrlGitConfig::default())
+                .expect("read the whole history");
+            let hashes = |rows: &[Row]| rows.iter().map(|r| r.hash.clone()).collect::<Vec<_>>();
+            assert_eq!(hashes(&state.rows), hashes(&full.rows));
+            assert_eq!(state.rows.len(), 704, "the fixture's 2, the side branch's, 700 and the merge");
+            assert_eq!(d.app.commit_limit, 1050, "a full read later keeps every row shown");
+
+            let stashes = state.stashes.iter().map(|s| s.hash.clone()).collect();
+            let laid_out = crate::graph::lanes::compute_graph_lanes(&state.rows, state.head.as_deref(), state.changes > 0, &stashes);
+            assert_eq!(d.app.graph_state.layouts, laid_out, "the lanes continue across the pages");
+            assert_eq!(d.app.graph_state.max_lanes, crate::graph::lanes::max_lane_count(&laid_out));
+            assert_eq!(d.app.graph_state.max_lanes, 2);
+            assert_eq!(d.app.graph_state.hash_to_idx.len(), 704);
+            assert_eq!(d.app.graph_state.hash_to_idx[&state.rows[703].hash], 703);
+        },
+    );
+}
+
+#[test]
+fn e2e_selecting_a_commit_past_the_loaded_rows_loads_the_pages_up_to_it() {
+    run_isolated("e2e_selecting_a_commit_past_the_loaded_rows_loads_the_pages_up_to_it", |area| {
+        let repo = long_history_repo(area);
+        let fork = git_output(&repo, &["rev-parse", "main~701"]).trim().to_string();
+        let config = CtrlGitConfig {
+            initial_load_commits: 50,
+            repository_refresh_interval_seconds: 3600,
+            ..CtrlGitConfig::default()
+        };
+        let mut d = Driver::open_with_config(&repo, config);
+        d.settle();
+        let refreshes = d.app.refresh_epoch;
+        assert!(d.app.repo_state.as_ref().unwrap().rows.iter().all(|r| r.hash != fork));
+
+        d.app.select_commit(fork.clone());
+        d.run_until("the commit's page", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.rows.iter().any(|row| row.hash == fork))
+        });
+        d.settle();
+        assert_eq!(d.app.refresh_epoch, refreshes, "the rows up to it were appended");
+        assert!(d.app.selected_hashes.contains(&fork));
+        let state = d.app.repo_state.as_ref().unwrap();
+        let full = ctrlgit_core::repo::assemble_repo_state(&d.app.repo_root, d.app.commit_limit, None, None, &CtrlGitConfig::default())
+            .expect("read the history up to the commit limit");
+        let hashes = |rows: &[Row]| rows.iter().map(|r| r.hash.clone()).collect::<Vec<_>>();
+        assert_eq!(hashes(&state.rows), hashes(&full.rows));
+        assert_eq!(state.has_more, full.has_more);
+    });
+}
+
 #[test]
 fn e2e_solo_mode_lays_out_only_the_branch() {
     run_isolated("e2e_solo_mode_lays_out_only_the_branch", |area| {
@@ -4843,6 +4962,30 @@ fn bench_graph_navigation() {
     }
     report("arrow key frames", key_frames);
     report("arrow key until details shown", until_detail);
+
+    // Scroll to the end of the graph until the whole history is loaded, a page at a time.
+    let started = std::time::Instant::now();
+    let mut frames = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    while d.app.repo_state.as_ref().is_some_and(|r| r.has_more) && std::time::Instant::now() < deadline {
+        frames.push(time(
+            &mut d,
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -1_000_000.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            }],
+        ));
+    }
+    eprintln!(
+        "scroll to the end of the history: {:.0?}, {} rows, {:.1} MB live",
+        started.elapsed(),
+        d.app.repo_state.as_ref().unwrap().rows.len(),
+        live_mb()
+    );
+    report("frames while loading to the end", frames);
 }
 
 /// Counts the heap bytes the test binary holds, so the benchmarks can tell what a view keeps.
