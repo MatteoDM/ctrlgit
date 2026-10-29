@@ -159,7 +159,7 @@ fn header(ui: &mut egui::Ui, view: &BisectView, busy: bool, action: &mut Option<
 
 fn card(ui: &mut egui::Ui, tone: egui::Color32, add_contents: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .fill(mix(bg_secondary(), tone, 0.06))
+        .fill(mix(chrome(), tone, 0.06))
         .stroke(Stroke::new(1.0, tone.gamma_multiply(0.6)))
         .corner_radius(CornerRadius::same(WINDOW_RADIUS))
         .inner_margin(egui::Margin::symmetric(16, 12))

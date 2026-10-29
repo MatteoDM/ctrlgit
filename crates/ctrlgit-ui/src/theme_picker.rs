@@ -77,7 +77,8 @@ pub fn render_theme_picker(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
     changed
 }
 
-/// A miniature of the app in `colors`: sidebar, a selected row, a diff and the accents.
+/// A miniature of the app in `colors`: the chrome of the sidebar and toolbar around the content,
+/// a selected row, a diff and the accents.
 fn theme_card(ui: &mut Ui, name: &str, colors: &ThemeColors, selected: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(CARD_SIZE, Sense::click());
     if ui.is_rect_visible(rect) {
@@ -95,7 +96,7 @@ fn theme_card(ui: &mut Ui, name: &str, colors: &ThemeColors, selected: bool) -> 
                 nw: WINDOW_RADIUS - 1,
                 ..CornerRadius::ZERO
             },
-            colors.bg_secondary,
+            colors.chrome,
         );
         for (i, width) in [30.0, 22.0, 26.0].into_iter().enumerate() {
             let y = sidebar.top() + 12.0 + i as f32 * 12.0;
@@ -131,7 +132,7 @@ fn theme_card(ui: &mut Ui, name: &str, colors: &ThemeColors, selected: bool) -> 
                 ne: WINDOW_RADIUS - 1,
                 ..CornerRadius::ZERO
             },
-            colors.bg_tertiary,
+            colors.chrome,
         );
         bar(
             p,

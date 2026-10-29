@@ -1603,7 +1603,7 @@ pub fn find_bar(
         .constrain_to(area)
         .show(ui.ctx(), |ui| {
             egui::Frame::new()
-                .fill(bg_secondary())
+                .fill(chrome())
                 .stroke(Stroke::new(1.0, border()))
                 .corner_radius(CornerRadius::same(4))
                 .shadow(egui::epaint::Shadow {

@@ -226,13 +226,20 @@ A comparison can change thousands of files, so the tab costs what is on screen:
 - The changed files list is built once per comparison and filter, and its tree is flattened to rows drawn with `show_rows`.
 
 ### 4.5 Theme, Buttons & Icons (`theme.rs`, `buttons.rs`, `icons.rs`)
-- **Colors**: a theme picks 19 colors (`ThemeColors`: surfaces, text, accents, diff added and
+- **Colors**: a theme picks 20 colors (`ThemeColors`: surfaces, text, accents, diff added and
   removed) and a lane set for the graph (`LaneSet`). `Palette::derive` computes every other color
   from them (diff tints, selection, borders, hover, text on filled buttons), lightening tints and
   darkening fixed colors on a light theme. The current palette lives in atomics and is read with
   plain functions (`text_muted()`, `diff_add_code_bg()`, `lane_color(i)`), so a new theme applies
   on the next frame. Never hard-code a `Color32` for UI chrome: use these, `mix`, `overlay` or
   `adapt` (fixed colors such as file-type icons).
+- **Surface layers**: the title and status bars are the deepest layer (`bar_frame`, the
+  `bg_secondary` color, also the inputs'), the side panels, the toolbar band over the graph
+  (`chrome_band`) and the compare file list are `chrome` (`chrome_frame`), and the content they
+  frame — graph, diffs, settings — is `bg_primary`, the panels' default fill. Cards and popups
+  raised on the content take `chrome` too; the active primary tab is painted in `chrome`
+  down to the title bar's edge, so it opens into the band below. A new side or top panel picks
+  the frame of its layer instead of the default one.
 - **Presets** (`PRESETS`) and the custom theme come from `ctrlgit.ui.theme` /
   `ctrlgit.ui.customTheme` via `resolve_theme`; `CtrlGitApp::logic` re-applies on change.
   `apply_theme` installs the same egui visuals for the light and the dark OS theme and pins the

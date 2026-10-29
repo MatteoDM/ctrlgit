@@ -58,6 +58,8 @@ pub enum AppTab {
     Settings,
 }
 
+/// Height of the title bar's row, which the primary tabs fill.
+const TOP_BAR_HEIGHT: f32 = 28.0;
 const UI_ZOOM_MIN: f32 = 0.8;
 const UI_ZOOM_MAX: f32 = 2.0;
 const UI_ZOOM_STEP: f32 = 0.1;
@@ -1300,7 +1302,7 @@ impl CtrlGitApp {
 
     fn render_primary_tabs(&mut self, ui: &mut egui::Ui) {
         if self.active_tab == AppTab::Settings {
-            if render_tab_item(ui, false, Codicon::GitCommit, "Graph", None) {
+            if render_primary_tab(ui, false, Codicon::GitCommit, "Graph", None) {
                 self.active_tab = AppTab::Graph;
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
@@ -1315,7 +1317,7 @@ impl CtrlGitApp {
         let bisecting = self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some());
         let bisect_shown = bisecting && self.bisect_open && self.active_tab == AppTab::Graph;
         let is_graph = self.active_tab == AppTab::Graph && self.editor_file_path.is_none() && !bisect_shown;
-        if render_tab_item(ui, is_graph, Codicon::GitCommit, "Graph", None) {
+        if render_primary_tab(ui, is_graph, Codicon::GitCommit, "Graph", None) {
             self.active_tab = AppTab::Graph;
             self.bisect_open = false;
             self.inspector_state.selected_file = None;
@@ -1325,7 +1327,7 @@ impl CtrlGitApp {
         if render_compare_tab(ui, self.active_tab == AppTab::Compare) {
             self.active_tab = AppTab::Compare;
         }
-        if bisecting && render_tab_item(ui, bisect_shown, Codicon::Search, "Bisect", None) {
+        if bisecting && render_primary_tab(ui, bisect_shown, Codicon::Search, "Bisect", None) {
             self.active_tab = AppTab::Graph;
             self.bisect_open = true;
         }
@@ -1333,7 +1335,7 @@ impl CtrlGitApp {
         if let Some(ref path) = self.editor_file_path {
             let base_name = path.rsplit('/').next().unwrap_or(path.as_str());
             let tab_label = format!("{} ✕", base_name);
-            if render_tab_item(
+            if render_primary_tab(
                 ui,
                 self.active_tab == AppTab::Graph,
                 Codicon::File,
@@ -1349,7 +1351,7 @@ impl CtrlGitApp {
             let is_wip_active = self.selected_hashes.contains("WORKTREE")
                 && self.active_tab == AppTab::Graph
                 && self.commit_detail.is_none();
-            if render_tab_item(
+            if render_primary_tab(
                 ui,
                 is_wip_active,
                 Codicon::DiffUnified,
@@ -1876,256 +1878,251 @@ impl CtrlGitApp {
 
         let compact = ui.available_width() < 620.0;
 
-        egui::Frame::new()
-            .fill(bg_secondary())
-            .stroke(Stroke::new(1.0, border_subtle()))
-            .corner_radius(CornerRadius::same(5))
-            .inner_margin(egui::Margin::symmetric(8, 4))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+        chrome_band(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
 
-                    let undo_button = toolbar_button(ui, Codicon::Undo, "Undo", true, compact)
-                        .on_hover_text("Undo the last commit, reset or checkout (Ctrl+Z)");
-                    if undo_button.clicked() {
-                        self.run_undo();
-                    }
-                    let redo_button = toolbar_button(ui, Codicon::Redo, "Redo", self.redo_available, compact)
-                        .on_hover_text("Redo what the last Undo reverted");
-                    if redo_button.clicked() {
-                        self.run_redo();
-                    }
-                    ui.separator();
+                let undo_button = toolbar_button(ui, Codicon::Undo, "Undo", true, compact)
+                    .on_hover_text("Undo the last commit, reset or checkout (Ctrl+Z)");
+                if undo_button.clicked() {
+                    self.run_undo();
+                }
+                let redo_button = toolbar_button(ui, Codicon::Redo, "Redo", self.redo_available, compact)
+                    .on_hover_text("Redo what the last Undo reverted");
+                if redo_button.clicked() {
+                    self.run_redo();
+                }
+                ui.separator();
 
-                    // Fetch / pull: the arrow chooses what the button runs.
-                    let mode = ToolbarFetchMode::from_config(&self.config.toolbar_fetch_action);
-                    let (icon, label) = if mode == ToolbarFetchMode::FetchAll {
-                        (Codicon::RepoFetch, "Fetch")
-                    } else {
-                        (Codicon::RepoPull, "Pull")
-                    };
-                    let fetch_button = toolbar_button(ui, icon, label, true, compact)
-                        .on_hover_text(mode.menu_label());
-                    if fetch_button.clicked() {
-                        self.run_toolbar_fetch(mode);
-                    }
-                    let (arrow_rect, arrow) = ui.allocate_exact_size(vec2(14.0, if compact { 30.0 } else { 40.0 }), Sense::click());
-                    if arrow.hovered() {
-                        ui.painter().rect_filled(arrow_rect, CornerRadius::same(3), ui.visuals().widgets.hovered.bg_fill);
-                    }
-                    paint_codicon(
-                        ui.painter(),
-                        Rect::from_center_size(arrow_rect.center(), vec2(10.0, 10.0)),
-                        Codicon::ChevronDown,
-                        text_muted(),
+                // Fetch / pull: the arrow chooses what the button runs.
+                let mode = ToolbarFetchMode::from_config(&self.config.toolbar_fetch_action);
+                let (icon, label) = if mode == ToolbarFetchMode::FetchAll {
+                    (Codicon::RepoFetch, "Fetch")
+                } else {
+                    (Codicon::RepoPull, "Pull")
+                };
+                let fetch_button = toolbar_button(ui, icon, label, true, compact)
+                    .on_hover_text(mode.menu_label());
+                if fetch_button.clicked() {
+                    self.run_toolbar_fetch(mode);
+                }
+                let (arrow_rect, arrow) = ui.allocate_exact_size(vec2(14.0, if compact { 30.0 } else { 40.0 }), Sense::click());
+                if arrow.hovered() {
+                    ui.painter().rect_filled(arrow_rect, CornerRadius::same(3), ui.visuals().widgets.hovered.bg_fill);
+                }
+                paint_codicon(
+                    ui.painter(),
+                    Rect::from_center_size(arrow_rect.center(), vec2(10.0, 10.0)),
+                    Codicon::ChevronDown,
+                    text_muted(),
+                );
+                let arrow = accessible(arrow, egui::Role::Button, None, "Fetch options")
+                    .on_hover_text("Choose what the Fetch button does");
+                egui::Popup::menu(&arrow).show(|ui| {
+                    ui.set_min_width(300.0);
+                    ui.label(
+                        egui::RichText::new("Select a default pull/fetch operation to execute when clicking this button")
+                            .color(text_dim()),
                     );
-                    let arrow = accessible(arrow, egui::Role::Button, None, "Fetch options")
-                        .on_hover_text("Choose what the Fetch button does");
-                    egui::Popup::menu(&arrow).show(|ui| {
-                        ui.set_min_width(300.0);
-                        ui.label(
-                            egui::RichText::new("Select a default pull/fetch operation to execute when clicking this button")
-                                .color(text_dim()),
-                        );
-                        ui.separator();
-                        for option in ToolbarFetchMode::ALL {
-                            let selected = option == mode;
-                            let text = format!("{}  {}", if selected { "◉" } else { "○" }, option.menu_label());
-                            if ui.add(egui::Button::selectable(selected, text)).clicked() {
-                                self.config.toolbar_fetch_action = option.config_value().to_string();
-                                let _ = ctrlgit_core::config::save_config(&self.config);
-                                ui.close();
-                            }
+                    ui.separator();
+                    for option in ToolbarFetchMode::ALL {
+                        let selected = option == mode;
+                        let text = format!("{}  {}", if selected { "◉" } else { "○" }, option.menu_label());
+                        if ui.add(egui::Button::selectable(selected, text)).clicked() {
+                            self.config.toolbar_fetch_action = option.config_value().to_string();
+                            let _ = ctrlgit_core::config::save_config(&self.config);
+                            ui.close();
                         }
-                    });
+                    }
+                });
 
-                    let current_branch = self
-                        .repo_state
-                        .as_ref()
-                        .and_then(|repo| repo.branches.iter().find(|branch| branch.current));
-                    let (push_label, push_tooltip) = match current_branch {
-                        Some(branch) => match branch.upstream.as_ref() {
-                            Some(upstream) if upstream.ahead > 0 => (
-                                format!("Push ↑{}", upstream.ahead),
-                                format!(
-                                    "Push {} commit(s) to {} ({} commit(s) to pull); right-click to force push",
-                                    upstream.ahead, upstream.name, upstream.behind
-                                ),
+                let current_branch = self
+                    .repo_state
+                    .as_ref()
+                    .and_then(|repo| repo.branches.iter().find(|branch| branch.current));
+                let (push_label, push_tooltip) = match current_branch {
+                    Some(branch) => match branch.upstream.as_ref() {
+                        Some(upstream) if upstream.ahead > 0 => (
+                            format!("Push ↑{}", upstream.ahead),
+                            format!(
+                                "Push {} commit(s) to {} ({} commit(s) to pull); right-click to force push",
+                                upstream.ahead, upstream.name, upstream.behind
                             ),
-                            Some(upstream) => (
-                                "Push".to_string(),
-                                format!("Push current branch to {}; right-click to force push", upstream.name),
-                            ),
-                            None => (
-                                "Publish".to_string(),
-                                format!(
-                                    "Publish local branch '{}' and set its upstream",
-                                    branch.name
-                                ),
-                            ),
-                        },
-                        None => (
-                            "Push".to_string(),
-                            "Push current branch; first push sets an upstream if needed".to_string(),
                         ),
-                    };
-                    let push_button = toolbar_button(ui, Codicon::RepoPush, &push_label, true, compact)
-                        .on_hover_text(&push_tooltip);
-                    if push_button.clone().clicked() {
-                        self.run_git_action_async("Push", |root| {
-                            push(&root, None).map_err(|error| error.to_string())
-                        });
-                    }
-                    push_button.context_menu(|ui| {
-                        if ui.button("Push To…").clicked() {
-                            self.open_push_to(false);
-                            ui.close();
-                        }
-                        if ui.button("Force Push…").clicked() {
-                            let branch = self
-                                .repo_state
-                                .as_ref()
-                                .and_then(|repo| repo.branch.clone())
-                                .unwrap_or_else(|| "HEAD".to_string());
-                            self.prompt_modal = Some(PromptModal::ForcePushConfirm {
-                                branch,
-                                reason: "Force push requested from toolbar options.".to_string(),
-                            });
-                            ui.close();
-                        }
+                        Some(upstream) => (
+                            "Push".to_string(),
+                            format!("Push current branch to {}; right-click to force push", upstream.name),
+                        ),
+                        None => (
+                            "Publish".to_string(),
+                            format!(
+                                "Publish local branch '{}' and set its upstream",
+                                branch.name
+                            ),
+                        ),
+                    },
+                    None => (
+                        "Push".to_string(),
+                        "Push current branch; first push sets an upstream if needed".to_string(),
+                    ),
+                };
+                let push_button = toolbar_button(ui, Codicon::RepoPush, &push_label, true, compact)
+                    .on_hover_text(&push_tooltip);
+                if push_button.clone().clicked() {
+                    self.run_git_action_async("Push", |root| {
+                        push(&root, None).map_err(|error| error.to_string())
                     });
-
-                    let branch_button = toolbar_button(ui, Codicon::GitBranch, "Branch", true, compact)
-                        .on_hover_text("Create a branch at HEAD");
-                    if branch_button.clicked() {
-                        self.prompt_modal = Some(PromptModal::CreateBranch {
-                            at: "HEAD".to_string(),
-                            name: String::new(),
-                        });
+                }
+                push_button.context_menu(|ui| {
+                    if ui.button("Push To…").clicked() {
+                        self.open_push_to(false);
+                        ui.close();
                     }
-
-                    if self.config.scm_stash_buttons {
-                        let changes_exist = self
+                    if ui.button("Force Push…").clicked() {
+                        let branch = self
                             .repo_state
                             .as_ref()
-                            .is_some_and(|repo| repo.changes > 0);
-                        let stash_button = toolbar_button(ui, Codicon::Stash, "Stash", changes_exist, compact)
-                            .on_hover_text(if changes_exist {
-                                "Stash working tree changes (right-click for options)"
-                            } else {
-                                "Working tree is clean: nothing to stash"
-                            });
-                        if stash_button.clone().clicked() {
+                            .and_then(|repo| repo.branch.clone())
+                            .unwrap_or_else(|| "HEAD".to_string());
+                        self.prompt_modal = Some(PromptModal::ForcePushConfirm {
+                            branch,
+                            reason: "Force push requested from toolbar options.".to_string(),
+                        });
+                        ui.close();
+                    }
+                });
+
+                let branch_button = toolbar_button(ui, Codicon::GitBranch, "Branch", true, compact)
+                    .on_hover_text("Create a branch at HEAD");
+                if branch_button.clicked() {
+                    self.prompt_modal = Some(PromptModal::CreateBranch {
+                        at: "HEAD".to_string(),
+                        name: String::new(),
+                    });
+                }
+
+                if self.config.scm_stash_buttons {
+                    let changes_exist = self
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.changes > 0);
+                    let stash_button = toolbar_button(ui, Codicon::Stash, "Stash", changes_exist, compact)
+                        .on_hover_text(if changes_exist {
+                            "Stash working tree changes (right-click for options)"
+                        } else {
+                            "Working tree is clean: nothing to stash"
+                        });
+                    if stash_button.clone().clicked() {
+                        self.run_git_action_async("Stash", |root| {
+                            stash_push(&root, None, false, Some("CtrlGit quick stash"))
+                                .map_err(|error| error.to_string())
+                        });
+                    }
+                    stash_button.context_menu(|ui| {
+                        if ui.button("Quick stash all changes").clicked() {
                             self.run_git_action_async("Stash", |root| {
                                 stash_push(&root, None, false, Some("CtrlGit quick stash"))
                                     .map_err(|error| error.to_string())
                             });
+                            ui.close();
                         }
-                        stash_button.context_menu(|ui| {
-                            if ui.button("Quick stash all changes").clicked() {
-                                self.run_git_action_async("Stash", |root| {
-                                    stash_push(&root, None, false, Some("CtrlGit quick stash"))
-                                        .map_err(|error| error.to_string())
-                                });
-                                ui.close();
-                            }
-                            if ui.button("Stash with message / options…").clicked() {
-                                self.prompt_modal = Some(PromptModal::StashSave {
-                                    message: String::new(),
-                                    staged_only: false,
-                                    include_untracked: true,
-                                });
-                                ui.close();
-                            }
-                        });
-
-                        let stashes: Vec<(String, String)> = self
-                            .repo_state
-                            .as_ref()
-                            .map(|repo| {
-                                repo.stashes
-                                    .iter()
-                                    .map(|stash| (stash.r#ref.clone(), stash.message.clone()))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let has_stashes = !stashes.is_empty();
-                        let pop_button = toolbar_button(ui, Codicon::StashPop, "Pop", has_stashes, compact)
-                            .on_hover_text(if has_stashes {
-                                "Apply and remove the latest stash (right-click to pick one)"
-                            } else {
-                                "No stashes saved"
+                        if ui.button("Stash with message / options…").clicked() {
+                            self.prompt_modal = Some(PromptModal::StashSave {
+                                message: String::new(),
+                                staged_only: false,
+                                include_untracked: true,
                             });
-                        pop_button.context_menu(|ui| {
-                            ui.label(
-                                egui::RichText::new("Pop specific stash:")
-                                    .font(font_small())
-                                    .color(text_dim()),
-                            );
-                            for (stash_ref, message) in &stashes {
-                                if ui.button(format!("🍿 Pop '{}' ({})", stash_ref, message)).clicked() {
-                                    let stash_ref = stash_ref.clone();
-                                    self.run_git_action_async("Pop stash", move |root| {
-                                        stash_pop(&root, &stash_ref).map_err(|error| error.to_string())
-                                    });
-                                    ui.close();
-                                }
-                            }
-                        });
-                        if pop_button.clicked() {
-                            self.run_git_action_async("Pop stash", |root| {
-                                stash_pop(&root, "stash@{0}").map_err(|error| error.to_string())
-                            });
+                            ui.close();
                         }
-                    }
+                    });
 
-                    ui.separator();
-                    let terminal_button = toolbar_button(ui, Codicon::Terminal, "Terminal", true, compact)
-                        .on_hover_text("Open a system terminal in the repository root");
-                    if terminal_button.clicked() {
-                        if let Err(e) = open_terminal(&self.repo_root) {
-                            self.set_status(format!("Failed to open terminal: {}", e));
-                        }
-                    }
-                    if ctrlgit_core::is_editor_available(&self.config.editor_command) {
-                        let editor_name = if self.config.editor_command.trim().is_empty() {
-                            "code".to_string()
+                    let stashes: Vec<(String, String)> = self
+                        .repo_state
+                        .as_ref()
+                        .map(|repo| {
+                            repo.stashes
+                                .iter()
+                                .map(|stash| (stash.r#ref.clone(), stash.message.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let has_stashes = !stashes.is_empty();
+                    let pop_button = toolbar_button(ui, Codicon::StashPop, "Pop", has_stashes, compact)
+                        .on_hover_text(if has_stashes {
+                            "Apply and remove the latest stash (right-click to pick one)"
                         } else {
-                            self.config.editor_command.trim().to_string()
-                        };
-                        let editor_button = toolbar_button(ui, Codicon::Code, "Editor", true, compact)
-                            .on_hover_text(format!("Open the repository in {editor_name}"));
-                        if editor_button.clicked() {
-                            match ctrlgit_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
-                                Ok(()) => self.set_status(format!("Opened in {editor_name}")),
-                                Err(e) => self.set_status(format!("Failed to open editor: {}", e)),
+                            "No stashes saved"
+                        });
+                    pop_button.context_menu(|ui| {
+                        ui.label(
+                            egui::RichText::new("Pop specific stash:")
+                                .font(font_small())
+                                .color(text_dim()),
+                        );
+                        for (stash_ref, message) in &stashes {
+                            if ui.button(format!("🍿 Pop '{}' ({})", stash_ref, message)).clicked() {
+                                let stash_ref = stash_ref.clone();
+                                self.run_git_action_async("Pop stash", move |root| {
+                                    stash_pop(&root, &stash_ref).map_err(|error| error.to_string())
+                                });
+                                ui.close();
                             }
                         }
+                    });
+                    if pop_button.clicked() {
+                        self.run_git_action_async("Pop stash", |root| {
+                            stash_pop(&root, "stash@{0}").map_err(|error| error.to_string())
+                        });
                     }
-                    let folder_button = toolbar_button(ui, Codicon::FolderOpen, "Folder", true, compact)
-                        .on_hover_text("Open the repository folder in the file manager");
-                    if folder_button.clicked() {
-                        match open::that_detached(&self.repo_root) {
-                            Ok(()) => self.set_status("Opened repository in file manager"),
-                            Err(e) => self.set_status(format!("Could not open file manager: {}", e)),
-                        }
-                    }
+                }
 
-                    ui.separator();
-                    if self.graph_search_open {
-                        self.render_graph_search(ui);
+                ui.separator();
+                let terminal_button = toolbar_button(ui, Codicon::Terminal, "Terminal", true, compact)
+                    .on_hover_text("Open a system terminal in the repository root");
+                if terminal_button.clicked() {
+                    if let Err(e) = open_terminal(&self.repo_root) {
+                        self.set_status(format!("Failed to open terminal: {}", e));
+                    }
+                }
+                if ctrlgit_core::is_editor_available(&self.config.editor_command) {
+                    let editor_name = if self.config.editor_command.trim().is_empty() {
+                        "code".to_string()
                     } else {
-                        let search_button = toolbar_button(ui, Codicon::Search, "Search", true, compact)
-                            .on_hover_text("Find commits by message, author or hash (Ctrl+F)");
-                        if search_button.clicked() {
-                            self.graph_search_open = true;
-                            self.graph_search_focus = true;
-                            self.active_tab = AppTab::Graph;
+                        self.config.editor_command.trim().to_string()
+                    };
+                    let editor_button = toolbar_button(ui, Codicon::Code, "Editor", true, compact)
+                        .on_hover_text(format!("Open the repository in {editor_name}"));
+                    if editor_button.clicked() {
+                        match ctrlgit_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
+                            Ok(()) => self.set_status(format!("Opened in {editor_name}")),
+                            Err(e) => self.set_status(format!("Failed to open editor: {}", e)),
                         }
                     }
-                });
+                }
+                let folder_button = toolbar_button(ui, Codicon::FolderOpen, "Folder", true, compact)
+                    .on_hover_text("Open the repository folder in the file manager");
+                if folder_button.clicked() {
+                    match open::that_detached(&self.repo_root) {
+                        Ok(()) => self.set_status("Opened repository in file manager"),
+                        Err(e) => self.set_status(format!("Could not open file manager: {}", e)),
+                    }
+                }
+
+                ui.separator();
+                if self.graph_search_open {
+                    self.render_graph_search(ui);
+                } else {
+                    let search_button = toolbar_button(ui, Codicon::Search, "Search", true, compact)
+                        .on_hover_text("Find commits by message, author or hash (Ctrl+F)");
+                    if search_button.clicked() {
+                        self.graph_search_open = true;
+                        self.graph_search_focus = true;
+                        self.active_tab = AppTab::Graph;
+                    }
+                }
             });
+        });
     }
 
     fn run_undo(&mut self) {
@@ -2705,7 +2702,7 @@ impl CtrlGitApp {
     /// The filter button shows only the matching commits of the whole history instead.
     fn render_graph_search(&mut self, ui: &mut egui::Ui) {
         let search_frame = egui::Frame::new()
-            .fill(bg_primary())
+            .fill(ui.visuals().extreme_bg_color)
             .stroke(Stroke::new(1.0, accent()))
             .corner_radius(CornerRadius::same(4))
             .inner_margin(egui::Margin::symmetric(6, 3));
@@ -4919,7 +4916,10 @@ impl eframe::App for CtrlGitApp {
         }
 
         // Top Toolbar & Menu Bar
-        egui::Panel::top("top_menu").show(ui, |ui| {
+        // The title bar is the deepest layer; it has no bottom margin, so the active tab reaches
+        // its edge and opens into the chrome below.
+        let top_bar_frame = bar_frame(ui.style()).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 0 });
+        egui::Panel::top("top_menu").frame(top_bar_frame).show_separator_line(false).show(ui, |ui| {
             let avail_w = ui.available_width();
 
             // Panel toggles and zoom controls live on the right; tools are in the action bar above the graph.
@@ -4955,11 +4955,11 @@ impl eframe::App for CtrlGitApp {
             let zone_ltr = egui::Layout::left_to_right(egui::Align::Center);
             let zone_rtl = egui::Layout::right_to_left(egui::Align::Center);
             ui.horizontal(|ui| {
-                let (bar_rect, _) = ui.allocate_exact_size(vec2(avail_w, 24.0), Sense::hover());
-                let left_rect = Rect::from_min_size(bar_rect.min, vec2(left_w, 24.0));
+                let (bar_rect, _) = ui.allocate_exact_size(vec2(avail_w, TOP_BAR_HEIGHT), Sense::hover());
+                let left_rect = Rect::from_min_size(bar_rect.min, vec2(left_w, TOP_BAR_HEIGHT));
                 let tabs_rect = Rect::from_min_size(
                     pos2(left_rect.right() + gap, bar_rect.top()),
-                    vec2(tabs_w, 24.0),
+                    vec2(tabs_w, TOP_BAR_HEIGHT),
                 );
                 let right_rect = Rect::from_min_max(
                     pos2(tabs_rect.right() + gap, bar_rect.top()),
@@ -5249,7 +5249,7 @@ impl eframe::App for CtrlGitApp {
         }
 
         // Bottom Status Bar (3 distinct non-overlapping zones: Left Repo info, Center Notification badge, Right Tools)
-        egui::Panel::bottom("status_bar").show(ui, |ui| {
+        egui::Panel::bottom("status_bar").frame(bar_frame(ui.style())).show_separator_line(false).show(ui, |ui| {
             ui.horizontal(|ui| {
                 // As tall as the notification badge, so the bar and the panels above it don't
                 // jump when a notification comes and goes.
@@ -5459,9 +5459,10 @@ impl eframe::App for CtrlGitApp {
         if self.is_sidebar_visible() {
             let sb_width = self.config.sidebar_width.clamp(140.0, 600.0);
             let sidebar_response = egui::Panel::left("sidebar_panel")
+                .frame(chrome_frame(ui.style()))
                 .exact_size(sb_width)
                 .resizable(false)
-                .show_separator_line(true)
+                .show_separator_line(false)
                 .show(ui, |ui| {
                 if self.active_tab == AppTab::Settings {
                     render_settings_sidebar(ui, &mut self.settings_state, &mut self.config);
@@ -5742,9 +5743,10 @@ impl eframe::App for CtrlGitApp {
                 if self.config.show_inspector {
                     let insp_width = self.config.inspector_width.clamp(200.0, 750.0);
                     let insp_response = egui::Panel::right("inspector_panel")
+                        .frame(chrome_frame(ui.style()))
                         .exact_size(insp_width)
                         .resizable(false)
-                        .show_separator_line(true)
+                        .show_separator_line(false)
                         .show(ui, |ui| {
                             let loading_detail = self.commit_detail_loading.as_ref().is_some_and(|hash| {
                                 self.selected_hashes.len() == 1 && self.selected_hashes.contains(hash)
@@ -8591,15 +8593,18 @@ mod action_tests {
 }
 
 fn render_compare_tab(ui: &mut egui::Ui, active: bool) -> bool {
-    render_tab_item_styled(
-        ui,
-        active,
-        Codicon::GitCompare,
-        "Compare",
-        None,
-        purple(),
-        purple_bg(),
-    )
+    paint_tab_item(ui, TabStyle::Folder, active, Codicon::GitCompare, "Compare", None, purple(), purple_bg())
+}
+
+/// A primary tab of the title bar (Graph, Changes, ...).
+fn render_primary_tab(
+    ui: &mut egui::Ui,
+    active: bool,
+    icon: Codicon,
+    label: &str,
+    badge: Option<usize>,
+) -> bool {
+    paint_tab_item(ui, TabStyle::Folder, active, icon, label, badge, accent(), bg_selected())
 }
 
 /// Lays out one top-bar zone inside a fixed rect. Overflowing content is clipped instead of
@@ -8654,25 +8659,65 @@ pub(crate) fn render_tab_item_styled(
     tint: egui::Color32,
     active_bg: egui::Color32,
 ) -> bool {
+    paint_tab_item(ui, TabStyle::Pill, active, icon, label, badge, tint, active_bg)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TabStyle {
+    /// A rounded highlight, for tabs inside a view.
+    Pill,
+    /// As tall as the title bar: the active tab takes the chrome's color and opens into the
+    /// toolbar below it, with a line of its tint along the top.
+    Folder,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_tab_item(
+    ui: &mut egui::Ui,
+    style: TabStyle,
+    active: bool,
+    icon: Codicon,
+    label: &str,
+    badge: Option<usize>,
+    tint: egui::Color32,
+    active_bg: egui::Color32,
+) -> bool {
     let padding = vec2(8.0, 4.0);
     let icon_size = 14.0;
     let font = font_body();
     let has_badge = badge.map(|c| c > 0).unwrap_or(false);
     let total_w = tab_item_width(ui, label, has_badge);
-    let total_h = 24.0;
+    let total_h = match style {
+        TabStyle::Pill => 24.0,
+        TabStyle::Folder => ui.available_height().max(24.0),
+    };
 
     let (rect, resp) = ui.allocate_exact_size(vec2(total_w, total_h), egui::Sense::click());
     if ui.is_rect_visible(rect) {
-        let (bg, fg) = if active {
-            (active_bg, text_bright())
+        let fg = if active {
+            text_bright()
         } else if resp.hovered() {
-            (bg_hover(), text_primary())
+            text_primary()
         } else {
-            (egui::Color32::TRANSPARENT, text_muted())
+            text_muted()
         };
-
-        if active || resp.hovered() {
-            ui.painter().rect_filled(rect, CornerRadius::same(3), bg);
+        match style {
+            TabStyle::Pill => {
+                let bg = if active { active_bg } else { bg_hover() };
+                if active || resp.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::same(3), bg);
+                }
+            }
+            TabStyle::Folder => {
+                let top = CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 };
+                if active {
+                    ui.painter().rect_filled(rect, top, chrome());
+                    let line = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 2.0));
+                    ui.painter().rect_filled(line, top, tint);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rect, top, mix(bg_secondary(), chrome(), 0.6));
+                }
+            }
         }
 
         let icon_rect = Rect::from_min_size(
@@ -8833,7 +8878,7 @@ fn render_ref_picker(
             .fixed_pos(popup_pos)
             .show(ui.ctx(), |ui| {
                 egui::Frame::menu(ui.style())
-                    .fill(bg_secondary())
+                    .fill(chrome())
                     .stroke(Stroke::new(1.0, border()))
                     .corner_radius(CornerRadius::same(4))
                     .shadow(egui::epaint::Shadow {

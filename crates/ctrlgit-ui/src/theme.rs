@@ -6,6 +6,13 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 // them (`Palette`) and read through the functions below (`text_muted()`, `diff_add_code_bg()`, ...),
 // so switching theme repaints everything without restarting.
 //
+// The surfaces are layers, as in GitKraken: the title and status bars (`bg_secondary`, the
+// deepest, shared with inputs) hold the side panels and the toolbar (`chrome`), which frame the
+// graph and the other content (`bg_primary`) as a darker well. Headers and buttons
+// (`bg_tertiary`) are raised on the chrome. The active primary tab takes the chrome's color and
+// opens into the toolbar below it. A light theme turns the scale around: white content, grey
+// chrome.
+//
 // egui keeps one style for the light and one for the dark OS theme and follows the OS by
 // default. CtrlGit installs the same visuals for both and pins the preference, so an OS switch
 // between light and dark mode changes nothing (it used to mix egui's light widgets with our
@@ -44,8 +51,9 @@ macro_rules! theme_colors {
 }
 
 theme_colors! {
-    bg_primary: "background", "Surfaces", "Window background";
-    bg_secondary: "panel", "Surfaces", "Panels and inputs";
+    bg_primary: "background", "Surfaces", "Graph and content";
+    chrome: "chrome", "Surfaces", "Side panels and toolbar";
+    bg_secondary: "panel", "Surfaces", "Title bar, status bar and inputs";
     bg_tertiary: "raised", "Surfaces", "Headers and buttons";
     bg_hover: "hover", "Surfaces", "Hovered row";
     bg_selected: "selection", "Surfaces", "Selected row";
@@ -225,9 +233,10 @@ pub fn custom_slot_display_name(slot: usize, custom: &BTreeMap<String, String>) 
 
 pub const DARK_PLUS: ThemeColors = ThemeColors {
     bg_primary: hex(0x1e1e1e),
-    bg_secondary: hex(0x252526),
-    bg_tertiary: hex(0x2d2d2d),
-    bg_hover: hex(0x37373d),
+    chrome: hex(0x28282a),
+    bg_secondary: hex(0x171717),
+    bg_tertiary: hex(0x323235),
+    bg_hover: hex(0x3a3a40),
     bg_selected: hex(0x04395e),
     border: hex(0x3c3c3c),
     code_bg: hex(0x16181d),
@@ -253,9 +262,10 @@ pub const PRESETS: &[ThemePreset] = &[
         name: "GitHub Dark",
         colors: ThemeColors {
             bg_primary: hex(0x0d1117),
+            chrome: hex(0x161b22),
             bg_secondary: hex(0x010409),
-            bg_tertiary: hex(0x161b22),
-            bg_hover: hex(0x21262d),
+            bg_tertiary: hex(0x21262d),
+            bg_hover: hex(0x262c36),
             bg_selected: hex(0x1c3456),
             border: hex(0x30363d),
             code_bg: hex(0x10151c),
@@ -278,13 +288,14 @@ pub const PRESETS: &[ThemePreset] = &[
         id: "one-dark",
         name: "One Dark",
         colors: ThemeColors {
-            bg_primary: hex(0x282c34),
-            bg_secondary: hex(0x21252b),
-            bg_tertiary: hex(0x2c313a),
-            bg_hover: hex(0x323842),
+            bg_primary: hex(0x21252b),
+            chrome: hex(0x282c34),
+            bg_secondary: hex(0x1b1d23),
+            bg_tertiary: hex(0x2f343e),
+            bg_hover: hex(0x353b45),
             bg_selected: hex(0x3e4451),
             border: hex(0x3b4048),
-            code_bg: hex(0x21252b),
+            code_bg: hex(0x1e2227),
             text_primary: hex(0xabb2bf),
             text_muted: hex(0x7f848e),
             text_bright: hex(0xe6e9ef),
@@ -304,13 +315,14 @@ pub const PRESETS: &[ThemePreset] = &[
         id: "dracula",
         name: "Dracula",
         colors: ThemeColors {
-            bg_primary: hex(0x282a36),
-            bg_secondary: hex(0x21222c),
+            bg_primary: hex(0x21222c),
+            chrome: hex(0x282a36),
+            bg_secondary: hex(0x191a21),
             bg_tertiary: hex(0x343746),
             bg_hover: hex(0x3a3c4e),
             bg_selected: hex(0x4d5066),
             border: hex(0x44475a),
-            code_bg: hex(0x21222c),
+            code_bg: hex(0x1e1f29),
             text_primary: hex(0xf8f8f2),
             text_muted: hex(0x7d8bba),
             text_bright: hex(0xffffff),
@@ -330,13 +342,14 @@ pub const PRESETS: &[ThemePreset] = &[
         id: "monokai",
         name: "Monokai",
         colors: ThemeColors {
-            bg_primary: hex(0x272822),
-            bg_secondary: hex(0x1e1f1c),
+            bg_primary: hex(0x1e1f1c),
+            chrome: hex(0x272822),
+            bg_secondary: hex(0x191a17),
             bg_tertiary: hex(0x34352f),
             bg_hover: hex(0x3e3d32),
             bg_selected: hex(0x49483e),
             border: hex(0x464741),
-            code_bg: hex(0x1e1f1c),
+            code_bg: hex(0x1b1c19),
             text_primary: hex(0xf8f8f2),
             text_muted: hex(0x90908a),
             text_bright: hex(0xffffff),
@@ -357,7 +370,8 @@ pub const PRESETS: &[ThemePreset] = &[
         name: "Nord",
         colors: ThemeColors {
             bg_primary: hex(0x2e3440),
-            bg_secondary: hex(0x292e39),
+            chrome: hex(0x353c4a),
+            bg_secondary: hex(0x272c36),
             bg_tertiary: hex(0x3b4252),
             bg_hover: hex(0x434c5e),
             bg_selected: hex(0x4c566a),
@@ -382,13 +396,14 @@ pub const PRESETS: &[ThemePreset] = &[
         id: "gruvbox-dark",
         name: "Gruvbox Dark",
         colors: ThemeColors {
-            bg_primary: hex(0x282828),
-            bg_secondary: hex(0x1d2021),
+            bg_primary: hex(0x1d2021),
+            chrome: hex(0x282828),
+            bg_secondary: hex(0x171a1b),
             bg_tertiary: hex(0x32302f),
             bg_hover: hex(0x3c3836),
             bg_selected: hex(0x504945),
             border: hex(0x504945),
-            code_bg: hex(0x1d2021),
+            code_bg: hex(0x1a1c1d),
             text_primary: hex(0xebdbb2),
             text_muted: hex(0xa89984),
             text_bright: hex(0xfbf1c7),
@@ -408,13 +423,14 @@ pub const PRESETS: &[ThemePreset] = &[
         id: "catppuccin-mocha",
         name: "Catppuccin Mocha",
         colors: ThemeColors {
-            bg_primary: hex(0x1e1e2e),
-            bg_secondary: hex(0x181825),
-            bg_tertiary: hex(0x313244),
-            bg_hover: hex(0x2b2c3f),
+            bg_primary: hex(0x181825),
+            chrome: hex(0x202031),
+            bg_secondary: hex(0x11111b),
+            bg_tertiary: hex(0x292a3c),
+            bg_hover: hex(0x313244),
             bg_selected: hex(0x3c4062),
             border: hex(0x45475a),
-            code_bg: hex(0x181825),
+            code_bg: hex(0x15151f),
             text_primary: hex(0xcdd6f4),
             text_muted: hex(0x8c90aa),
             text_bright: hex(0xf2f4ff),
@@ -434,13 +450,14 @@ pub const PRESETS: &[ThemePreset] = &[
         id: "tokyo-night",
         name: "Tokyo Night",
         colors: ThemeColors {
-            bg_primary: hex(0x1a1b26),
-            bg_secondary: hex(0x16161e),
+            bg_primary: hex(0x16161e),
+            chrome: hex(0x1e202e),
+            bg_secondary: hex(0x111118),
             bg_tertiary: hex(0x24283b),
             bg_hover: hex(0x292e42),
             bg_selected: hex(0x33467c),
             border: hex(0x3b4261),
-            code_bg: hex(0x16161e),
+            code_bg: hex(0x13131a),
             text_primary: hex(0xc0caf5),
             text_muted: hex(0x737aa2),
             text_bright: hex(0xe0e6ff),
@@ -461,10 +478,11 @@ pub const PRESETS: &[ThemePreset] = &[
         name: "Solarized Dark",
         colors: ThemeColors {
             bg_primary: hex(0x002b36),
-            bg_secondary: hex(0x00252f),
-            bg_tertiary: hex(0x073642),
-            bg_hover: hex(0x0a4351),
-            bg_selected: hex(0x114e5e),
+            chrome: hex(0x04313d),
+            bg_secondary: hex(0x00232d),
+            bg_tertiary: hex(0x083a46),
+            bg_hover: hex(0x0e4756),
+            bg_selected: hex(0x135468),
             border: hex(0x1c4f5c),
             code_bg: hex(0x00212b),
             text_primary: hex(0x93a1a1),
@@ -487,9 +505,10 @@ pub const PRESETS: &[ThemePreset] = &[
         name: "Matrix",
         colors: ThemeColors {
             bg_primary: hex(0x0c110e),
+            chrome: hex(0x131c16),
             bg_secondary: hex(0x070b09),
-            bg_tertiary: hex(0x121a15),
-            bg_hover: hex(0x17231c),
+            bg_tertiary: hex(0x18241d),
+            bg_hover: hex(0x1d2c23),
             bg_selected: hex(0x123d27),
             border: hex(0x22332a),
             code_bg: hex(0x0a0f0c),
@@ -513,9 +532,10 @@ pub const PRESETS: &[ThemePreset] = &[
         name: "Minghie",
         colors: ThemeColors {
             bg_primary: hex(0x1b1626),
+            chrome: hex(0x231d31),
             bg_secondary: hex(0x15111e),
-            bg_tertiary: hex(0x241d33),
-            bg_hover: hex(0x2c2440),
+            bg_tertiary: hex(0x2b2340),
+            bg_hover: hex(0x312848),
             bg_selected: hex(0x3d2f5c),
             border: hex(0x3a3050),
             code_bg: hex(0x161220),
@@ -539,9 +559,10 @@ pub const PRESETS: &[ThemePreset] = &[
         name: "GitHub Light",
         colors: ThemeColors {
             bg_primary: hex(0xffffff),
-            bg_secondary: hex(0xf6f8fa),
-            bg_tertiary: hex(0xeaeef2),
-            bg_hover: hex(0xe4e9ee),
+            chrome: hex(0xf6f8fa),
+            bg_secondary: hex(0xeaeef2),
+            bg_tertiary: hex(0xeceff3),
+            bg_hover: hex(0xe1e6eb),
             bg_selected: hex(0xd3e7fb),
             border: hex(0xd0d7de),
             code_bg: hex(0xfcfdfe),
@@ -576,6 +597,11 @@ pub fn resolve_theme(theme_id: &str, custom: &BTreeMap<String, String>) -> Theme
                 *slot = color;
             }
         }
+        // Custom themes saved before the chrome had a color of its own: a step off their
+        // background, rather than Dark+'s.
+        if !custom.get("chrome").is_some_and(|value| color_from_hex(value).is_some()) {
+            colors.chrome = default_chrome(&colors);
+        }
         if let Some(lanes) = custom.get(LaneSet::KEY).and_then(|id| LaneSet::from_id(id)) {
             colors.lanes = lanes;
         }
@@ -606,6 +632,16 @@ pub fn update_custom_slot_colors(slot_map: &mut BTreeMap<String, String>, colors
     *slot_map = custom_theme_map(colors);
     if let Some(name) = existing_name.filter(|s| !s.trim().is_empty()) {
         slot_map.insert(CUSTOM_THEME_NAME_KEY.to_string(), name);
+    }
+}
+
+/// The chrome of a theme that does not choose one: a step lighter than a dark background, a
+/// step darker than a light one.
+pub const fn default_chrome(colors: &ThemeColors) -> Color32 {
+    if is_light(colors.bg_primary) {
+        mix(colors.bg_primary, Color32::BLACK, 0.035)
+    } else {
+        mix(colors.bg_primary, colors.text_bright, 0.045)
     }
 }
 
@@ -658,7 +694,7 @@ macro_rules! palette {
 }
 
 palette! {
-    bg_primary, bg_secondary, bg_tertiary, bg_hover, bg_active, bg_selected, bg_selected_inactive,
+    bg_primary, chrome, bg_secondary, bg_tertiary, bg_hover, bg_active, bg_selected, bg_selected_inactive,
     selection_bg, selection_border, selection_stripe,
     text_primary, text_secondary, text_muted, text_bright, text_dim,
     accent, accent_hover, focus_border, on_accent,
@@ -726,6 +762,7 @@ impl Palette {
         }
         Palette {
             bg_primary: c.bg_primary,
+            chrome: c.chrome,
             bg_secondary: c.bg_secondary,
             bg_tertiary: c.bg_tertiary,
             bg_hover: c.bg_hover,
@@ -779,9 +816,11 @@ impl Palette {
     pub fn visuals(&self) -> Visuals {
         let light = is_light(self.bg_primary);
         let mut visuals = if light { Visuals::light() } else { Visuals::dark() };
+        // Panels are content unless they ask for `chrome_frame`; menus and windows float as chrome.
         visuals.panel_fill = self.bg_primary;
-        visuals.window_fill = self.bg_primary;
-        visuals.extreme_bg_color = self.bg_secondary;
+        visuals.window_fill = self.chrome;
+        // Inputs are sunk into the chrome: darker on a dark theme, white on a light one.
+        visuals.extreme_bg_color = if light { self.bg_primary } else { self.bg_secondary };
         visuals.faint_bg_color = self.bg_secondary;
         visuals.code_bg_color = self.diff_code_bg;
         visuals.override_text_color = Some(self.text_primary);
@@ -863,6 +902,35 @@ pub fn adapt(color: Color32) -> Color32 {
 pub fn overlay(alpha: u8) -> Color32 {
     let c = text_bright();
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+}
+
+/// The frame of a side panel or the toolbar: the chrome around the content.
+pub fn chrome_frame(style: &egui::Style) -> egui::Frame {
+    egui::Frame::side_top_panel(style).fill(chrome())
+}
+
+/// The frame of the title and status bars, the deepest layer.
+pub fn bar_frame(style: &egui::Style) -> egui::Frame {
+    egui::Frame::side_top_panel(style).fill(bg_secondary())
+}
+
+/// A band of chrome across the top of the central panel, out to its edges (over its margin):
+/// it joins the side panels and the active tab above it, and frames the content below.
+pub fn chrome_band<R>(
+    ui: &mut egui::Ui,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let margin = egui::Frame::central_panel(ui.style()).inner_margin;
+    egui::Frame::new()
+        .fill(chrome())
+        .outer_margin(egui::Margin { left: -margin.left, right: -margin.right, top: -margin.top, bottom: 0 })
+        .inner_margin(egui::Margin {
+            left: margin.left + 8,
+            right: margin.right + 8,
+            top: margin.top + 2,
+            bottom: 6,
+        })
+        .show(ui, add_contents)
 }
 
 /// Corner radius of buttons, inputs and other widgets.
@@ -1097,7 +1165,10 @@ mod tests {
             let c = &preset.colors;
             let name = preset.name;
             assert!(contrast(c.text_primary, c.bg_primary) >= 4.5, "{name}: text");
-            assert!(contrast(c.text_primary, c.bg_secondary) >= 4.5, "{name}: text on panels");
+            assert!(contrast(c.text_primary, c.bg_secondary) >= 4.5, "{name}: text on bars");
+            assert!(contrast(c.text_primary, c.chrome) >= 4.5, "{name}: text on side panels");
+            assert!(contrast(c.text_muted, c.chrome) >= 3.0, "{name}: muted text on side panels");
+            assert!(contrast(c.text_primary, c.bg_tertiary) >= 4.5, "{name}: text on buttons");
             assert!(contrast(c.text_primary, c.bg_selected) >= 3.0, "{name}: selected row");
             assert!(contrast(c.text_muted, c.bg_primary) >= 3.0, "{name}: muted text");
             assert!(contrast(c.text_primary, c.code_bg) >= 4.5, "{name}: code");
@@ -1108,6 +1179,40 @@ mod tests {
                 assert!(contrast(text_on(fill), fill) >= 3.0, "{name}: label on {tone:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_chrome_frames_the_content_in_every_preset() {
+        for preset in PRESETS {
+            let c = &preset.colors;
+            let name = preset.name;
+            assert!(contrast(c.chrome, c.bg_primary) >= 1.06, "{name}: chrome stands apart");
+            if is_light(c.bg_primary) {
+                assert!(luminance(c.chrome) < luminance(c.bg_primary), "{name}: grey chrome");
+                assert!(luminance(c.bg_secondary) < luminance(c.chrome), "{name}: darker bars");
+            } else {
+                assert!(luminance(c.chrome) > luminance(c.bg_primary), "{name}: lighter chrome");
+                assert!(luminance(c.bg_secondary) <= luminance(c.bg_primary), "{name}: deep bars");
+                assert!(luminance(c.bg_tertiary) > luminance(c.chrome), "{name}: raised buttons");
+            }
+        }
+    }
+
+    #[test]
+    fn a_custom_theme_saved_without_chrome_derives_it_from_its_background() {
+        let saved = BTreeMap::from([("background".to_string(), "#202020".to_string())]);
+        let colors = resolve_theme(CUSTOM_THEME_ID, &saved);
+        assert_eq!(colors.chrome, default_chrome(&colors));
+        assert!(luminance(colors.chrome) > luminance(hex(0x202020)));
+
+        let light = BTreeMap::from([
+            ("background".to_string(), "#ffffff".to_string()),
+            ("chrome".to_string(), "not a color".to_string()),
+        ]);
+        assert!(luminance(resolve_theme(CUSTOM_THEME_ID, &light).chrome) < 1.0);
+
+        let chosen = BTreeMap::from([("chrome".to_string(), "#123456".to_string())]);
+        assert_eq!(resolve_theme(CUSTOM_THEME_ID, &chosen).chrome, hex(0x123456));
     }
 
     #[test]

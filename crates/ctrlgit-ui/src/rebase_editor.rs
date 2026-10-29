@@ -258,40 +258,37 @@ pub fn render_rebase_editor(
     state.editing_message = false;
 
     // Header: what is replayed onto what.
-    egui::Frame::new()
-        .fill(bg_tertiary())
-        .inner_margin(egui::Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(state.title()).font(font_heading()).strong().color(text_bright()));
-                ui.add_space(12.0);
-                match &state.kind {
-                    RebaseEditorKind::CherryPick { onto } => {
-                        let count = state.rows.len();
-                        ui.label(RichText::new(format!(
-                            "Applying {count} commit{} onto",
-                            if count == 1 { "" } else { "s" }
-                        ))
-                        .color(text_secondary()));
-                        chip(ui, onto, info());
-                    }
-                    RebaseEditorKind::Branch { branch, base_label, .. } => {
-                        ui.label(RichText::new("Rebasing").color(text_secondary()));
-                        chip(ui, branch, info());
-                        ui.label(RichText::new("onto").color(text_secondary()));
-                        chip(ui, base_label, purple());
-                    }
+    chrome_band(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(state.title()).font(font_heading()).strong().color(text_bright()));
+            ui.add_space(12.0);
+            match &state.kind {
+                RebaseEditorKind::CherryPick { onto } => {
+                    let count = state.rows.len();
+                    ui.label(RichText::new(format!(
+                        "Applying {count} commit{} onto",
+                        if count == 1 { "" } else { "s" }
+                    ))
+                    .color(text_secondary()));
+                    chip(ui, onto, info());
                 }
-            });
-            if let RebaseEditorKind::Branch { published: true, .. } = state.kind {
-                ui.label(
-                    RichText::new("Some of these commits are already on a remote: the branch will need a force push.")
-                        .font(font_small())
-                        .color(warning()),
-                );
+                RebaseEditorKind::Branch { branch, base_label, .. } => {
+                    ui.label(RichText::new("Rebasing").color(text_secondary()));
+                    chip(ui, branch, info());
+                    ui.label(RichText::new("onto").color(text_secondary()));
+                    chip(ui, base_label, purple());
+                }
             }
         });
+        if let RebaseEditorKind::Branch { published: true, .. } = state.kind {
+            ui.label(
+                RichText::new("Some of these commits are already on a remote: the branch will need a force push.")
+                    .font(font_small())
+                    .color(warning()),
+            );
+        }
+    });
     ui.add_space(8.0);
 
     let footer_height = 64.0;

@@ -13,6 +13,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Changed
+- The surfaces are layered as in GitKraken: the side panels and the toolbar above the graph
+  share a lighter color that frames the darker graph, diffs and settings, between the deeper
+  title and status bars; the active Graph / Compare / Changes tab takes that color and opens
+  into the toolbar. Every theme has the new *Side panels and toolbar* color (`chrome` in
+  `ctrlgit.ui.customTheme`); a custom theme saved without it derives it from its background.
 - Solo mode also shows the stashes made on a commit of the soloed history, in the graph like
   any other stash, and they can be selected as usual.
 

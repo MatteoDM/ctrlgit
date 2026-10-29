@@ -631,9 +631,10 @@ fn card_frame<R>(
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     ui.add_space(6.0);
+    // Raised out of the content well: the chrome's color.
     let frame = egui::Frame::new()
-        .fill(bg_secondary())
-        .stroke(Stroke::new(1.0, border()))
+        .fill(chrome())
+        .stroke(Stroke::new(1.0, border_subtle()))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::symmetric(16, 14));
 

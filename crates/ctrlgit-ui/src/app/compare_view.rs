@@ -653,65 +653,68 @@ impl CtrlGitApp {
 
         ui.vertical(|ui| {
             // Compare Control Bar
-            ui.horizontal(|ui| {
-                ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), 28.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.label(
-                            egui::RichText::new("From:")
-                                .font(font_small())
-                                .color(text_muted())
-                                .strong(),
-                        );
-                        if render_ref_picker(
-                            ui,
-                            "compare_base_picker",
-                            &mut self.compare_base,
-                            &mut self.compare_base_open,
-                            self.repo_state.as_ref(),
-                        ) {
-                            run_compare = true;
-                        }
+            let band = chrome_band(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 28.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.label(
+                                egui::RichText::new("From:")
+                                    .font(font_small())
+                                    .color(text_muted())
+                                    .strong(),
+                            );
+                            if render_ref_picker(
+                                ui,
+                                "compare_base_picker",
+                                &mut self.compare_base,
+                                &mut self.compare_base_open,
+                                self.repo_state.as_ref(),
+                            ) {
+                                run_compare = true;
+                            }
 
-                        let swap_btn = ui.add(
-                            egui::Button::new(
-                                egui::RichText::new("⇄ Swap").strong().color(text_bright()),
-                            )
-                            .fill(bg_tertiary())
-                            .stroke(Stroke::new(1.0, border()))
-                            .corner_radius(CornerRadius::same(3)),
-                        );
-                        if swap_btn.on_hover_text("Swap From and To").clicked() {
-                            std::mem::swap(&mut self.compare_base, &mut self.compare_target);
-                            run_compare = true;
-                        }
+                            let swap_btn = ui.add(
+                                egui::Button::new(
+                                    egui::RichText::new("⇄ Swap").strong().color(text_bright()),
+                                )
+                                .fill(bg_tertiary())
+                                .stroke(Stroke::new(1.0, border()))
+                                .corner_radius(CornerRadius::same(3)),
+                            );
+                            if swap_btn.on_hover_text("Swap From and To").clicked() {
+                                std::mem::swap(&mut self.compare_base, &mut self.compare_target);
+                                run_compare = true;
+                            }
 
-                        ui.label(
-                            egui::RichText::new("To:")
-                                .font(font_small())
-                                .color(text_muted())
-                                .strong(),
-                        );
-                        if render_ref_picker(
-                            ui,
-                            "compare_target_picker",
-                            &mut self.compare_target,
-                            &mut self.compare_target_open,
-                            self.repo_state.as_ref(),
-                        ) {
-                            run_compare = true;
-                        }
+                            ui.label(
+                                egui::RichText::new("To:")
+                                    .font(font_small())
+                                    .color(text_muted())
+                                    .strong(),
+                            );
+                            if render_ref_picker(
+                                ui,
+                                "compare_target_picker",
+                                &mut self.compare_target,
+                                &mut self.compare_target_open,
+                                self.repo_state.as_ref(),
+                            ) {
+                                run_compare = true;
+                            }
 
-                        let cmp_btn = ui.add(solid_button("🔍 Compare", Tone::Purple));
-                        if cmp_btn.clicked() {
-                            run_compare = true;
-                        }
-                    },
-                );
-            });
-
-            ui.separator();
+                            let cmp_btn = ui.add(solid_button("🔍 Compare", Tone::Purple));
+                            if cmp_btn.clicked() {
+                                run_compare = true;
+                            }
+                        },
+                    );
+                });
+                });
+            let band_bottom = band.response.rect.bottom();
+            ui.add_space(4.0);
 
             if run_compare {
                 self.start_compare();
@@ -768,19 +771,27 @@ impl CtrlGitApp {
                     // Splitter handle between center diffs and right file list
                     let (sep_rect, sep_resp) =
                         ui.allocate_exact_size(vec2(6.0, total_h), Sense::click_and_drag());
-                    let stroke = if sep_resp.hovered() || sep_resp.dragged() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                        Stroke::new(2.0, accent())
-                    } else {
-                        Stroke::new(1.0, border())
-                    };
-                    ui.painter().line_segment(
-                        [
-                            pos2(sep_rect.center().x, sep_rect.top()),
-                            pos2(sep_rect.center().x, sep_rect.bottom()),
-                        ],
-                        stroke,
+                    // The file list is chrome, like the inspector it stands in for: from the
+                    // control bar down to the panel's edges.
+                    let clip = ui.clip_rect();
+                    ui.painter().rect_filled(
+                        Rect::from_min_max(
+                            pos2(sep_rect.center().x, band_bottom),
+                            pos2(clip.right(), clip.bottom()),
+                        ),
+                        CornerRadius::ZERO,
+                        chrome(),
                     );
+                    if sep_resp.hovered() || sep_resp.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                        ui.painter().line_segment(
+                            [
+                                pos2(sep_rect.center().x, sep_rect.top()),
+                                pos2(sep_rect.center().x, sep_rect.bottom()),
+                            ],
+                            Stroke::new(2.0, accent()),
+                        );
+                    }
                     if sep_resp.dragged() {
                         let delta = sep_resp.drag_delta().x;
                         self.config.inspector_width =
