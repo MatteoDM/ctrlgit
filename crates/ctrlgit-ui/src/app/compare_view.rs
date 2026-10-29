@@ -657,7 +657,7 @@ impl CtrlGitApp {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
-                        vec2(ui.available_width(), 28.0),
+                        vec2(ui.available_width(), crate::theme::ui_px(28.0)),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.label(

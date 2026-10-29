@@ -201,7 +201,7 @@ impl SettingsState {
             Ok(report) => {
                 *config = report.config;
                 self.sync_inputs_from_config(config);
-                ctx.set_zoom_factor(config.ui_zoom_factor.clamp(0.8, 2.0));
+                crate::theme::apply_zoom(ctx, config.ui_zoom_factor);
                 apply_theme(ctx, &resolve_config_theme(config));
                 set_editor_settings(config.editor_font_size, config.editor_tab_size);
                 crate::theme::set_ui_font_size(ctx, config.ui_font_size);
@@ -420,7 +420,7 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
                     {
                         *config = CtrlGitConfig::default();
                         state.sync_inputs_from_config(config);
-                        ui.ctx().set_zoom_factor(config.ui_zoom_factor.clamp(0.8, 2.0));
+                        crate::theme::apply_zoom(ui.ctx(), config.ui_zoom_factor);
                         apply_theme(ui.ctx(), &resolve_config_theme(config));
                         crate::theme::set_ui_font_size(ui.ctx(), config.ui_font_size);
                         let _ = save_config(config);
@@ -464,38 +464,12 @@ pub fn render_settings_content(
     ui.vertical(|ui| {
         // Content Top Bar
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            let (icon_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-            paint_codicon(
-                ui.painter(),
-                icon_rect,
-                state.active_category.icon(),
-                accent(),
-            );
-
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("Settings › ")
-                            .font(font_body())
-                            .color(text_muted()),
-                    );
-                    ui.label(
-                        egui::RichText::new(state.active_category.title())
-                            .font(font_heading())
-                            .strong()
-                            .color(text_bright()),
-                    );
-                });
-                ui.label(
-                    egui::RichText::new(state.active_category.description())
-                        .font(font_small())
-                        .color(text_muted()),
-                );
-            });
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // The buttons first: the title and description shorten in the width they leave.
+        crate::fit::row_with_trailing(
+            ui,
+            "settings_header",
+            ui_px(220.0),
+            |ui| {
                 ui.add_space(12.0);
 
                 // Prominent Exit Settings button in English
@@ -524,15 +498,55 @@ pub fn render_settings_content(
                 // Feedback message toast
                 if let Some((ref msg, time)) = state.feedback_message {
                     if time.elapsed() < std::time::Duration::from_secs(4) {
-                        ui.label(
-                            egui::RichText::new(msg)
-                                .font(font_small())
-                                .color(info()),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(msg)
+                                    .font(font_small())
+                                    .color(info()),
+                            )
+                            .truncate(),
                         );
                     }
                 }
-            });
-        });
+            },
+            |ui| {
+                ui.add_space(8.0);
+                let (icon_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                paint_codicon(
+                    ui.painter(),
+                    icon_rect,
+                    state.active_category.icon(),
+                    accent(),
+                );
+
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Settings › ")
+                                .font(font_body())
+                                .color(text_muted()),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(state.active_category.title())
+                                    .font(font_heading())
+                                    .strong()
+                                    .color(text_bright()),
+                            )
+                            .truncate(),
+                        );
+                    });
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(state.active_category.description())
+                                .font(font_small())
+                                .color(text_muted()),
+                        )
+                        .truncate(),
+                    );
+                });
+            },
+        );
 
         ui.add_space(6.0);
         ui.separator();
@@ -1633,7 +1647,9 @@ fn render_appearance_section(
             "Panel Sizing & Dimensions",
             "Adjust default workbench layout widths, visibility, splitter positions, and UI scale",
             |ui| {
-                let mut zoom_factor = config.ui_zoom_factor.clamp(0.8, 2.0);
+                let zoom_range = ctrlgit_core::config::UI_ZOOM_MIN..=ctrlgit_core::config::UI_ZOOM_MAX;
+                let mut zoom_percent =
+                    (config.ui_zoom_factor.clamp(*zoom_range.start(), *zoom_range.end()) * 100.0).round();
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
                         vec2((ui.available_width() - 220.0).max(120.0), 24.0),
@@ -1648,7 +1664,7 @@ fn render_appearance_section(
                                 );
                                 ui.label(
                                     egui::RichText::new(
-                                        "Default scale at startup; 1.2x matches two Ctrl+ presses",
+                                        "Scale of the whole window at startup; each Ctrl+ / Ctrl- step is 10%",
                                     )
                                     .font(font_small())
                                     .color(text_muted()),
@@ -1658,14 +1674,17 @@ fn render_appearance_section(
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let response = ui.add(
-                            egui::Slider::new(&mut zoom_factor, 0.8..=2.0)
-                                .step_by(0.1)
-                                .suffix("x"),
+                            egui::Slider::new(
+                                &mut zoom_percent,
+                                *zoom_range.start() * 100.0..=*zoom_range.end() * 100.0,
+                            )
+                            .step_by(10.0)
+                            .suffix("%"),
                         );
                         if response.changed() {
-                            let rounded = ((zoom_factor.clamp(0.8, 2.0) * 10.0).round()) / 10.0;
+                            let rounded = (zoom_percent / 10.0).round() / 10.0;
                             config.ui_zoom_factor = rounded;
-                            ui.ctx().set_zoom_factor(rounded);
+                            crate::theme::apply_zoom(ui.ctx(), rounded);
                             changed = true;
                         }
                     });
@@ -1678,7 +1697,7 @@ fn render_appearance_section(
                     "Interface Font Size",
                     "Text of toolbars, lists, panels and menus, apart from the code (Editor → Font size)",
                     &mut config.ui_font_size,
-                    10.0..=18.0,
+                    ctrlgit_core::config::UI_FONT_SIZE_RANGE,
                     " px",
                 ) {
                     config.ui_font_size = (config.ui_font_size * 2.0).round() / 2.0;
@@ -1919,7 +1938,7 @@ fn render_editor_section(
                     "Font size",
                     "Size of code text; rows grow with larger sizes (the interface's is under Appearance)",
                     &mut config.editor_font_size,
-                    9.0..=20.0,
+                    ctrlgit_core::config::EDITOR_FONT_SIZE_RANGE,
                     " px",
                 );
                 changed |= setting_u32_slider_row(
@@ -2407,6 +2426,12 @@ const SHORTCUTS: &[ShortcutDef] = &[
         action: "Move Through Commits",
         context: "Graph",
         description: "Select the previous or next commit, a page further, or the first or last row",
+    },
+    ShortcutDef {
+        keys: "Ctrl + +  /  Ctrl + -  /  Ctrl + 0",
+        action: "Zoom In / Out / Reset",
+        context: "Global",
+        description: "Scale the whole window by 10% steps, or back to 100%",
     },
     ShortcutDef {
         keys: "Ctrl + `  /  Ctrl + J",

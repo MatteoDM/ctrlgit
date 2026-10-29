@@ -71,10 +71,12 @@ fn test_directory() -> PathBuf {
 fn drawing_and_graph_public_apis_render_without_a_window() {
     let ctx = Context::default();
     configure_theme(&ctx);
-    assert_eq!(font_code().size, 12.5);
-    assert_eq!(font_heading().size, 14.5);
-    assert_eq!(font_body().size, 13.0);
-    assert_eq!(font_small().size, 11.5);
+    // Body text at the default interface size; the others keep their proportions to it.
+    let body = ctrlgit_core::config::default_ui_font_size();
+    assert_eq!(font_body().size, body);
+    for (font, at_13) in [(font_code(), 12.5), (font_heading(), 14.5), (font_small(), 11.5)] {
+        assert!((font.size - at_13 * body / 13.0).abs() < 0.01, "{font:?}");
+    }
     assert_eq!(lane_color(0), lane_color(16));
 
     let repo = RepoState {

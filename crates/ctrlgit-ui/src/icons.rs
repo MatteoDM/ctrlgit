@@ -232,7 +232,7 @@ pub fn ui_codicon(ui: &mut Ui, icon: Codicon, size: f32, color: Color32) -> Resp
 /// Button with codicon on the left and label text
 pub fn codicon_button(ui: &mut Ui, icon: Codicon, label: &str) -> Response {
     let padding = vec2(6.0, 4.0);
-    let icon_size = 14.0;
+    let icon_size = crate::theme::ui_px(14.0);
     let text_size = ui
         .painter()
         .layout_no_wrap(
@@ -297,11 +297,13 @@ pub fn codicon_button(ui: &mut Ui, icon: Codicon, label: &str) -> Response {
 pub fn toolbar_button(ui: &mut Ui, icon: Codicon, label: &str, enabled: bool, compact: bool) -> Response {
     let font = crate::theme::font_small();
     let text_w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE).size().x;
+    // The icon grows with the interface's text, as the label does.
+    let icon_size = crate::theme::ui_px(16.0);
     let size = if compact {
-        vec2(30.0, 30.0)
+        vec2(icon_size + 14.0, icon_size + 14.0)
     } else {
         // Room for the icon and the label at the interface's font size.
-        vec2(text_w.max(18.0) + 16.0, (26.0 + font.size * 1.2).round().max(40.0))
+        vec2(text_w.max(icon_size + 2.0) + 16.0, (icon_size + 10.0 + font.size * 1.2).round().max(40.0))
     };
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
@@ -314,7 +316,6 @@ pub fn toolbar_button(ui: &mut Ui, icon: Codicon, label: &str, enabled: bool, co
         } else {
             ui.visuals().widgets.inactive.fg_stroke.color
         };
-        let icon_size = 16.0;
         let icon_center_y = if compact { rect.center().y } else { rect.top() + 4.0 + icon_size / 2.0 };
         let icon_rect = Rect::from_center_size(pos2(rect.center().x, icon_center_y), vec2(icon_size, icon_size));
         paint_codicon(ui.painter(), icon_rect, icon, fg);
@@ -355,6 +356,8 @@ pub fn codicon_icon_button_enabled(
     enabled: bool,
     tooltip: &str,
 ) -> Response {
+    // Sized for the 13 px interface text, growing with it like the text beside it.
+    let size = crate::theme::ui_px(size);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(vec2(size + 6.0, size + 6.0), sense);
     if ui.is_rect_visible(rect) {
@@ -397,6 +400,8 @@ pub fn codicon_icon_toggle_button(
     active: bool,
     tooltip: &str,
 ) -> Response {
+    // Sized for the 13 px interface text, growing with it like the text beside it.
+    let size = crate::theme::ui_px(size);
     let (rect, resp) = ui.allocate_exact_size(vec2(size + 6.0, size + 6.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let (bg, fg) = if active {

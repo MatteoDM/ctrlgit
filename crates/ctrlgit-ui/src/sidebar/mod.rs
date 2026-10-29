@@ -211,14 +211,14 @@ fn render_collapsing_section_header(
     let has_add = add_tooltip.is_some();
     let add_w = if has_add { 18.0 } else { 0.0 };
     let count_text = format!("({})", count);
-    let count_w = count_text.len() as f32 * 7.0 + 4.0;
+    let count_w = crate::fit::text_width(ui, &count_text, font_small()) + 4.0;
     let right_total_w = count_w + add_w + 4.0;
     let left_w = (avail_w - right_total_w).max(20.0);
 
     let mut response = SectionHeaderResponse::default();
 
     let left = ui.allocate_ui_with_layout(
-        vec2(left_w, 18.0),
+        vec2(left_w, ui_px(18.0)),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
@@ -257,7 +257,7 @@ fn render_collapsing_section_header(
     response.title_clicked = title_resp.clicked();
 
     ui.allocate_ui_with_layout(
-        vec2(right_total_w, 18.0),
+        vec2(right_total_w, ui_px(18.0)),
         egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
             if let Some(tooltip) = add_tooltip {
@@ -298,7 +298,7 @@ pub fn render_sidebar(
         let title_w = (avail_w - right_w - add_btn_w - 8.0).max(10.0);
 
         ui.allocate_ui_with_layout(
-            vec2(title_w, 24.0),
+            vec2(title_w, ui_px(24.0)),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.set_clip_rect(ui.max_rect());
@@ -337,7 +337,7 @@ pub fn render_sidebar(
 
         if right_w > 0.0 {
             ui.allocate_ui_with_layout(
-                vec2(right_w, 24.0),
+                vec2(right_w, ui_px(24.0)),
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
                     if state.show_repo_manager {
@@ -502,7 +502,7 @@ pub fn render_sidebar(
                         let left_w = (avail_w - right_w - 4.0).max(10.0);
 
                         ui.allocate_ui_with_layout(
-                            vec2(left_w, 20.0),
+                            vec2(left_w, ui_px(20.0)),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 ui.set_clip_rect(ui.max_rect());
@@ -577,7 +577,7 @@ pub fn render_sidebar(
                         }
 
                         ui.allocate_ui_with_layout(
-                            vec2(right_w, 20.0),
+                            vec2(right_w, ui_px(20.0)),
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
                                 let (opt_rect, opt_resp) =
@@ -624,7 +624,7 @@ pub fn render_sidebar(
 
                     let is_current = repo.root == *repo_path;
                     let (row_rect, resp) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), 26.0),
+                        vec2(ui.available_width(), ui_px(26.0)),
                         Sense::click_and_drag(),
                     );
                     resp.dnd_set_drag_payload(RepoDragPayload {
@@ -814,7 +814,7 @@ pub fn render_sidebar(
         } else {
             "Git Refs".to_string()
         };
-        let (refs_rect, refs_resp) = ui.allocate_exact_size(vec2(btn_w, 22.0), Sense::click());
+        let (refs_rect, refs_resp) = ui.allocate_exact_size(vec2(btn_w, ui_px(22.0)), Sense::click());
         let refs_bg = if is_refs {
             bg_selected()
         } else if refs_resp.hovered() {
@@ -867,7 +867,7 @@ pub fn render_sidebar(
             state.tab = SidebarTab::Refs;
         }
 
-        let (exp_rect, exp_resp) = ui.allocate_exact_size(vec2(btn_w, 22.0), Sense::click());
+        let (exp_rect, exp_resp) = ui.allocate_exact_size(vec2(btn_w, ui_px(22.0)), Sense::click());
         let exp_bg = if is_explorer {
             bg_selected()
         } else if exp_resp.hovered() {
@@ -1177,7 +1177,7 @@ pub fn render_sidebar(
                 let branch_name = b.name.clone();
 
                 let (row_rect, resp) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click_and_drag());
+                    ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click_and_drag());
                 let dropped_source = branch_drag_and_drop(ui, &resp, row_rect, &branch_name, false);
                 if let Some(source) = dropped_source.clone() {
                     requested_action = Some(SidebarAction::Branch(BranchAction::Dropped {
@@ -1309,7 +1309,7 @@ pub fn render_sidebar(
                     let rb_name = rb.name.clone();
                     let current_branch = repo.branch.clone();
 
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click_and_drag());
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click_and_drag());
                     let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Remote branch {rb_name}"));
                     let _ = branch_drag_and_drop(ui, &resp, row_rect, &rb_name, true);
                     if resp.hovered() {
@@ -1468,7 +1468,7 @@ pub fn render_sidebar(
                     };
 
                     let badge = RowBadge::new(badge_text, badge_compact, badge_color).outlined();
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
                     let tooltip = if let Some(operation) = &sub.operation {
                         format!(
                             "A {operation} is in progress in {}: open it to continue or abort it. Until then its HEAD is an unfinished commit; don't commit it in the parent.",
@@ -1578,7 +1578,7 @@ pub fn render_sidebar(
                         continue;
                     }
 
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
                     if resp.hovered() {
                         ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1647,7 +1647,7 @@ pub fn render_sidebar(
                         continue;
                     }
 
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
                     let remotes = t.remotes.join(", ");
                     let resp = resp.on_hover_text(format!(
                         "'{}' exists only on {} (deleted locally or never fetched).\nDouble-click to restore it, right-click for more",
@@ -1756,7 +1756,7 @@ pub fn render_sidebar(
                         continue;
                     }
 
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
                     let resp = match &wt.operation {
                         Some(operation) => resp.on_hover_text(format!(
                             "A {operation} is in progress in this worktree: open it to continue or abort it"
@@ -1898,7 +1898,7 @@ pub fn render_sidebar(
                 ui.label(egui::RichText::new("No stashes").font(font_small()).color(text_muted()));
             } else {
                 for s in &repo.stashes {
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
                     let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Stash {}", s.r#ref));
                     if resp.hovered() {
                         ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
@@ -2125,7 +2125,7 @@ mod tests {
     /// Paints one row at `width` and returns every text with its screen rectangle.
     fn paint_row(width: f32, label: &str, badges: &[RowBadge]) -> Vec<(String, Rect, bool)> {
         let ctx = egui::Context::default();
-        let row_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 22.0));
+        let row_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, ui_px(22.0)));
         let mut output = ctx.run_ui(Default::default(), |ui| {
             paint_row_label_and_badges(
                 ui.painter(),

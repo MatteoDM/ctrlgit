@@ -21,6 +21,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   system terminal.
 
 ### Changed
+- New default proportions: the interface text is 16 px and the code 14 px, and the zoom counts
+  from a larger base, so 100% is the former 110%. Settings saved with the old defaults (120%,
+  13, 12) take the new ones; any other zoom keeps its size on screen and shows its new
+  percentage. The font sizes go up to 22 (interface) and 24 (code). `Ctrl +` / `Ctrl -` /
+  `Ctrl 0` step the zoom by 10% and reset it to 100%.
+- Rows, column headers, badges, chips, the status bar and icons grow with the interface font
+  size instead of keeping sizes made for 13 px text.
 - The surfaces are layered as in GitKraken: the side panels and the toolbar above the graph
   share a lighter color that frames the darker graph, diffs and settings, between the deeper
   title and status bars; the active Graph / Compare / Changes tab takes that color and opens
@@ -34,6 +41,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   older to the newer, instead of showing the changes of both from the parent of the older.
 
 ### Fixed
+- Text drawn over other text or cut at larger interface font sizes: branch and tag chips in the
+  graph (they guessed their width from the number of characters), the date, hash and header
+  of the graph's columns, the Git console's time, duration and status columns and its toolbar,
+  the working-changes header over its *Path* / *Tree* buttons, the Settings header over *Exit
+  Settings*, file and folder rows, and the commit button pushed under the status bar.
 - The credentials dialog shows the account as it was typed (`me@mail.com@github.com`), not
   percent-encoded as git writes it (`me%40mail.com@github.com`).
 

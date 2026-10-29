@@ -9,7 +9,18 @@ use std::path::{Path, PathBuf};
 /// - `1`: Legacy unversioned `config.json` (single `ctrlgit.ui.customTheme` slot, no schema version key).
 /// - `2`: Versioned config with 3 custom theme slots (`customTheme`, `customTheme2`, `customTheme3`),
 ///   `ctrlgit.configVersion`, `ctrlgit.appVersion`, forward-compatible `unknown_settings`, and value clamping.
-pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+/// - `3`: `ctrlgit.ui.zoomFactor` is relative to [`UI_ZOOM_BASE`] (`1.0` shows as 100%), and the
+///   interface and editor fonts default to 16 and 14.
+pub const CONFIG_SCHEMA_VERSION: u32 = 3;
+
+/// The window's scale at 100% zoom: `ctrlgit.ui.zoomFactor` multiplies it.
+pub const UI_ZOOM_BASE: f32 = 1.1;
+/// Bounds of `ctrlgit.ui.zoomFactor`, relative to [`UI_ZOOM_BASE`].
+pub const UI_ZOOM_MIN: f32 = 0.7;
+pub const UI_ZOOM_MAX: f32 = 1.8;
+/// Bounds of `ctrlgit.ui.fontSize` and `ctrlgit.editor.fontSize`.
+pub const UI_FONT_SIZE_RANGE: std::ops::RangeInclusive<f32> = 10.0..=22.0;
+pub const EDITOR_FONT_SIZE_RANGE: std::ops::RangeInclusive<f32> = 9.0..=24.0;
 
 /// Application version recorded alongside exported/saved settings.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -469,9 +480,19 @@ impl AppConfig {
             }
         };
 
-        clamp_f32(&mut self.ui_zoom_factor, 0.8, 2.0, default_ui_zoom_factor());
-        clamp_f32(&mut self.editor_font_size, 9.0, 20.0, default_editor_font_size());
-        clamp_f32(&mut self.ui_font_size, 10.0, 18.0, default_ui_font_size());
+        clamp_f32(&mut self.ui_zoom_factor, UI_ZOOM_MIN, UI_ZOOM_MAX, default_ui_zoom_factor());
+        clamp_f32(
+            &mut self.editor_font_size,
+            *EDITOR_FONT_SIZE_RANGE.start(),
+            *EDITOR_FONT_SIZE_RANGE.end(),
+            default_editor_font_size(),
+        );
+        clamp_f32(
+            &mut self.ui_font_size,
+            *UI_FONT_SIZE_RANGE.start(),
+            *UI_FONT_SIZE_RANGE.end(),
+            default_ui_font_size(),
+        );
         clamp_f32(&mut self.sidebar_width, 140.0, 600.0, default_sidebar_width());
         clamp_f32(&mut self.inspector_width, 200.0, 750.0, default_inspector_width());
         clamp_f32(
@@ -687,10 +708,10 @@ fn default_sidebar_width() -> f32 {
     240.0
 }
 fn default_ui_zoom_factor() -> f32 {
-    1.2
+    1.0
 }
 pub fn default_ui_font_size() -> f32 {
-    13.0
+    16.0
 }
 fn default_ui_theme() -> String {
     "dark-plus".to_string()
@@ -730,8 +751,8 @@ fn default_command_preview() -> String {
 fn default_editor_command() -> String {
     "code".to_string()
 }
-fn default_editor_font_size() -> f32 {
-    12.0
+pub fn default_editor_font_size() -> f32 {
+    14.0
 }
 fn default_editor_tab_size() -> u32 {
     4
@@ -901,6 +922,33 @@ fn migrate_config_object(file: &mut serde_json::Map<String, serde_json::Value>) 
             if slot_val.is_object() {
                 file.entry(target_key.to_string()).or_insert(slot_val);
             }
+        }
+    }
+
+    // Before version 3 the zoom was the window's scale itself. Files still on the old defaults
+    // (120%, interface 13, editor 12) take the new ones; any other choice keeps its size on
+    // screen, the zoom now counting from `UI_ZOOM_BASE`.
+    let version = file
+        .get("ctrlgit.configVersion")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1);
+    if version < 3 {
+        // Missing, or the old default; a value of another type is left for parsing to report.
+        let at_old_default = |key: &str, old_default: f64| {
+            file.get(key)
+                .is_none_or(|v| v.as_f64().is_some_and(|v| (v - old_default).abs() < 0.01))
+        };
+        let zoom = file.get("ctrlgit.ui.zoomFactor").and_then(|v| v.as_f64());
+        if at_old_default("ctrlgit.ui.zoomFactor", 1.2)
+            && at_old_default("ctrlgit.ui.fontSize", 13.0)
+            && at_old_default("ctrlgit.editor.fontSize", 12.0)
+        {
+            file.remove("ctrlgit.ui.zoomFactor");
+            file.remove("ctrlgit.ui.fontSize");
+            file.remove("ctrlgit.editor.fontSize");
+        } else if let Some(zoom) = zoom {
+            let relative = (zoom / f64::from(UI_ZOOM_BASE) * 100.0).round() / 100.0;
+            file.insert("ctrlgit.ui.zoomFactor".to_string(), relative.into());
         }
     }
 
@@ -1089,10 +1137,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn older_config_files_get_the_readable_default_zoom() {
+    fn older_config_files_get_the_default_sizes() {
         let config: AppConfig = serde_json::from_str(r#"{"ctrlgit.sidebarWidth":240.0}"#).unwrap();
 
-        assert_eq!(config.ui_zoom_factor, 1.2);
+        assert_eq!(config.ui_zoom_factor, 1.0);
         assert_eq!(config.pull_mode, "gitConfig");
         assert!(!config.git_skip_hooks_when_replaying);
         assert!(config.git_save_credentials);
@@ -1102,8 +1150,8 @@ mod tests {
         assert_eq!(config.auto_fetch_interval_minutes, 5);
         assert_eq!(config.toolbar_fetch_action, "fetchAll");
         assert_eq!(config.merge_tool_command, "");
-        assert_eq!(config.editor_font_size, 12.0);
-        assert_eq!(config.ui_font_size, 13.0);
+        assert_eq!(config.editor_font_size, 14.0);
+        assert_eq!(config.ui_font_size, 16.0);
         assert_eq!(config.editor_tab_size, 4);
         assert_eq!(config.editor_line_ending, "auto");
         assert!(config.git_in_process_reads);
@@ -1132,6 +1180,51 @@ mod tests {
 
         config.git_executable_path = "  ".to_string();
         assert_eq!(config.custom_git_executable(), None, "no path yet: the one on PATH");
+    }
+
+    #[test]
+    fn version_2_files_on_the_old_sizes_take_the_new_defaults() {
+        let (config, _) = parse_config(
+            r#"{
+                "ctrlgit.configVersion": 2,
+                "ctrlgit.ui.zoomFactor": 1.2,
+                "ctrlgit.ui.fontSize": 13.0,
+                "ctrlgit.editor.fontSize": 12.0,
+                "ctrlgit.sidebarWidth": 300.0
+            }"#,
+        );
+        assert_eq!(config.ui_zoom_factor, 1.0);
+        assert_eq!(config.ui_font_size, 16.0);
+        assert_eq!(config.editor_font_size, 14.0);
+        assert_eq!(config.sidebar_width, 300.0);
+        assert_eq!(config.config_version, CONFIG_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn version_2_files_with_chosen_sizes_keep_them_on_screen() {
+        // 110% was the window's scale itself: it is now 100% of the new base.
+        let (config, _) = parse_config(
+            r#"{
+                "ctrlgit.configVersion": 2,
+                "ctrlgit.ui.zoomFactor": 1.1,
+                "ctrlgit.ui.fontSize": 17.0,
+                "ctrlgit.editor.fontSize": 14.0
+            }"#,
+        );
+        assert_eq!(config.ui_zoom_factor, 1.0);
+        assert_eq!(config.ui_font_size, 17.0);
+        assert_eq!(config.editor_font_size, 14.0);
+
+        let (config, _) = parse_config(
+            r#"{"ctrlgit.configVersion": 2, "ctrlgit.ui.zoomFactor": 1.5, "ctrlgit.ui.fontSize": 13.0}"#,
+        );
+        assert_eq!(config.ui_zoom_factor, 1.36);
+        assert_eq!(config.ui_font_size, 13.0);
+        assert_eq!(config.editor_font_size, 14.0, "a missing value takes the new default");
+
+        // Saved by this version: the zoom is already relative and stays as it is.
+        let (config, _) = parse_config(r#"{"ctrlgit.configVersion": 3, "ctrlgit.ui.zoomFactor": 1.2}"#);
+        assert_eq!(config.ui_zoom_factor, 1.2);
     }
 
     #[test]
@@ -1223,9 +1316,9 @@ mod tests {
         assert!(repaired, "out-of-bounds values should report repair");
         assert_eq!(config.config_version, CONFIG_SCHEMA_VERSION);
         assert_eq!(config.ui_theme, "custom");
-        assert_eq!(config.ui_zoom_factor, 2.0);
+        assert_eq!(config.ui_zoom_factor, UI_ZOOM_MAX);
         assert_eq!(config.editor_font_size, 9.0);
-        assert_eq!(config.ui_font_size, 18.0);
+        assert_eq!(config.ui_font_size, 22.0);
         assert_eq!(config.editor_tab_size, 8);
         assert_eq!(config.editor_line_ending, "auto");
         assert_eq!(config.diff_style, "unified");

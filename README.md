@@ -179,6 +179,7 @@ ctrlgit-app/
 | **Redo Undone Git Action** | `Ctrl + Shift + Z` / `Ctrl + Y` | Global |
 | **Open Repository** | `Ctrl + O` | Global |
 | **Clone Repository** | `Ctrl + Shift + O` | Global |
+| **Zoom In / Out / Reset** | `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Global |
 | **Toggle Diagnostic Console** | `Ctrl + \`` or `Ctrl + J` | Global |
 | **Open / Exit Settings** | `Ctrl + ,` | Global |
 | **Toggle Sidebar** | `Ctrl + Shift + B` | Global |
@@ -311,7 +312,7 @@ CtrlGit stores user settings in standard operating system directories:
 The file is written by the Settings view (and saved again on exit); every key is optional and falls back to its default. A value CtrlGit cannot read resets only that setting, and the original file is kept as `config.json.bak`. Example snippet:
 ```json
 {
-  "ctrlgit.ui.zoomFactor": 1.2,
+  "ctrlgit.ui.zoomFactor": 1.0,
   "ctrlgit.ui.theme": "dark-plus",
   "ctrlgit.ui.customTheme": { "background": "#1e1e1e", "accent": "#007acc" },
   "ctrlgit.repository.refreshIntervalSeconds": 5,
@@ -339,7 +340,7 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.pull.autostash": true,
   "ctrlgit.submodules.updateOnCheckout": true,
   "ctrlgit.editor.command": "code",
-  "ctrlgit.editor.fontSize": 12,
+  "ctrlgit.editor.fontSize": 14,
   "ctrlgit.editor.tabSize": 4,
   "ctrlgit.editor.lineEnding": "auto",
   "ctrlgit.git.inProcessReads": true,

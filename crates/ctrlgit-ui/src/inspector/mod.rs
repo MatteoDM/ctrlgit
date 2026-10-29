@@ -170,11 +170,11 @@ pub fn render_inspector(
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
-                let right_w = 120.0;
+                let right_w = ui_px(120.0);
                 let left_w = (avail_w - right_w - 4.0).max(10.0);
 
                 ui.allocate_ui_with_layout(
-                    vec2(left_w, 24.0),
+                    vec2(left_w, ui_px(24.0)),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.set_clip_rect(ui.max_rect());
@@ -193,7 +193,7 @@ pub fn render_inspector(
                 );
 
                 ui.allocate_ui_with_layout(
-                    vec2(right_w, 24.0),
+                    vec2(right_w, ui_px(24.0)),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
                         let range_short = format!(
@@ -242,16 +242,16 @@ pub fn render_inspector(
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
                 let has_files = !md.files.is_empty();
-                let show_compact_diff = avail_w < 260.0;
+                let show_compact_diff = avail_w < ui_px(260.0);
                 let right_w = if has_files {
-                    if show_compact_diff { 74.0 } else { 108.0 }
+                    if show_compact_diff { ui_px(74.0) } else { ui_px(108.0) }
                 } else {
-                    48.0
+                    ui_px(48.0)
                 };
                 let left_w = (avail_w - right_w - 4.0).max(10.0);
 
                 ui.allocate_ui_with_layout(
-                    vec2(left_w, 24.0),
+                    vec2(left_w, ui_px(24.0)),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.set_clip_rect(ui.max_rect());
@@ -270,7 +270,7 @@ pub fn render_inspector(
                 );
 
                 ui.allocate_ui_with_layout(
-                    vec2(right_w, 24.0),
+                    vec2(right_w, ui_px(24.0)),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
                         let is_tree = state.tree_mode;
@@ -357,11 +357,11 @@ pub fn render_inspector(
                         for file in &md.files {
                             let is_selected = selected_path == Some(&file.path);
 
-                            if panel_kit::skip_offscreen_row(ui, 20.0) {
+                            if panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
                                 continue;
                             }
                             let (row_rect, resp) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 20.0),
+                                vec2(ui.available_width(), ui_px(20.0)),
                                 Sense::click(),
                             );
                             if is_selected {
@@ -485,16 +485,16 @@ pub fn render_inspector(
                     .first()
                     .or_else(|| d.untracked.as_ref().and_then(|u| u.files.first()));
                 let has_files = first_file.is_some();
-                let show_compact_diff = avail_w < 260.0;
+                let show_compact_diff = avail_w < ui_px(260.0);
                 let right_w = if has_files {
-                    if show_compact_diff { 74.0 } else { 108.0 }
+                    if show_compact_diff { ui_px(74.0) } else { ui_px(108.0) }
                 } else {
-                    48.0
+                    ui_px(48.0)
                 };
                 let left_w = (avail_w - right_w - 4.0).max(10.0);
 
                 ui.allocate_ui_with_layout(
-                    vec2(left_w, 24.0),
+                    vec2(left_w, ui_px(24.0)),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.set_clip_rect(ui.max_rect());
@@ -516,7 +516,7 @@ pub fn render_inspector(
                 );
 
                 ui.allocate_ui_with_layout(
-                    vec2(right_w, 24.0),
+                    vec2(right_w, ui_px(24.0)),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
                         let is_tree = state.tree_mode;
@@ -636,15 +636,15 @@ pub fn render_inspector(
             // Header Bar ("3 file changes on b-6" + view switcher)
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
-                let is_compact = avail_w < 270.0;
-                let right_w = if is_compact { 52.0 } else { 116.0 };
+                let is_compact = avail_w < ui_px(270.0);
+                let right_w = if is_compact { ui_px(52.0) } else { ui_px(116.0) };
                 let left_w = (avail_w - right_w - 4.0).max(10.0);
 
                 let total_changes = repo.working.unstaged.len() + repo.working.staged.len();
                 let branch_name = repo.branch.as_deref().unwrap_or("HEAD");
 
                 ui.allocate_ui_with_layout(
-                    vec2(left_w, 24.0),
+                    vec2(left_w, ui_px(24.0)),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.set_clip_rect(ui.max_rect());
@@ -668,7 +668,7 @@ pub fn render_inspector(
                             purple(),
                         );
 
-                        let title_text = if left_w < 110.0 {
+                        let title_text = if left_w < ui_px(110.0) {
                             format!("{} changes", total_changes)
                         } else {
                             format!(
@@ -691,7 +691,7 @@ pub fn render_inspector(
                 );
 
                 ui.allocate_ui_with_layout(
-                    vec2(right_w, 24.0),
+                    vec2(right_w, ui_px(24.0)),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
                         let is_tree = state.tree_mode;
@@ -746,7 +746,7 @@ pub fn render_inspector(
             let unstaged_selected_path = selected_path.filter(|_| !state.is_staged);
 
             // Reserve enough height for a readable summary and multi-line description.
-            let commit_box_h = 184.0;
+            let commit_box_h = ui_px(184.0);
             let files_area_h = (ui.available_height() - commit_box_h - 10.0).max(60.0);
 
             // Files Scroll Area: UNSTAGED FIRST, STAGED SECOND
@@ -769,11 +769,11 @@ pub fn render_inspector(
                         });
                         for file in &repo.working.conflicts {
                             let is_selected = selected_path == Some(file.path.as_str());
-                            if panel_kit::skip_offscreen_row(ui, 22.0) {
+                            if panel_kit::skip_offscreen_row(ui, ui_px(22.0)) {
                                 continue;
                             }
                             let (row_rect, response) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 22.0),
+                                vec2(ui.available_width(), ui_px(22.0)),
                                 Sense::click(),
                             );
                             if is_selected {
@@ -867,18 +867,18 @@ pub fn render_inspector(
 
                         let mut needed_right_w = 0.0;
                         if unstaged_count > 0 {
-                            needed_right_w += stage_all_label.len() as f32 * 7.2 + 18.0;
-                            needed_right_w += discard_all_label.len() as f32 * 7.2 + 18.0;
+                            needed_right_w += stage_all_label.len() as f32 * 7.2 * ui_font_scale() + 18.0;
+                            needed_right_w += discard_all_label.len() as f32 * 7.2 * ui_font_scale() + 18.0;
                             needed_right_w += 6.0;
 
                             if has_multi_selection {
                                 let count_str = unstaged_selected.len().to_string();
                                 if is_narrow {
                                     needed_right_w +=
-                                        (count_str.len() as f32 + 3.0) * 7.2 * 2.0 + 32.0;
+                                        (count_str.len() as f32 + 3.0) * 7.2 * ui_font_scale() * 2.0 + 32.0;
                                 } else {
-                                    needed_right_w += (count_str.len() as f32 + 8.0) * 7.2 + 16.0;
-                                    needed_right_w += (count_str.len() as f32 + 10.0) * 7.2 + 16.0;
+                                    needed_right_w += (count_str.len() as f32 + 8.0) * 7.2 * ui_font_scale() + 16.0;
+                                    needed_right_w += (count_str.len() as f32 + 10.0) * 7.2 * ui_font_scale() + 16.0;
                                 }
                                 needed_right_w += 6.0;
                             }
@@ -888,7 +888,7 @@ pub fn render_inspector(
                         let left_w = (avail_w - right_w - 4.0).max(10.0);
 
                         ui.allocate_ui_with_layout(
-                            vec2(left_w, 22.0),
+                            vec2(left_w, ui_px(22.0)),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 let title = if left_w < 90.0 {
@@ -912,7 +912,7 @@ pub fn render_inspector(
 
                         if unstaged_count > 0 {
                             ui.allocate_ui_with_layout(
-                                vec2(right_w, 22.0),
+                                vec2(right_w, ui_px(22.0)),
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let all_unstaged: Vec<String> = repo
@@ -1015,11 +1015,11 @@ pub fn render_inspector(
                         for file in &repo.working.unstaged {
                             let is_selected = state.selected_files.contains(&file.path)
                                 || unstaged_selected_path == Some(&file.path);
-                            if panel_kit::skip_offscreen_row(ui, 20.0) {
+                            if panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
                                 continue;
                             }
                             let (row_rect, resp) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 20.0),
+                                vec2(ui.available_width(), ui_px(20.0)),
                                 Sense::click(),
                             );
                             if is_selected {
@@ -1236,7 +1236,7 @@ pub fn render_inspector(
 
                         let mut needed_staged_right_w = 0.0;
                         if staged_count > 0 {
-                            needed_staged_right_w += unstage_all_label.len() as f32 * 7.2 + 18.0;
+                            needed_staged_right_w += unstage_all_label.len() as f32 * 7.2 * ui_font_scale() + 18.0;
                             if has_multi_selection {
                                 let count_str = staged_selected.len().to_string();
                                 let sel_str_len = if is_narrow {
@@ -1244,7 +1244,7 @@ pub fn render_inspector(
                                 } else {
                                     count_str.len() + 10
                                 };
-                                needed_staged_right_w += sel_str_len as f32 * 7.2 + 18.0;
+                                needed_staged_right_w += sel_str_len as f32 * 7.2 * ui_font_scale() + 18.0;
                                 needed_staged_right_w += 6.0;
                             }
                         }
@@ -1253,7 +1253,7 @@ pub fn render_inspector(
                         let left_w = (avail_w - right_w - 4.0).max(10.0);
 
                         ui.allocate_ui_with_layout(
-                            vec2(left_w, 22.0),
+                            vec2(left_w, ui_px(22.0)),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 let title = if left_w < 90.0 {
@@ -1277,7 +1277,7 @@ pub fn render_inspector(
 
                         if staged_count > 0 {
                             ui.allocate_ui_with_layout(
-                                vec2(right_w, 22.0),
+                                vec2(right_w, ui_px(22.0)),
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let all_staged: Vec<String> = repo
@@ -1362,11 +1362,11 @@ pub fn render_inspector(
                         for file in &repo.working.staged {
                             let is_selected = state.selected_staged_files.contains(&file.path)
                                 || staged_selected_path == Some(&file.path);
-                            if panel_kit::skip_offscreen_row(ui, 20.0) {
+                            if panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
                                 continue;
                             }
                             let (row_rect, resp) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 20.0),
+                                vec2(ui.available_width(), ui_px(20.0)),
                                 Sense::click(),
                             );
                             if is_selected {
@@ -1622,12 +1622,12 @@ impl From<FileRowAction> for InspectorAction {
 /// One file of the commit details' flat list, `stash` when the commit is a stash; returns what
 /// a click or its menu asked for.
 fn commit_file_row(ui: &mut Ui, file: &FileChange, selected: Option<&FileChange>, stash: bool) -> Option<FileRowAction> {
-    if panel_kit::skip_offscreen_row(ui, 20.0) {
+    if panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
         return None;
     }
     // The status too: a stash can list a path among its changes and its untracked files.
     let is_selected = selected.is_some_and(|s| s.path == file.path && s.status == file.status);
-    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(20.0)), Sense::click());
     if is_selected {
         paint_azzurrino_selection(ui.painter(), row_rect);
     } else if resp.hovered() {

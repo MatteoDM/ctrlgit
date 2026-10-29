@@ -178,6 +178,18 @@ fn text_problems<'a>(texts: impl Iterator<Item = &'a TextHit>, inputs: &[Rect]) 
                 text.text, text.rect
             ));
         }
+        // Taller than the row, bar or badge it is drawn in: the box kept a size made for a
+        // smaller font, and both the top and the bottom of the letters are cut. (A row half
+        // scrolled out of a list is cut on one side only.)
+        if text.rows.len() == 1
+            && text.rect.top() < text.clip.top() - 0.5
+            && text.rect.bottom() > text.clip.bottom() + 0.5
+        {
+            problems.push(format!(
+                "`{}` is taller than its area ({:?} in {:?})",
+                text.text, text.rect, text.clip
+            ));
+        }
         let rows = &text.rows;
         if rows.len() >= 3 && rows[..rows.len() - 1].iter().all(|&chars| chars <= 2) {
             problems.push(format!("`{}` is squeezed into one or two characters per row at {rect:?}", text.text));
@@ -2196,16 +2208,16 @@ fn e2e_the_interface_font_size_is_set_apart_from_the_code() {
                 d.texts.iter().any(|t| t.text == "Interface Font Size"),
                 "the row is in Appearance"
             );
-            assert_eq!(d.app.config.ui_font_size, 13.0);
+            assert_eq!(d.app.config.ui_font_size, 16.0);
             // What the slider sets, and saves.
-            d.app.config.ui_font_size = 16.0;
+            d.app.config.ui_font_size = 20.0;
             d.key(Key::Escape, Modifiers::NONE);
             d.settle();
 
             assert!(toolbar_label(&d) > before + 1.0, "the interface text grows");
-            assert_eq!(crate::theme::font_body().size, 16.0);
+            assert_eq!(crate::theme::font_body().size, 20.0);
             let body = d.ctx.global_style().text_styles[&egui::TextStyle::Body].size;
-            assert_eq!(body, 16.0, "egui's own text styles too");
+            assert_eq!(body, 20.0, "egui's own text styles too");
             assert_eq!(
                 crate::theme::editor_font_size(),
                 d.app.config.editor_font_size,
@@ -2461,7 +2473,7 @@ fn e2e_settings_editor_sets_autocrlf_for_the_repository() {
 
         d.key(Key::Comma, Modifiers::CTRL);
         d.click_label("Editor & Line Endings");
-        assert_eq!(d.app.config.editor_font_size, 12.0);
+        assert_eq!(d.app.config.editor_font_size, 14.0);
         assert_eq!(d.app.config.editor_tab_size, 4);
         // "input" is offered for this repository (first row) and globally (second row).
         let this_repository = d
@@ -4460,11 +4472,21 @@ fn e2e_layout_survives_very_long_names() {
         let repo = long_names_repo(area);
         let head_short = git_stdout(&repo, &["rev-parse", "--short=7", "HEAD"]).trim().to_string();
         let mut problems = Vec::new();
-        for size in [vec2(1440.0, 900.0), vec2(1100.0, 760.0), vec2(860.0, 600.0)] {
+        // The default fonts at three window sizes, and the smaller interface font of earlier
+        // versions (13 / 12) once: rows and columns follow the font both ways.
+        let default_fonts = (CtrlGitConfig::default().ui_font_size, CtrlGitConfig::default().editor_font_size);
+        for (size, (ui_font, editor_font)) in [
+            (vec2(1440.0, 900.0), default_fonts),
+            (vec2(1100.0, 760.0), default_fonts),
+            (vec2(860.0, 600.0), default_fonts),
+            (vec2(1100.0, 760.0), (13.0, 12.0)),
+        ] {
             let mut d = Driver::open_with(&repo, |app| {
                 app.sidebar_state.branches_open = true;
                 app.sidebar_state.remotes_open = true;
                 app.sidebar_state.tags_open = true;
+                app.config.ui_font_size = ui_font;
+                app.config.editor_font_size = editor_font;
             });
             d.viewport = size;
             // A status message narrows the status bar's repository zone; keep one showing so
@@ -4473,13 +4495,14 @@ fn e2e_layout_survives_very_long_names() {
             d.settle();
             let check = |d: &Driver, screen: &str, problems: &mut Vec<String>| {
                 for problem in d.layout_problems() {
-                    problems.push(format!("[{}x{} {screen}] {problem}", size.x, size.y));
+                    problems.push(format!("[{}x{} font {ui_font} {screen}] {problem}", size.x, size.y));
                 }
             };
             check(&d, "graph", &mut problems);
             // The status bar keeps room for the current branch next to a long repository path.
             let branch_shown = d.texts.iter().any(|t| {
-                t.rect.top() > size.y - 30.0
+                // The status bar grows with the interface font.
+                t.rect.center().y > size.y - crate::theme::ui_px(20.0) - 12.0
                     && t.text.starts_with("release/")
                     && t.rect.intersect(t.clip).width() > 60.0
             });
@@ -4500,6 +4523,24 @@ fn e2e_layout_survives_very_long_names() {
             d.click_label("Compare");
             d.settle();
             check(&d, "compare", &mut problems);
+            // The console's time, duration and command columns, with a slow failed command.
+            ctrlgit_core::log_git_command(
+                &repo,
+                &["push", "--force-with-lease", "origin", LONG_BRANCH],
+                12_345,
+                false,
+                Some(128),
+                "",
+                "fatal: unable to access remote",
+            );
+            d.key(Key::J, Modifiers::CTRL);
+            d.settle_until_still();
+            assert!(d.app.console_state.is_open, "the console opens");
+            d.click_label("12345ms");
+            d.settle();
+            check(&d, "console", &mut problems);
+            d.key(Key::J, Modifiers::CTRL);
+            d.settle();
         }
         let conflict = long_names_conflict_repo(area);
         for size in [vec2(1440.0, 900.0), vec2(1100.0, 760.0), vec2(860.0, 600.0)] {
@@ -4512,7 +4553,7 @@ fn e2e_layout_survives_very_long_names() {
             }
             // The branch stays readable in the top bar, shortened; the merge is in its own bar.
             let branch_in_top_bar = d.texts.iter().any(|t| {
-                t.rect.bottom() < 30.0 && t.text.starts_with("release/") && t.rect.intersect(t.clip).width() > 60.0
+                t.rect.center().y < 30.0 && t.text.starts_with("release/") && t.rect.intersect(t.clip).width() > 60.0
             });
             if !branch_in_top_bar {
                 problems.push(format!("[{}x{}] the top bar has no room for the branch", size.x, size.y));
@@ -5720,7 +5761,7 @@ fn e2e_top_bar_zoom_controls_adjust_and_persist_zoom() {
         d.settle();
 
         let zoom_out = d.target("Zoom Out (Ctrl+-)").expect("Zoom Out button");
-        let zoom_pct = d.target("120%").expect("120% zoom indicator");
+        let zoom_pct = d.target("100%").expect("100% zoom indicator");
         let zoom_in = d.target("Zoom In (Ctrl++)").expect("Zoom In button");
         let sidebar_btn = d
             .target("Hide Left Sidebar (Ctrl+Shift+B)")
@@ -5737,37 +5778,51 @@ fn e2e_top_bar_zoom_controls_adjust_and_persist_zoom() {
             "zoom controls sit left of the panel toggles: out={zoom_out:?}, pct={zoom_pct:?}, in={zoom_in:?}, sb={sidebar_btn:?}, insp={inspector_btn:?}"
         );
 
+        // 100% is the window scaled by the base, 110%.
+        assert!((d.ctx.zoom_factor() - ctrlgit_core::config::UI_ZOOM_BASE).abs() < 0.005);
+
         d.click_label("Zoom In (Ctrl++)");
         d.settle();
-        assert!((d.app.config.ui_zoom_factor - 1.3).abs() < 0.005);
-        assert!((d.ctx.zoom_factor() - 1.3).abs() < 0.005);
-        assert!(d.has("130%"));
+        assert!((d.app.config.ui_zoom_factor - 1.1).abs() < 0.005);
+        assert!((d.ctx.zoom_factor() - 1.1 * ctrlgit_core::config::UI_ZOOM_BASE).abs() < 0.005);
+        assert!(d.has("110%"));
 
         let saved = ctrlgit_core::config::load_config();
         assert!(
-            (saved.ui_zoom_factor - 1.3).abs() < 0.005,
+            (saved.ui_zoom_factor - 1.1).abs() < 0.005,
             "zoom factor is saved to config.json: {}",
             saved.ui_zoom_factor
         );
 
         let mut restarted = Driver::open_with_config(&repo, saved);
         restarted.settle();
-        assert!((restarted.ctx.zoom_factor() - 1.3).abs() < 0.005);
-        assert!(restarted.has("130%"));
+        assert!((restarted.ctx.zoom_factor() - 1.1 * ctrlgit_core::config::UI_ZOOM_BASE).abs() < 0.005);
+        assert!(restarted.has("110%"));
 
         restarted.click_label("Zoom Out (Ctrl+-)");
         restarted.settle();
         restarted.click_label("Zoom Out (Ctrl+-)");
         restarted.settle();
-        assert!((restarted.app.config.ui_zoom_factor - 1.1).abs() < 0.005);
-        assert!(restarted.has("110%"));
+        assert!((restarted.app.config.ui_zoom_factor - 0.9).abs() < 0.005);
+        assert!(restarted.has("90%"));
 
         restarted.click_label("Reset Zoom");
         restarted.settle();
-        assert!((restarted.app.config.ui_zoom_factor - 1.2).abs() < 0.005);
-        assert!(restarted.has("120%"));
+        assert!((restarted.app.config.ui_zoom_factor - 1.0).abs() < 0.005);
+        assert!(restarted.has("100%"));
         let reset_saved = ctrlgit_core::config::load_config();
-        assert!((reset_saved.ui_zoom_factor - 1.2).abs() < 0.005);
+        assert!((reset_saved.ui_zoom_factor - 1.0).abs() < 0.005);
+
+        // The keyboard steps the same 10%, and Ctrl+0 comes back to 100%.
+        restarted.key(Key::Equals, Modifiers::CTRL);
+        assert!((restarted.app.config.ui_zoom_factor - 1.1).abs() < 0.005);
+        assert!(restarted.has("110%"));
+        restarted.key(Key::Minus, Modifiers::CTRL);
+        restarted.key(Key::Minus, Modifiers::CTRL);
+        assert!((restarted.app.config.ui_zoom_factor - 0.9).abs() < 0.005);
+        restarted.key(Key::Num0, Modifiers::CTRL);
+        assert!((restarted.app.config.ui_zoom_factor - 1.0).abs() < 0.005);
+        assert!((restarted.ctx.zoom_factor() - ctrlgit_core::config::UI_ZOOM_BASE).abs() < 0.005);
     });
 }
 
@@ -6319,7 +6374,8 @@ fn e2e_whitespace_toggle_hides_changes_at_line_ends() {
         // Lines can still be staged: the patch is made from the real diff, without the hidden
         // whitespace change.
         let changed = text_rect(&d, "three changed");
-        d.click(pos2(changed.left() + 4.0, changed.center().y));
+        // Past the first of its 13 characters, at any font size.
+        d.click(pos2(changed.left() + changed.width() * 1.5 / 13.0, changed.center().y));
         d.key(Key::ArrowUp, Modifiers::SHIFT);
         assert_eq!(d.app.inspector_state.diff_selection.selected_changes, 2, "-three and +three changed");
         assert!(d.has("Stage Selected (2)"), "{:?}", d.visible_labels());
@@ -6688,7 +6744,14 @@ fn e2e_the_file_of_a_diff_is_edited_completed_and_saved() {
         d.settle();
         assert!(d.app.diff_file_mode);
         // The editor draws the file as one text.
-        let text = d.texts.iter().find(|hit| hit.text.contains("bumblebee")).map(|hit| hit.center).expect("the file's text is shown");
+        // Inside the second line: the middle of the text is the border between the two lines,
+        // on one side or the other depending on the window's scale.
+        let text = d
+            .texts
+            .iter()
+            .find(|hit| hit.text.contains("bumblebee"))
+            .map(|hit| pos2(hit.rect.center().x, hit.rect.bottom() - 4.0))
+            .expect("the file's text is shown");
         d.click(text);
         d.key(Key::End, Modifiers::COMMAND);
         d.key(Key::ArrowDown, Modifiers::NONE);

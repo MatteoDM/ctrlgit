@@ -978,23 +978,33 @@ pub fn configure_theme(ctx: &egui::Context) {
     // One mouse-wheel notch moves 100 points, like Chromium (and so GitKraken or VS Code):
     // egui's 40 is little more than one graph row. Trackpads report points and are unaffected.
     ctx.options_mut(|options| options.input_options.line_scroll_speed = WHEEL_NOTCH_POINTS);
+    // Ctrl+ / Ctrl- / Ctrl+0 are the app's: egui's would step the window's scale, not the zoom
+    // counted from `UI_ZOOM_BASE`, and reset it to 91%.
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
 }
 
 /// How far one mouse-wheel notch scrolls.
 pub const WHEEL_NOTCH_POINTS: f32 = 100.0;
 
+/// Hashes, commands and other short code inside the interface: it follows the interface's
+/// font size, not the editor's.
 pub fn font_code() -> FontId {
-    FontId::monospace(12.5)
+    FontId::monospace(12.5 * ui_font_scale())
 }
 
 // Code shown in the diff viewer, blame view and conflict editor follows the
 // `ctrlgit.editor.fontSize` / `ctrlgit.editor.tabSize` settings, applied every frame.
-static EDITOR_FONT_SIZE_BITS: AtomicU32 = AtomicU32::new(0x4140_0000); // 12.0f32
+static EDITOR_FONT_SIZE_BITS: AtomicU32 = AtomicU32::new(0x4160_0000); // 14.0f32
 static EDITOR_TAB_SIZE: AtomicUsize = AtomicUsize::new(4);
 
 /// Applies the editor settings; values edited by hand in config.json are clamped.
 pub fn set_editor_settings(font_size: f32, tab_size: u32) {
-    let font_size = if font_size.is_finite() { font_size.clamp(9.0, 20.0) } else { 12.0 };
+    let range = ctrlgit_core::config::EDITOR_FONT_SIZE_RANGE;
+    let font_size = if font_size.is_finite() {
+        font_size.clamp(*range.start(), *range.end())
+    } else {
+        ctrlgit_core::config::default_editor_font_size()
+    };
     EDITOR_FONT_SIZE_BITS.store(font_size.to_bits(), Ordering::Relaxed);
     EDITOR_TAB_SIZE.store(tab_size.clamp(1, 8) as usize, Ordering::Relaxed);
 }
@@ -1065,19 +1075,21 @@ pub fn expand_tabs(text: &str) -> std::borrow::Cow<'_, str> {
 
 // The interface's text follows `ctrlgit.ui.fontSize`, the size of body text; headings, small
 // text and egui's own text styles keep their proportions to it.
-static UI_FONT_SIZE_BITS: AtomicU32 = AtomicU32::new(0x4150_0000); // 13.0f32
-const DEFAULT_UI_FONT_SIZE: f32 = 13.0;
+static UI_FONT_SIZE_BITS: AtomicU32 = AtomicU32::new(0x4180_0000); // 16.0f32
+/// The size the interface was drawn for: text and the boxes around it scale from it.
+const DESIGN_UI_FONT_SIZE: f32 = 13.0;
 
 /// Applies the interface font size (clamped, as hand-edited values are) to the helpers below
 /// and to egui's text styles. Cheap to call every frame: it changes the style only when the
 /// size changes.
 pub fn set_ui_font_size(ctx: &egui::Context, size: f32) {
+    let range = ctrlgit_core::config::UI_FONT_SIZE_RANGE;
     let size = if size.is_finite() {
-        size.clamp(10.0, 18.0)
+        size.clamp(*range.start(), *range.end())
     } else {
-        DEFAULT_UI_FONT_SIZE
+        ctrlgit_core::config::default_ui_font_size()
     };
-    let scale = size / DEFAULT_UI_FONT_SIZE;
+    let scale = size / DESIGN_UI_FONT_SIZE;
     UI_FONT_SIZE_BITS.store(size.to_bits(), Ordering::Relaxed);
     let id = egui::Id::unique("ctrlgit_ui_font_size");
     if ctx.data(|d| d.get_temp::<f32>(id)) == Some(size) {
@@ -1092,9 +1104,27 @@ pub fn set_ui_font_size(ctx: &egui::Context, size: f32) {
     });
 }
 
-/// The interface font size relative to the default, for text drawn at sizes of its own.
+/// The interface font size relative to the one it was drawn for, for text drawn at sizes of its
+/// own.
 pub fn ui_font_scale() -> f32 {
-    f32::from_bits(UI_FONT_SIZE_BITS.load(Ordering::Relaxed)) / DEFAULT_UI_FONT_SIZE
+    f32::from_bits(UI_FONT_SIZE_BITS.load(Ordering::Relaxed)) / DESIGN_UI_FONT_SIZE
+}
+
+/// A length drawn for the 13 px interface text (a row, a column, a badge that holds text),
+/// grown or shrunk with the interface font size so the text keeps fitting in it.
+pub fn ui_px(px: f32) -> f32 {
+    (px * ui_font_scale()).round()
+}
+
+/// Applies `ctrlgit.ui.zoomFactor`: 100% is [`ctrlgit_core::config::UI_ZOOM_BASE`].
+pub fn apply_zoom(ctx: &egui::Context, zoom: f32) {
+    let zoom = zoom.clamp(ctrlgit_core::config::UI_ZOOM_MIN, ctrlgit_core::config::UI_ZOOM_MAX);
+    ctx.set_zoom_factor(zoom * ctrlgit_core::config::UI_ZOOM_BASE);
+}
+
+/// The zoom the window shows, as `ctrlgit.ui.zoomFactor` counts it.
+pub fn applied_zoom(ctx: &egui::Context) -> f32 {
+    ctx.zoom_factor() / ctrlgit_core::config::UI_ZOOM_BASE
 }
 
 pub fn font_heading() -> FontId {

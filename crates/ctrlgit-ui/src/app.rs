@@ -61,10 +61,10 @@ pub enum AppTab {
 
 /// Height of the title bar's row, which the primary tabs fill.
 const TOP_BAR_HEIGHT: f32 = 28.0;
-const UI_ZOOM_MIN: f32 = 0.8;
-const UI_ZOOM_MAX: f32 = 2.0;
 const UI_ZOOM_STEP: f32 = 0.1;
-const UI_ZOOM_DEFAULT: f32 = 1.2;
+const UI_ZOOM_DEFAULT: f32 = 1.0;
+
+use ctrlgit_core::config::{UI_ZOOM_MAX, UI_ZOOM_MIN};
 
 fn normalize_zoom_factor(zoom: f32) -> f32 {
     let clamped = if zoom.is_finite() {
@@ -743,7 +743,7 @@ impl CtrlGitApp {
         ctrlgit_core::git::exec::set_skip_hooks_when_replaying(config.git_skip_hooks_when_replaying);
         ctrlgit_core::askpass::set_save_credentials(config.git_save_credentials);
         let initial_zoom = normalize_zoom_factor(config.ui_zoom_factor);
-        ctx.set_zoom_factor(initial_zoom);
+        crate::theme::apply_zoom(ctx, initial_zoom);
         let limit = config.initial_load_commits as usize;
 
         let root_str = initial_repo
@@ -1462,11 +1462,11 @@ impl CtrlGitApp {
         let zoom = normalize_zoom_factor(zoom);
         self.config.ui_zoom_factor = zoom;
         self.applied_zoom = zoom;
-        ctx.set_zoom_factor(zoom);
+        crate::theme::apply_zoom(ctx, zoom);
         let _ = ctrlgit_core::config::save_config(&self.config);
     }
 
-    /// Compact `- 120% +` zoom control in the top-right bar, styled to match the sidebar toggle
+    /// Compact `- 100% +` zoom control in the top-right bar, styled to match the sidebar toggle
     /// icons beside it. Called inside a right-to-left layout, so `+` is added first, then the
     /// percentage button (click to reset to default), then `-`.
     fn render_zoom_controls(&mut self, ui: &mut egui::Ui) {
@@ -1507,7 +1507,7 @@ impl CtrlGitApp {
                     fg,
                 );
             }
-            let pct_resp = pct_resp.on_hover_text("Reset Zoom (120%)");
+            let pct_resp = pct_resp.on_hover_text("Reset Zoom (100%)");
             let pct_resp = accessible(pct_resp, egui::Role::Button, None, "Reset Zoom");
             if pct_resp.clicked() {
                 self.set_zoom_factor(ui.ctx(), UI_ZOOM_DEFAULT);
@@ -1879,7 +1879,7 @@ impl CtrlGitApp {
             return;
         }
 
-        let compact = ui.available_width() < 620.0;
+        let compact = ui.available_width() < ui_px(620.0);
 
         chrome_band(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -2114,6 +2114,14 @@ impl CtrlGitApp {
 
                 ui.separator();
                 if self.graph_search_open {
+                    // The search box is one block: the row wraps before it, not inside it.
+                    let search_w = ui_px(130.0)
+                        + crate::fit::text_width(ui, "999+ of 999", font_small())
+                        + 4.0 * (ui_px(11.0) + 9.0)
+                        + 40.0;
+                    if ui.max_rect().right() - ui.cursor().min.x < search_w {
+                        ui.end_row();
+                    }
                     self.render_graph_search(ui);
                 } else {
                     let search_button = toolbar_button(ui, Codicon::Search, "Search", true, compact)
@@ -2718,7 +2726,7 @@ impl CtrlGitApp {
 
                 let text_edit = egui::TextEdit::singleline(&mut self.search_query)
                     .hint_text("Search commits...")
-                    .desired_width(130.0);
+                    .desired_width(ui_px(130.0));
                 let resp = ui.add(text_edit).on_hover_text("Message, author or SHA");
                 if self.graph_search_focus {
                     resp.request_focus();
@@ -4223,13 +4231,14 @@ impl eframe::App for CtrlGitApp {
         if (config_zoom - self.applied_zoom).abs() > 0.005 {
             self.config.ui_zoom_factor = config_zoom;
             self.applied_zoom = config_zoom;
-            ctx.set_zoom_factor(config_zoom);
+            crate::theme::apply_zoom(ctx, config_zoom);
         } else {
-            let ctx_zoom = normalize_zoom_factor(ctx.zoom_factor());
+            // egui's own Ctrl+/Ctrl- change the window's scale, base included.
+            let ctx_zoom = normalize_zoom_factor(crate::theme::applied_zoom(ctx));
             if (ctx_zoom - self.applied_zoom).abs() > 0.005 {
                 self.config.ui_zoom_factor = ctx_zoom;
                 self.applied_zoom = ctx_zoom;
-                ctx.set_zoom_factor(ctx_zoom);
+                crate::theme::apply_zoom(ctx, ctx_zoom);
                 let _ = ctrlgit_core::config::save_config(&self.config);
             }
         }
@@ -4802,6 +4811,28 @@ impl eframe::App for CtrlGitApp {
                 self.run_undo();
             }
         }
+        // Zoom by 10% steps (egui's own keyboard zoom is off, see `configure_theme`).
+        let zoom_key = ui.input(|i| {
+            if !(i.modifiers.command || i.modifiers.ctrl) {
+                None
+            } else if i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals) {
+                Some(UI_ZOOM_STEP)
+            } else if i.key_pressed(egui::Key::Minus) {
+                Some(-UI_ZOOM_STEP)
+            } else if i.key_pressed(egui::Key::Num0) {
+                Some(0.0)
+            } else {
+                None
+            }
+        });
+        if let Some(step) = zoom_key {
+            let zoom = if step == 0.0 {
+                UI_ZOOM_DEFAULT
+            } else {
+                normalize_zoom_factor(self.config.ui_zoom_factor) + step
+            };
+            self.set_zoom_factor(ui.ctx(), zoom);
+        }
         if ui.input(|i| {
             (i.modifiers.command || i.modifiers.ctrl)
                 && (i.key_pressed(egui::Key::Backtick) || i.key_pressed(egui::Key::J))
@@ -5270,7 +5301,7 @@ impl eframe::App for CtrlGitApp {
             ui.horizontal(|ui| {
                 // As tall as the notification badge, so the bar and the panels above it don't
                 // jump when a notification comes and goes.
-                ui.set_min_height(32.0);
+                ui.set_min_height(ui_px(20.0) + 12.0);
                 let avail_w = ui.available_width();
                 let (logs_len, err_count) = ctrlgit_core::get_git_command_log_summary();
                 let is_open = self.console_state.is_open;
@@ -5303,10 +5334,10 @@ impl eframe::App for CtrlGitApp {
 
                 // 1. Calculate space for Right Tools (Console, Terminal, Editor)
                 let mut tools_w = 0.0;
-                tools_w += (console_label.len() as f32 * 7.0 + 26.0) + 16.0;
-                tools_w += if is_very_narrow { 32.0 } else { 74.0 + 16.0 } + 8.0;
+                tools_w += crate::fit::text_width(ui, &console_label, font_body()) + 26.0 + 16.0;
+                tools_w += if is_very_narrow { 32.0 } else { crate::fit::text_width(ui, "Terminal", font_body()) + 26.0 + 16.0 } + 8.0;
                 if has_editor {
-                    tools_w += if is_very_narrow { 32.0 } else { editor_name.len() as f32 * 7.0 + 26.0 + 16.0 } + 8.0;
+                    tools_w += if is_very_narrow { 32.0 } else { crate::fit::text_width(ui, &editor_name, font_body()) + 26.0 + 16.0 } + 8.0;
                 }
                 if active_operation.is_some() {
                     tools_w += 210.0;
@@ -5328,7 +5359,7 @@ impl eframe::App for CtrlGitApp {
                 };
 
                 // Zone A: Left Repository Path & Active Branch (Strictly clipped and truncated)
-                ui.allocate_ui_with_layout(vec2(left_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.allocate_ui_with_layout(vec2(left_w, ui_px(20.0)), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                     // The branch's room is set aside first, up to half the zone; a long path is
                     // then shortened into what is left instead of squeezing the branch to nothing.
@@ -5340,7 +5371,7 @@ impl eframe::App for CtrlGitApp {
                         _ => 0.0,
                     };
                     ui.allocate_ui_with_layout(
-                        vec2((left_w - branch_room).max(10.0), 20.0),
+                        vec2((left_w - branch_room).max(10.0), ui_px(20.0)),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.add(egui::Label::new(egui::RichText::new(&self.repo_root).font(font_small()).color(text_dim())).truncate());
@@ -5360,7 +5391,7 @@ impl eframe::App for CtrlGitApp {
                 // Zone B: Center Notification Badge (Dedicated isolated rect, no overlap with repo root or tools)
                 if has_status_msg {
                     if let Some((ref msg, _)) = self.status_message {
-                        ui.allocate_ui_with_layout(vec2(badge_w, 20.0), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
+                        ui.allocate_ui_with_layout(vec2(badge_w, ui_px(20.0)), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
                             ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                             egui::Frame::new()
                                 .fill(mix(bg_primary(), accent(), 0.12))
@@ -5386,7 +5417,7 @@ impl eframe::App for CtrlGitApp {
 
                 // Zone C: Right Tools (Console, Terminal, Editor)
                 let right_alloc_w = ui.available_width();
-                ui.allocate_ui_with_layout(vec2(right_alloc_w, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.allocate_ui_with_layout(vec2(right_alloc_w, ui_px(20.0)), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
 
                     // Console Drawer Toggle Button in Status Bar
@@ -6125,7 +6156,7 @@ impl eframe::App for CtrlGitApp {
                             let left_w = (total_w - right_w - 10.0).max(60.0);
 
                             ui.horizontal(|ui| {
-                                ui.allocate_ui_with_layout(vec2(left_w, 26.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.allocate_ui_with_layout(vec2(left_w, ui_px(26.0)), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                     if render_tab_item(ui, false, Codicon::GitCommit, "Graph (Esc)", None) {
                                         close_diff = true;
                                     }
@@ -6135,7 +6166,7 @@ impl eframe::App for CtrlGitApp {
                                     ui.add(egui::Label::new(egui::RichText::new(file.display_path()).font(font_heading()).strong()).truncate());
                                 });
 
-                                ui.allocate_ui_with_layout(vec2(right_w, 26.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.allocate_ui_with_layout(vec2(right_w, ui_px(26.0)), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if codicon_icon_button(ui, Codicon::Close, 14.0, "Close diff (Esc)").clicked() {
                                         close_diff = true;
                                     }
@@ -8922,7 +8953,7 @@ fn render_ref_picker(
                                 // Custom entered option
                                 if !s_query.is_empty() {
                                     let (row_r, resp) = ui.allocate_exact_size(
-                                        vec2(ui.available_width(), 22.0),
+                                        vec2(ui.available_width(), ui_px(22.0)),
                                         Sense::click(),
                                     );
                                     if resp.hovered() {
@@ -8988,7 +9019,7 @@ fn render_ref_picker(
                                             any_item = true;
                                             let is_curr = selected.as_str() == t.name.as_str();
                                             let (row_r, resp) = ui.allocate_exact_size(
-                                                vec2(ui.available_width(), 20.0),
+                                                vec2(ui.available_width(), ui_px(20.0)),
                                                 Sense::click(),
                                             );
                                             if is_curr {
@@ -9071,7 +9102,7 @@ fn render_ref_picker(
                                             any_item = true;
                                             let is_curr = selected.as_str() == b.name.as_str();
                                             let (row_r, resp) = ui.allocate_exact_size(
-                                                vec2(ui.available_width(), 20.0),
+                                                vec2(ui.available_width(), ui_px(20.0)),
                                                 Sense::click(),
                                             );
                                             if is_curr {
@@ -9154,7 +9185,7 @@ fn render_ref_picker(
                                             any_item = true;
                                             let is_curr = selected.as_str() == b.name.as_str();
                                             let (row_r, resp) = ui.allocate_exact_size(
-                                                vec2(ui.available_width(), 20.0),
+                                                vec2(ui.available_width(), ui_px(20.0)),
                                                 Sense::click(),
                                             );
                                             if is_curr {
@@ -9243,7 +9274,7 @@ fn render_ref_picker(
                                             let is_curr = selected.as_str() == c.hash.as_str()
                                                 || selected.as_str() == short_sha;
                                             let (row_r, resp) = ui.allocate_exact_size(
-                                                vec2(ui.available_width(), 20.0),
+                                                vec2(ui.available_width(), ui_px(20.0)),
                                                 Sense::click(),
                                             );
                                             if is_curr {

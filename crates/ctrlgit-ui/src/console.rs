@@ -96,16 +96,70 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
     ui.add_space(4.0);
 
     ui.vertical(|ui| {
-        // Toolbar
-        ui.horizontal(|ui| {
+        // Toolbar: the buttons on the right first, the title, tabs and filter in what is left.
+        crate::fit::row_with_trailing(
+            ui,
+            "console_toolbar",
+            ui_px(320.0),
+            |ui| {
+                // Close button
+                let close_btn = ui.add(
+                    egui::Button::new(
+                        egui::RichText::new("✕")
+                            .font(font_small())
+                            .color(text_muted()),
+                    )
+                    .fill(Color32::TRANSPARENT),
+                );
+                if close_btn
+                    .on_hover_text("Close Console (Ctrl+` or Ctrl+J)")
+                    .clicked()
+                {
+                    state.is_open = false;
+                }
+
+                // Clear button
+                if ui
+                    .button(egui::RichText::new("Clear Log").font(font_small()))
+                    .clicked()
+                {
+                    clear_git_command_log();
+                    state.selected_id = None;
+                }
+
+                // Copy all button
+                if ui
+                    .button(egui::RichText::new("Copy Log").font(font_small()))
+                    .clicked()
+                {
+                    let mut full_text = String::new();
+                    for entry in &all_logs {
+                        full_text.push_str(&format!(
+                            "[{}] {} ({}ms)\n",
+                            entry.timestamp_str, entry.command, entry.duration_ms
+                        ));
+                        if !entry.stderr.is_empty() {
+                            full_text.push_str(&format!("STDERR: {}\n", entry.stderr));
+                        }
+                        if !entry.stdout.is_empty() {
+                            full_text.push_str(&format!("STDOUT: {}\n", entry.stdout));
+                        }
+                    }
+                    ui.ctx().copy_text(full_text);
+                }
+            },
+            |ui| {
             let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
             paint_codicon(ui.painter(), icon_rect, Codicon::Terminal, accent());
 
-            ui.label(
-                egui::RichText::new("Git Console & Diagnostics")
-                    .font(font_body())
-                    .strong()
-                    .color(text_bright()),
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("Git Console & Diagnostics")
+                        .font(font_body())
+                        .strong()
+                        .color(text_bright()),
+                )
+                .truncate(),
             );
 
             ui.add_space(10.0);
@@ -176,7 +230,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
             let filter_resp = ui.add(
                 egui::TextEdit::singleline(&mut state.filter)
                     .hint_text("Filter command or output...")
-                    .desired_width(200.0),
+                    .desired_width(ui_px(200.0).min(ui.available_width() - 30.0).max(40.0)),
             );
             if !state.filter.is_empty() {
                 if ui.small_button("✕").on_hover_text("Clear filter").clicked() {
@@ -184,55 +238,8 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                 }
             }
             let _ = filter_resp;
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Close button
-                let close_btn = ui.add(
-                    egui::Button::new(
-                        egui::RichText::new("✕")
-                            .font(font_small())
-                            .color(text_muted()),
-                    )
-                    .fill(Color32::TRANSPARENT),
-                );
-                if close_btn
-                    .on_hover_text("Close Console (Ctrl+` or Ctrl+J)")
-                    .clicked()
-                {
-                    state.is_open = false;
-                }
-
-                // Clear button
-                if ui
-                    .button(egui::RichText::new("Clear Log").font(font_small()))
-                    .clicked()
-                {
-                    clear_git_command_log();
-                    state.selected_id = None;
-                }
-
-                // Copy all button
-                if ui
-                    .button(egui::RichText::new("Copy Log").font(font_small()))
-                    .clicked()
-                {
-                    let mut full_text = String::new();
-                    for entry in &all_logs {
-                        full_text.push_str(&format!(
-                            "[{}] {} ({}ms)\n",
-                            entry.timestamp_str, entry.command, entry.duration_ms
-                        ));
-                        if !entry.stderr.is_empty() {
-                            full_text.push_str(&format!("STDERR: {}\n", entry.stderr));
-                        }
-                        if !entry.stdout.is_empty() {
-                            full_text.push_str(&format!("STDOUT: {}\n", entry.stdout));
-                        }
-                    }
-                    ui.ctx().copy_text(full_text);
-                }
-            });
-        });
+            },
+        );
 
         ui.separator();
 
@@ -281,7 +288,8 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
         let avail_w = ui.available_width();
         let avail_h = ui.available_height().max(60.0);
         let left_w = (avail_w * state.list_ratio).clamp(320.0, (avail_w - 300.0).max(320.0));
-        let right_w = (avail_w - left_w - 6.0).max(200.0);
+        // The splitter and the spacing on both sides of it come out of the right pane's width.
+        let right_w = (avail_w - left_w - 6.0 - 2.0 * ui.spacing().item_spacing.x).max(200.0);
 
         ui.horizontal(|ui| {
             // Left Pane: Commands list table with headers
@@ -289,17 +297,24 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                 vec2(left_w, avail_h),
                 egui::Layout::top_down(egui::Align::LEFT),
                 |left_ui| {
-                    let header_h = 20.0;
+                    let header_h = ui_px(20.0);
                     let (h_rect, _) =
                         left_ui.allocate_exact_size(vec2(left_w, header_h), Sense::hover());
                     left_ui
                         .painter()
                         .rect_filled(h_rect, CornerRadius::same(2), bg_tertiary());
 
-                    // Column definitions
-                    let col_status_w = 26.0;
-                    let col_time_w = 76.0;
-                    let col_dur_w = 54.0;
+                    // Columns as wide as the text they hold: `HH:MM:SS.mmm` and up to five-digit
+                    // milliseconds at the interface's font size.
+                    let col_status_w =
+                        crate::fit::text_width(left_ui, "Stat", font_small()).max(16.0) + 8.0;
+                    let col_time_w =
+                        crate::fit::text_width(left_ui, "00:00:00.000", font_small()).max(
+                            crate::fit::text_width(left_ui, "Time", font_small()),
+                        ) + 12.0;
+                    let col_dur_w = crate::fit::text_width(left_ui, "Duration", font_small())
+                        .max(crate::fit::text_width(left_ui, "00000ms", font_small()))
+                        + 12.0;
                     let col_cmd_x = h_rect.left() + col_status_w + col_time_w + col_dur_w + 6.0;
 
                     left_ui.painter().text(
@@ -341,7 +356,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                         Stroke::new(1.0, border()),
                     );
 
-                    let row_height = 22.0;
+                    let row_height = ui_px(22.0);
                     let num_rows = filtered_entries.len();
 
                     egui::ScrollArea::vertical()
@@ -489,8 +504,23 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
 
                     if let Some(entry) = selected_entry {
                         right_ui.vertical(|ui| {
-                            // Header bar with status badge, duration, copy
-                            ui.horizontal(|ui| {
+                            // Header bar with status badge, duration, copy: the button first,
+                            // the badge and times in the width it leaves.
+                            crate::fit::row_with_trailing(
+                                ui,
+                                "console_detail_header",
+                                ui_px(160.0),
+                                |ui| {
+                                    if ui
+                                        .button(
+                                            egui::RichText::new("Copy Command").font(font_small()),
+                                        )
+                                        .clicked()
+                                    {
+                                        ui.ctx().copy_text(entry.command.clone());
+                                    }
+                                },
+                                |ui| {
                                 let (status_bg, status_fg, status_text) = if entry.success {
                                     (
                                         diff_add_code_bg(),
@@ -511,8 +541,10 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                     )
                                 };
 
+                                let badge_w =
+                                    crate::fit::text_width(ui, &status_text, font_small()) + 16.0;
                                 let (badge_rect, _) =
-                                    ui.allocate_exact_size(vec2(130.0, 20.0), Sense::hover());
+                                    ui.allocate_exact_size(vec2(badge_w, ui_px(20.0)), Sense::hover());
                                 ui.painter().rect_filled(
                                     badge_rect,
                                     CornerRadius::same(3),
@@ -533,32 +565,24 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                 );
 
                                 ui.add_space(4.0);
-                                ui.label(
-                                    egui::RichText::new(format!("• {}ms", entry.duration_ms))
-                                        .font(font_small())
-                                        .color(text_muted()),
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("• {}ms", entry.duration_ms))
+                                            .font(font_small())
+                                            .color(text_muted()),
+                                    )
+                                    .truncate(),
                                 );
-                                ui.label(
-                                    egui::RichText::new(format!("• {}", entry.timestamp_str))
-                                        .font(font_small())
-                                        .color(text_muted()),
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("• {}", entry.timestamp_str))
+                                            .font(font_small())
+                                            .color(text_muted()),
+                                    )
+                                    .truncate(),
                                 );
-
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .button(
-                                                egui::RichText::new("Copy Command")
-                                                    .font(font_small()),
-                                            )
-                                            .clicked()
-                                        {
-                                            ui.ctx().copy_text(entry.command.clone());
-                                        }
-                                    },
-                                );
-                            });
+                                },
+                            );
 
                             ui.add_space(4.0);
 
@@ -571,10 +595,13 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                             .strong()
                                             .color(text_muted()),
                                     );
-                                    ui.label(
-                                        egui::RichText::new(&entry.repo_path)
-                                            .font(font_small())
-                                            .color(text_primary()),
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&entry.repo_path)
+                                                .font(font_small())
+                                                .color(text_primary()),
+                                        )
+                                        .truncate(),
                                     );
                                 });
                                 ui.horizontal(|ui| {

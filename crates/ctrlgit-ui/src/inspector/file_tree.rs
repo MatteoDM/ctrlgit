@@ -117,7 +117,7 @@ pub fn render_repo_tree_node(
             file_count,
         } => {
             let is_open = expanded_folders.contains(path);
-            let row_h = 22.0;
+            let row_h = ui_px(22.0);
             let indent = depth as f32 * 14.0;
             let (row_rect, resp) =
                 ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
@@ -220,7 +220,7 @@ pub fn render_repo_tree_node(
         }
         TreeNode::File { name, file } => {
             let is_selected = selected_file_path == Some(&file.path);
-            let row_h = 22.0;
+            let row_h = ui_px(22.0);
             if super::panel_kit::skip_offscreen_row(ui, row_h) {
                 return None;
             }
@@ -383,7 +383,7 @@ pub fn render_commit_tree_node(
                 let mut clicked = false;
                 let mut collapsing_resp = state.show_header(ui, |ui| {
                     let (row_rect, resp) = ui.allocate_exact_size(
-                        vec2(ui.available_width().max(40.0), 20.0),
+                        vec2(ui.available_width().max(40.0), ui_px(20.0)),
                         Sense::click(),
                     );
                     if resp.hovered() {
@@ -428,7 +428,7 @@ pub fn render_commit_tree_node(
         }
         TreeNode::File { name, file } => {
             let is_selected = selected_file_path == Some(&file.path);
-            let row_h = 20.0;
+            let row_h = ui_px(20.0);
             if super::panel_kit::skip_offscreen_row(ui, row_h) {
                 return None;
             }
@@ -526,7 +526,7 @@ pub fn render_working_tree_node(
                 let mut clicked = false;
                 let mut collapsing_resp = state.show_header(ui, |ui| {
                     let (row_rect, resp) = ui.allocate_exact_size(
-                        vec2(ui.available_width().max(40.0), 20.0),
+                        vec2(ui.available_width().max(40.0), ui_px(20.0)),
                         Sense::click(),
                     );
                     if resp.hovered() {
@@ -582,13 +582,13 @@ pub fn render_working_tree_node(
             });
         }
         TreeNode::File { name, file } => {
-            if super::panel_kit::skip_offscreen_row(ui, 20.0) {
+            if super::panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
                 return (None, None);
             }
             let is_selected =
                 selected_files.contains(&file.path) || selected_path == Some(&file.path);
             let (row_rect, resp) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+                ui.allocate_exact_size(vec2(ui.available_width(), ui_px(20.0)), Sense::click());
 
             if is_selected {
                 paint_azzurrino_selection(ui.painter(), row_rect);

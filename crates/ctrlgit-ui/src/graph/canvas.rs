@@ -14,7 +14,7 @@ pub const DOT_RADIUS: f32 = 4.5;
 const MIN_GRAPH_COLUMN_WIDTH: f32 = 48.0;
 const MIN_MESSAGE_COLUMN_WIDTH: f32 = 96.0;
 const MIN_AUTHOR_COLUMN_WIDTH: f32 = 72.0;
-const MIN_DATE_COLUMN_WIDTH: f32 = 64.0;
+const MIN_DATE_COLUMN_WIDTH: f32 = 72.0;
 const MIN_SHA_COLUMN_WIDTH: f32 = 52.0;
 const REMOTE_BRANCH_ICON_WIDTH: f32 = 13.0;
 
@@ -61,29 +61,35 @@ fn calculate_graph_columns(
     show_author: bool,
     show_date: bool,
     show_sha: bool,
+    // The interface font's scale: the minimum widths hold text and grow with it.
+    scale: f32,
 ) -> GraphColumns {
+    let min_message = MIN_MESSAGE_COLUMN_WIDTH * scale;
+    let min_author = MIN_AUTHOR_COLUMN_WIDTH * scale;
+    let min_date = MIN_DATE_COLUMN_WIDTH * scale;
+    let min_sha = MIN_SHA_COLUMN_WIDTH * scale;
     let available_width = available_width.max(0.0);
     let graph_min = if graph_width > 0.0 {
         MIN_GRAPH_COLUMN_WIDTH
     } else {
         0.0
     };
-    let metadata_budget = (available_width - graph_min - MIN_MESSAGE_COLUMN_WIDTH).max(0.0);
+    let metadata_budget = (available_width - graph_min - min_message).max(0.0);
 
     let mut columns = GraphColumns {
         graph_width: 0.0,
         author_width: if show_author {
-            author_width.max(MIN_AUTHOR_COLUMN_WIDTH)
+            author_width.max(min_author)
         } else {
             0.0
         },
         date_width: if show_date {
-            date_width.max(MIN_DATE_COLUMN_WIDTH)
+            date_width.max(min_date)
         } else {
             0.0
         },
         sha_width: if show_sha {
-            sha_width.max(MIN_SHA_COLUMN_WIDTH)
+            sha_width.max(min_sha)
         } else {
             0.0
         },
@@ -95,9 +101,9 @@ fn calculate_graph_columns(
     let mut overflow =
         (columns.author_width + columns.date_width + columns.sha_width - metadata_budget).max(0.0);
     for (width, min_width) in [
-        (&mut columns.author_width, MIN_AUTHOR_COLUMN_WIDTH),
-        (&mut columns.date_width, MIN_DATE_COLUMN_WIDTH),
-        (&mut columns.sha_width, MIN_SHA_COLUMN_WIDTH),
+        (&mut columns.author_width, min_author),
+        (&mut columns.date_width, min_date),
+        (&mut columns.sha_width, min_sha),
     ] {
         let reduction = overflow.min((*width - min_width).max(0.0));
         *width -= reduction;
@@ -118,7 +124,7 @@ fn calculate_graph_columns(
 
     let metadata_width = columns.author_width + columns.date_width + columns.sha_width;
     columns.graph_width = graph_width
-        .min((available_width - metadata_width - MIN_MESSAGE_COLUMN_WIDTH).max(0.0))
+        .min((available_width - metadata_width - min_message).max(0.0))
         .max(if graph_width > 0.0 {
             MIN_GRAPH_COLUMN_WIDTH.min((available_width - metadata_width).max(0.0))
         } else {
@@ -564,20 +570,26 @@ pub fn render_graph_canvas(
     let available_w = ui.available_width();
     let default_graph_w =
         ((state.max_lanes.max(1) + 1) as f32 * LANE_WIDTH + LANE_OFFSET_X).clamp(48.0, 320.0);
+    // The date and the hash are as wide as they need at the interface's font size; a name is
+    // shortened instead, so the commit message keeps its room.
+    let scale = ui_font_scale();
+    let date_fit = crate::fit::text_width(ui, "0000-00-00", font_small()) + 16.0;
+    let sha_fit = crate::fit::text_width(ui, "0000000", font_code()) + 16.0;
     let columns = calculate_graph_columns(
         available_w,
         state.custom_graph_width.unwrap_or(default_graph_w),
         state.author_width,
-        state.date_width,
-        state.sha_width,
+        state.date_width.max(date_fit),
+        state.sha_width.max(sha_fit),
         state.show_author,
         state.show_date,
         state.show_sha,
+        scale,
     );
     let graph_col_width = columns.graph_width;
 
     // Table Header (Strict Pixel-Perfect Layout & Interactive Column Resizing)
-    let (h_rect, h_resp) = ui.allocate_exact_size(vec2(available_w, 22.0), Sense::click());
+    let (h_rect, h_resp) = ui.allocate_exact_size(vec2(available_w, ui_px(22.0)), Sense::click());
     let h_painter = ui.painter().with_clip_rect(h_rect);
 
     // Right-click context menu to toggle columns and reset widths
@@ -622,12 +634,14 @@ pub fn render_graph_canvas(
             pos2(left_x, h_rect.top()),
             pos2(right_cursor, h_rect.bottom()),
         );
-        h_painter.with_clip_rect(clip).text(
+        crate::fit::paint_elided(
+            &h_painter.with_clip_rect(clip),
             pos2(right_cursor - 8.0, h_rect.center().y),
-            Align2::RIGHT_CENTER,
+            egui::Align::Max,
             "COMMIT",
             font_small(),
             text_muted(),
+            right_cursor - 8.0 - (left_x + 4.0),
         );
         h_painter.line_segment(
             [
@@ -650,12 +664,14 @@ pub fn render_graph_canvas(
             pos2(left_x, h_rect.top()),
             pos2(right_cursor, h_rect.bottom()),
         );
-        h_painter.with_clip_rect(clip).text(
+        crate::fit::paint_elided(
+            &h_painter.with_clip_rect(clip),
             pos2(right_cursor - 8.0, h_rect.center().y),
-            Align2::RIGHT_CENTER,
+            egui::Align::Max,
             "DATE",
             font_small(),
             text_muted(),
+            right_cursor - 8.0 - (left_x + 4.0),
         );
         h_painter.line_segment(
             [
@@ -678,12 +694,14 @@ pub fn render_graph_canvas(
             pos2(left_x, h_rect.top()),
             pos2(right_cursor, h_rect.bottom()),
         );
-        h_painter.with_clip_rect(clip).text(
+        crate::fit::paint_elided(
+            &h_painter.with_clip_rect(clip),
             pos2(right_cursor - 8.0, h_rect.center().y),
-            Align2::RIGHT_CENTER,
+            egui::Align::Max,
             "AUTHOR",
             font_small(),
             text_muted(),
+            right_cursor - 8.0 - (left_x + 4.0),
         );
         h_painter.line_segment(
             [
@@ -705,12 +723,14 @@ pub fn render_graph_canvas(
             pos2(h_rect.left(), h_rect.top()),
             pos2(graph_sep_x, h_rect.bottom()),
         );
-        h_painter.with_clip_rect(clip).text(
+        crate::fit::paint_elided(
+            &h_painter.with_clip_rect(clip),
             pos2(h_rect.left() + LANE_OFFSET_X, h_rect.center().y),
-            Align2::LEFT_CENTER,
+            egui::Align::Min,
             "GRAPH",
             font_small(),
             text_muted(),
+            graph_sep_x - 6.0 - (h_rect.left() + LANE_OFFSET_X),
         );
         h_painter.line_segment(
             [
@@ -991,6 +1011,7 @@ pub fn render_graph_canvas(
 
                     let painter = ui.painter();
                     let y_mid = rect.center().y;
+                    let chip_h = ui_px(18.0);
 
                     // Paint WIP Node using layout[0]
                     if let Some(layout) = state.layouts.get(0) {
@@ -1057,8 +1078,8 @@ pub fn render_graph_canvas(
                     // WIP badge & label
                     let badge_x = rect.left() + graph_col_width + 4.0;
                     let stat_text = format!("+{}", repo.changes);
-                    let stat_w = stat_text.len() as f32 * 7.0 + 10.0;
-                    let stat_rect = Rect::from_min_size(pos2(badge_x, y_mid - 9.0), vec2(stat_w, 18.0));
+                    let stat_w = crate::fit::text_width(ui, &stat_text, font_small()) + 10.0;
+                    let stat_rect = Rect::from_min_size(pos2(badge_x, y_mid - chip_h / 2.0), vec2(stat_w, chip_h));
 
                     let wip_painter = painter.with_clip_rect(rect);
                     wip_painter.rect_filled(stat_rect, CornerRadius::same(3), success().linear_multiply(0.2));
@@ -1074,14 +1095,15 @@ pub fn render_graph_canvas(
                         ));
                         text_painter.text(pos2(wip_text_x, y_mid), Align2::LEFT_CENTER, "// WIP", font_body(), purple());
                         let sub_text = format!(": Uncommitted changes ({} file{} modified)", repo.changes, if repo.changes == 1 { "" } else { "s" });
+                        let sub_x = wip_text_x + crate::fit::text_width(ui, "// WIP", font_body()) + 2.0;
                         crate::fit::paint_elided(
                             &text_painter,
-                            pos2(wip_text_x + 46.0, y_mid),
+                            pos2(sub_x, y_mid),
                             egui::Align::Min,
                             &sub_text,
                             font_body(),
                             text_dim(),
-                            max_wip_x - (wip_text_x + 46.0),
+                            max_wip_x - sub_x,
                         );
                     }
 
@@ -1585,6 +1607,7 @@ pub fn render_graph_canvas(
                 let painter = ui.painter();
                 let y_top = rect.top();
                 let y_mid = rect.center().y;
+                let chip_h = ui_px(18.0);
                 let y_bottom = rect.bottom();
 
                 let graph_clip = Rect::from_min_max(pos2(rect.left(), rect.top()), pos2(rect.left() + graph_col_width, rect.bottom()));
@@ -1719,7 +1742,15 @@ pub fn render_graph_canvas(
                         .map(|dt| dt.format("%Y-%m-%d").to_string())
                         .unwrap_or_default();
                     let clip = Rect::from_min_max(pos2(left_x, rect.top()), pos2(right_cursor, rect.bottom()));
-                    row_painter.with_clip_rect(clip).text(pos2(right_cursor - 8.0, y_mid), Align2::RIGHT_CENTER, &date_str, font_small(), text_muted());
+                    crate::fit::paint_elided(
+                        &row_painter.with_clip_rect(clip),
+                        pos2(right_cursor - 8.0, y_mid),
+                        egui::Align::Max,
+                        &date_str,
+                        font_small(),
+                        text_muted(),
+                        right_cursor - 8.0 - (left_x + 4.0),
+                    );
                     right_cursor = left_x;
                 }
 
@@ -1760,10 +1791,10 @@ pub fn render_graph_canvas(
 
                         let label_text = if is_current { format!("✓ {}", b.name) } else { b.name.clone() };
                         let cloud_width = if synced.is_some() { REMOTE_BRANCH_ICON_WIDTH + 2.0 } else { 0.0 };
-                        let chip_width = label_text.len() as f32 * 6.5 + 14.0 + cloud_width;
+                        let chip_width = crate::fit::text_width(ui, &label_text, font_small()) + 14.0 + cloud_width;
                         if content_x + chip_width + 4.0 <= max_content_x {
                             synced_remotes.extend(synced);
-                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
+                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(chip_width, chip_h));
                             let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "b", b.name.as_str())), egui::Sense::click_and_drag());
                             let chip_resp = accessible(chip_resp, egui::Role::Button, Some(is_current), &format!("Branch label {}", b.name))
                                 .on_hover_text({
@@ -1832,9 +1863,9 @@ pub fn render_graph_canvas(
 
                     if hidden_branches > 0 {
                         let more_label = format!("+{}", hidden_branches);
-                        let more_w = more_label.len() as f32 * 6.5 + 10.0;
+                        let more_w = crate::fit::text_width(ui, &more_label, font_small()) + 10.0;
                         if content_x + more_w + 4.0 <= max_content_x {
-                            let m_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(more_w, 18.0));
+                            let m_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(more_w, chip_h));
                             let all_branch_names: Vec<&str> = branches.iter().map(|b| b.name.as_str()).collect();
                             let m_resp = ui.interact(m_rect, ui.make_persistent_id((row.hash.as_str(), "b_more")), egui::Sense::click())
                                 .on_hover_text(format!("More branches on this commit:\n{}", all_branch_names.join("\n")));
@@ -1883,11 +1914,11 @@ pub fn render_graph_canvas(
                     // Remote labels that don't fit are counted in a "+N" chip, never dropped unseen.
                     let mut hidden_remotes: Vec<&str> = Vec::new();
                     for rb in r_branches.iter().filter(|rb| !synced_remotes.contains(&rb.name.as_str())) {
-                        let chip_width = rb.name.len() as f32 * 6.5 + REMOTE_BRANCH_ICON_WIDTH + 14.0;
+                        let chip_width = crate::fit::text_width(ui, &rb.name, font_small()) + REMOTE_BRANCH_ICON_WIDTH + 14.0;
                         if !hidden_remotes.is_empty() || content_x + chip_width + 4.0 > max_content_x {
                             hidden_remotes.push(&rb.name);
                         } else {
-                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
+                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(chip_width, chip_h));
                             let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "rb", rb.name.as_str())), egui::Sense::click_and_drag());
                             let chip_resp = accessible(chip_resp, egui::Role::Button, None, &format!("Remote branch label {}", rb.name))
                                 .on_hover_text(format!("Remote branch: '{}'\nDouble-click to checkout, right-click for actions, drag onto a local branch to merge or fast-forward", rb.name));
@@ -2006,10 +2037,10 @@ pub fn render_graph_canvas(
 
                     if !hidden_remotes.is_empty() {
                         let more_label = format!("+{}", hidden_remotes.len());
-                        let more_w = more_label.len() as f32 * 6.5 + REMOTE_BRANCH_ICON_WIDTH + 10.0;
+                        let more_w = crate::fit::text_width(ui, &more_label, font_small()) + REMOTE_BRANCH_ICON_WIDTH + 10.0;
                         // Up to the column's edge: the count is all that's left to show.
                         if content_x + more_w <= right_cursor {
-                            let m_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(more_w, 18.0));
+                            let m_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(more_w, chip_h));
                             let m_resp = ui.interact(m_rect, ui.make_persistent_id((row.hash.as_str(), "rb_more")), egui::Sense::click());
                             let m_resp = accessible(m_resp, egui::Role::Button, None, &format!("{} more remote branches", hidden_remotes.len()))
                                 .on_hover_text(format!("More remote branches on this commit:\n{}", hidden_remotes.join("\n")));
@@ -2030,9 +2061,9 @@ pub fn render_graph_canvas(
                 // Tag Chips
                 if let Some(tags) = state.tags_by_hash.get(row.hash.as_str()) {
                     for t in tags {
-                        let chip_width = t.name.len() as f32 * 6.5 + 12.0;
+                        let chip_width = crate::fit::text_width(ui, &t.name, font_small()) + 12.0;
                         if content_x + chip_width + 30.0 < max_content_x {
-                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
+                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(chip_width, chip_h));
                             let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "t", t.name.as_str())), egui::Sense::click())
                                 .on_hover_text(format!("Tag: '{}'\nDouble-click to checkout, right-click for actions (including delete)", t.name));
                             let is_chip_hovered = chip_resp.hovered();
@@ -2139,9 +2170,9 @@ pub fn render_graph_canvas(
                 // (or never fetched) but still exists on a remote.
                 if let Some(remote_tags) = state.remote_tags_by_hash.get(row.hash.as_str()) {
                     for t in remote_tags {
-                        let chip_width = t.name.len() as f32 * 6.5 + 28.0;
+                        let chip_width = crate::fit::text_width(ui, &t.name, font_small()) + 28.0;
                         if content_x + chip_width + 30.0 < max_content_x {
-                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
+                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(chip_width, chip_h));
                             let remotes = t.remotes.join(", ");
                             let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "rt", t.name.as_str())), egui::Sense::click())
                                 .on_hover_text(format!("Tag '{}' exists only on {} (not in this repository).\nClick to restore it locally, right-click for more", t.name, remotes));
@@ -2204,9 +2235,9 @@ pub fn render_graph_canvas(
                                 .to_string()
                         });
                         let label_text = format!("wt: {}", label);
-                        let chip_width = label_text.len() as f32 * 6.8 + 24.0;
+                        let chip_width = crate::fit::text_width(ui, &label_text, font_small()) + 24.0;
                         if content_x + chip_width + 30.0 < max_content_x {
-                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
+                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(chip_width, chip_h));
                             row_painter.rect_filled(c_rect, CornerRadius::same(3), info().linear_multiply(0.22));
                             row_painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, info()), egui::epaint::StrokeKind::Inside);
                             let ic_rect = Rect::from_min_size(pos2(c_rect.left() + 4.0, c_rect.center().y - 6.0), vec2(12.0, 12.0));
@@ -2221,9 +2252,9 @@ pub fn render_graph_canvas(
                 if let Some(stashes) = state.stashes_by_hash.get(row.hash.as_str()) {
                     for s in stashes {
                         let label_text = &s.r#ref;
-                        let chip_width = label_text.len() as f32 * 7.0 + 26.0;
+                        let chip_width = crate::fit::text_width(ui, label_text, font_small()) + 26.0;
                         if content_x + chip_width + 30.0 < max_content_x {
-                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - 9.0), vec2(chip_width, 18.0));
+                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(chip_width, chip_h));
                             let chip_resp = ui.interact(
                                 c_rect,
                                 ui.make_persistent_id((row.hash.as_str(), "stash", s.r#ref.as_str())),
@@ -2576,7 +2607,7 @@ mod tests {
 
     #[test]
     fn responsive_graph_columns_fit_the_available_width() {
-        let columns = calculate_graph_columns(420.0, 200.0, 130.0, 85.0, 68.0, true, true, true);
+        let columns = calculate_graph_columns(420.0, 200.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
         let used_width = columns.graph_width
             + columns.author_width
             + columns.date_width
@@ -2591,7 +2622,7 @@ mod tests {
 
     #[test]
     fn responsive_graph_columns_hide_author_before_date_and_sha() {
-        let columns = calculate_graph_columns(200.0, 160.0, 130.0, 85.0, 68.0, true, true, true);
+        let columns = calculate_graph_columns(200.0, 160.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
 
         assert!(!columns.show_author);
         assert!(!columns.show_date);
@@ -2601,8 +2632,8 @@ mod tests {
 
     #[test]
     fn responsive_graph_columns_restore_user_columns_when_width_grows() {
-        let compact = calculate_graph_columns(200.0, 160.0, 130.0, 85.0, 68.0, true, true, true);
-        let expanded = calculate_graph_columns(800.0, 160.0, 130.0, 85.0, 68.0, true, true, true);
+        let compact = calculate_graph_columns(200.0, 160.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        let expanded = calculate_graph_columns(800.0, 160.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
 
         assert!(!compact.show_author);
         assert!(expanded.show_author);

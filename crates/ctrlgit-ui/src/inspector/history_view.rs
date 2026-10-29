@@ -134,7 +134,7 @@ pub fn render_file_history(
             .font(font_small())
             .color(text_dim()),
         );
-        let row_h = 44.0;
+        let row_h = ui_px(44.0);
         egui::ScrollArea::vertical().id_salt(("file_history_list", &state.path)).auto_shrink([false, false]).show_rows(
             ui,
             row_h,

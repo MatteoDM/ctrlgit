@@ -68,7 +68,7 @@ pub fn operation_message_key(repo: &RepoState, kind: &str) -> String {
 
 /// One file row: badge, path, selection highlight. Returns the row's response.
 fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, selected: bool) -> egui::Response {
-    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
     if selected {
         paint_azzurrino_selection(ui.painter(), row);
     } else if response.hovered() {
@@ -233,10 +233,20 @@ pub fn render_operation_panel(
                 ui.add_space(4.0);
             }
             let spacing = ui.spacing().item_spacing.x;
-            let half = ((ui.available_width() - spacing) / 2.0).max(60.0);
-            ui.horizontal(|ui| {
+            let abort_label = format!("Abort {}", title.split(' ').next().unwrap_or("Operation"));
+            // Side by side when both labels fit in half the panel, else one above the other.
+            let widest = crate::fit::text_width(ui, &finish_label, font_body())
+                .max(crate::fit::text_width(ui, &abort_label, font_body()))
+                + 24.0;
+            let half = (ui.available_width() - spacing) / 2.0;
+            let (width, layout) = if half >= widest {
+                (half, egui::Layout::left_to_right(egui::Align::Center))
+            } else {
+                (ui.available_width(), egui::Layout::top_down(egui::Align::Min))
+            };
+            ui.with_layout(layout, |ui| {
                 let can_finish = conflicts.is_empty() && !state.operation_summary.trim().is_empty();
-                let finish = primary_button(ui, &finish_label, can_finish, half).on_disabled_hover_text(
+                let finish = primary_button(ui, &finish_label, can_finish, width).on_disabled_hover_text(
                     if conflicts.is_empty() {
                         "Write a commit summary first"
                     } else {
@@ -251,8 +261,7 @@ pub fn render_operation_panel(
                         skip_hooks: false,
                     });
                 }
-                let abort_label = format!("Abort {}", title.split(' ').next().unwrap_or("Operation"));
-                if danger_button(ui, &abort_label, half)
+                if danger_button(ui, &abort_label, width)
                     .on_hover_text("Stop and return to the state before it started")
                     .clicked()
                 {
