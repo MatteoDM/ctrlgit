@@ -6675,6 +6675,36 @@ fn e2e_the_sidebar_steps_aside_while_a_diff_is_open() {
 }
 
 #[test]
+fn e2e_the_sidebar_steps_aside_while_two_commits_are_compared() {
+    run_isolated("e2e_the_sidebar_steps_aside_while_two_commits_are_compared", |area| {
+        // The comparison is a diff too: it gets the width the file diffs get.
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        assert!(d.app.is_sidebar_visible() && d.has("LOCAL"));
+        open_compare(&mut d);
+        assert!(!d.app.is_sidebar_visible());
+        assert!(!d.has("LOCAL"), "the sidebar is not drawn");
+
+        // Shown by hand, it stays until the comparison is left.
+        d.key(Key::B, Modifiers::COMMAND | Modifiers::SHIFT);
+        d.settle();
+        assert!(d.app.is_sidebar_visible() && d.has("LOCAL"));
+        d.click_label("Graph");
+        d.settle();
+        assert!(d.app.is_sidebar_visible() && d.has("LOCAL"), "back with the graph");
+        open_compare(&mut d);
+        assert!(!d.app.is_sidebar_visible(), "hidden again for the next comparison");
+        assert!(d.app.config.show_sidebar, "the sidebar setting itself is untouched");
+
+        // Off in Settings: the sidebar stays.
+        d.click_label("Graph");
+        d.app.config.diff_hide_sidebar = false;
+        open_compare(&mut d);
+        assert!(d.app.is_sidebar_visible());
+    });
+}
+
+#[test]
 fn e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file() {
     run_isolated("e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file", |area| {
         // GitKraken keeps the line you are reading; CtrlGit kept the offset in points, so a new

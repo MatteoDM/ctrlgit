@@ -21,6 +21,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   system terminal.
 
 ### Changed
+- The left sidebar also steps aside in the Compare tab, as it does while a file's diff is open,
+  and comes back with the graph; `Ctrl + Shift + B` shows it for that comparison (*Settings →
+  Appearance → Hide Left Sidebar in File Views*).
 - New default proportions: the interface text is 16 px and the code 14 px, and the zoom counts
   from a larger base, so 100% is the former 110%. Settings saved with the old defaults (120%,
   13, 12) take the new ones; any other zoom keeps its size on screen and shows its new

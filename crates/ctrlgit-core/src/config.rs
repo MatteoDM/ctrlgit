@@ -278,8 +278,8 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.conflicts.hideSidebar", default = "default_true")]
     pub conflicts_hide_sidebar: bool,
 
-    /// Hide the left sidebar while a file's diff, contents or history fill the centre, as
-    /// GitKraken does; it comes back with the graph.
+    /// Hide the left sidebar while a file's diff, contents or history, or the Compare tab, fill
+    /// the centre, as GitKraken does; it comes back with the graph.
     #[serde(rename = "ctrlgit.diff.hideSidebar", default = "default_true")]
     pub diff_hide_sidebar: bool,
 

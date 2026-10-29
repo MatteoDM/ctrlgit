@@ -1720,7 +1720,7 @@ fn render_appearance_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Hide Left Sidebar in File Views",
-                    "Hide the left sidebar while a diff, a file or its history fills the centre; it comes back with the graph (Esc)",
+                    "Hide the left sidebar while a diff, a file, its history or a comparison fills the centre; it comes back with the graph (Esc)",
                     &mut config.diff_hide_sidebar,
                 );
                 changed |= setting_slider_row(
@@ -2318,7 +2318,7 @@ fn render_diff_blame_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Hide left sidebar in file views",
-                    "Collapse the left navigation sidebar while a diff, a file or its history fills the centre",
+                    "Collapse the left navigation sidebar while a diff, a file, its history or a comparison fills the centre",
                     &mut config.diff_hide_sidebar,
                 );
             },

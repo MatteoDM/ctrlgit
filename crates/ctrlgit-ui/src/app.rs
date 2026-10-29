@@ -2606,7 +2606,7 @@ impl CtrlGitApp {
     /// Whether the left sidebar should be shown in the current view. During conflict resolution in
     /// the merge editor, it is hidden by default (`ctrlgit.conflicts.hideSidebar`) to give the
     /// side-by-side panes maximum horizontal space, unless manually toggled on; likewise while a
-    /// file's diff, contents or history fill the centre (`ctrlgit.diff.hideSidebar`).
+    /// file's diff, contents or history, or a comparison, fill the centre (`ctrlgit.diff.hideSidebar`).
     pub fn is_sidebar_visible(&self) -> bool {
         if self.active_tab == AppTab::Settings {
             return true;
@@ -2624,12 +2624,17 @@ impl CtrlGitApp {
         self.config.show_sidebar
     }
 
-    /// Whether a file fills the centre in place of the graph: its diff, its contents or its
-    /// history.
+    /// Whether code fills the centre in place of the graph: a file's diff, its contents or its
+    /// history, or the diff between two commits of the Compare tab.
     fn code_view_open(&self) -> bool {
-        self.active_tab == AppTab::Graph
-            && self.rebase_editor.is_none()
-            && (self.inspector_state.selected_file.is_some() || self.editor_file_path.is_some())
+        match self.active_tab {
+            AppTab::Compare => true,
+            AppTab::Graph => {
+                self.rebase_editor.is_none()
+                    && (self.inspector_state.selected_file.is_some() || self.editor_file_path.is_some())
+            }
+            _ => false,
+        }
     }
 
     fn toggle_sidebar(&mut self) {
