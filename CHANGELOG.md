@@ -21,6 +21,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Solo mode also shows the stashes made on a commit of the soloed history, in the graph like
   any other stash, and they can be selected as usual.
 
+### Fixed
+- The credentials dialog shows the account as it was typed (`me@mail.com@github.com`), not
+  percent-encoded as git writes it (`me%40mail.com@github.com`).
+
 ## [0.10.0] - 2026-10-28
 
 ### Added

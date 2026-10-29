@@ -93,12 +93,13 @@ pub fn classify(prompt: &str, hint: Option<&str>) -> PromptKind {
     }
     let text = prompt.trim();
     let lower = text.to_lowercase();
-    // git: "Username for 'https://host': ", "Password for 'https://user@host': ".
+    // git: "Username for 'https://host': ", "Password for 'https://user@host': ", the URL
+    // percent-encoded ("me%40mail.com@host"): shown as the user typed it.
     if let Some(rest) = text.strip_prefix("Username for ") {
-        return PromptKind::Username { url: quoted(rest).unwrap_or_else(|| unquoted(rest)) };
+        return PromptKind::Username { url: percent_decoded(&quoted(rest).unwrap_or_else(|| unquoted(rest))) };
     }
     if let Some(rest) = text.strip_prefix("Password for ") {
-        return PromptKind::Password { account: quoted(rest).unwrap_or_else(|| unquoted(rest)) };
+        return PromptKind::Password { account: percent_decoded(&quoted(rest).unwrap_or_else(|| unquoted(rest))) };
     }
     // ssh: "The authenticity of host 'h (1.2.3.4)' can't be established.\nED25519 key fingerprint
     // is SHA256:….\n…\nAre you sure you want to continue connecting (yes/no/[fingerprint])? "
@@ -146,6 +147,29 @@ fn quoted(text: &str) -> Option<String> {
 
 fn unquoted(text: &str) -> String {
     text.trim().trim_end_matches(':').trim().to_string()
+}
+
+/// `text` with its `%XX` sequences decoded; one that is not, or not UTF-8, is left as it is.
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes.get(i + 1..i + 3).filter(|_| bytes[i] == b'%').and_then(|hex| {
+            std::str::from_utf8(hex).ok().and_then(|hex| u8::from_str_radix(hex, 16).ok())
+        });
+        match byte {
+            Some(byte) => {
+                decoded.push(byte);
+                i += 3;
+            }
+            None => {
+                decoded.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(decoded).unwrap_or_else(|_| text.to_string())
 }
 
 /// A question waiting for the user. Dropping it unanswered cancels it.
@@ -685,6 +709,14 @@ mod tests {
         assert_eq!(
             classify("Password for 'https://me@github.com': ", None),
             PromptKind::Password { account: "https://me@github.com".into() }
+        );
+        assert_eq!(
+            classify("Password for 'https://matteo%40example.com@github.com': ", None),
+            PromptKind::Password { account: "https://matteo@example.com@github.com".into() }
+        );
+        assert_eq!(
+            classify("Username for 'https://h/a%2Gb%': ", None),
+            PromptKind::Username { url: "https://h/a%2Gb%".into() }
         );
         assert_eq!(
             classify("Enter passphrase for key '/home/me/.ssh/id_ed25519': ", None),
