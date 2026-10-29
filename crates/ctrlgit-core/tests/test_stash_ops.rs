@@ -195,3 +195,31 @@ fn stash_apply_file_restores_added_and_untracked_files() {
     // Already there: git refuses to overwrite it.
     assert!(stash_apply_file(root, &stash, &change("A", "[u]*.txt"), true).is_err());
 }
+
+#[test]
+fn solo_mode_shows_the_stashes_made_on_its_history() {
+    use ctrlgit_core::config::CtrlGitConfig;
+    use ctrlgit_core::repo::assemble_repo_state;
+    use ctrlgit_core::types::Scope;
+
+    let repo = initialized_repo();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+    git(repo.path(), &["checkout", "-qb", "topic"]);
+    std::fs::write(repo.path().join("tracked.txt"), "on topic\n").expect("modify tracked file");
+    git(repo.path(), &["stash", "push", "-qm", "on topic"]);
+    let on_topic = git(repo.path(), &["rev-parse", "stash@{0}"]).trim().to_string();
+    git(repo.path(), &["commit", "-q", "--allow-empty", "-m", "topic work"]);
+    git(repo.path(), &["checkout", "-q", "-"]);
+    git(repo.path(), &["commit", "-q", "--allow-empty", "-m", "main work"]);
+    std::fs::write(repo.path().join("tracked.txt"), "on main\n").expect("modify tracked file");
+    git(repo.path(), &["stash", "push", "-qm", "on main"]);
+    let on_main = git(repo.path(), &["rev-parse", "stash@{0}"]).trim().to_string();
+
+    let scope = Scope::Refs { refs: vec!["refs/heads/topic".into()] };
+    let state = assemble_repo_state(root, 50, None, Some(&scope), &CtrlGitConfig::default())
+        .expect("assemble solo graph");
+    let hashes: Vec<&str> = state.rows.iter().map(|row| row.hash.as_str()).collect();
+    assert!(hashes.contains(&on_topic.as_str()), "stash on the soloed history: {hashes:?}");
+    assert!(!hashes.contains(&on_main.as_str()), "stash on another branch only");
+    assert_eq!(hashes.len(), 3, "base, topic work, its stash; not main work: {hashes:?}");
+}

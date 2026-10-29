@@ -340,78 +340,92 @@ fn assemble_repo_state_with_status(
         // Fetch enough rows to survive filtering synthetic stash snapshots,
         // plus one visible sentinel row to determine whether more exists.
         let count_to_fetch = limit + internal_stash_hashes.len() + 1;
-        let count_arg = format!("--max-count={}", count_to_fetch);
-        let mut log_args: Vec<String> = vec![
-            "log".to_string(),
-            "-z".to_string(),
-            count_arg,
-            format!("--format={}", LOG_FORMAT),
-        ];
+        let walk = |scope: Option<&Scope>| -> Vec<Commit> {
+            let count_arg = format!("--max-count={}", count_to_fetch);
+            let mut log_args: Vec<String> = vec![
+                "log".to_string(),
+                "-z".to_string(),
+                count_arg,
+                format!("--format={}", LOG_FORMAT),
+            ];
 
-        let mut path_arg: Option<String> = None;
-        if let Some(f) = filter {
-            match f {
-                Filter::Path { path, .. } => {
-                    log_args.push("--parents".to_string());
-                    path_arg = Some(path.clone());
-                }
-                Filter::Ref { r#ref, .. } => {
-                    log_args.push(r#ref.clone());
-                }
-                Filter::Message { .. } => unreachable!(),
-                Filter::Author { query } => {
-                    // Text, not a regular expression: `[bot]` matches "[bot]" only.
-                    log_args.push("--fixed-strings".to_string());
-                    log_args.push(format!("--author={}", query));
-                }
-                Filter::Pickaxe { query } => {
-                    log_args.push("-S".to_string());
-                    log_args.push(query.clone());
-                }
-                Filter::Regex { query } => {
-                    log_args.push("-G".to_string());
-                    log_args.push(query.clone());
+            let mut path_arg: Option<String> = None;
+            if let Some(f) = filter {
+                match f {
+                    Filter::Path { path, .. } => {
+                        log_args.push("--parents".to_string());
+                        path_arg = Some(path.clone());
+                    }
+                    Filter::Ref { r#ref, .. } => {
+                        log_args.push(r#ref.clone());
+                    }
+                    Filter::Message { .. } => unreachable!(),
+                    Filter::Author { query } => {
+                        // Text, not a regular expression: `[bot]` matches "[bot]" only.
+                        log_args.push("--fixed-strings".to_string());
+                        log_args.push(format!("--author={}", query));
+                    }
+                    Filter::Pickaxe { query } => {
+                        log_args.push("-S".to_string());
+                        log_args.push(query.clone());
+                    }
+                    Filter::Regex { query } => {
+                        log_args.push("-G".to_string());
+                        log_args.push(query.clone());
+                    }
                 }
             }
-        }
 
-        if !matches!(filter, Some(Filter::Ref { .. })) {
-            match scope {
-                Some(Scope::Current) => {
-                    log_args.push("HEAD".to_string());
-                    for s in stashes.iter().take(25) {
-                        log_args.push(s.hash.clone());
+            if !matches!(filter, Some(Filter::Ref { .. })) {
+                match scope {
+                    Some(Scope::Current) => {
+                        log_args.push("HEAD".to_string());
+                        for s in stashes.iter().take(25) {
+                            log_args.push(s.hash.clone());
+                        }
+                    }
+                    Some(Scope::Local) => {
+                        log_args.push("--branches".to_string());
+                        for s in stashes.iter().take(25) {
+                            log_args.push(s.hash.clone());
+                        }
+                    }
+                    Some(Scope::Refs { refs }) => {
+                        for r in refs {
+                            log_args.push(r.clone());
+                        }
+                    }
+                    None => {
+                        add_user_history_refs(&mut log_args, &stashes[..stashes.len().min(25)]);
                     }
                 }
-                Some(Scope::Local) => {
-                    log_args.push("--branches".to_string());
-                    for s in stashes.iter().take(25) {
-                        log_args.push(s.hash.clone());
-                    }
-                }
-                Some(Scope::Refs { refs }) => {
-                    for r in refs {
-                        log_args.push(r.clone());
-                    }
-                }
+            }
+
+            if let Some(p) = path_arg {
+                log_args.push("--".to_string());
+                log_args.push(p);
+            }
+
+            match graph_log_inproc(root, filter, scope, &stashes, count_to_fetch) {
+                Some(commits) => commits,
                 None => {
-                    add_user_history_refs(&mut log_args, &stashes[..stashes.len().min(25)]);
+                    let str_log_args: Vec<&str> = log_args.iter().map(|s| s.as_str()).collect();
+                    parse_log(&git_exec(root, &str_log_args).unwrap_or_default())
                 }
-            }
-        }
-
-        if let Some(p) = path_arg {
-            log_args.push("--".to_string());
-            log_args.push(p);
-        }
-
-        let mut parsed = match graph_log_inproc(root, filter, scope, &stashes, count_to_fetch) {
-            Some(commits) => commits,
-            None => {
-                let str_log_args: Vec<&str> = log_args.iter().map(|s| s.as_str()).collect();
-                parse_log(&git_exec(root, &str_log_args).unwrap_or_default())
             }
         };
+        let mut parsed = walk(scope);
+        // Solo mode walks only the soloed refs; a stash made on a commit of that history is
+        // part of it too, so the walk is repeated with it as one more tip.
+        if let Some(Scope::Refs { refs }) = scope
+            && !matches!(filter, Some(Filter::Ref { .. }))
+        {
+            let based = stashes_based_on(&stashes, &parsed);
+            if !based.is_empty() {
+                let refs = refs.iter().cloned().chain(based).collect();
+                parsed = walk(Some(&Scope::Refs { refs }));
+            }
+        }
         parsed.retain(|commit| !internal_stash_hashes.contains(&commit.hash));
         let more = parsed.len() > limit;
         parsed.truncate(limit);
@@ -517,6 +531,17 @@ fn children_before_parents(commits: Vec<Commit>) -> Vec<Commit> {
     drop(index);
     let mut slots: Vec<Option<Commit>> = commits.into_iter().map(Some).collect();
     order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
+/// The stashes (of the first 25, as the other scopes walk) whose base commit is in `commits`.
+fn stashes_based_on(stashes: &[Stash], commits: &[Commit]) -> Vec<String> {
+    let loaded: HashSet<&str> = commits.iter().map(|c| c.hash.as_str()).collect();
+    stashes
+        .iter()
+        .take(25)
+        .filter(|s| s.parent_hash.as_deref().is_some_and(|p| loaded.contains(p)))
+        .map(|s| s.hash.clone())
+        .collect()
 }
 
 fn internal_stash_commit_hashes(stashes: &[Stash]) -> HashSet<String> {

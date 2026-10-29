@@ -12,6 +12,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- Solo mode also shows the stashes made on a commit of the soloed history, in the graph like
+  any other stash, and they can be selected as usual.
+
 ## [0.10.0] - 2026-10-28
 
 ### Added
