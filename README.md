@@ -322,6 +322,8 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.graph.initialLoadCommits": 1000,
   "ctrlgit.graph.showAuthor": true,
   "ctrlgit.graph.showDate": true,
+  "ctrlgit.graph.dateFormat": "yyyy-mm-dd",
+  "ctrlgit.graph.timeFormat": "none",
   "ctrlgit.graph.showSha": true,
   "ctrlgit.graph.branchLabelColors": true,
   "ctrlgit.diff.style": "unified",

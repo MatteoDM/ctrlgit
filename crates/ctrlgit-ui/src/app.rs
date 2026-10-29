@@ -835,6 +835,8 @@ impl CtrlGitApp {
             show_author: config.show_author,
             show_date: config.show_date,
             show_sha: config.show_sha,
+            date_format: config.graph_date_format.clone(),
+            time_format: config.graph_time_format.clone(),
             ..Default::default()
         };
 
@@ -7070,6 +7072,8 @@ impl eframe::App for CtrlGitApp {
             self.graph_state.show_author = self.config.show_author;
             self.graph_state.show_date = self.config.show_date;
             self.graph_state.show_sha = self.config.show_sha;
+            self.graph_state.date_format.clone_from(&self.config.graph_date_format);
+            self.graph_state.time_format.clone_from(&self.config.graph_time_format);
         } else if self.config.graph_width != self.graph_state.custom_graph_width
             || (self.config.author_width - self.graph_state.author_width).abs() > 0.5
             || (self.config.date_width - self.graph_state.date_width).abs() > 0.5

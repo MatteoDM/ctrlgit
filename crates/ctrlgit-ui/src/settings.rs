@@ -1494,6 +1494,52 @@ fn render_git_executable_row(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mu
     changed
 }
 
+/// The day order and the clock of the graph's Date column, with how a commit made now looks.
+fn render_date_format_rows(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
+    let mut changed = false;
+    ui.add_space(4.0);
+    setting_label(ui, "Date format", "How the Date column writes a commit's day");
+    ui.horizontal_wrapped(|ui| {
+        for (value, label) in [
+            ("yyyy-mm-dd", "yyyy-mm-dd"),
+            ("dd/mm/yyyy", "dd/mm/yyyy"),
+            ("mm/dd/yyyy", "mm/dd/yyyy"),
+        ] {
+            changed |= ui
+                .radio_value(&mut config.graph_date_format, value.to_string(), label)
+                .changed();
+        }
+    });
+    ui.add_space(4.0);
+    setting_label(
+        ui,
+        "Time",
+        "The time after the day, in this computer's time zone",
+    );
+    ui.horizontal_wrapped(|ui| {
+        for (value, label) in [
+            ("none", "No time"),
+            ("24h", "24-hour (HH:mm)"),
+            ("12h", "12-hour (hh:mm AM/PM)"),
+        ] {
+            changed |= ui
+                .radio_value(&mut config.graph_time_format, value.to_string(), label)
+                .changed();
+        }
+    });
+    let pattern =
+        crate::graph::canvas::commit_date_pattern(&config.graph_date_format, &config.graph_time_format);
+    ui.label(
+        egui::RichText::new(format!(
+            "Example: {}",
+            chrono::Local::now().format(&pattern)
+        ))
+        .font(font_small())
+        .color(text_muted()),
+    );
+    changed
+}
+
 /// A setting's title and description on their own lines, for rows whose controls sit below.
 fn setting_label(ui: &mut Ui, title: &str, desc: &str) {
     ui.label(
@@ -2108,6 +2154,12 @@ fn render_graph_view_section(
             "column",
             "author",
             "date",
+            "time",
+            "format",
+            "clock",
+            "12h",
+            "24h",
+            "am/pm",
             "sha",
             "hash",
             "visibility",
@@ -2152,6 +2204,7 @@ fn render_graph_view_section(
                         60.0..=220.0,
                         " px",
                     );
+                    changed |= render_date_format_rows(ui, config);
                 }
 
                 ui.add_space(4.0);

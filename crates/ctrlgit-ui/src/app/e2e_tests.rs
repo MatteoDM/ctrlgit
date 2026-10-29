@@ -2193,6 +2193,44 @@ fn e2e_settings_can_disable_a_confirmation_and_the_action_runs_directly() {
 }
 
 #[test]
+fn e2e_settings_choose_how_the_date_column_writes_day_and_time() {
+    run_isolated(
+        "e2e_settings_choose_how_the_date_column_writes_day_and_time",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let head_date = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.rows.iter().find(|row| row.date > 0))
+                .map(|row| row.date)
+                .expect("a commit in the graph");
+            let local = chrono::DateTime::from_timestamp(head_date, 0)
+                .expect("commit time")
+                .with_timezone(&chrono::Local);
+            assert!(d.texts.iter().any(|hit| hit.text == local.format("%Y-%m-%d").to_string()));
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Graph View");
+            d.click_label("dd/mm/yyyy");
+            d.click_label("12-hour (hh:mm AM/PM)");
+            assert_eq!(d.app.config.graph_date_format, "dd/mm/yyyy");
+            assert_eq!(d.app.config.graph_time_format, "12h");
+            d.key(Key::Escape, Modifiers::NONE);
+            assert_eq!(d.app.active_tab, AppTab::Graph);
+
+            d.settle();
+            let expected = local.format("%d/%m/%Y %I:%M %p").to_string();
+            assert!(
+                d.texts.iter().any(|hit| hit.text == expected),
+                "the Date column shows `{expected}`"
+            );
+        },
+    );
+}
+
+#[test]
 fn e2e_the_interface_font_size_is_set_apart_from_the_code() {
     run_isolated(
         "e2e_the_interface_font_size_is_set_apart_from_the_code",

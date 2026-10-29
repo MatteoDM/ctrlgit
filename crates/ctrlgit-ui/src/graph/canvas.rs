@@ -334,8 +334,34 @@ pub struct GraphCanvasState {
     pub show_author: bool,
     pub show_date: bool,
     pub show_sha: bool,
+    /// How the Date column writes a commit's day and time (`ctrlgit.graph.dateFormat` and
+    /// `ctrlgit.graph.timeFormat`).
+    pub date_format: String,
+    pub time_format: String,
     /// The commits the graph search found; the others are dimmed while it is on.
     pub search_matches: Option<HashSet<String>>,
+}
+
+/// The chrono pattern of the Date column for the `ctrlgit.graph.dateFormat` and
+/// `ctrlgit.graph.timeFormat` settings; an unknown value falls back to the default.
+pub fn commit_date_pattern(date_format: &str, time_format: &str) -> String {
+    let day = match date_format {
+        "dd/mm/yyyy" => "%d/%m/%Y",
+        "mm/dd/yyyy" => "%m/%d/%Y",
+        _ => "%Y-%m-%d",
+    };
+    match time_format {
+        "24h" => format!("{day} %H:%M"),
+        "12h" => format!("{day} %I:%M %p"),
+        _ => day.to_string(),
+    }
+}
+
+/// A commit's time in the computer's time zone, as `pattern` writes it.
+fn format_commit_date(timestamp: i64, pattern: &str) -> String {
+    chrono::DateTime::from_timestamp(timestamp, 0)
+        .map(|dt| dt.with_timezone(&chrono::Local).format(pattern).to_string())
+        .unwrap_or_default()
 }
 
 impl Default for GraphCanvasState {
@@ -372,6 +398,8 @@ impl Default for GraphCanvasState {
             show_author: true,
             show_date: true,
             show_sha: true,
+            date_format: "yyyy-mm-dd".to_string(),
+            time_format: "none".to_string(),
             search_matches: None,
         }
     }
@@ -613,7 +641,12 @@ pub fn render_graph_canvas(
     // The date and the hash are as wide as they need at the interface's font size; a name is
     // shortened instead, so the commit message keeps its room.
     let scale = ui_font_scale();
-    let date_fit = crate::fit::text_width(ui, "0000-00-00", font_small()) + 16.0;
+    let date_pattern = commit_date_pattern(&state.date_format, &state.time_format);
+    let date_sample = chrono::NaiveDate::from_ymd_opt(2000, 12, 28)
+        .and_then(|day| day.and_hms_opt(20, 58, 0))
+        .map(|at| at.format(&date_pattern).to_string())
+        .unwrap_or_default();
+    let date_fit = crate::fit::text_width(ui, &date_sample, font_small()) + 16.0;
     let sha_fit = crate::fit::text_width(ui, "0000000", font_code()) + 16.0;
     let columns = calculate_graph_columns(
         available_w,
@@ -1778,9 +1811,7 @@ pub fn render_graph_canvas(
                 if columns.show_date && columns.date_width > 0.0 {
                     let col_w = columns.date_width;
                     let left_x = (right_cursor - col_w).max(rect.left());
-                    let date_str = chrono::DateTime::from_timestamp(row.date, 0)
-                        .map(|dt| dt.format("%Y-%m-%d").to_string())
-                        .unwrap_or_default();
+                    let date_str = format_commit_date(row.date, &date_pattern);
                     let clip = Rect::from_min_max(pos2(left_x, rect.top()), pos2(right_cursor, rect.bottom()));
                     crate::fit::paint_elided(
                         &row_painter.with_clip_rect(clip),
@@ -2577,6 +2608,19 @@ pub fn render_graph_canvas(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_date_column_pattern_follows_the_day_order_and_the_clock() {
+        let at = chrono::NaiveDate::from_ymd_opt(2026, 3, 7)
+            .and_then(|day| day.and_hms_opt(14, 5, 0))
+            .expect("valid time");
+        let show = |date: &str, time: &str| at.format(&commit_date_pattern(date, time)).to_string();
+        assert_eq!(show("yyyy-mm-dd", "none"), "2026-03-07");
+        assert_eq!(show("dd/mm/yyyy", "none"), "07/03/2026");
+        assert_eq!(show("mm/dd/yyyy", "24h"), "03/07/2026 14:05");
+        assert_eq!(show("dd/mm/yyyy", "12h"), "07/03/2026 02:05 PM");
+        assert_eq!(show("whatever", "never"), "2026-03-07");
+    }
     use ctrlgit_core::types::{Branch, GraphRow, RepoState, Row};
 
     #[test]

@@ -387,6 +387,15 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.graph.showSha", default = "default_true")]
     pub show_sha: bool,
 
+    /// How the graph's Date column writes the day: "yyyy-mm-dd", "dd/mm/yyyy" or "mm/dd/yyyy".
+    #[serde(rename = "ctrlgit.graph.dateFormat", default = "default_graph_date_format")]
+    pub graph_date_format: String,
+
+    /// The time after the day in the graph's Date column: "none", "24h" (14:05) or
+    /// "12h" (02:05 PM).
+    #[serde(rename = "ctrlgit.graph.timeFormat", default = "default_graph_time_format")]
+    pub graph_time_format: String,
+
     #[serde(rename = "ctrlgit.recentRepos", default)]
     pub recent_repos: Vec<String>,
 
@@ -555,6 +564,16 @@ impl AppConfig {
 
         if !matches!(self.diff_style.as_str(), "unified" | "side-by-side") {
             self.diff_style = default_diff_style();
+            repaired = true;
+        }
+
+        if !GRAPH_DATE_FORMATS.contains(&self.graph_date_format.as_str()) {
+            self.graph_date_format = default_graph_date_format();
+            repaired = true;
+        }
+
+        if !GRAPH_TIME_FORMATS.contains(&self.graph_time_format.as_str()) {
+            self.graph_time_format = default_graph_time_format();
             repaired = true;
         }
 
@@ -742,6 +761,17 @@ fn default_pull_mode() -> String {
 fn default_false() -> bool {
     false
 }
+/// The values `graph_date_format` takes.
+pub const GRAPH_DATE_FORMATS: [&str; 3] = ["yyyy-mm-dd", "dd/mm/yyyy", "mm/dd/yyyy"];
+/// The values `graph_time_format` takes.
+pub const GRAPH_TIME_FORMATS: [&str; 3] = ["none", "24h", "12h"];
+
+fn default_graph_date_format() -> String {
+    "yyyy-mm-dd".to_string()
+}
+fn default_graph_time_format() -> String {
+    "none".to_string()
+}
 fn default_diff_style() -> String {
     "unified".to_string()
 }
@@ -866,6 +896,8 @@ impl Default for AppConfig {
             show_author: default_true(),
             show_date: default_true(),
             show_sha: default_true(),
+            graph_date_format: default_graph_date_format(),
+            graph_time_format: default_graph_time_format(),
             recent_repos: Vec::new(),
             repo_groups: Vec::new(),
             last_opened_repo: None,
@@ -1225,6 +1257,27 @@ mod tests {
         // Saved by this version: the zoom is already relative and stays as it is.
         let (config, _) = parse_config(r#"{"ctrlgit.configVersion": 3, "ctrlgit.ui.zoomFactor": 1.2}"#);
         assert_eq!(config.ui_zoom_factor, 1.2);
+    }
+
+    #[test]
+    fn older_config_files_get_the_iso_date_without_time_and_unknown_formats_are_reset() {
+        let (config, _) = parse_config(r#"{"ctrlgit.graph.showDate": true}"#);
+        assert_eq!(config.graph_date_format, "yyyy-mm-dd");
+        assert_eq!(config.graph_time_format, "none");
+
+        let (config, repaired) = parse_config(
+            r#"{"ctrlgit.graph.dateFormat": "dd/mm/yyyy", "ctrlgit.graph.timeFormat": "12h"}"#,
+        );
+        assert!(!repaired);
+        assert_eq!(config.graph_date_format, "dd/mm/yyyy");
+        assert_eq!(config.graph_time_format, "12h");
+
+        let (config, repaired) = parse_config(
+            r#"{"ctrlgit.graph.dateFormat": "yy.mm.dd", "ctrlgit.graph.timeFormat": "36h"}"#,
+        );
+        assert!(repaired);
+        assert_eq!(config.graph_date_format, "yyyy-mm-dd");
+        assert_eq!(config.graph_time_format, "none");
     }
 
     #[test]

@@ -19,6 +19,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   shortcuts; drag to select and Ctrl+C to copy (Ctrl+C with nothing selected interrupts), drag
   its top edge to resize, and the ✕ slides it away. The toolbar's Terminal still opens the
   system terminal.
+- *Settings → Graph View → Date format / Time* chooses how the graph's Date column writes a
+  commit: `yyyy-mm-dd` (default), `dd/mm/yyyy` or `mm/dd/yyyy`, optionally followed by the time
+  as 24-hour `HH:mm` or 12-hour `hh:mm AM/PM` (`ctrlgit.graph.dateFormat`,
+  `ctrlgit.graph.timeFormat`).
 
 ### Changed
 - The left sidebar also steps aside in the Compare tab, as it does while a file's diff is open,
