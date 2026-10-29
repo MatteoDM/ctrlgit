@@ -1,0 +1,853 @@
+//! The integrated terminal: a shell in a pseudo-terminal, drawn in a drawer that slides up over
+//! the bottom of the graph area. It starts in the root of the open repository (or submodule)
+//! and starts again there when another one is opened.
+
+use crate::icons::{Codicon, codicon_icon_button, paint_codicon};
+use crate::theme::*;
+use egui::{
+    Color32, CursorIcon, Event, FontId, Key, Modifiers, Rect, Sense, Stroke, Ui, pos2, vec2,
+};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+const DEFAULT_HEIGHT: f32 = 280.0;
+const MIN_HEIGHT: f32 = 120.0;
+const HEADER_HEIGHT: f32 = 26.0;
+const PADDING: f32 = 6.0;
+const SCROLLBACK: usize = 5000;
+
+/// The text the terminal draws with: the editor's monospace font, at its size.
+fn terminal_font() -> FontId {
+    font_editor()
+}
+
+pub struct TerminalDrawerState {
+    pub is_open: bool,
+    pub height: f32,
+    session: Option<TerminalSession>,
+    /// Keys and clipboard events taken from the frame before the app's shortcuts saw them.
+    pending: Vec<Event>,
+    /// The cells dragged over, as (row, column) on the screen in view: anchor, then head.
+    selection: Option<((u16, u16), (u16, u16))>,
+    error: Option<String>,
+    /// Wheel movement not yet worth a whole row.
+    scroll_rest: f32,
+    /// Give the terminal the keyboard once it is drawn (it is not, the frame it opens).
+    focus_pending: bool,
+}
+
+impl Default for TerminalDrawerState {
+    fn default() -> Self {
+        Self {
+            is_open: false,
+            height: DEFAULT_HEIGHT,
+            session: None,
+            pending: Vec::new(),
+            selection: None,
+            error: None,
+            scroll_rest: 0.0,
+            focus_pending: false,
+        }
+    }
+}
+
+impl TerminalDrawerState {
+    pub fn id() -> egui::Id {
+        egui::Id::unique("integrated_terminal")
+    }
+
+    /// Opens the drawer and gives the terminal the keyboard.
+    pub fn open(&mut self) {
+        self.is_open = true;
+        self.focus_pending = true;
+        // A shell that could not start is tried again.
+        self.error = None;
+    }
+
+    pub fn toggle(&mut self) {
+        if self.is_open {
+            self.is_open = false;
+        } else {
+            self.open();
+        }
+    }
+
+    /// The text on the terminal's screen, row by row.
+    pub fn screen_text(&self) -> Option<String> {
+        self.session
+            .as_ref()
+            .map(|s| lock(&s.parser).screen().contents())
+    }
+
+    /// The directory the running shell started in.
+    pub fn session_cwd(&self) -> Option<&str> {
+        self.session.as_ref().map(|s| s.cwd.as_str())
+    }
+
+    /// While the terminal has the keyboard, takes this frame's keys, text and clipboard events
+    /// out of the input, so Escape, Ctrl+Z and the other shortcuts reach the shell, not CtrlGit.
+    pub fn capture_input(&mut self, ctx: &egui::Context) {
+        if !self.is_open || !ctx.memory(|m| m.has_focus(Self::id())) {
+            return;
+        }
+        ctx.input_mut(|input| {
+            let mut kept = Vec::with_capacity(input.events.len());
+            for event in input.events.drain(..) {
+                match event {
+                    Event::Key { .. }
+                    | Event::Text(_)
+                    | Event::Paste(_)
+                    | Event::Copy
+                    | Event::Cut => self.pending.push(event),
+                    other => kept.push(other),
+                }
+            }
+            input.events = kept;
+        });
+    }
+}
+
+/// Answers the terminal queries shells and programs wait on, which `vt100` only parses.
+#[derive(Default)]
+struct Replies {
+    out: Vec<u8>,
+    title: Option<String>,
+}
+
+impl vt100::Callbacks for Replies {
+    fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
+        self.title = Some(String::from_utf8_lossy(title).into_owned());
+    }
+
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        i1: Option<u8>,
+        _i2: Option<u8>,
+        params: &[&[u16]],
+        c: char,
+    ) {
+        let first = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
+        match (c, i1) {
+            // Primary and secondary device attributes.
+            ('c', None) if first == 0 => self.out.extend_from_slice(b"\x1b[?62;22c"),
+            ('c', Some(b'>')) => self.out.extend_from_slice(b"\x1b[>0;0;0c"),
+            // Device status and cursor position reports.
+            ('n', None) if first == 5 => self.out.extend_from_slice(b"\x1b[0n"),
+            ('n', None) if first == 6 => {
+                let (row, col) = screen.cursor_position();
+                self.out
+                    .extend_from_slice(format!("\x1b[{};{}R", row + 1, col + 1).as_bytes());
+            }
+            _ => {}
+        }
+    }
+}
+
+struct TerminalSession {
+    cwd: String,
+    parser: Arc<Mutex<vt100::Parser<Replies>>>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    master: Box<dyn MasterPty + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    exited: Arc<AtomicBool>,
+    size: (u16, u16),
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl TerminalSession {
+    fn spawn(ctx: &egui::Context, cwd: &str, rows: u16, cols: u16) -> Result<Self, String> {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| format!("Could not open a terminal: {e}"))?;
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.cwd(cwd);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| format!("Could not start the shell: {e}"))?;
+        drop(pair.slave);
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|e| format!("Could not read the terminal: {e}"))?;
+        let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(
+            pair.master
+                .take_writer()
+                .map_err(|e| format!("Could not write to the terminal: {e}"))?,
+        ));
+        let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
+            rows,
+            cols,
+            SCROLLBACK,
+            Replies::default(),
+        )));
+        let exited = Arc::new(AtomicBool::new(false));
+
+        let (thread_parser, thread_writer, thread_exited) =
+            (parser.clone(), writer.clone(), exited.clone());
+        let ctx = ctx.clone();
+        std::thread::Builder::new()
+            .name("terminal-reader".into())
+            .spawn(move || {
+                let mut buf = [0u8; 16 * 1024];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let replies = {
+                                let mut parser = lock(&thread_parser);
+                                parser.process(&buf[..n]);
+                                std::mem::take(&mut parser.callbacks_mut().out)
+                            };
+                            if !replies.is_empty() {
+                                let mut writer = lock(&thread_writer);
+                                let _ = writer.write_all(&replies);
+                                let _ = writer.flush();
+                            }
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+                thread_exited.store(true, Ordering::Relaxed);
+                ctx.request_repaint();
+            })
+            .map_err(|e| format!("Could not start the terminal reader: {e}"))?;
+
+        Ok(Self {
+            cwd: cwd.to_string(),
+            parser,
+            writer,
+            master: pair.master,
+            child,
+            exited,
+            size: (rows, cols),
+        })
+    }
+
+    fn write(&self, bytes: &[u8]) {
+        let mut writer = lock(&self.writer);
+        let _ = writer.write_all(bytes);
+        let _ = writer.flush();
+    }
+
+    fn resize(&mut self, rows: u16, cols: u16) {
+        if self.size == (rows, cols) {
+            return;
+        }
+        self.size = (rows, cols);
+        let _ = self.master.resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+        lock(&self.parser).screen_mut().set_size(rows, cols);
+    }
+
+    fn has_exited(&mut self) -> bool {
+        self.exited.load(Ordering::Relaxed) || matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+/// The 16 ANSI colors, taken from the theme so the shell matches the rest of the window.
+fn ansi_color(index: u8) -> Color32 {
+    let dark = mix(text_muted(), bg_primary(), 0.55);
+    let base = [
+        dark,
+        danger(),
+        success(),
+        warning(),
+        info(),
+        purple(),
+        mix(info(), success(), 0.5),
+        text_primary(),
+    ];
+    match index {
+        0..=7 => base[index as usize],
+        8 => text_muted(),
+        9..=14 => mix(base[(index - 8) as usize], text_bright(), 0.3),
+        15 => text_bright(),
+        16..=231 => {
+            let i = index - 16;
+            let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+            Color32::from_rgb(level(i / 36), level((i / 6) % 6), level(i % 6))
+        }
+        _ => {
+            let v = 8 + (index - 232) * 10;
+            Color32::from_rgb(v, v, v)
+        }
+    }
+}
+
+fn resolve_color(color: vt100::Color, default: Color32, bold: bool) -> Color32 {
+    match color {
+        vt100::Color::Default => default,
+        vt100::Color::Idx(i) if bold && i < 8 => ansi_color(i + 8),
+        vt100::Color::Idx(i) => ansi_color(i),
+        vt100::Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
+    }
+}
+
+/// Bytes a key sends to the shell, as xterm sends them.
+fn key_bytes(key: Key, modifiers: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
+    let csi = |s: &str| Some(format!("\x1b[{s}").into_bytes());
+    let cursor = |c: char| {
+        let m = 1 + modifiers.shift as u8 + 2 * modifiers.alt as u8 + 4 * modifiers.ctrl as u8;
+        if m > 1 {
+            Some(format!("\x1b[1;{m}{c}").into_bytes())
+        } else if app_cursor {
+            Some(format!("\x1bO{c}").into_bytes())
+        } else {
+            Some(format!("\x1b[{c}").into_bytes())
+        }
+    };
+    if modifiers.ctrl && !modifiers.alt {
+        let name = key.name();
+        if name.len() == 1 {
+            let c = name.as_bytes()[0].to_ascii_lowercase();
+            if c.is_ascii_lowercase() {
+                return Some(vec![c - b'a' + 1]);
+            }
+        }
+        match key {
+            Key::OpenBracket => return Some(vec![0x1b]),
+            Key::Backslash => return Some(vec![0x1c]),
+            Key::CloseBracket => return Some(vec![0x1d]),
+            Key::Space => return Some(vec![0]),
+            _ => {}
+        }
+    }
+    match key {
+        Key::Enter => Some(b"\r".to_vec()),
+        Key::Backspace if modifiers.ctrl || modifiers.alt => Some(b"\x1b\x7f".to_vec()),
+        Key::Backspace => Some(b"\x7f".to_vec()),
+        Key::Tab if modifiers.shift => csi("Z"),
+        Key::Tab => Some(b"\t".to_vec()),
+        Key::Escape => Some(b"\x1b".to_vec()),
+        Key::ArrowUp => cursor('A'),
+        Key::ArrowDown => cursor('B'),
+        Key::ArrowRight => cursor('C'),
+        Key::ArrowLeft => cursor('D'),
+        Key::Home => cursor('H'),
+        Key::End => cursor('F'),
+        Key::Insert => csi("2~"),
+        Key::Delete => csi("3~"),
+        Key::PageUp => csi("5~"),
+        Key::PageDown => csi("6~"),
+        Key::F1 => Some(b"\x1bOP".to_vec()),
+        Key::F2 => Some(b"\x1bOQ".to_vec()),
+        Key::F3 => Some(b"\x1bOR".to_vec()),
+        Key::F4 => Some(b"\x1bOS".to_vec()),
+        Key::F5 => csi("15~"),
+        Key::F6 => csi("17~"),
+        Key::F7 => csi("18~"),
+        Key::F8 => csi("19~"),
+        Key::F9 => csi("20~"),
+        Key::F10 => csi("21~"),
+        Key::F11 => csi("23~"),
+        Key::F12 => csi("24~"),
+        // Alt+letter: Escape, then the letter (egui sends no text for it).
+        _ if modifiers.alt && !modifiers.ctrl && key.name().len() == 1 => {
+            let c = key.name().as_bytes()[0];
+            let c = if modifiers.shift {
+                c
+            } else {
+                c.to_ascii_lowercase()
+            };
+            Some(vec![0x1b, c])
+        }
+        _ => None,
+    }
+}
+
+fn ordered(selection: ((u16, u16), (u16, u16))) -> ((u16, u16), (u16, u16)) {
+    let (a, b) = selection;
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+/// Shows the terminal at the bottom of `ui` (the graph area), sliding it in and out. The shell
+/// starts in `cwd`, the root of the open repository or submodule.
+pub fn render_terminal_drawer(ui: &mut Ui, state: &mut TerminalDrawerState, cwd: &str) {
+    let max_height = (ui.available_height() - 60.0).max(MIN_HEIGHT);
+    let height = state.height.clamp(MIN_HEIGHT, max_height);
+    let mut is_open = state.is_open;
+    egui::Panel::bottom("terminal_drawer_panel")
+        .exact_size(height)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(
+            egui::Frame::new()
+                .fill(diff_code_bg())
+                .stroke(Stroke::new(1.0, border())),
+        )
+        .show_collapsible(ui, &mut is_open, |ui| {
+            let panel_rect = ui.max_rect();
+            let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(panel_rect));
+            content_ui.shrink_clip_rect(panel_rect);
+            render_contents(&mut content_ui, state, cwd, max_height);
+            ui.advance_cursor_after_rect(panel_rect);
+        });
+    if !is_open {
+        state.is_open = false;
+    }
+    if !state.is_open {
+        state.pending.clear();
+    }
+}
+
+fn render_contents(ui: &mut Ui, state: &mut TerminalDrawerState, cwd: &str, max_height: f32) {
+    let rect = ui.max_rect();
+    let ctx = ui.ctx().clone();
+
+    // Resize handle along the top edge.
+    let handle_rect = Rect::from_min_size(rect.min, vec2(rect.width(), 6.0));
+    let handle = ui.interact(
+        handle_rect,
+        ui.scope_id().with("terminal_resize"),
+        Sense::click_and_drag(),
+    );
+    if handle.hovered() || handle.dragged() {
+        ctx.set_cursor_icon(CursorIcon::ResizeVertical);
+        ui.painter().line_segment(
+            [
+                pos2(handle_rect.left(), handle_rect.top() + 1.0),
+                pos2(handle_rect.right(), handle_rect.top() + 1.0),
+            ],
+            Stroke::new(2.5, accent()),
+        );
+    }
+    if handle.dragged() {
+        state.height = (state.height - handle.drag_delta().y).clamp(MIN_HEIGHT, max_height);
+    }
+    if handle.double_clicked() {
+        state.height = DEFAULT_HEIGHT;
+    }
+
+    // A shell for this repository: the first time, after it exited and Enter was pressed, or
+    // when another repository or submodule was opened.
+    if state.session.as_ref().is_some_and(|s| s.cwd != cwd) {
+        state.session = None;
+        state.selection = None;
+    }
+
+    let font = terminal_font();
+    let (cell_w, cell_h) = ctx.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
+    let grid_rect = Rect::from_min_max(
+        pos2(rect.left() + PADDING, rect.top() + HEADER_HEIGHT),
+        pos2(rect.right() - PADDING, rect.bottom() - PADDING),
+    );
+    let cols = ((grid_rect.width() / cell_w).floor() as u16).max(10);
+    let rows = ((grid_rect.height() / cell_h).floor() as u16).max(2);
+
+    if state.session.is_none() && state.error.is_none() && state.is_open {
+        match TerminalSession::spawn(&ctx, cwd, rows, cols) {
+            Ok(session) => state.session = Some(session),
+            Err(e) => state.error = Some(e),
+        }
+    }
+
+    let exited = state.session.as_mut().is_some_and(|s| s.has_exited());
+    let title = state
+        .session
+        .as_ref()
+        .and_then(|s| lock(&s.parser).callbacks().title.clone())
+        .filter(|t| !t.trim().is_empty());
+
+    // Header: icon, title, the folder the shell started in, and the close button.
+    let header_rect = Rect::from_min_max(
+        pos2(rect.left() + PADDING, rect.top() + 4.0),
+        pos2(rect.right() - PADDING, rect.top() + HEADER_HEIGHT - 2.0),
+    );
+    let mut header = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(header_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let (icon_rect, _) = header.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+    paint_codicon(header.painter(), icon_rect, Codicon::Terminal, accent());
+    header.label(
+        egui::RichText::new("Terminal")
+            .font(font_body())
+            .strong()
+            .color(text_bright()),
+    );
+    header.add_space(6.0);
+    let mut close = false;
+    header.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if codicon_icon_button(ui, Codicon::Close, 14.0, "Close the terminal").clicked() {
+            close = true;
+        }
+        let detail = if exited {
+            "exited — press Enter to start it again".to_string()
+        } else {
+            title.unwrap_or_else(|| cwd.to_string())
+        };
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(detail)
+                    .font(font_small())
+                    .color(text_muted()),
+            )
+            .truncate(),
+        );
+    });
+    if close {
+        state.is_open = false;
+        ctx.memory_mut(|m| m.surrender_focus(TerminalDrawerState::id()));
+        return;
+    }
+
+    // The grid: click to focus, drag to select, wheel to scroll back.
+    let response = ui.interact(
+        grid_rect,
+        TerminalDrawerState::id(),
+        Sense::click_and_drag(),
+    );
+    if response.clicked() || response.drag_started() || std::mem::take(&mut state.focus_pending) {
+        response.request_focus();
+    }
+    let focused = response.has_focus();
+    if focused {
+        ctx.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                TerminalDrawerState::id(),
+                egui::EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            )
+        });
+    }
+    if response.hovered() {
+        ctx.set_cursor_icon(CursorIcon::Text);
+    }
+
+    if let Some(error) = &state.error {
+        ui.painter().text(
+            grid_rect.left_top(),
+            egui::Align2::LEFT_TOP,
+            error,
+            font_small(),
+            danger(),
+        );
+        return;
+    }
+    let Some(session) = state.session.as_mut() else {
+        return;
+    };
+    // Sized for the drawer fully open: the slide only moves it, so the shell is not resized
+    // on every frame of the animation.
+    session.resize(rows, cols);
+
+    let cell_at = |pos: egui::Pos2| -> (u16, u16) {
+        let col = ((pos.x - grid_rect.left()) / cell_w)
+            .floor()
+            .clamp(0.0, cols as f32 - 1.0);
+        let row = ((pos.y - grid_rect.top()) / cell_h)
+            .floor()
+            .clamp(0.0, rows as f32 - 1.0);
+        (row as u16, col as u16)
+    };
+    if response.drag_started()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let cell = cell_at(pos);
+        state.selection = Some((cell, cell));
+    } else if response.dragged()
+        && let Some(pos) = response.interact_pointer_pos()
+        && let Some((_, head)) = state.selection.as_mut()
+    {
+        *head = cell_at(pos);
+    } else if response.clicked() {
+        state.selection = None;
+    }
+
+    // Input: the keys taken before the shortcuts, then the wheel.
+    let mut input = Vec::new();
+    let mut copy = None;
+    {
+        let parser = lock(&session.parser);
+        let screen = parser.screen();
+        let selected_text = state.selection.map(|sel| {
+            let ((r0, c0), (r1, c1)) = ordered(sel);
+            screen.contents_between(r0, c0, r1, c1 + 1)
+        });
+        for event in state.pending.drain(..) {
+            match event {
+                Event::Text(text) => input.extend_from_slice(text.as_bytes()),
+                Event::Paste(text) => {
+                    if screen.bracketed_paste() {
+                        input.extend_from_slice(b"\x1b[200~");
+                        input.extend_from_slice(text.as_bytes());
+                        input.extend_from_slice(b"\x1b[201~");
+                    } else {
+                        input.extend_from_slice(
+                            text.replace("\r\n", "\r").replace('\n', "\r").as_bytes(),
+                        );
+                    }
+                }
+                // Ctrl+C copies what is selected, and interrupts the shell when nothing is.
+                Event::Copy => match selected_text.as_ref().filter(|t| !t.is_empty()) {
+                    Some(text) => copy = Some(text.clone()),
+                    None => input.push(0x03),
+                },
+                Event::Cut => input.push(0x18),
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    if let Some(bytes) = key_bytes(key, modifiers, screen.application_cursor()) {
+                        input.extend(bytes);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(text) = copy {
+        ctx.copy_text(text);
+        state.selection = None;
+    }
+
+    if response.hovered() {
+        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+        if wheel != 0.0 {
+            state.scroll_rest += wheel / cell_h;
+            let lines = state.scroll_rest.trunc() as i32;
+            state.scroll_rest -= lines as f32;
+            if lines != 0 {
+                let mut parser = lock(&session.parser);
+                if parser.screen().alternate_screen() {
+                    // Full-screen programs (less, vim) scroll with the arrow keys.
+                    let key = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
+                    for _ in 0..lines.unsigned_abs().min(10) {
+                        input.extend_from_slice(key);
+                    }
+                } else {
+                    let offset = parser.screen().scrollback() as i32 + lines;
+                    parser.screen_mut().set_scrollback(offset.max(0) as usize);
+                    state.selection = None;
+                }
+            }
+        }
+    }
+
+    if exited && input.contains(&b'\r') {
+        // Enter on a shell that exited starts a new one, next frame.
+        state.session = None;
+        state.selection = None;
+        ctx.request_repaint();
+        return;
+    }
+    if !input.is_empty() && !exited {
+        // Typing goes back to the bottom, as in any terminal.
+        lock(&session.parser).screen_mut().set_scrollback(0);
+        state.selection = None;
+        session.write(&input);
+    }
+
+    paint_grid(
+        ui,
+        session,
+        grid_rect,
+        cell_w,
+        cell_h,
+        &font,
+        focused && !exited,
+        state.selection,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_grid(
+    ui: &Ui,
+    session: &TerminalSession,
+    grid_rect: Rect,
+    cell_w: f32,
+    cell_h: f32,
+    font: &FontId,
+    focused: bool,
+    selection: Option<((u16, u16), (u16, u16))>,
+) {
+    let painter = ui.painter_at(grid_rect.expand(PADDING));
+    let parser = lock(&session.parser);
+    let screen = parser.screen();
+    let (rows, cols) = screen.size();
+    let default_fg = text_primary();
+    let default_bg = diff_code_bg();
+    let selection = selection.map(ordered);
+    let is_selected = |row: u16, col: u16| {
+        selection.is_some_and(|(start, end)| (row, col) >= start && (row, col) <= end)
+    };
+
+    for row in 0..rows {
+        let y = grid_rect.top() + row as f32 * cell_h;
+        // Runs of plain ASCII in one style are drawn as one text; anything else cell by cell,
+        // so a glyph from a fallback font cannot push the rest of the row out of its columns.
+        let mut run = String::new();
+        let mut run_start = 0u16;
+        let mut run_color = default_fg;
+        let mut run_underline = false;
+        let flush = |run: &mut String, start: u16, color: Color32, underline: bool| {
+            if run.trim().is_empty() {
+                run.clear();
+                return;
+            }
+            let pos = pos2(grid_rect.left() + start as f32 * cell_w, y);
+            let galley = painter.layout_no_wrap(std::mem::take(run), font.clone(), color);
+            let width = galley.size().x;
+            painter.galley(pos, galley, color);
+            if underline {
+                painter.line_segment(
+                    [
+                        pos2(pos.x, y + cell_h - 1.5),
+                        pos2(pos.x + width, y + cell_h - 1.5),
+                    ],
+                    Stroke::new(1.0, color),
+                );
+            }
+        };
+        for col in 0..cols {
+            let Some(cell) = screen.cell(row, col) else {
+                continue;
+            };
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            let width = if cell.is_wide() { 2.0 } else { 1.0 };
+            let mut fg = resolve_color(cell.fgcolor(), default_fg, cell.bold());
+            let mut bg = resolve_color(cell.bgcolor(), default_bg, false);
+            if cell.inverse() {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            if cell.dim() {
+                fg = mix(fg, bg, 0.4);
+            }
+            if is_selected(row, col) {
+                bg = bg_selected();
+                fg = text_bright();
+            }
+            let x = grid_rect.left() + col as f32 * cell_w;
+            if bg != default_bg {
+                painter.rect_filled(
+                    Rect::from_min_size(pos2(x, y), vec2(cell_w * width, cell_h)),
+                    0.0,
+                    bg,
+                );
+            }
+            let text = cell.contents();
+            let ascii = text.len() <= 1 && text.bytes().all(|b| b.is_ascii());
+            if !ascii || fg != run_color || cell.underline() != run_underline {
+                flush(&mut run, run_start, run_color, run_underline);
+                run_start = col;
+                run_color = fg;
+                run_underline = cell.underline();
+            }
+            if ascii {
+                if run.is_empty() {
+                    run_start = col;
+                }
+                run.push_str(if text.is_empty() { " " } else { text });
+            } else {
+                painter.text(pos2(x, y), egui::Align2::LEFT_TOP, text, font.clone(), fg);
+                run_start = col + 1;
+            }
+        }
+        flush(&mut run, run_start, run_color, run_underline);
+    }
+
+    // The cursor: a block while the terminal has the keyboard, an outline otherwise.
+    if screen.scrollback() == 0 && !screen.hide_cursor() {
+        let (row, col) = screen.cursor_position();
+        let cursor = Rect::from_min_size(
+            pos2(
+                grid_rect.left() + col as f32 * cell_w,
+                grid_rect.top() + row as f32 * cell_h,
+            ),
+            vec2(cell_w, cell_h),
+        );
+        if focused {
+            painter.rect_filled(cursor, 0.0, accent().linear_multiply(0.7));
+            if let Some(cell) = screen.cell(row, col)
+                && cell.has_contents()
+            {
+                painter.text(
+                    cursor.min,
+                    egui::Align2::LEFT_TOP,
+                    cell.contents(),
+                    font.clone(),
+                    diff_code_bg(),
+                );
+            }
+        } else {
+            painter.rect_stroke(
+                cursor,
+                0.0,
+                Stroke::new(1.0, text_muted()),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_send_what_xterm_sends() {
+        let none = Modifiers::NONE;
+        assert_eq!(key_bytes(Key::Enter, none, false), Some(b"\r".to_vec()));
+        assert_eq!(
+            key_bytes(Key::ArrowUp, none, false),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            key_bytes(Key::ArrowUp, none, true),
+            Some(b"\x1bOA".to_vec())
+        );
+        assert_eq!(key_bytes(Key::C, Modifiers::CTRL, false), Some(vec![0x03]));
+        assert_eq!(key_bytes(Key::D, Modifiers::CTRL, false), Some(vec![0x04]));
+        assert_eq!(
+            key_bytes(Key::ArrowLeft, Modifiers::CTRL, false),
+            Some(b"\x1b[1;5D".to_vec())
+        );
+        assert_eq!(
+            key_bytes(Key::B, Modifiers::ALT, false),
+            Some(b"\x1bb".to_vec())
+        );
+        assert_eq!(key_bytes(Key::A, none, false), None, "letters come as text");
+    }
+
+    #[test]
+    fn cursor_position_queries_are_answered() {
+        let mut parser = vt100::Parser::new_with_callbacks(24, 80, 0, Replies::default());
+        parser.process(b"ab\x1b[6n\x1b[c");
+        assert_eq!(parser.callbacks().out, b"\x1b[1;3R\x1b[?62;22c");
+    }
+}

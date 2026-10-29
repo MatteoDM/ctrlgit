@@ -14,6 +14,7 @@ pub mod rebase_editor;
 pub mod settings;
 pub mod sidebar;
 pub mod syntax;
+pub mod terminal;
 pub mod theme;
 pub mod theme_picker;
 

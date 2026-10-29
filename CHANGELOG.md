@@ -12,6 +12,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- An integrated terminal: **Terminal** in the status bar slides a shell up over the bottom of the
+  graph, in place of the Git console, started in the root of the open repository or submodule
+  (a new one starts when another is opened). Its keys go to the shell, not to CtrlGit's
+  shortcuts; drag to select and Ctrl+C to copy (Ctrl+C with nothing selected interrupts), drag
+  its top edge to resize, and the ✕ slides it away. The toolbar's Terminal still opens the
+  system terminal.
+
 ### Changed
 - The surfaces are layered as in GitKraken: the side panels and the toolbar above the graph
   share a lighter color that frames the darker graph, diffs and settings, between the deeper

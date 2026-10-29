@@ -20,6 +20,7 @@ use crate::branch_menu::{
     render_drop_menu,
 };
 use crate::console::{ConsoleDrawerState, render_console_drawer};
+use crate::terminal::{TerminalDrawerState, render_terminal_drawer};
 use crate::dialog::{
     spawn_safe_file_dialog, spawn_safe_folder_dialog, spawn_safe_folder_dialog_with_title,
     spawn_safe_save_file_dialog,
@@ -603,6 +604,7 @@ pub struct CtrlGitApp {
     pub settings_state: SettingsState,
     pub clone_repo_modal: CloneRepoModal,
     pub console_state: ConsoleDrawerState,
+    pub terminal_state: TerminalDrawerState,
 
     pub status_message: Option<(String, Instant)>,
     pub watcher_tx: crossbeam_channel::Sender<String>,
@@ -933,6 +935,7 @@ impl CtrlGitApp {
             settings_state: SettingsState::default(),
             clone_repo_modal,
             console_state: ConsoleDrawerState::default(),
+            terminal_state: TerminalDrawerState::default(),
 
             status_message: None,
             watcher_tx: tx,
@@ -4743,6 +4746,8 @@ impl eframe::App for CtrlGitApp {
         if let Some(dialog) = self.askpass_dialog.take() {
             self.askpass_dialog = dialog.show(&ctx);
         }
+        // Before any shortcut: while the terminal has the keyboard, its keys go to the shell.
+        self.terminal_state.capture_input(&ctx);
         let mut next_open_repo = None;
         if self.inspector_state.conflict_editor.is_none() {
             self.conflict_sidebar_override = None;
@@ -4802,6 +4807,9 @@ impl eframe::App for CtrlGitApp {
                 && (i.key_pressed(egui::Key::Backtick) || i.key_pressed(egui::Key::J))
         }) {
             self.console_state.is_open = !self.console_state.is_open;
+            if self.console_state.is_open {
+                self.terminal_state.is_open = false;
+            }
         }
         let code_on_screen = self.editor_file_path.is_some()
             || self.inspector_state.diff_content.is_some()
@@ -5393,6 +5401,9 @@ impl eframe::App for CtrlGitApp {
                     );
                     if console_btn.on_hover_text("Toggle Git Console & Diagnostics (Ctrl+` or Ctrl+J)").clicked() {
                         self.console_state.is_open = !self.console_state.is_open;
+                        if self.console_state.is_open {
+                            self.terminal_state.is_open = false;
+                        }
                     }
 
                     let (icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
@@ -5400,26 +5411,30 @@ impl eframe::App for CtrlGitApp {
 
                     ui.separator();
 
-                    // Generic System Terminal Button
+                    // Integrated terminal, sliding up over the graph, in the open repository
+                    let term_open = self.terminal_state.is_open;
+                    let term_tooltip = "Toggle the integrated terminal at the repository root";
                     let term_btn = if is_very_narrow {
-                        codicon_icon_button(ui, Codicon::Terminal, 12.0, "Open System Terminal at repository root")
+                        codicon_icon_button(ui, Codicon::Terminal, 12.0, term_tooltip)
                     } else {
                         let btn = ui.add(
                             egui::Button::new(
                                 egui::RichText::new("Terminal")
                                     .font(font_small())
-                                    .color(text_muted())
+                                    .color(if term_open { text_bright() } else { text_muted() })
                                     .strong(),
                             )
-                            .fill(egui::Color32::TRANSPARENT),
+                            .fill(if term_open { bg_selected() } else { egui::Color32::TRANSPARENT }),
                         );
                         let (t_icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                        paint_codicon(ui.painter(), t_icon_rect, Codicon::Terminal, text_muted());
+                        paint_codicon(ui.painter(), t_icon_rect, Codicon::Terminal, if term_open { accent() } else { text_muted() });
                         btn
                     };
-                    if term_btn.on_hover_text("Open System Terminal at repository root").clicked() {
-                        if let Err(e) = open_terminal(&self.repo_root) {
-                            self.set_status(format!("Failed to open terminal: {}", e));
+                    if term_btn.on_hover_text(term_tooltip).clicked() {
+                        self.terminal_state.toggle();
+                        // In place of the console: one drawer at a time.
+                        if self.terminal_state.is_open {
+                            self.console_state.is_open = false;
                         }
                     }
 
@@ -5951,6 +5966,10 @@ impl eframe::App for CtrlGitApp {
 
                 // Central View: Rebase Editor, Center-Stage Diff Viewer OR Graph Canvas
                 egui::CentralPanel::default().show(ui, |ui| {
+                    // The integrated terminal slides up over the bottom of the graph area.
+                    if !self.repo_root.is_empty() {
+                        render_terminal_drawer(ui, &mut self.terminal_state, &self.repo_root);
+                    }
                     if let Some(editor) = self.rebase_editor.as_mut() {
                         match render_rebase_editor(ui, editor) {
                             Some(RebaseEditorAction::Start) => self.start_rebase_editor(),

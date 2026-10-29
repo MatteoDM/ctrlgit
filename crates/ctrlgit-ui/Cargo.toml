@@ -21,3 +21,5 @@ which = { workspace = true }
 regex = { workspace = true }
 syntect = { workspace = true }
 two-face = { workspace = true }
+portable-pty = "0.9"
+vt100 = "0.16"

@@ -6805,3 +6805,44 @@ fn e2e_the_file_view_has_the_history_too() {
         assert!(!d.app.editor_history_active && d.has("two"), "back to the file: {} {:?}", d.app.editor_history_active, d.visible_labels());
     });
 }
+
+#[test]
+fn e2e_the_status_bar_terminal_runs_a_shell_in_the_repository_over_the_graph() {
+    run_isolated("e2e_the_status_bar_terminal_runs_a_shell_in_the_repository_over_the_graph", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.app.console_state.is_open = true;
+        d.settle();
+
+        // The status bar's Terminal, not the toolbar's one that opens the system terminal.
+        let status_bar_terminal = d
+            .widget_matches("Terminal")
+            .into_iter()
+            .map(|w| w.center)
+            .find(|c| c.y > VIEWPORT.y - 60.0)
+            .expect("a Terminal button in the status bar");
+        d.click(status_bar_terminal);
+        d.run_until("the shell to start", |app| app.terminal_state.screen_text().is_some());
+        assert!(!d.app.console_state.is_open, "the terminal takes the console's place");
+        let root = d.app.repo_root.clone();
+        assert_eq!(d.app.terminal_state.session_cwd(), Some(root.as_str()), "in the repository root");
+        assert!(
+            d.ctx.memory(|m| m.has_focus(TerminalDrawerState::id())),
+            "the terminal has the keyboard as soon as it opens"
+        );
+
+        // Keys go to the shell, not to CtrlGit's shortcuts.
+        d.type_text("echo ctrlgit-terminal-ok");
+        d.key(Key::Enter, Modifiers::NONE);
+        d.key(Key::Escape, Modifiers::NONE);
+        d.run_until("the shell to echo", |app| {
+            app.terminal_state.screen_text().is_some_and(|t| t.matches("ctrlgit-terminal-ok").count() >= 2)
+        });
+        assert!(d.app.terminal_state.is_open, "Escape reaches the shell and leaves the terminal open");
+
+        d.click_label("Close the terminal");
+        assert!(!d.app.terminal_state.is_open, "the X closes it");
+        d.settle_until_still();
+        assert!(!d.has("Close the terminal"), "it slid away");
+    });
+}
