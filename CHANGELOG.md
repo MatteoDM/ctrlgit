@@ -20,6 +20,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   `ctrlgit.ui.customTheme`); a custom theme saved without it derives it from its background.
 - Solo mode also shows the stashes made on a commit of the soloed history, in the graph like
   any other stash, and they can be selected as usual.
+- `Shift + Click` in the graph selects, as in GitKraken, only the commits in the history of the
+  newer of the two clicked ones: the commits of other branches drawn in between are left out.
+- Two selected commits (`Ctrl + Click`, on any branch) are compared with each other, from the
+  older to the newer, instead of showing the changes of both from the parent of the older.
 
 ### Fixed
 - The credentials dialog shows the account as it was typed (`me@mail.com@github.com`), not

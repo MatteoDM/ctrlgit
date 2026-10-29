@@ -317,6 +317,7 @@ fn app_panels_settings_and_modals_render_headlessly() {
     let mut inspector = InspectorState::default();
     let multi_detail = MultiCommitDetail {
         count: 2,
+        pair: true,
         base: "abcdef123456".into(),
         target: "123456abcdef".into(),
         files: vec![],

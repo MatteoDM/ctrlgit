@@ -366,15 +366,25 @@ impl Driver {
     }
 
     fn ctrl_click(&mut self, pos: Pos2) {
-        self.step(vec![Event::PointerMoved(pos)]);
+        self.modified_click(pos, Modifiers::CTRL);
+    }
+
+    fn shift_click(&mut self, pos: Pos2) {
+        self.modified_click(pos, Modifiers::SHIFT);
+    }
+
+    /// Holds `modifiers` down for the click, as `key` does.
+    fn modified_click(&mut self, pos: Pos2, modifiers: Modifiers) {
+        self.step(vec![Event::PointerMoved(pos), Event::ModifiersChanged(modifiers)]);
         for pressed in [true, false] {
             self.step(vec![Event::PointerButton {
                 pos,
                 button: PointerButton::Primary,
                 pressed,
-                modifiers: Modifiers::CTRL,
+                modifiers,
             }]);
         }
+        self.step(vec![Event::ModifiersChanged(Modifiers::NONE)]);
         self.settle();
     }
 
@@ -951,10 +961,87 @@ fn e2e_multi_commit_selection_reads_files_in_the_background() {
             });
             let md = d.app.multi_commit_detail.as_ref().expect("multi-commit detail");
             assert_eq!(md.count, 2);
+            assert!(md.pair, "two commits are compared with each other");
+            let mut paths: Vec<&str> = md.files.iter().map(|f| f.path.as_str()).collect();
+            paths.sort_unstable();
+            // From the older commit itself: what it added is not a change.
+            assert_eq!(paths, ["a.txt", "dir/c.txt"]);
+
+            git(Path::new(&d.app.repo_root), &["commit", "-qam", "third"]);
+            d.app.refresh_state();
+            d.run_until("the third commit", |app| {
+                app.repo_state.as_ref().is_some_and(|repo| repo.rows.iter().any(|row| row.subject == "third"))
+            });
+            let hashes: Vec<String> = d.app.repo_state.as_ref().unwrap().rows.iter().filter(|row| row.hash != "WORKTREE").map(|row| row.hash.clone()).collect();
+            assert_eq!(hashes.len(), 3);
+            d.app.selected_hashes = hashes.into_iter().collect();
+            d.app.update_commit_selection_details();
+            d.run_until("the files of the selection", |app| {
+                app.multi_commit_detail.as_ref().is_some_and(|md| !md.loading)
+            });
+            let md = d.app.multi_commit_detail.as_ref().expect("multi-commit detail");
+            assert!(!md.pair);
             let mut paths: Vec<&str> = md.files.iter().map(|f| f.path.as_str()).collect();
             paths.sort_unstable();
             // The selection reaches the root commit: everything it added counts too.
             assert_eq!(paths, ["a.txt", "dir/b.txt", "dir/c.txt"]);
+        },
+    );
+}
+
+#[test]
+fn e2e_shift_click_selects_the_history_and_ctrl_click_compares_any_two_commits() {
+    run_isolated(
+        "e2e_shift_click_selects_the_history_and_ctrl_click_compares_any_two_commits",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "-b", "feature", "HEAD~1"]);
+            fs::write(repo.join("f.txt"), "feature\n").expect("write f.txt");
+            git(&repo, &["add", "f.txt"]);
+            git(&repo, &["commit", "-qm", "feature one"]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "feature two"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            let mut d = Driver::open(&repo);
+            d.run_until("the history", |app| {
+                app.repo_state.as_ref().is_some_and(|repo| repo.rows.iter().filter(|row| row.hash != "WORKTREE").count() == 4)
+            });
+            let rows: Vec<(String, String, Vec<String>)> = d.app.repo_state.as_ref().unwrap().rows.iter()
+                .filter(|row| row.hash != "WORKTREE")
+                .map(|row| (row.subject.clone(), row.hash.clone(), row.parents.clone()))
+                .collect();
+            let hash = |subject: &str| rows.iter().find(|r| r.0 == subject).unwrap().1.clone();
+            // The newest commit and the root, with the other branch's commits drawn somewhere
+            // in between: only the newest one's history is selected.
+            let top = rows[0].0.clone();
+            let history: HashSet<String> = if top == "feature two" {
+                ["feature two", "feature one", "base"].iter().map(|s| hash(s)).collect()
+            } else {
+                ["second", "base"].iter().map(|s| hash(s)).collect()
+            };
+            let top_pos = d.target(&top).expect("the newest commit");
+            d.click(top_pos);
+            let base_pos = d.target("base").expect("the root commit");
+            d.shift_click(base_pos);
+            assert_eq!(d.app.selected_hashes, history);
+            d.run_until("the files of the range", |app| app.multi_commit_detail.as_ref().is_some_and(|md| !md.loading));
+            assert_eq!(d.app.multi_commit_detail.as_ref().unwrap().pair, history.len() == 2);
+
+            // Ctrl+click compares the first commit with any other, on whatever branch.
+            let second_pos = d.target("second").expect("the main commit");
+            d.click(second_pos);
+            let feature_pos = d.target("feature one").expect("the feature commit");
+            d.ctrl_click(feature_pos);
+            assert_eq!(d.app.selected_hashes, [hash("second"), hash("feature one")].into_iter().collect());
+            d.run_until("the files of the comparison", |app| app.multi_commit_detail.as_ref().is_some_and(|md| !md.loading));
+            let md = d.app.multi_commit_detail.as_ref().unwrap();
+            assert!(md.pair);
+            let older = rows.iter().position(|r| r.0 == "second").unwrap() > rows.iter().position(|r| r.0 == "feature one").unwrap();
+            let (from, to) = if older { (hash("second"), hash("feature one")) } else { (hash("feature one"), hash("second")) };
+            assert_eq!((md.base.clone(), md.target.clone()), (from, to), "from the older to the newer");
+            let mut paths: Vec<&str> = md.files.iter().map(|f| f.path.as_str()).collect();
+            paths.sort_unstable();
+            // `git diff second "feature one"`: the feature adds f.txt and lacks second's changes.
+            assert_eq!(paths, ["a.txt", "dir/c.txt", "f.txt"]);
         },
     );
 }

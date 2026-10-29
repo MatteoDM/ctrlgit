@@ -518,6 +518,36 @@ fn oldest_first(rows: &[Row], hashes: &HashSet<String>) -> Vec<String> {
     list
 }
 
+/// The commits a Shift+click from row `anchor` to row `end` selects, as GitKraken does: the
+/// rows between the two that are in the history of the newer one, so commits of other branches
+/// drawn in between are left out. When the older one is not in that history the two are
+/// unrelated and only they are selected, to be compared with each other.
+pub fn history_range(rows: &[Row], anchor: usize, end: usize) -> Vec<String> {
+    let (top, bottom) = (anchor.min(end), anchor.max(end).min(rows.len().saturating_sub(1)));
+    if top > bottom {
+        return Vec::new();
+    }
+    let window = &rows[top..=bottom];
+    let index: HashMap<&str, usize> = window.iter().enumerate().map(|(i, row)| (row.hash.as_str(), i)).collect();
+    let mut reached = vec![false; window.len()];
+    reached[0] = true;
+    let mut pending = vec![0];
+    while let Some(i) = pending.pop() {
+        for parent in &window[i].parents {
+            if let Some(&p) = index.get(parent.as_str())
+                && !reached[p]
+            {
+                reached[p] = true;
+                pending.push(p);
+            }
+        }
+    }
+    if !reached[window.len() - 1] {
+        return vec![window[0].hash.clone(), window[window.len() - 1].hash.clone()];
+    }
+    window.iter().zip(reached).filter(|(_, r)| *r).map(|(row, _)| row.hash.clone()).collect()
+}
+
 pub fn render_graph_canvas(
     ui: &mut Ui,
     state: &mut GraphCanvasState,
@@ -2496,6 +2526,33 @@ mod tests {
             let selected: HashSet<String> = ["new".to_string(), "old".to_string()].into();
             assert_eq!(oldest_first(&rows, &selected), ["old", "new"]);
         }
+    }
+
+    #[test]
+    fn a_shift_click_range_keeps_only_the_history_of_the_newer_commit() {
+        let row = |hash: &str, parents: &[&str]| Row {
+            hash: hash.to_string(),
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            author: String::new(),
+            email: String::new(),
+            date: 0,
+            subject: String::new(),
+            graph: GraphRow { col: 0, color: 0, top: vec![], bottom: vec![] },
+        };
+        // main: base - m1 - m2, feature: base - f1 - f2, drawn interleaved.
+        let rows = [
+            row("m2", &["m1"]),
+            row("f2", &["f1"]),
+            row("m1", &["base"]),
+            row("f1", &["base"]),
+            row("base", &[]),
+        ];
+        assert_eq!(history_range(&rows, 0, 4), ["m2", "m1", "base"]);
+        assert_eq!(history_range(&rows, 4, 0), ["m2", "m1", "base"], "either end can be the anchor");
+        assert_eq!(history_range(&rows, 1, 4), ["f2", "f1", "base"]);
+        assert_eq!(history_range(&rows, 2, 2), ["m1"]);
+        // f1 is not in the history of m2: only the two are selected, to be compared.
+        assert_eq!(history_range(&rows, 0, 3), ["m2", "f1"]);
     }
 
     #[test]

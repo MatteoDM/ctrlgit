@@ -147,6 +147,8 @@ impl InspectorState {
 #[derive(Debug, Clone)]
 pub struct MultiCommitDetail {
     pub count: usize,
+    /// Two commits compared with each other: `base` is the older one itself, not its parent.
+    pub pair: bool,
     pub base: String,
     pub target: String,
     pub files: Vec<FileChange>,
@@ -176,7 +178,11 @@ pub fn render_inspector(
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.set_clip_rect(ui.max_rect());
-                        let title = format!("{} Commits Selected", md.count);
+                        let title = if md.pair {
+                            "Comparing 2 Commits".to_string()
+                        } else {
+                            format!("{} Commits Selected", md.count)
+                        };
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(title).font(font_heading()).strong(),
@@ -209,12 +215,20 @@ pub fn render_inspector(
             ui.add_space(4.0);
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new(format!(
-                        "Comparing changes across {} commits ({}..{})",
-                        md.count,
-                        &md.base[..7.min(md.base.len())],
-                        &md.target[..7.min(md.target.len())]
-                    ))
+                    egui::RichText::new(if md.pair {
+                        format!(
+                            "Changes from {} to {}",
+                            &md.base[..7.min(md.base.len())],
+                            &md.target[..7.min(md.target.len())]
+                        )
+                    } else {
+                        format!(
+                            "Comparing changes across {} commits ({}..{})",
+                            md.count,
+                            &md.base[..7.min(md.base.len())],
+                            &md.target[..7.min(md.target.len())]
+                        )
+                    })
                     .font(font_small())
                     .color(text_muted()),
                 )
@@ -1665,6 +1679,7 @@ mod tests {
         let repo = RepoState::default();
         let multi_detail = MultiCommitDetail {
             count: 3,
+            pair: false,
             base: "abc123456789".to_string(),
             target: "def987654321".to_string(),
             files: vec![

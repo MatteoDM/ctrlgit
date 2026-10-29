@@ -24,7 +24,7 @@ use crate::dialog::{
     spawn_safe_file_dialog, spawn_safe_folder_dialog, spawn_safe_folder_dialog_with_title,
     spawn_safe_save_file_dialog,
 };
-use crate::graph::{GraphAction, GraphCanvasState, render_graph_canvas};
+use crate::graph::{GraphAction, GraphCanvasState, history_range, render_graph_canvas};
 use crate::icons::*;
 use crate::inspector::blame_view::{BlameHeat, TextOptions, TextRequests, render_file_editor_view, render_interactive_blame};
 use crate::inspector::conflict_merge::{
@@ -4163,16 +4163,25 @@ impl CtrlGitApp {
                     let oldest_row = &repo.rows[oldest_idx];
 
                     let target = newest_row.hash.clone();
-                    // A root commit is compared from the empty tree.
-                    let base = oldest_row
-                        .parents
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| ctrlgit_core::EMPTY_TREE_SHA1.to_string());
+                    // Two commits are compared with each other, wherever they are in the graph
+                    // (`git diff older newer`), as GitKraken does; more show the changes they
+                    // bring together, from the parent of the oldest. A root commit is compared
+                    // from the empty tree.
+                    let pair = selected_indices.len() == 2;
+                    let base = if pair {
+                        oldest_row.hash.clone()
+                    } else {
+                        oldest_row
+                            .parents
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| ctrlgit_core::EMPTY_TREE_SHA1.to_string())
+                    };
 
                     let oldest = oldest_row.hash.clone();
                     self.multi_commit_detail = Some(MultiCommitDetail {
                         count: self.selected_hashes.len(),
+                        pair,
                         base: base.clone(),
                         target: target.clone(),
                         files: Vec::new(),
@@ -6489,16 +6498,10 @@ impl eframe::App for CtrlGitApp {
                                     self.update_commit_selection_details();
                                 }
                                 GraphAction::SelectRange(hash) => {
-                                    if let Some(start_idx) = self.graph_state.last_clicked_index {
-                                        if let Some(end_idx) = repo.rows.iter().position(|r| r.hash == hash) {
-                                            let (min, max) = (start_idx.min(end_idx), start_idx.max(end_idx));
-                                            self.selected_hashes.clear();
-                                            for idx in min..=max {
-                                                if let Some(r) = repo.rows.get(idx) {
-                                                    self.selected_hashes.insert(r.hash.clone());
-                                                }
-                                            }
-                                        }
+                                    if let Some(start_idx) = self.graph_state.last_clicked_index
+                                        && let Some(end_idx) = repo.rows.iter().position(|r| r.hash == hash)
+                                    {
+                                        self.selected_hashes = history_range(&repo.rows, start_idx, end_idx).into_iter().collect();
                                     }
                                     self.update_commit_selection_details();
                                 }

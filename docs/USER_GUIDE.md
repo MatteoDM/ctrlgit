@@ -54,8 +54,8 @@ CtrlGit's layout is structured for maximum productivity without clutter:
 
 ### Commit Selection
 - **Single Left-Click on Row**: Selects the commit and displays its files and summary in the right inspector. The graph canvas remains visible at all times.
-- **`Ctrl + Click`**: Adds or toggles disjoint commits to the active multi-selection. The inspector displays aggregated file changes across all selected commits.
-- **`Shift + Click`**: Selects a contiguous range of commits between the last selected commit and the target commit.
+- **`Ctrl + Click`**: Adds or toggles disjoint commits to the active multi-selection, on any branch. With two commits selected the inspector compares them with each other, from the older to the newer (`git diff older newer`), as GitKraken does; with more it shows the changes they bring together.
+- **`Shift + Click`**: Selects the range from the last clicked commit to the target one, as GitKraken does: only the commits in the history of the newer of the two, so the commits of other branches drawn in between are left out. When the older one is not in that history, only the two are selected and compared.
 - **Mouse Back Button (Button 4)**: Navigates back to the previous commit selection or view.
 
 ### Interactive Column Splitters

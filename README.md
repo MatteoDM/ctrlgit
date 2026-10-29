@@ -53,7 +53,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
   - Right-click menu on the selection: **Stage Selected Lines**, **Discard Selected Lines** (or **Unstage Selected Lines** in a staged diff), and the same buttons in the diff header.
   - Generates unified patches applied via `git apply --cached` (for staging) or `git apply --reverse` (for discarding) directly to the working directory.
 - **Hierarchical File Tree & Flat File List**: Toggle between directory tree structure and flat file list in the stage inspector, with whole-row directory expanding and collapse/expand all shortcuts.
-- **Multi-Commit Selection Inspector**: `Ctrl + Click` multiple commits to view the aggregated diff and unified file impact across ranges.
+- **Multi-Commit Selection Inspector**: `Ctrl + Click` two commits on any branch to compare them, or more to view their aggregated diff; `Shift + Click` selects a range along the history of a branch, as in GitKraken.
 - **File Blame Tab**: Line-by-line blame viewer displaying author, date, commit SHA, and quick navigation to ancestral commits.
 
 ### 📦 Comprehensive Stash Operations
