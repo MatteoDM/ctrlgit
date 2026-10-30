@@ -76,8 +76,10 @@ fn small_heading(ui: &mut Ui, text: &str) {
 
 /// The description scrolls once it is taller than `state.message_height` and shrinks to fit when
 /// it is shorter. The handle below it sets that height; double-click restores the default.
-fn message_body(ui: &mut Ui, state: &mut InspectorState, hash: &str, description: &str) {
-    let max_height = state.message_height.clamp(MESSAGE_MIN_HEIGHT, MESSAGE_MAX_HEIGHT);
+/// Whatever the saved height, it never takes more than `room`, so the people, the parents and the
+/// changed files stay on screen.
+fn message_body(ui: &mut Ui, state: &mut InspectorState, hash: &str, description: &str, room: f32) {
+    let max_height = state.message_height.clamp(MESSAGE_MIN_HEIGHT, MESSAGE_MAX_HEIGHT).min(room.max(MESSAGE_MIN_HEIGHT));
     let output = ui
         .scope(|ui| {
             // A solid bar, shown whenever the message is cut off, not only on hover.
@@ -154,14 +156,29 @@ pub fn render_commit_info(
     let now = chrono::Utc::now().timestamp();
 
     ui.add_space(4.0);
-    ui.add(
-        egui::Label::new(egui::RichText::new(&d.subject).font(font_heading()).strong().color(text_bright()))
-            .wrap(),
-    );
+    // A huge subject or description scrolls inside a share of the panel instead of pushing the rest
+    // of the card (and the file list) out of view.
+    let panel_height = ui.available_height();
+    let subject_room = (panel_height * 0.2).clamp(MESSAGE_MIN_HEIGHT, 120.0);
+    ui.scope(|ui| {
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        egui::ScrollArea::vertical()
+            .id_salt(("commit_subject", &d.hash))
+            .max_height(subject_room)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&d.subject).font(font_heading()).strong().color(text_bright()),
+                    )
+                    .wrap(),
+                );
+            });
+    });
     let description = message_description(&d.body);
     if !description.is_empty() {
         ui.add_space(2.0);
-        message_body(ui, state, &d.hash, description);
+        message_body(ui, state, &d.hash, description, panel_height * 0.35);
     }
     ui.add_space(8.0);
 
