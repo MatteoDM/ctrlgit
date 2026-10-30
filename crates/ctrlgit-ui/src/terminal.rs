@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 const DEFAULT_HEIGHT: f32 = 280.0;
 const MIN_HEIGHT: f32 = 120.0;
+/// As tall as the console drawer can be dragged.
+const MAX_HEIGHT: f32 = 700.0;
 const HEADER_HEIGHT: f32 = 26.0;
 const PADDING: f32 = 6.0;
 const SCROLLBACK: usize = 5000;
@@ -389,7 +391,7 @@ fn ordered(selection: ((u16, u16), (u16, u16))) -> ((u16, u16), (u16, u16)) {
 /// Shows the terminal at the bottom of `ui` (the graph area), sliding it in and out. The shell
 /// starts in `cwd`, the root of the open repository or submodule.
 pub fn render_terminal_drawer(ui: &mut Ui, state: &mut TerminalDrawerState, cwd: &str) {
-    let max_height = (ui.available_height() - 60.0).max(MIN_HEIGHT);
+    let max_height = (ui.available_height() - 60.0).min(MAX_HEIGHT).max(MIN_HEIGHT);
     let height = state.height.clamp(MIN_HEIGHT, max_height);
     let mut is_open = state.is_open;
     egui::Panel::bottom("terminal_drawer_panel")
