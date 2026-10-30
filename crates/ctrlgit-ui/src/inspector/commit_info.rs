@@ -6,7 +6,7 @@ use crate::inspector::{InspectorAction, InspectorState};
 use crate::theme::*;
 use chrono::{DateTime, Local};
 use ctrlgit_core::types::{CommitDetail, RepoState};
-use egui::{Align2, Color32, Sense, Stroke, Ui, vec2};
+use egui::{Color32, Sense, Stroke, Ui, vec2};
 
 /// "Wed 22 Oct 2026, 19:48" in local time.
 pub fn format_date(timestamp: i64) -> String {
@@ -34,48 +34,9 @@ pub fn message_description(message: &str) -> &str {
     message.split_once('\n').map(|(_, rest)| rest.trim()).unwrap_or("")
 }
 
-/// Up to two initials of a name, for the avatar.
-pub fn initials(name: &str) -> String {
-    let mut words = name.split_whitespace().filter_map(|word| word.chars().next());
-    let first = words.next();
-    let last = words.next_back();
-    [first, last]
-        .into_iter()
-        .flatten()
-        .flat_map(char::to_uppercase)
-        .collect()
-}
-
-/// A stable colour per person, so the same author always looks the same.
-fn avatar_color(email: &str) -> Color32 {
-    const PALETTE: [Color32; 8] = [
-        Color32::from_rgb(64, 156, 220),
-        Color32::from_rgb(76, 175, 120),
-        Color32::from_rgb(214, 132, 60),
-        Color32::from_rgb(170, 110, 220),
-        Color32::from_rgb(214, 84, 140),
-        Color32::from_rgb(60, 180, 190),
-        Color32::from_rgb(190, 160, 50),
-        Color32::from_rgb(120, 130, 220),
-    ];
-    let hash = email
-        .to_lowercase()
-        .bytes()
-        .fold(0u32, |acc, byte| acc.wrapping_mul(31).wrapping_add(u32::from(byte)));
-    PALETTE[hash as usize % PALETTE.len()]
-}
-
 pub fn avatar(ui: &mut Ui, name: &str, email: &str, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    let color = avatar_color(email);
-    ui.painter().circle_filled(rect.center(), size / 2.0, color.linear_multiply(0.85));
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        initials(name),
-        egui::FontId::proportional(size * 0.42),
-        Color32::WHITE,
-    );
+    crate::avatars::paint_avatar(ui.painter(), rect.center(), size / 2.0, name, email);
 }
 
 /// One person row: avatar, name and email, and the date with its age underneath.
@@ -299,12 +260,5 @@ mod tests {
     fn the_description_leaves_the_subject_out() {
         assert_eq!(message_description("subject"), "");
         assert_eq!(message_description("subject\n\nwhy it changed\nmore"), "why it changed\nmore");
-    }
-
-    #[test]
-    fn initials_take_first_and_last_names() {
-        assert_eq!(initials("Matteo Dal Molin"), "MM");
-        assert_eq!(initials("ada"), "A");
-        assert_eq!(initials(""), "");
     }
 }

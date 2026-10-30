@@ -2228,6 +2228,43 @@ fn render_graph_view_section(
         );
     }
 
+    if matches_filter(
+        filter,
+        &[
+            "avatar",
+            "avatars",
+            "picture",
+            "photo",
+            "profile",
+            "gravatar",
+            "gitkraken",
+            "author",
+            "initials",
+            "privacy",
+            "offline",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Author Avatars",
+            "Who wrote each commit at a glance, as in GitKraken",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Avatars in the graph",
+                    "Draw each commit as its author's round avatar in a ring of the lane's colour; merge commits stay small dots",
+                    &mut config.graph_avatars,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Download profile pictures",
+                    "Show the picture the author set on Gravatar (or their GitHub account for GitHub's private addresses). Off, avatars show initials and no email address leaves this computer",
+                    &mut config.avatars_download,
+                );
+            },
+        );
+    }
+
     if matches_filter(filter, &["branch", "color", "label", "lane"]) {
         card_frame(
             ui,

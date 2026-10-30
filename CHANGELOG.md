@@ -12,6 +12,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- Author avatars on the graph, as in GitKraken: each commit is a round avatar in a ring of its
+  lane's colour (merge commits stay small dots), with the picture the author set on Gravatar,
+  their GitHub account's for GitHub's private addresses, or their initials. The commit details
+  show the same picture. Pictures are downloaded only for the authors on screen, with one `curl`
+  through git's proxy, and kept for a week; offline the initials stay. *Settings → Graph View →
+  Author Avatars* turns the avatars (`ctrlgit.graph.avatars`) or the downloads
+  (`ctrlgit.avatars.download`) off.
+
 ## [0.11.0] - 2026-10-30
 
 ### Added

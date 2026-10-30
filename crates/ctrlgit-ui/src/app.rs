@@ -4303,6 +4303,11 @@ impl eframe::App for CtrlGitApp {
         ctrlgit_core::git::exec::set_skip_hooks_when_replaying(self.config.git_skip_hooks_when_replaying);
         ctrlgit_core::askpass::set_save_credentials(self.config.git_save_credentials);
         ctrlgit_core::git::exec::set_git_executable(self.config.custom_git_executable());
+        crate::avatars::sync(
+            ctx,
+            self.config.avatars_download,
+            self.repo_state.as_ref().map_or("", |repo| repo.root.as_str()),
+        );
         // The Settings page and the diff toolbar both change the diff style.
         self.inspector_state.diff_mode = diff_mode_of(&self.config.diff_style);
         self.apply_blame_settings();
@@ -6616,6 +6621,7 @@ impl eframe::App for CtrlGitApp {
 
                         let keyboard = self.prompt_modal.is_none()
                             && !self.clone_repo_modal.is_open;
+                        self.graph_state.show_avatars = self.config.graph_avatars;
                         if let Some(action) = render_graph_canvas(
                             ui,
                             &mut self.graph_state,

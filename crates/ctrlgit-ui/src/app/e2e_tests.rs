@@ -2231,6 +2231,70 @@ fn e2e_settings_choose_how_the_date_column_writes_day_and_time() {
 }
 
 #[test]
+fn e2e_commits_show_their_author_avatar_and_settings_turn_it_off() {
+    run_isolated(
+        "e2e_commits_show_their_author_avatar_and_settings_turn_it_off",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            // "CtrlGit UI E2E": tests are offline, so the nodes show the initials.
+            let initials_shown = |d: &Driver| d.texts.iter().any(|hit| hit.text == "CE");
+            assert!(d.app.graph_state.show_avatars);
+            assert!(initials_shown(&d), "a commit node shows its author's initials");
+
+            // With the author's picture on Gravatar, it replaces the initials.
+            let email = "ui-e2e@example.invalid";
+            let url = ctrlgit_core::avatars::picture_url(email);
+            let picture = {
+                let image = image::RgbImage::from_pixel(64, 64, image::Rgb([30, 120, 220]));
+                let mut bytes = std::io::Cursor::new(Vec::new());
+                image.write_to(&mut bytes, image::ImageFormat::Png).expect("encode png");
+                bytes.into_inner()
+            };
+            crate::avatars::start_for_test(
+                &d.ctx,
+                std::sync::Arc::new(move |jobs: &[(String, PathBuf)], _: &str| {
+                    jobs.iter()
+                        .map(|(asked, file)| {
+                            if Some(asked) == url.as_ref() {
+                                fs::write(file, &picture).expect("write the download");
+                                ctrlgit_core::avatars::Download::Saved
+                            } else {
+                                ctrlgit_core::avatars::Download::Missing
+                            }
+                        })
+                        .collect()
+                }),
+                ctrlgit_core::avatars::cache_dir(),
+            );
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while crate::avatars::picture(email).is_none() && std::time::Instant::now() < deadline {
+                d.step(Vec::new());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(crate::avatars::picture(email).is_some(), "the picture arrived");
+            d.settle();
+            assert!(!initials_shown(&d), "the picture is drawn instead of the initials");
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("🔍 Filter settings...");
+            d.type_text("gravatar");
+            d.click_label("Avatars in the graph");
+            assert!(!d.app.config.graph_avatars);
+            d.click_label("Download profile pictures");
+            assert!(!d.app.config.avatars_download);
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(!d.app.graph_state.show_avatars, "plain dots again");
+            assert!(
+                crate::avatars::picture(email).is_none(),
+                "no pictures while downloads are off"
+            );
+        },
+    );
+}
+
+#[test]
 fn e2e_the_interface_font_size_is_set_apart_from_the_code() {
     run_isolated(
         "e2e_the_interface_font_size_is_set_apart_from_the_code",

@@ -387,6 +387,16 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.graph.showSha", default = "default_true")]
     pub show_sha: bool,
 
+    /// Draw each commit of the graph as its author's round avatar, as GitKraken does, instead of
+    /// a dot (merge commits stay small dots).
+    #[serde(rename = "ctrlgit.graph.avatars", default = "default_true")]
+    pub graph_avatars: bool,
+
+    /// Download the authors' profile pictures (Gravatar, GitHub private addresses); off, the
+    /// avatars show initials and no email leaves the computer (`avatars.rs`).
+    #[serde(rename = "ctrlgit.avatars.download", default = "default_true")]
+    pub avatars_download: bool,
+
     /// How the graph's Date column writes the day: "yyyy-mm-dd", "dd/mm/yyyy" or "mm/dd/yyyy".
     #[serde(rename = "ctrlgit.graph.dateFormat", default = "default_graph_date_format")]
     pub graph_date_format: String,
@@ -896,6 +906,8 @@ impl Default for AppConfig {
             show_author: default_true(),
             show_date: default_true(),
             show_sha: default_true(),
+            graph_avatars: default_true(),
+            avatars_download: default_true(),
             graph_date_format: default_graph_date_format(),
             graph_time_format: default_graph_time_format(),
             recent_repos: Vec::new(),
@@ -1257,6 +1269,18 @@ mod tests {
         // Saved by this version: the zoom is already relative and stays as it is.
         let (config, _) = parse_config(r#"{"ctrlgit.configVersion": 3, "ctrlgit.ui.zoomFactor": 1.2}"#);
         assert_eq!(config.ui_zoom_factor, 1.2);
+    }
+
+    #[test]
+    fn older_config_files_get_avatars_with_pictures_and_keep_them_off_when_turned_off() {
+        let (config, _) = parse_config(r#"{"ctrlgit.graph.showDate": true}"#);
+        assert!(config.graph_avatars);
+        assert!(config.avatars_download);
+
+        let (config, _) =
+            parse_config(r#"{"ctrlgit.graph.avatars": false, "ctrlgit.avatars.download": false}"#);
+        assert!(!config.graph_avatars);
+        assert!(!config.avatars_download);
     }
 
     #[test]

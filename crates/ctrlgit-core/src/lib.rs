@@ -1,4 +1,5 @@
 pub mod askpass;
+pub mod avatars;
 pub mod bisect;
 pub mod config;
 pub mod credential_cache;

@@ -10,6 +10,12 @@ pub const ROW_HEIGHT: f32 = 28.0;
 pub const LANE_WIDTH: f32 = 16.0;
 pub const LANE_OFFSET_X: f32 = 14.0;
 pub const DOT_RADIUS: f32 = 4.5;
+/// With avatars on, lanes are wide enough for an avatar node (GitKraken's look).
+pub const AVATAR_LANE_WIDTH: f32 = 24.0;
+pub const AVATAR_LANE_OFFSET_X: f32 = 16.0;
+/// The author's picture inside an avatar node; a ring of the lane's colour goes around it.
+pub const AVATAR_RADIUS: f32 = 9.0;
+pub const AVATAR_RING: f32 = 2.0;
 
 const MIN_GRAPH_COLUMN_WIDTH: f32 = 48.0;
 const MIN_MESSAGE_COLUMN_WIDTH: f32 = 96.0;
@@ -340,6 +346,8 @@ pub struct GraphCanvasState {
     pub time_format: String,
     /// The commits the graph search found; the others are dimmed while it is on.
     pub search_matches: Option<HashSet<String>>,
+    /// Commits drawn as their author's avatar instead of a dot (`ctrlgit.graph.avatars`).
+    pub show_avatars: bool,
 }
 
 /// The chrono pattern of the Date column for the `ctrlgit.graph.dateFormat` and
@@ -401,11 +409,22 @@ impl Default for GraphCanvasState {
             date_format: "yyyy-mm-dd".to_string(),
             time_format: "none".to_string(),
             search_matches: None,
+            show_avatars: true,
         }
     }
 }
 
 impl GraphCanvasState {
+    /// The distance between two lanes.
+    pub fn lane_width(&self) -> f32 {
+        if self.show_avatars { AVATAR_LANE_WIDTH } else { LANE_WIDTH }
+    }
+
+    /// Where the first lane is, from the left of the graph column.
+    pub fn lane_offset_x(&self) -> f32 {
+        if self.show_avatars { AVATAR_LANE_OFFSET_X } else { LANE_OFFSET_X }
+    }
+
     /// Drops the cached layout and ref lookups together with the keys `update_cache` compares,
     /// so the next frame rebuilds them even when the new state matches the last one drawn
     /// (reopening the same repository, or returning to a cached one).
@@ -636,8 +655,11 @@ pub fn render_graph_canvas(
     state.update_cache(repo);
 
     let available_w = ui.available_width();
+    let lane_width = state.lane_width();
+    let lane_offset_x = state.lane_offset_x();
+    let show_avatars = state.show_avatars;
     let default_graph_w =
-        ((state.max_lanes.max(1) + 1) as f32 * LANE_WIDTH + LANE_OFFSET_X).clamp(48.0, 320.0);
+        ((state.max_lanes.max(1) + 1) as f32 * state.lane_width() + state.lane_offset_x()).clamp(48.0, 320.0);
     // The date and the hash are as wide as they need at the interface's font size; a name is
     // shortened instead, so the commit message keeps its room.
     let scale = ui_font_scale();
@@ -798,12 +820,12 @@ pub fn render_graph_canvas(
         );
         crate::fit::paint_elided(
             &h_painter.with_clip_rect(clip),
-            pos2(h_rect.left() + LANE_OFFSET_X, h_rect.center().y),
+            pos2(h_rect.left() + state.lane_offset_x(), h_rect.center().y),
             egui::Align::Min,
             "GRAPH",
             font_small(),
             text_muted(),
-            graph_sep_x - 6.0 - (h_rect.left() + LANE_OFFSET_X),
+            graph_sep_x - 6.0 - (h_rect.left() + state.lane_offset_x()),
         );
         h_painter.line_segment(
             [
@@ -1094,7 +1116,7 @@ pub fn render_graph_canvas(
                         let graph_painter = painter.with_clip_rect(graph_clip);
 
                         let lane_x = |lane: usize| -> f32 {
-                            rect.left() + LANE_OFFSET_X + lane as f32 * LANE_WIDTH
+                            rect.left() + lane_offset_x + lane as f32 * lane_width
                         };
 
                         // Top lines (pass-throughs)
@@ -1144,8 +1166,9 @@ pub fn render_graph_canvas(
                         // WIP hollow circle
                         let dot_x = lane_x(layout.col);
                         let dot_center = pos2(dot_x, y_mid);
-                        graph_painter.circle_filled(dot_center, DOT_RADIUS + 1.0, bg_primary());
-                        graph_painter.circle_stroke(dot_center, DOT_RADIUS + 1.0, Stroke::new(2.0, success()));
+                        let wip_radius = if show_avatars { AVATAR_RADIUS } else { DOT_RADIUS + 1.0 };
+                        graph_painter.circle_filled(dot_center, wip_radius, bg_primary());
+                        graph_painter.circle_stroke(dot_center, wip_radius, Stroke::new(2.0, success()));
                     }
 
                     // WIP badge & label
@@ -1687,7 +1710,7 @@ pub fn render_graph_canvas(
                 let graph_painter = painter.with_clip_rect(graph_clip);
 
                 let lane_x = |lane: usize| -> f32 {
-                    rect.left() + LANE_OFFSET_X + lane as f32 * LANE_WIDTH
+                    rect.left() + lane_offset_x + lane as f32 * lane_width
                 };
 
                 // 1. Top Lines (incoming curves & pass-throughs)
@@ -1769,7 +1792,12 @@ pub fn render_graph_canvas(
 
                 if is_selected {
                     // Halo on selected node
-                    graph_painter.circle_filled(dot_center, DOT_RADIUS + 3.5, accent().linear_multiply(0.45));
+                    let node_radius = if show_avatars && !is_stash && !layout.is_merge {
+                        AVATAR_RADIUS + AVATAR_RING
+                    } else {
+                        DOT_RADIUS
+                    };
+                    graph_painter.circle_filled(dot_center, node_radius + 3.5, accent().linear_multiply(0.45));
                 }
 
                 if is_stash {
@@ -1781,6 +1809,10 @@ pub fn render_graph_canvas(
                     // Distinct hollow node for merge commits
                     graph_painter.circle_filled(dot_center, DOT_RADIUS + 0.5, bg_primary());
                     graph_painter.circle_stroke(dot_center, DOT_RADIUS + 0.5, Stroke::new(2.5, dot_color));
+                } else if show_avatars {
+                    // The author's avatar in a ring of the lane's colour, as GitKraken draws it.
+                    graph_painter.circle_filled(dot_center, AVATAR_RADIUS + AVATAR_RING, dot_color);
+                    crate::avatars::paint_avatar(&graph_painter, dot_center, AVATAR_RADIUS, &row.author, &row.email);
                 } else {
                     graph_painter.circle_filled(dot_center, DOT_RADIUS, dot_color);
                 }
