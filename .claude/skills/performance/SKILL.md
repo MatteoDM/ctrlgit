@@ -286,7 +286,10 @@ prints before committing.
   Measure with `cargo run --release -p ctrlgit-ui --example bench_syntax [files]`, not a test:
   the test binary's counting allocator makes allocating threads wait on one atomic.
 
-Known remaining costs worth attacking next: syntax colours cost about 0.9 s of a core per
+Known remaining costs worth attacking next: selecting a commit walks the loaded rows once to tell whether it is
+on HEAD's branch (`branch_menu::is_ancestor`, a map of every row: one 17 ms frame per newly
+selected commit on 50 000 rows, cached after it; the branch menus and drop menu still ask it
+every frame they are open); syntax colours cost about 0.9 s of a core per
 10 000 lines (syntect with the pure Rust regex engine, chosen to build without C on every
 platform), split over the cores for long documents but read again from the top on every edit
 in the file editor (no reuse of the states of the lines above the edit); with `diff.algorithm=histogram` (in the user's

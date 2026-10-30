@@ -311,10 +311,14 @@ impl Stream {
     }
 
     /// Remembers the anchor for the offset the frame ended with; `drawn_at` was the offset it
-    /// was drawn at, so a difference is the user scrolling.
+    /// was drawn at, so a difference is the user scrolling, unless the scroll area only pulled
+    /// the view back to the end of the stream because the view grew (the slide bar left).
     fn finish(&mut self, drawn_at: f32, offset: f32, view_height: f32, shown: Range<usize>) {
         let count = self.tops.len().saturating_sub(1);
-        if (offset - drawn_at).abs() > 0.5 {
+        let end = self.tops.last().copied().unwrap_or(0.0);
+        let pulled_to_end =
+            offset < drawn_at && (offset - (end - view_height).max(0.0)).abs() <= 0.5;
+        if (offset - drawn_at).abs() > 0.5 && !pulled_to_end {
             self.jumped = None;
         }
         self.view_height = view_height;
@@ -1392,4 +1396,32 @@ fn file_row_menu(resp: &egui::Response, file: &FileChange) -> bool {
         }
     });
     open
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_file_jumped_to_stays_in_view_when_the_view_grows_at_the_end_of_the_stream() {
+        let mut stream = Stream::new(3);
+        stream.view_height = 500.0;
+        stream.jump = Some(2);
+        // The last file can't reach the top: the view stops at the end of the stream.
+        assert_eq!(stream.layout([400.0; 3].into_iter()), Some(700.0));
+        stream.finish(700.0, 700.0, 500.0, 1..3);
+        assert_eq!(stream.jumped, Some(2));
+
+        // The slide bar under the stream leaves: the view grows and the scroll area pulls it
+        // back to the new end, which is not the user scrolling.
+        stream.layout([400.0; 3].into_iter());
+        stream.finish(700.0, 686.0, 514.0, 1..3);
+        assert_eq!(stream.jumped, Some(2), "still the anchor");
+        assert_eq!(stream.anchor, Some((2, 800.0 - 686.0)));
+
+        // Scrolling up lets it go.
+        stream.layout([400.0; 3].into_iter());
+        stream.finish(686.0, 600.0, 514.0, 1..3);
+        assert_eq!(stream.jumped, None);
+    }
 }

@@ -97,6 +97,11 @@ pub struct InspectorState {
     pub message_height: f32,
     /// Set when the user finished resizing the message, so the app saves the height.
     pub message_height_changed: bool,
+    /// Which rows the repository holds (the app's `graph_rows_epoch`), set before each frame.
+    pub rows_epoch: u64,
+    /// Whether the commit shown is in the history of HEAD, for (commit, HEAD, `rows_epoch`):
+    /// finding it walks the loaded rows, 8 ms a frame on 50 000 commits.
+    pub cached_on_head: Option<(String, String, u64, bool)>,
 }
 
 impl Default for InspectorState {
@@ -132,6 +137,8 @@ impl Default for InspectorState {
             operation_message_key: None,
             message_height: ctrlgit_core::config::default_commit_message_height(),
             message_height_changed: false,
+            rows_epoch: 0,
+            cached_on_head: None,
         }
     }
 }
@@ -154,6 +161,19 @@ pub struct MultiCommitDetail {
     pub files: Vec<FileChange>,
     /// The file list is still being read; a spinner shows in its place.
     pub loading: bool,
+}
+
+/// Whether `hash` is in the history of `head` (or past the loaded rows, where that can't be
+/// told), found once for each commit, HEAD and rows.
+fn on_head(state: &mut InspectorState, repo: &RepoState, hash: &str, head: &str) -> bool {
+    match &state.cached_on_head {
+        Some((h, hd, epoch, on)) if h == hash && hd == head && *epoch == state.rows_epoch => *on,
+        _ => {
+            let on = crate::branch_menu::is_ancestor(repo, hash, head) != Some(false);
+            state.cached_on_head = Some((hash.to_string(), head.to_string(), state.rows_epoch, on));
+            on
+        }
+    }
 }
 
 pub fn render_inspector(
@@ -431,9 +451,7 @@ pub fn render_inspector(
                 let is_head = repo.head.as_deref() == Some(&d.hash);
                 let compact = ui.available_width() < 300.0;
                 let on_branch = repo.branch.is_some()
-                    && repo.head.as_deref().is_some_and(|head| {
-                        crate::branch_menu::is_ancestor(repo, &d.hash, head) != Some(false)
-                    });
+                    && repo.head.as_deref().is_some_and(|head| on_head(state, repo, &d.hash, head));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let short_sha = &d.hash[..7.min(d.hash.len())];
@@ -1671,6 +1689,35 @@ fn untracked_files_heading(ui: &mut Ui, d: &CommitDetail) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whether_the_commit_is_on_head_follows_the_commit_head_and_rows() {
+        use ctrlgit_core::types::{GraphRow, Row};
+        let row = |hash: &str, parents: &[&str]| Row {
+            hash: hash.into(),
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            author: String::new(),
+            email: String::new(),
+            date: 0,
+            subject: String::new(),
+            graph: GraphRow { col: 0, color: 0, top: Vec::new(), bottom: Vec::new() },
+        };
+        let mut repo = RepoState {
+            rows: vec![row("c", &["b"]), row("d", &["a"]), row("b", &["a"]), row("a", &[])],
+            ..RepoState::default()
+        };
+        let mut state = InspectorState::default();
+        assert!(on_head(&mut state, &repo, "a", "b"));
+        assert!(!on_head(&mut state, &repo, "d", "b"));
+        assert!(on_head(&mut state, &repo, "d", "d"), "another HEAD");
+
+        // Rows read again (b rewritten on top of d): the answer is found again.
+        assert!(!on_head(&mut state, &repo, "d", "b"));
+        repo.rows[2].parents = vec!["d".into()];
+        assert!(!on_head(&mut state, &repo, "d", "b"), "found once for the same rows");
+        state.rows_epoch += 1;
+        assert!(on_head(&mut state, &repo, "d", "b"));
+    }
 
     #[test]
     fn test_multi_commit_detail_rendering() {

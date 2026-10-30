@@ -44,8 +44,11 @@ packaging/           Linux (nFPM, .desktop) and Windows (Inno Setup) packaging f
 
 Two build profiles matter:
 
-- **debug** (`target/debug/`): what `cargo build` and `cargo run` make. Compiles quickly, keeps
-  debug info, runs slower, and on Windows keeps a console window for logs. Use it while developing.
+- **debug** (`target/debug/`): what `cargo build` and `cargo run` make. CtrlGit's own crates
+  compile quickly and keep debug info; the dependencies (gix, egui, wgpu, syntect) are optimised
+  even here (`[profile.dev.package."*"]` in `Cargo.toml`), built once and then cached, or reading
+  a large repository in process would be several times slower than `git`. On Windows it keeps a
+  console window for logs. Use it while developing.
 - **release** (`target/release/`): optimised, what the installers contain. Takes minutes to build.
 
 ---

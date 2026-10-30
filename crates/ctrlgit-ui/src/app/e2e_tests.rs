@@ -6773,7 +6773,8 @@ fn e2e_reverting_a_merge_asks_which_parent_to_keep() {
         assert!(d.visible_labels().iter().any(|label| label.starts_with("Parent 1:") && label.contains("second") && label.ends_with("the branch it was merged into")), "{:?}", d.visible_labels());
         assert!(d.visible_labels().iter().any(|label| label.starts_with("Parent 2:") && label.contains("topic")));
         d.click_label("Revert (parent 1)");
-        d.run_until("the revert", |app| app.prompt_modal.is_none() && !app.git_action_running);
+        // A local job: it is queued, not a git action.
+        d.run_until("the revert", |app| app.prompt_modal.is_none() && app.local_jobs_pending == 0 && !app.git_action_running);
 
         assert!(!repo.join("topic.txt").exists(), "what the merge brought is gone");
         assert_eq!(git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(), "Revert \"Merge topic\"");

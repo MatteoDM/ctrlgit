@@ -5905,6 +5905,7 @@ impl eframe::App for CtrlGitApp {
                                 });
                             } else if let Some(ref repo) = self.repo_state {
                                 self.inspector_state.message_height = self.config.commit_message_height;
+                                self.inspector_state.rows_epoch = self.graph_rows_epoch;
                                 let action = render_inspector(
                                     ui,
                                     &mut self.inspector_state,

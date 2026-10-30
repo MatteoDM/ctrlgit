@@ -25,6 +25,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   `ctrlgit.graph.timeFormat`).
 
 ### Changed
+- Debug builds (`cargo run`) compile the dependencies optimised: unoptimised, gix read the
+  history several times slower than `git`, so in-process reads made a debug build slower than
+  with git alone (5 000 commits of GIMP: 7 s, 0.9 s with git; now 0.3 s either way).
 - The left sidebar also steps aside in the Compare tab, as it does while a file's diff is open,
   and comes back with the graph; `Ctrl + Shift + B` shows it for that comparison (*Settings →
   Appearance → Hide Left Sidebar in File Views*).
@@ -62,6 +65,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Settings*, file and folder rows, and the commit button pushed under the status bar.
 - The credentials dialog shows the account as it was typed (`me@mail.com@github.com`), not
   percent-encoded as git writes it (`me%40mail.com@github.com`).
+- With a commit selected, every frame walked the whole loaded history to know whether the
+  commit is on the checked-out branch (for Reword): 8 ms a frame on 50 000 commits, past the
+  frame budget on every mouse move. It is found once per commit, HEAD and history.
+- Coming back to the Compare tab after jumping to a file near the end of the comparison could
+  leave the view on another file, whose diff then filled it: the slide bar under the stream
+  appearing or leaving moved the view by its height, which was taken for scrolling.
 
 ## [0.10.0] - 2026-10-28
 
