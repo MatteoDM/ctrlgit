@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-10-30
+
 ### Added
 - An integrated terminal: **Terminal** in the status bar slides a shell up over the bottom of the
   graph, in place of the Git console, started in the root of the open repository or submodule
@@ -760,7 +762,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.3...v0.10.0
 [0.9.3]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.1...v0.9.2
