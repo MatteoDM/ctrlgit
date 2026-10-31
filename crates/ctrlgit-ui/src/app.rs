@@ -37,6 +37,7 @@ use crate::inspector::history_view::{FileHistoryState, HISTORY_LIMIT, HistoryAct
 use crate::inspector::code_view::{CodeViewState, encoding_picker};
 use crate::inspector::diff_view::{DiffAction, DiffMode, DiffViewOptions, render_diff_content, render_diff_viewer};
 use crate::inspector::image_diff::{ImageDiffState, is_image_path, is_svg_path};
+use crate::inspector::hex_diff::HexDiffUiState;
 use ctrlgit_core::read_diff_images_raw_bytes;
 use crate::inspector::file_tree::TreeNode;
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
@@ -673,6 +674,8 @@ pub struct CtrlGitApp {
     /// A diff request whose empty answer closes the diff panel (after staging selected lines).
     pub diff_close_if_empty: Option<u64>,
     pub image_diff_state: ImageDiffState,
+    pub hex_diff_state: HexDiffUiState,
+    pub hex_diff_override: Option<bool>,
     pub active_diff_source: Option<DiffSource>,
 
     /// Serial worker for local Git jobs: one at a time, in click order, so a commit never runs
@@ -1007,6 +1010,8 @@ impl CtrlGitApp {
             diff_loading: false,
             diff_close_if_empty: None,
             image_diff_state: ImageDiffState::default(),
+            hex_diff_state: HexDiffUiState::default(),
+            hex_diff_override: None,
             active_diff_source: None,
             local_job_tx,
             local_result_rx,
@@ -1221,6 +1226,51 @@ impl CtrlGitApp {
 
         self.image_diff_state.render(ui, &file.path);
     }
+
+    /// Returns true if hex diff viewer should be displayed for this file change.
+    pub fn is_hex_diff_active(&self, diff: &str, path: &str) -> bool {
+        if is_image_path(path) {
+            return false;
+        }
+        if let Some(forced) = self.hex_diff_override {
+            return forced;
+        }
+        ctrlgit_core::is_binary_path(path) || ctrlgit_core::is_binary_diff_text(diff)
+    }
+
+    /// Hex dump diffing for binary files (and text files when Hex view is forced).
+    fn render_hex_diff(&mut self, ui: &mut egui::Ui, file: &FileChange) {
+        let diff_source = self.current_diff_source_for(file);
+        let commit_hash = match &diff_source {
+            DiffSource::Commit { hash, .. } => hash.clone(),
+            DiffSource::Compare { from, to } => format!("{from}..{to}"),
+            _ => String::new(),
+        };
+
+        let key = format!(
+            "{}:{}:{}:{}:{:?}:{}",
+            self.repo_root,
+            file.path,
+            file.status,
+            commit_hash,
+            diff_source,
+            self.inspector_state.is_staged
+        );
+
+        if self.hex_diff_state.current_key.as_deref() != Some(&key) {
+            let (old_bytes, new_bytes) =
+                read_diff_images_raw_bytes(&self.repo_root, &diff_source, file);
+            self.hex_diff_state.update_diff(
+                key,
+                old_bytes.as_deref(),
+                new_bytes.as_deref(),
+            );
+        }
+
+        let is_split = self.inspector_state.diff_mode == DiffMode::SideBySide;
+        self.hex_diff_state.render(ui, &file.path, is_split);
+    }
+
 
     /// Determines the active or inferred DiffSource for a given file change.
     pub fn current_diff_source_for(&self, file: &FileChange) -> DiffSource {
@@ -2591,6 +2641,12 @@ impl CtrlGitApp {
             PaletteCommand::ToggleCommitGpgSign => {
                 self.inspector_state.gpg_sign = !self.inspector_state.gpg_sign;
                 self.set_status(format!("Commit GPG signing {}", if self.inspector_state.gpg_sign { "enabled" } else { "disabled" }));
+            }
+            PaletteCommand::ToggleHexDiff => {
+                let current = self.inspector_state.diff_content.as_ref().zip(self.inspector_state.selected_file.as_ref()).map_or(false, |(d, f)| self.is_hex_diff_active(d, &f.path));
+                self.hex_diff_override = Some(!current);
+                self.hex_diff_state.reset_cache();
+                self.set_status(format!("Hex diff viewer {}", if !current { "enabled" } else { "disabled" }));
             }
         }
     }
@@ -6718,9 +6774,11 @@ impl eframe::App for CtrlGitApp {
                             let is_working_tree = self.inspector_state.is_working_tree;
                             let is_staged = self.inspector_state.is_staged;
                             // What the actions would change: the selected added and removed lines.
+                            let is_hex = self.is_hex_diff_active(diff, &file.path);
                             let sel_count = self.inspector_state.diff_selection.selected_changes;
-                            let has_selection = is_working_tree && sel_count > 0;
-                            let right_w: f32 = (if has_selection { 820.0_f32 } else { 500.0_f32 }).min((total_w - 120.0).max(500.0));
+                            let has_text_selection = is_working_tree && !is_hex && !is_image_path(&file.path) && sel_count > 0;
+                            let has_action_buttons = is_working_tree && (has_text_selection || is_hex || is_image_path(&file.path));
+                            let right_w: f32 = (if has_action_buttons { 820.0_f32 } else { 500.0_f32 }).min((total_w - 120.0).max(500.0));
                             let left_w = (total_w - right_w - 10.0).max(60.0);
 
                             ui.horizontal(|ui| {
@@ -6748,58 +6806,67 @@ impl eframe::App for CtrlGitApp {
                                         if codicon_icon_toggle_button(ui, Codicon::DiffUnified, 14.0, is_unified, "Unified Diff").clicked() {
                                             self.set_diff_mode(DiffMode::Unified);
                                         }
-                                        ui.separator();
-                                        // Right to left: Previous shows on the left of Next.
-                                        if codicon_icon_button(ui, Codicon::ArrowDown, 14.0, "Next Change").clicked() {
-                                            self.inspector_state.diff_selection.step_change(true);
+                                        let hex_tip = if is_hex { "Switch to Text Diff" } else { "Switch to Hex Diff" };
+                                        if codicon_icon_toggle_button(ui, Codicon::Code, 14.0, is_hex, hex_tip).clicked() {
+                                            self.hex_diff_override = Some(!is_hex);
+                                            self.hex_diff_state.reset_cache();
                                         }
-                                        if codicon_icon_button(ui, Codicon::ArrowUp, 14.0, "Previous Change").clicked() {
-                                            self.inspector_state.diff_selection.step_change(false);
+                                        if !is_hex {
+                                            ui.separator();
+                                            // Right to left: Previous shows on the left of Next.
+                                            if codicon_icon_button(ui, Codicon::ArrowDown, 14.0, "Next Change").clicked() {
+                                                self.inspector_state.diff_selection.step_change(true);
+                                            }
+                                            if codicon_icon_button(ui, Codicon::ArrowUp, 14.0, "Previous Change").clicked() {
+                                                self.inspector_state.diff_selection.step_change(false);
+                                            }
+                                            ui.separator();
+                                            if codicon_icon_toggle_button(ui, Codicon::WordWrap, 14.0, self.config.diff_word_wrap, "Word Wrap (Alt+Z)").clicked() {
+                                                self.toggle_word_wrap();
+                                            }
+                                            let full_file = !self.config.flow_diff_collapse_unchanged;
+                                            let full_file_tip = if full_file { "Show Changes Only" } else { "Show Full File" };
+                                            if codicon_icon_toggle_button(ui, Codicon::ExpandAll, 14.0, full_file, full_file_tip).clicked() {
+                                                self.toggle_collapse_unchanged();
+                                            }
+                                            let show_whitespace = !self.config.diff_ignore_trim_whitespace;
+                                            if codicon_icon_toggle_button(ui, Codicon::Whitespace, 14.0, show_whitespace, "Show Leading/Trailing Whitespace Differences").clicked() {
+                                                self.toggle_trim_whitespace();
+                                            }
+                                            let guessed = self.file_encodings.get(&file.path).is_some_and(|c| c == ctrlgit_core::encoding::GUESS);
+                                            encoding_choice = encoding_picker(
+                                                ui,
+                                                self.diff_encoding.unwrap_or(ctrlgit_core::encoding::UTF8),
+                                                guessed,
+                                                true,
+                                                self.diff_has_invalid_utf8,
+                                            );
                                         }
-                                        ui.separator();
-                                        if codicon_icon_toggle_button(ui, Codicon::WordWrap, 14.0, self.config.diff_word_wrap, "Word Wrap (Alt+Z)").clicked() {
-                                            self.toggle_word_wrap();
-                                        }
-                                        let full_file = !self.config.flow_diff_collapse_unchanged;
-                                        let full_file_tip = if full_file { "Show Changes Only" } else { "Show Full File" };
-                                        if codicon_icon_toggle_button(ui, Codicon::ExpandAll, 14.0, full_file, full_file_tip).clicked() {
-                                            self.toggle_collapse_unchanged();
-                                        }
-                                        let show_whitespace = !self.config.diff_ignore_trim_whitespace;
-                                        if codicon_icon_toggle_button(ui, Codicon::Whitespace, 14.0, show_whitespace, "Show Leading/Trailing Whitespace Differences").clicked() {
-                                            self.toggle_trim_whitespace();
-                                        }
-                                        let guessed = self.file_encodings.get(&file.path).is_some_and(|c| c == ctrlgit_core::encoding::GUESS);
-                                        encoding_choice = encoding_picker(
-                                            ui,
-                                            self.diff_encoding.unwrap_or(ctrlgit_core::encoding::UTF8),
-                                            guessed,
-                                            true,
-                                            self.diff_has_invalid_utf8,
-                                        );
                                     }
-                                    ui.separator();
-                                    // Hidden when blame is turned off in Settings.
-                                    if self.config.blame_enabled {
-                                        let is_blame = self.diff_blame_active;
-                                        if codicon_icon_toggle_button(ui, Codicon::Search, 14.0, is_blame, "Toggle Git Blame").clicked() {
-                                            self.diff_blame_active = !self.diff_blame_active;
-                                            self.diff_file_mode = false;
-                                            self.diff_history_active = false;
-                                            if self.diff_blame_active && self.diff_blame_result.is_none() {
-                                                self.request_blame(BlameTarget::Diff, file.path.clone());
+                                    if !is_hex {
+                                        ui.separator();
+                                        // Hidden when blame is turned off in Settings.
+                                        if self.config.blame_enabled {
+                                            let is_blame = self.diff_blame_active;
+                                            if codicon_icon_toggle_button(ui, Codicon::Search, 14.0, is_blame, "Toggle Git Blame").clicked() {
+                                                self.diff_blame_active = !self.diff_blame_active;
+                                                self.diff_file_mode = false;
+                                                self.diff_history_active = false;
+                                                if self.diff_blame_active && self.diff_blame_result.is_none() {
+                                                    self.request_blame(BlameTarget::Diff, file.path.clone());
+                                                }
                                             }
                                         }
-                                    }
-                                    let file_tip = if is_working_tree { "Show the File, to Edit It (Ctrl+S saves)" } else { "Show the File as Committed" };
-                                    if codicon_icon_toggle_button(ui, Codicon::File, 14.0, self.diff_file_mode, file_tip).clicked() {
-                                        self.diff_file_mode = !self.diff_file_mode;
-                                        self.diff_blame_active = false;
-                                        self.diff_history_active = false;
-                                        if self.diff_file_mode && is_working_tree
-                                            && let Some(editor) = self.editors.get_mut(&file.path)
-                                        {
-                                            editor.reload_if_clean(&self.repo_root);
+                                        let file_tip = if is_working_tree { "Show the File, to Edit It (Ctrl+S saves)" } else { "Show the File as Committed" };
+                                        if codicon_icon_toggle_button(ui, Codicon::File, 14.0, self.diff_file_mode, file_tip).clicked() {
+                                            self.diff_file_mode = !self.diff_file_mode;
+                                            self.diff_blame_active = false;
+                                            self.diff_history_active = false;
+                                            if self.diff_file_mode && is_working_tree
+                                                && let Some(editor) = self.editors.get_mut(&file.path)
+                                            {
+                                                editor.reload_if_clean(&self.repo_root);
+                                            }
                                         }
                                     }
                                     if codicon_icon_toggle_button(ui, Codicon::GitCommit, 14.0, self.diff_history_active, "File History").clicked() {
@@ -6830,7 +6897,7 @@ impl eframe::App for CtrlGitApp {
                                     };
                                     ui.label(egui::RichText::new(mode_label).font(font_small()).color(mode_color));
 
-                                    if has_selection {
+                                    if has_text_selection {
                                         ui.separator();
                                         let clear_btn = egui::Button::new(
                                             egui::RichText::new("Clear (Esc)")
@@ -6855,6 +6922,35 @@ impl eframe::App for CtrlGitApp {
                                             let stage_btn = tinted_button(format!("Stage Selected ({})", sel_count), success());
                                             if ui.add(stage_btn).clicked() {
                                                 diff_action = Some(DiffAction::StageSelectedLines);
+                                            }
+                                        }
+                                    } else if self.is_hex_diff_active(diff, &file.path) && is_working_tree {
+                                        ui.separator();
+                                        if is_staged {
+                                            let unstage_btn = tinted_button("Unstage Binary", warning());
+                                            if ui.add(unstage_btn).clicked() {
+                                                let paths = vec![file.path.clone()];
+                                                let count = paths.len();
+                                                let paths = self.with_renamed_from(paths);
+                                                self.queue_local_job("Unstaging", None, move |root| {
+                                                    ctrlgit_core::ops::unstage_files(root, &paths)
+                                                        .map(|_| format!("Unstaged {count} file(s)"))
+                                                        .map_err(|e| format!("Unstage failed: {}", e))
+                                                });
+                                            }
+                                        } else {
+                                            let discard_btn = tinted_button("Discard Binary", danger());
+                                            if ui.add(discard_btn).clicked() {
+                                                self.request_destructive(DestructiveAction::DiscardFiles(vec![file.path.clone()]));
+                                            }
+                                            let stage_btn = tinted_button("Stage Binary", success());
+                                            if ui.add(stage_btn).clicked() {
+                                                let paths = vec![file.path.clone()];
+                                                self.queue_local_job("Staging", None, move |root| {
+                                                    ctrlgit_core::ops::stage_files(root, &paths)
+                                                        .map(|_| format!("Staged {} file(s)", paths.len()))
+                                                        .map_err(|e| format!("Stage failed: {}", e))
+                                                });
                                             }
                                         }
                                     } else if is_image_path(&file.path) && is_working_tree {
@@ -6907,6 +7003,8 @@ impl eframe::App for CtrlGitApp {
                                 }
                             } else if is_image_path(&file.path) {
                                 self.render_image_diff(ui, file);
+                            } else if self.is_hex_diff_active(diff, &file.path) {
+                                self.render_hex_diff(ui, file);
                             } else if self.diff_loading {
                                 ui.centered_and_justified(|ui| {
                                     ui.spinner();
@@ -7086,6 +7184,8 @@ impl eframe::App for CtrlGitApp {
                             self.diff_history_active = false;
                             self.active_diff_source = None;
                             self.image_diff_state.reset_cache();
+                            self.hex_diff_state.reset_cache();
+                            self.hex_diff_override = None;
                         }
                     } else if let (Some(file_path), Some(content)) = (&self.editor_file_path.clone(), &self.editor_file_content.clone()) {
                         let mut toggle_blame = false;

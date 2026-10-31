@@ -7835,3 +7835,86 @@ fn e2e_remote_management_in_sidebar_and_modals() {
         assert!(!d.has("upstream"));
     });
 }
+
+
+#[test]
+fn e2e_hex_and_binary_diff_viewer() {
+    run_isolated("e2e_hex_and_binary_diff_viewer", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+
+        let bin_v1 = b"CtrlGitBinaryData ";
+        fs::write(repo.join("test.bin"), bin_v1).expect("write test.bin");
+        git(&repo, &["add", "test.bin"]);
+        git(&repo, &["commit", "-qm", "add binary test.bin"]);
+
+        let bin_v2 = b"CtrlGitBinaryData 	";
+        fs::write(repo.join("test.bin"), bin_v2).expect("modify test.bin");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("unstaged test.bin is visible", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.working.unstaged.iter().any(|f| f.path == "test.bin")
+            })
+        });
+
+        d.click_label("test.bin");
+        d.run_until("diff of test.bin is loaded", |app| {
+            app.inspector_state.selected_file.as_ref().is_some_and(|f| f.path == "test.bin")
+                && app.inspector_state.diff_content.is_some()
+        });
+        d.settle();
+                        // Verify that the useless static message is NOT shown
+        assert!(!d.has("Binary file or no differences."));
+
+        // Verify Hex Diff headers and elements
+        assert!(d.has("OFFSET"), "expected OFFSET header in hex dump");
+        assert!(d.has("ASCII / TEXT"), "expected ASCII / TEXT header in hex dump");
+        assert!(d.has("~1 Modified B"), "expected ~1 Modified B badge");
+
+        // Verify Stage Binary button is present
+        assert!(d.has("Stage Binary"), "expected Stage Binary button");
+
+        // Stage the binary file
+        d.click_label("Stage Binary");
+        d.run_until("test.bin is staged", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.working.staged.iter().any(|f| f.path == "test.bin")
+            })
+        });
+        d.settle();
+
+        // Now in staged: verify Unstage Binary button appears
+        assert!(d.has("Unstage Binary"), "expected Unstage Binary button when staged");
+
+        // Toggle to Unified Diff mode
+        d.click_label("Unified Diff");
+        d.settle();
+        assert!(d.has("[DIFF]"), "expected [DIFF] title in unified hex view");
+
+        // Switch back to text diff mode using the Code toggle button
+        d.click_label("Switch to Text Diff");
+        d.settle();
+        assert!(!d.app.is_hex_diff_active(d.app.inspector_state.diff_content.as_deref().unwrap_or(""), "test.bin"));
+
+        // Switch back to hex diff mode
+        d.click_label("Switch to Hex Diff");
+        d.settle();
+        assert!(!d.has("Binary file or no differences."));
+        assert!(d.has("OFFSET"));
+
+        // Unstage binary file
+        d.click_label("Unstage Binary");
+        d.run_until("test.bin is unstaged", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.working.unstaged.iter().any(|f| f.path == "test.bin")
+            })
+        });
+        d.settle();
+        assert!(d.has("Stage Binary"), "expected Stage Binary button back when unstaged");
+    });
+}

@@ -7,6 +7,7 @@ pub mod encoding;
 pub mod error;
 pub mod fuzzy;
 pub mod git;
+pub mod hex_diff;
 pub mod inline_diff;
 pub mod interactive_rebase;
 pub mod mergetool;
@@ -19,6 +20,7 @@ pub mod types;
 pub mod watcher;
 
 pub use bisect::*;
+pub use hex_diff::*;
 pub use config::CtrlGitConfig;
 pub use error::{AppError, AppResult};
 pub use fuzzy::*;

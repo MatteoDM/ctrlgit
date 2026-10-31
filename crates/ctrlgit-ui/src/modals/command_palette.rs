@@ -37,6 +37,7 @@ pub enum PaletteCommand {
     PruneRemotes,
     ToggleCommitSignoff,
     ToggleCommitGpgSign,
+    ToggleHexDiff,
 }
 
 impl PaletteCommand {
@@ -67,6 +68,7 @@ impl PaletteCommand {
         PaletteCommand::PruneRemotes,
         PaletteCommand::ToggleCommitSignoff,
         PaletteCommand::ToggleCommitGpgSign,
+        PaletteCommand::ToggleHexDiff,
     ];
 
     pub fn title(&self) -> &'static str {
@@ -97,6 +99,7 @@ impl PaletteCommand {
             PaletteCommand::PruneRemotes => "Git: Prune All Remotes",
             PaletteCommand::ToggleCommitSignoff => "Git: Toggle Commit Sign-off (--signoff)",
             PaletteCommand::ToggleCommitGpgSign => "Git: Toggle Commit GPG Signing (-S)",
+            PaletteCommand::ToggleHexDiff => "View: Toggle Hex Diff Viewer (Binary / Hex)",
         }
     }
 
@@ -146,6 +149,7 @@ impl PaletteCommand {
             PaletteCommand::PruneRemotes => Codicon::RepoFetch,
             PaletteCommand::ToggleCommitSignoff => Codicon::Edit,
             PaletteCommand::ToggleCommitGpgSign => Codicon::Lock,
+            PaletteCommand::ToggleHexDiff => Codicon::Code,
         }
     }
 }
