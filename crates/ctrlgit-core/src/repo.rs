@@ -352,7 +352,10 @@ fn assemble_repo_state_with_status(
                 match f {
                     Filter::Path { path, .. } => {
                         log_args.push("--parents".to_string());
-                        path_arg = Some(path.clone());
+                        let clean = path.trim_start_matches('/').to_string();
+                        if !clean.is_empty() {
+                            path_arg = Some(clean);
+                        }
                     }
                     Filter::Ref { r#ref, .. } => {
                         log_args.push(r#ref.clone());

@@ -23,6 +23,8 @@ use std::collections::HashSet;
 
 pub enum InspectorAction {
     SelectFile(FileChange),
+    /// Filter commit graph by path.
+    FilterGraphByPath(String),
     SelectWorkingFile { file: FileChange, is_staged: bool },
     SelectConflictFile(FileChange),
     StageFiles(Vec<String>),
@@ -1162,12 +1164,31 @@ pub fn render_inspector(
                                     }
                                 }
                                 ui.separator();
+                                if ui
+                                    .button(format!("Filter Graph by '{}'", f_path))
+                                    .on_hover_text("Show only commits modifying this file in the commit graph")
+                                    .clicked()
+                                {
+                                    requested_action = Some(InspectorAction::FilterGraphByPath(f_path.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
                                 render_gitignore_menu(
                                     ui,
                                     &f_path,
                                     &unstaged_selected,
                                     &mut requested_action,
                                 );
+                                ui.separator();
+                                ui.separator();
+                                if ui
+                                    .button(format!("Filter Graph by '{}'", f_path))
+                                    .on_hover_text("Show only commits modifying this file in the commit graph")
+                                    .clicked()
+                                {
+                                    requested_action = Some(InspectorAction::FilterGraphByPath(f_path.clone()));
+                                    ui.close();
+                                }
                                 ui.separator();
                                 if ui.button("Copy File Path").clicked() {
                                     ui.ctx().copy_text(f_path.clone());
@@ -1644,6 +1665,7 @@ impl From<FileRowAction> for InspectorAction {
         match action {
             FileRowAction::Open(file) => InspectorAction::SelectFile(file),
             FileRowAction::ApplyFromStash(file) => InspectorAction::ApplyStashFile(file),
+            FileRowAction::FilterGraph(path) => InspectorAction::FilterGraphByPath(path),
         }
     }
 }

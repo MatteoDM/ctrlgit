@@ -320,6 +320,8 @@ pub enum FileRowAction {
     Open(FileChange),
     /// Bring this file of the stash back into the working tree, the stash kept.
     ApplyFromStash(FileChange),
+    /// Filter commit graph by path.
+    FilterGraph(String),
 }
 
 /// The right-click menu of a file in a commit's list; `stash` adds what applies to a stash.
@@ -335,6 +337,15 @@ pub(crate) fn commit_file_menu(ui: &mut Ui, file: &FileChange, stash: bool, acti
             .clicked()
     {
         *action = Some(FileRowAction::ApplyFromStash(file.clone()));
+        ui.close();
+    }
+    ui.separator();
+    if ui
+        .button(format!("Filter Graph by '{}'", file.path))
+        .on_hover_text("Show only commits modifying this file in the commit graph")
+        .clicked()
+    {
+        *action = Some(FileRowAction::FilterGraph(file.path.clone()));
         ui.close();
     }
     ui.separator();
@@ -557,6 +568,15 @@ pub fn render_working_tree_node(
                     if !is_staged {
                         let p = path.clone();
                         resp.context_menu(|ui| {
+                            if ui
+                                .button(format!("Filter Graph by Folder '{}'", p))
+                                .on_hover_text("Show only commits modifying this directory in the commit graph")
+                                .clicked()
+                            {
+                                action = Some(InspectorAction::FilterGraphByPath(p.clone()));
+                                ui.close();
+                            }
+                            ui.separator();
                             ui.menu_button("Add to .gitignore", |ui| {
                                 let dir_pattern = format!("/{}/", p.trim_matches('/'));
                                 if ui.button(format!("Directory '{}'", dir_pattern)).clicked() {
@@ -677,6 +697,15 @@ pub fn render_working_tree_node(
                 .collect();
 
             resp.context_menu(|ui| {
+                if ui
+                    .button(format!("Filter Graph by '{}'", f_path))
+                    .on_hover_text("Show only commits modifying this file in the commit graph")
+                    .clicked()
+                {
+                    action = Some(InspectorAction::FilterGraphByPath(f_path.clone()));
+                    ui.close();
+                }
+                ui.separator();
                 if is_staged {
                     if relevant_selected.len() > 1 && selected_files.contains(&f_path) {
                         if ui

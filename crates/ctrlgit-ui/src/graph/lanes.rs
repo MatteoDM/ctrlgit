@@ -7,6 +7,7 @@ pub struct GraphLine {
     pub to: usize,
     pub color: usize,
     pub is_dashed: bool,
+    pub is_stash: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +30,7 @@ pub struct GraphLayout {
     colors: Vec<usize>,
     stash_lanes: Vec<bool>,
     next_color: usize,
+    pub is_path_filtered: bool,
 }
 
 impl Default for GraphLayout {
@@ -39,11 +41,16 @@ impl Default for GraphLayout {
 
 impl GraphLayout {
     pub fn new() -> Self {
+        Self::with_options(false)
+    }
+
+    pub fn with_options(is_path_filtered: bool) -> Self {
         Self {
             lanes: Vec::new(),
             colors: Vec::new(),
             stash_lanes: Vec::new(),
             next_color: 0,
+            is_path_filtered,
         }
     }
 
@@ -75,12 +82,14 @@ impl GraphLayout {
                 continue;
             }
 
-            let is_dashed = self.stash_lanes[lane];
+            let is_stash_lane = self.stash_lanes[lane];
+            let is_dashed = is_stash_lane || self.is_path_filtered;
             let line = GraphLine {
                 from: lane,
                 to: lane,
                 color: self.colors[lane],
                 is_dashed,
+                is_stash: is_stash_lane,
             };
 
             if awaited == hash {
@@ -90,6 +99,7 @@ impl GraphLayout {
                     to: col,
                     color: self.colors[lane],
                     is_dashed,
+                    is_stash: is_stash_lane,
                 });
                 self.lanes[lane] = None;
                 self.stash_lanes[lane] = false;
@@ -116,7 +126,8 @@ impl GraphLayout {
                     from: col,
                     to: col,
                     color,
-                    is_dashed: is_stash,
+                    is_dashed: is_stash || self.is_path_filtered,
+                    is_stash,
                 });
                 continue;
             }
@@ -131,7 +142,8 @@ impl GraphLayout {
                 from: col,
                 to: parent_lane,
                 color: self.colors[parent_lane],
-                is_dashed: false,
+                is_dashed: is_stash || self.is_path_filtered,
+                is_stash,
             });
         }
 
@@ -199,8 +211,19 @@ impl GraphLanes {
         has_wip: bool,
         stash_hashes: &HashSet<String>,
     ) -> (Self, Vec<GraphRowLayout>) {
+        Self::lay_out_with_filter(rows, head, has_wip, stash_hashes, false)
+    }
+
+    /// The layouts of `rows`, after the working-tree row when `has_wip`, with path filter option.
+    pub fn lay_out_with_filter(
+        rows: &[Row],
+        head: Option<&str>,
+        has_wip: bool,
+        stash_hashes: &HashSet<String>,
+        is_path_filtered: bool,
+    ) -> (Self, Vec<GraphRowLayout>) {
         let mut lanes = Self {
-            layout: GraphLayout::new(),
+            layout: GraphLayout::with_options(is_path_filtered),
             wip_waits_for: None,
         };
         let mut layouts = Vec::with_capacity(rows.len() + if has_wip { 1 } else { 0 });
@@ -436,5 +459,25 @@ mod tests {
         let rc1 = layout.next("c1", &[], false);
         // Top line connecting stash into c1 must be dashed
         assert!(rc1.top.iter().any(|l| l.is_dashed));
+    }
+
+    #[test]
+    fn test_path_filter_dashed_bezier_lines() {
+        let rows = vec![
+            row("c3", &["c2"]),
+            row("c2", &["c1"]),
+            row("c1", &[]),
+        ];
+        let (_lanes, layouts) = GraphLanes::lay_out_with_filter(&rows, None, false, &HashSet::new(), true);
+        assert_eq!(layouts.len(), 3);
+        // c3 bottom line to c2 must be dashed and not stash
+        assert!(layouts[0].bottom[0].is_dashed);
+        assert!(!layouts[0].bottom[0].is_stash);
+        // c2 top line from c3 must be dashed
+        assert!(layouts[1].top[0].is_dashed);
+        assert!(!layouts[1].top[0].is_stash);
+        // c2 bottom line to c1 must be dashed
+        assert!(layouts[1].bottom[0].is_dashed);
+        assert!(!layouts[1].bottom[0].is_stash);
     }
 }

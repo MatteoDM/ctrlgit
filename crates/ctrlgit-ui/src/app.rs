@@ -485,6 +485,8 @@ pub struct CtrlGitApp {
     /// count and first commit while holding other commits (a side branch rewritten).
     graph_rows_epoch: u64,
     pub graph_search_focus: bool,
+    /// An optional file or directory path filter for the commit graph.
+    pub graph_path_filter: Option<String>,
     /// The branch the graph is in solo mode on, as a full ref (`refs/heads/topic`,
     /// `refs/remotes/origin/topic`).
     pub solo_ref: Option<String>,
@@ -872,6 +874,7 @@ impl CtrlGitApp {
             graph_search_key: None,
             graph_rows_epoch: 0,
             graph_search_focus: false,
+            graph_path_filter: None,
             solo_ref: None,
             prompt_modal: None,
             branch_drop_menu: None,
@@ -1750,6 +1753,36 @@ impl CtrlGitApp {
     /// While a merge, rebase, cherry-pick or revert is in progress (or files are left in
     /// conflict), a full-width bar under the toolbar says so and offers the way out: resolve the
     /// conflicts or continue, restart conflict resolution of the current commit, and abort.
+    fn render_path_filter_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(path) = self.graph_path_filter.clone() else {
+            return;
+        };
+        let mut clear = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let banner_frame = egui::Frame::new()
+                .fill(ui.visuals().faint_bg_color)
+                .stroke(Stroke::new(1.0, info()))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(egui::Margin::symmetric(8, 3));
+            banner_frame.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (ic_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                    paint_codicon(ui.painter(), ic_rect, Codicon::Filter, info());
+                    ui.label(egui::RichText::new("Path Filter:").font(font_small()).color(text_dim()));
+                    ui.label(egui::RichText::new(&path).font(font_small()).color(info()));
+                    if codicon_icon_button(ui, Codicon::Close, 11.0, "Clear path filter (Esc)").clicked() {
+                        clear = true;
+                    }
+                });
+            });
+        });
+        ui.add_space(2.0);
+        if clear {
+            self.set_graph_path_filter(None);
+        }
+    }
+
     fn render_operation_banner(&mut self, ui: &mut egui::Ui) {
         let Some(repo) = self.repo_state.as_ref() else {
             return;
@@ -2386,6 +2419,9 @@ impl CtrlGitApp {
                     self.active_tab = AppTab::Settings;
                 }
             }
+            PaletteCommand::ClearPathFilter => {
+                self.set_graph_path_filter(None);
+            }
         }
     }
 
@@ -2869,11 +2905,36 @@ impl CtrlGitApp {
                 let (enter, shift, up, down) = ui.input(|i| {
                     (i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown))
                 });
+                let trimmed = self.search_query.trim();
+                let path_filter_target = if let Some(p) = trimmed.strip_prefix("path:") {
+                    Some(p.trim())
+                } else if let Some(p) = trimmed.strip_prefix("-- ") {
+                    Some(p.trim())
+                } else {
+                    None
+                };
+
                 if self.graph_search_filter {
+                    if let Some(p) = path_filter_target {
+                        if enter && !p.is_empty() {
+                            self.set_graph_path_filter(Some(p.to_string()));
+                            self.search_query.clear();
+                            self.graph_search_open = false;
+                            return;
+                        }
+                    }
                     if resp.changed() || (resp.lost_focus() && enter) {
                         self.refresh_state();
                     }
                 } else if (resp.lost_focus() && enter) || (resp.has_focus() && (up || down)) {
+                    if let Some(p) = path_filter_target {
+                        if enter && !p.is_empty() {
+                            self.set_graph_path_filter(Some(p.to_string()));
+                            self.search_query.clear();
+                            self.graph_search_open = false;
+                            return;
+                        }
+                    }
                     step = Some(!(up || (enter && shift)));
                 }
                 if resp.lost_focus() && enter {
@@ -2918,6 +2979,26 @@ impl CtrlGitApp {
         if let Some(forward) = step {
             self.step_graph_search(forward);
         }
+    }
+
+    /// Filters the commit graph to show only commits that modified the specified path.
+    pub fn set_graph_path_filter(&mut self, path: Option<String>) {
+        let clean = path
+            .map(|p| p.trim().trim_start_matches('/').to_string())
+            .filter(|p| !p.is_empty());
+        if self.graph_path_filter == clean {
+            return;
+        }
+        self.graph_path_filter = clean.clone();
+        self.selected_hashes.clear();
+        self.commit_detail = None;
+        self.multi_commit_detail = None;
+        if let Some(p) = &clean {
+            self.set_status(format!("Filtering commit graph by path: '{}'", p));
+        } else {
+            self.set_status("Cleared path filter");
+        }
+        self.refresh_state();
     }
 
     /// Closes the graph search; a filtered graph shows every commit again.
@@ -3580,7 +3661,12 @@ impl CtrlGitApp {
         };
 
         let scope = self.solo_scope();
-        let filter = if self.graph_filter_active() {
+        let filter = if let Some(path) = &self.graph_path_filter {
+            Some(Filter::Path {
+                path: path.clone(),
+                renamed_from: Vec::new(),
+            })
+        } else if self.graph_filter_active() {
             Some(Filter::Message {
                 query: self.search_query.trim().to_string(),
             })
@@ -5172,6 +5258,8 @@ impl eframe::App for CtrlGitApp {
                 self.console_state.is_open = false;
             } else if self.graph_search_open {
                 self.close_graph_search();
+            } else if self.graph_path_filter.is_some() {
+                self.set_graph_path_filter(None);
             } else if self.diff_file_mode && ui.ctx().egui_wants_keyboard_input() {
                 // Typing in the file: Esc leaves the text (or closes its completion) first.
             } else if self.inspector_state.selected_file.is_some()
@@ -6177,6 +6265,10 @@ impl eframe::App for CtrlGitApp {
                                         InspectorAction::DiscardAll => {
                                             self.request_destructive(DestructiveAction::DiscardAll);
                                         }
+                                        InspectorAction::FilterGraphByPath(path) => {
+                                            self.set_graph_path_filter(Some(path));
+                                            self.active_tab = AppTab::Graph;
+                                        }
                                         InspectorAction::AddToGitignore(pattern) => {
                                             let p = pattern.clone();
                                             self.queue_local_job("Adding to .gitignore", None, move |root| {
@@ -6278,6 +6370,7 @@ impl eframe::App for CtrlGitApp {
                     self.render_git_action_toolbar(ui);
                     self.render_operation_banner(ui);
                     self.render_bisect_banner(ui);
+                    self.render_path_filter_banner(ui);
                     ui.add_space(6.0);
                     if self.bisect_open && self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some()) {
                         let busy = self.local_jobs_pending > 0 || self.git_action_running;
@@ -6505,6 +6598,10 @@ impl eframe::App for CtrlGitApp {
                                         if self.diff_history_active {
                                             self.open_file_history(&file.path);
                                         }
+                                    }
+                                    if codicon_icon_button(ui, Codicon::Filter, 14.0, "Filter Graph by this File").clicked() {
+                                        self.set_graph_path_filter(Some(file.path.clone()));
+                                        self.active_tab = AppTab::Graph;
                                     }
                                     let dirty = self.editors.get(&file.path).is_some_and(|e| e.is_dirty());
                                     let (mode_label, mode_color) = if self.diff_history_active {

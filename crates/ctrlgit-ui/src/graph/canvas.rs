@@ -317,6 +317,7 @@ pub struct GraphCanvasState {
     pub last_head: String,
     pub last_first_hash: String,
     pub last_has_wip: bool,
+    pub last_filter_path: Option<String>,
     pub branches_by_hash: HashMap<String, Vec<Branch>>,
     pub remote_branches_by_hash: HashMap<String, Vec<NamedRef>>,
     pub tags_by_hash: HashMap<String, Vec<NamedRef>>,
@@ -384,6 +385,7 @@ impl Default for GraphCanvasState {
             last_head: String::new(),
             last_first_hash: String::new(),
             last_has_wip: false,
+            last_filter_path: None,
             branches_by_hash: HashMap::new(),
             remote_branches_by_hash: HashMap::new(),
             tags_by_hash: HashMap::new(),
@@ -438,6 +440,7 @@ impl GraphCanvasState {
         self.last_head.clear();
         self.last_first_hash.clear();
         self.last_has_wip = false;
+        self.last_filter_path = None;
         self.last_refs_hash = 0;
         self.branches_by_hash.clear();
         self.remote_branches_by_hash.clear();
@@ -450,11 +453,26 @@ impl GraphCanvasState {
     pub fn update_cache(&mut self, repo: &RepoState) {
         let first_hash = repo.rows.first().map(|r| r.hash.as_str()).unwrap_or("");
         let head_hash = repo.head.as_deref().unwrap_or("");
-        let has_wip = repo.changes > 0;
+        let is_path_filtered = matches!(repo.filter, Some(ctrlgit_core::types::Filter::Path { .. }));
+        let filter_path = match &repo.filter {
+            Some(ctrlgit_core::types::Filter::Path { path, .. }) => Some(path.clone()),
+            _ => None,
+        };
+        let has_wip = match &repo.filter {
+            Some(ctrlgit_core::types::Filter::Path { path, .. }) => {
+                let trimmed = path.trim_matches('/');
+                repo.working.staged.iter().chain(repo.working.unstaged.iter()).any(|fc| {
+                    let p = fc.path.trim_matches('/');
+                    p == trimmed || p.starts_with(&format!("{}/", trimmed))
+                })
+            }
+            _ => repo.changes > 0,
+        };
         let same_top = self.last_repo_root == repo.root
             && self.last_head == head_hash
             && self.last_first_hash == first_hash
-            && self.last_has_wip == has_wip;
+            && self.last_has_wip == has_wip
+            && self.last_filter_path == filter_path;
         if !same_top || self.last_rows_len != repo.rows.len() {
             let stash_hashes: HashSet<String> =
                 repo.stashes.iter().map(|s| s.hash.clone()).collect();
@@ -480,11 +498,12 @@ impl GraphCanvasState {
                     );
                 }
                 None => {
-                    let (lanes, layouts) = GraphLanes::lay_out(
+                    let (lanes, layouts) = GraphLanes::lay_out_with_filter(
                         &repo.rows,
                         repo.head.as_deref(),
                         has_wip,
                         &stash_hashes,
+                        is_path_filtered,
                     );
                     self.lanes = Some(lanes);
                     self.layouts = layouts;
@@ -499,6 +518,7 @@ impl GraphCanvasState {
             self.last_head = head_hash.to_string();
             self.last_first_hash = first_hash.to_string();
             self.last_has_wip = has_wip;
+            self.last_filter_path = filter_path;
         }
 
         // Fast fingerprint over all references to immediately detect new, renamed, or checked-out branches/tags
@@ -857,7 +877,16 @@ pub fn render_graph_canvas(
 
     ui.separator();
 
-    let has_wip = repo.changes > 0;
+    let has_wip = match &repo.filter {
+        Some(ctrlgit_core::types::Filter::Path { path, .. }) => {
+            let trimmed = path.trim_matches('/');
+            repo.working.staged.iter().chain(repo.working.unstaged.iter()).any(|fc| {
+                let p = fc.path.trim_matches('/');
+                p == trimmed || p.starts_with(&format!("{}/", trimmed))
+            })
+        }
+        _ => repo.changes > 0,
+    };
     let extra_wip_rows = if has_wip { 1 } else { 0 };
     let extra_more_rows = if repo.has_more { 1 } else { 0 };
     let num_rows = repo.rows.len() + extra_wip_rows + extra_more_rows;
@@ -1717,11 +1746,12 @@ pub fn render_graph_canvas(
                 for line in &layout.top {
                     let from_x = lane_x(line.from);
                     let to_x = lane_x(line.to);
-                    let stroke = if line.is_dashed {
-                        Stroke::new(2.0, purple())
+                    let stroke_color = if line.is_stash {
+                        purple()
                     } else {
-                        Stroke::new(2.0, lane_color(line.color))
+                        lane_color(line.color)
                     };
+                    let stroke = Stroke::new(2.0, stroke_color);
 
                     if line.from == line.to {
                         if line.is_dashed {
@@ -1754,11 +1784,12 @@ pub fn render_graph_canvas(
                 for line in &layout.bottom {
                     let from_x = lane_x(line.from);
                     let to_x = lane_x(line.to);
-                    let stroke = if line.is_dashed {
-                        Stroke::new(2.0, purple())
+                    let stroke_color = if line.is_stash {
+                        purple()
                     } else {
-                        Stroke::new(2.0, lane_color(line.color))
+                        lane_color(line.color)
                     };
+                    let stroke = Stroke::new(2.0, stroke_color);
 
                     if line.from == line.to {
                         if line.is_dashed {

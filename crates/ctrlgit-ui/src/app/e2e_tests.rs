@@ -7455,3 +7455,138 @@ fn e2e_command_palette_and_quick_file_open() {
         assert!(!d.app.command_palette.is_open, "Escape should close palette");
     });
 }
+
+
+#[test]
+fn e2e_graph_path_filter_isolates_commits_and_renders_dashed_lines() {
+    run_isolated("e2e_graph_path_filter_isolates_commits_and_renders_dashed_lines", |area| {
+        let repo = fixture_repo(area);
+
+        // Add a commit that only touches dir/c.txt
+        fs::write(repo.join("dir/c.txt"), "cee modified\n").expect("modify dir/c.txt");
+        git(&repo, &["add", "dir/c.txt"]);
+        git(&repo, &["commit", "-qm", "third commit touching c"]);
+
+        // Add a commit that only touches a.txt
+        fs::write(repo.join("a.txt"), "a modified again\n").expect("modify a.txt");
+        git(&repo, &["add", "a.txt"]);
+        git(&repo, &["commit", "-qm", "fourth commit touching a"]);
+
+        let mut d = Driver::open(&repo);
+        d.settle();
+
+        // 1. Initially all 4 commits are shown
+        let initial_rows = d.app.repo_state.as_ref().unwrap().rows.len();
+        assert_eq!(initial_rows, 4, "Initial commit count should be 4");
+        // Layout lines in unfiltered graph should NOT be dashed
+        assert!(
+            d.app.graph_state.layouts.iter().all(|l| l.bottom.iter().all(|line| !line.is_dashed)),
+            "Unfiltered commits should have solid lines"
+        );
+
+        // 2. Set graph path filter to dir/c.txt
+        d.app.set_graph_path_filter(Some("dir/c.txt".to_string()));
+        d.run_until("path filtered to dir/c.txt", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 2)
+        });
+        d.settle();
+
+        assert_eq!(d.app.graph_path_filter.as_deref(), Some("dir/c.txt"));
+        let filtered_rows = &d.app.repo_state.as_ref().unwrap().rows;
+        assert_eq!(filtered_rows.len(), 2, "Only commits modifying dir/c.txt should be shown (third and second)");
+        assert_eq!(filtered_rows[0].subject, "third commit touching c");
+        assert_eq!(filtered_rows[1].subject, "second");
+
+        // 3. Verify path filter banner is displayed
+        assert!(d.has("Path Filter:"), "Banner must show 'Path Filter:'");
+        assert!(d.has("dir/c.txt"), "Banner must show the filtered path");
+
+        // 4. Verify lines between commits in path filter mode are dashed Bézier connectors
+        let filtered_layouts = &d.app.graph_state.layouts;
+        assert!(
+            filtered_layouts.iter().any(|l| l.bottom.iter().any(|line| line.is_dashed && !line.is_stash)),
+            "Path-filtered layout must produce dashed lines for temporal skips"
+        );
+
+        // 5. Filter by directory "dir/"
+        d.app.set_graph_path_filter(Some("dir/".to_string()));
+        d.run_until("path filtered to dir/", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 3)
+        });
+        d.settle();
+        let dir_rows = &d.app.repo_state.as_ref().unwrap().rows;
+        // third (touched c.txt), second (touched c.txt), base (touched b.txt) - fourth only touched a.txt
+        assert_eq!(dir_rows.len(), 3, "Commits touching 'dir/' should be 3");
+
+        // 6. Clear path filter
+        d.app.set_graph_path_filter(None);
+        d.run_until("path filter cleared", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 4)
+        });
+        d.settle();
+
+        assert!(d.app.graph_path_filter.is_none());
+        assert_eq!(d.app.repo_state.as_ref().unwrap().rows.len(), 4, "All 4 commits should be restored");
+        assert!(
+            d.app.graph_state.layouts.iter().all(|l| l.bottom.iter().all(|line| !line.is_dashed)),
+            "Restored graph must have solid lines again"
+        );
+    });
+}
+
+
+#[test]
+fn e2e_context_menu_filter_graph_by_file() {
+    run_isolated("e2e_context_menu_filter_graph_by_file", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.settle();
+
+        // Right-click dir/b.txt in working changes
+        d.context_click_label("b.txt");
+        d.settle();
+        assert!(d.has("Filter Graph by 'dir/b.txt'"), "Context menu should have 'Filter Graph by ...': {:?}", d.visible_labels());
+
+        // Click it
+        d.click_label("Filter Graph by 'dir/b.txt'");
+        d.run_until("graph filtered by dir/b.txt", |app| {
+            app.graph_path_filter.as_deref() == Some("dir/b.txt")
+        });
+        d.settle();
+
+        // Verify banner
+        assert!(d.has("Path Filter:"));
+        assert!(d.has("dir/b.txt"));
+
+        // Press Escape to clear
+        d.key(Key::Escape, Modifiers::NONE);
+        d.run_until("path filter cleared", |app| app.graph_path_filter.is_none());
+
+        // Re-apply path filter
+        d.context_click_label("b.txt");
+        d.settle();
+        d.click_label("Filter Graph by 'dir/b.txt'");
+        d.run_until("graph filtered by dir/b.txt", |app| {
+            app.graph_path_filter.as_deref() == Some("dir/b.txt")
+        });
+        d.settle();
+
+        // Clear via Command Palette
+        d.key(
+            Key::P,
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        );
+        d.settle();
+        assert!(d.app.command_palette.is_open);
+        d.type_text("clear path");
+        d.settle();
+        d.key(Key::Enter, Modifiers::NONE);
+        d.run_until("path filter cleared via command palette", |app| app.graph_path_filter.is_none());
+        assert!(!d.app.command_palette.is_open);
+    });
+}
