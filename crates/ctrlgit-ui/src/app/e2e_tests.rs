@@ -7991,3 +7991,94 @@ fn e2e_assume_unchanged_and_skip_worktree() {
         assert!(!d.has("skipped"));
     });
 }
+
+#[test]
+fn e2e_submodule_add_deinit_and_sync() {
+    run_isolated("e2e_submodule_add_deinit_and_sync", |area| {
+        let parent = area.join("parent");
+        let child = area.join("child");
+        fs::create_dir_all(&parent).expect("create parent");
+        fs::create_dir_all(&child).expect("create child");
+
+        // Child repo setup
+        git(&child, &["init", "-q", "-b", "main"]);
+        git(&child, &["config", "user.name", "CtrlGit Submodule E2E"]);
+        git(&child, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&child, &["config", "core.autocrlf", "false"]);
+        fs::write(child.join("lib.txt"), "submodule library content\n").unwrap();
+        git(&child, &["add", "lib.txt"]);
+        git(&child, &["commit", "-qm", "child initial"]);
+
+        // Parent repo setup
+        git(&parent, &["init", "-q", "-b", "main"]);
+        git(&parent, &["config", "user.name", "CtrlGit Submodule E2E"]);
+        git(&parent, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&parent, &["config", "core.autocrlf", "false"]);
+        git(&parent, &["config", "protocol.file.allow", "always"]);
+        fs::write(parent.join("README.md"), "# Parent Repo\n").unwrap();
+        git(&parent, &["add", "README.md"]);
+        git(&parent, &["commit", "-qm", "parent initial"]);
+
+        // Make an uncommitted change so Driver::open succeeds
+        fs::write(parent.join("working.txt"), "working changes\n").unwrap();
+
+        let mut d = Driver::open(&parent);
+        d.settle();
+
+        // 1. Verify SUBMODULES section is visible even when empty
+        assert!(d.has("SUBMODULES"), "expected SUBMODULES header");
+        assert!(d.has("  (No submodules)"), "expected empty placeholder");
+
+        // 2. Open Add Submodule modal via PaletteCommand
+        d.app.execute_palette_command(crate::modals::command_palette::PaletteCommand::AddSubmodule);
+        d.settle();
+        assert!(matches!(d.app.prompt_modal, Some(PromptModal::AddSubmodule { .. })));
+        assert!(d.has("Add Submodule"), "expected Add Submodule dialog title");
+
+        // Close modal
+        d.click_label("Cancel");
+        d.settle();
+        assert!(d.app.prompt_modal.is_none());
+
+        // 3. Add submodule via core ops
+        let parent_str = parent.to_string_lossy().to_string();
+        let child_str = child.to_string_lossy().to_string();
+        ctrlgit_core::ops::add_submodule(&parent_str, &child_str, "deps/child", Some("main")).expect("add submodule");
+
+        // Refresh app state
+        d.app.refresh_state();
+        d.run_until("submodule appears in repo_state", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.submodules.iter().any(|s| s.path == "deps/child")
+            })
+        });
+        d.settle();
+
+        assert!(d.has("SUBMODULES"), "expected SUBMODULES header");
+        assert!(d.has("child"), "expected child submodule in list");
+        assert!(d.has("Sync all"), "expected Sync all quick button");
+        assert!(d.has("Update all"), "expected Update all quick button");
+
+        // 4. Open Deinit Submodule modal
+        d.app.prompt_modal = Some(PromptModal::DeinitSubmoduleConfirm {
+            path: "deps/child".to_string(),
+            force: false,
+        });
+        d.settle();
+        assert!(d.has("Deinitialize Submodule"), "expected Deinitialize Submodule modal title");
+        assert!(d.has("Force (--force - discard uncommitted changes in submodule)"));
+
+        // Close deinit modal
+        d.click_label("Cancel");
+        d.settle();
+        assert!(d.app.prompt_modal.is_none());
+
+        // 5. Run SyncAllSubmodules palette command
+        d.app.execute_palette_command(crate::modals::command_palette::PaletteCommand::SyncAllSubmodules);
+        d.settle();
+
+        // 6. Run UpdateAllSubmodules palette command
+        d.app.execute_palette_command(crate::modals::command_palette::PaletteCommand::UpdateAllSubmodules);
+        d.settle();
+    });
+}

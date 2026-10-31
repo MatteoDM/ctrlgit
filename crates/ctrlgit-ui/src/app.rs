@@ -112,6 +112,15 @@ pub enum PromptModal {
         filter: String,
         files: Vec<ctrlgit_core::types::LocalIgnoredFile>,
     },
+    AddSubmodule {
+        url: String,
+        path: String,
+        branch: String,
+    },
+    DeinitSubmoduleConfirm {
+        path: String,
+        force: bool,
+    },
     AddRemote {
         name: String,
         url: String,
@@ -2672,6 +2681,27 @@ impl CtrlGitApp {
                     ctrlgit_core::ops::clear_all_skip_worktree(root)
                         .map(|count| format!("Cleared {count} skip-worktree file(s)"))
                         .map_err(|e| format!("Failed to clear skip-worktree files: {e}"))
+                });
+            }
+            PaletteCommand::AddSubmodule => {
+                self.prompt_modal = Some(PromptModal::AddSubmodule {
+                    url: String::new(),
+                    path: String::new(),
+                    branch: String::new(),
+                });
+            }
+            PaletteCommand::SyncAllSubmodules => {
+                self.queue_local_job("Syncing submodules", None, move |root| {
+                    ctrlgit_core::ops::sync_submodules(root, None, true)
+                        .map(|_| "Synchronized all submodules".to_string())
+                        .map_err(|e| format!("Failed to sync submodules: {e}"))
+                });
+            }
+            PaletteCommand::UpdateAllSubmodules => {
+                self.queue_local_job("Updating all submodules", None, move |root| {
+                    ctrlgit_core::ops::update_submodules(root, None, true)
+                        .map(|_| "Updated all submodules (recursive)".to_string())
+                        .map_err(|e| format!("Submodule update failed: {e}"))
                 });
             }
         }
@@ -6195,6 +6225,40 @@ impl eframe::App for CtrlGitApp {
                                         .map_err(|e| format!("Submodule update failed: {e}"))
                                 });
                             }
+                            SidebarAction::AddSubmodulePrompt => {
+                                self.prompt_modal = Some(PromptModal::AddSubmodule {
+                                    url: String::new(),
+                                    path: String::new(),
+                                    branch: String::new(),
+                                });
+                            }
+                            SidebarAction::SyncSubmodule(path) => {
+                                self.queue_local_job(&format!("Syncing submodule '{path}'"), None, move |root| {
+                                    ctrlgit_core::ops::sync_submodules(root, Some(&[path.clone()]), false)
+                                        .map(|_| format!("Synchronized submodule '{path}'"))
+                                        .map_err(|e| format!("Failed to sync submodule: {e}"))
+                                });
+                            }
+                            SidebarAction::SyncAllSubmodules => {
+                                self.queue_local_job("Syncing submodules", None, move |root| {
+                                    ctrlgit_core::ops::sync_submodules(root, None, true)
+                                        .map(|_| "Synchronized all submodules".to_string())
+                                        .map_err(|e| format!("Failed to sync submodules: {e}"))
+                                });
+                            }
+                            SidebarAction::UpdateAllSubmodules => {
+                                self.queue_local_job("Updating all submodules", None, move |root| {
+                                    ctrlgit_core::ops::update_submodules(root, None, true)
+                                        .map(|_| "Updated all submodules (recursive)".to_string())
+                                        .map_err(|e| format!("Submodule update failed: {e}"))
+                                });
+                            }
+                            SidebarAction::DeinitSubmodulePrompt(path) => {
+                                self.prompt_modal = Some(PromptModal::DeinitSubmoduleConfirm {
+                                    path,
+                                    force: false,
+                                });
+                            }
                             SidebarAction::OpenSubmodule(full_path) => {
                                 let sub_git = std::path::Path::new(&full_path).join(".git");
                                 if !sub_git.exists() {
@@ -8048,6 +8112,8 @@ fn render_prompt_modal(
                 DestructiveAction::ClearStashes => "Clear All Stashes",
             },
             PromptModal::LocallyIgnoredFiles { .. } => "Locally Ignored Files (update-index)",
+            PromptModal::AddSubmodule { .. } => "Add Submodule",
+            PromptModal::DeinitSubmoduleConfirm { .. } => "Deinitialize Submodule",
             PromptModal::CreateBranch { .. } => "Create Branch",
             PromptModal::CreateTag { .. } => "Create Tag",
             PromptModal::TagDetail(_) => "Tag Details",
@@ -9314,6 +9380,107 @@ Commits on your local branches will not be affected."
                                         delete_remote_tag(root, &remote, &tag)
                                             .map(|_| format!("Deleted remote tag '{tag}' from {remote}"))
                                             .map_err(|e| format!("Failed to delete remote tag: {e}"))
+                                    }));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::AddSubmodule { url, path, branch } => {
+                        ui.label(egui::RichText::new("Add an external Git repository as a submodule of this repository.").color(text_dim()));
+                        ui.add_space(6.0);
+
+                        ui.label("Repository URL / Local Path:");
+                        let prev_url = url.clone();
+                        let url_resp = ui.add(egui::TextEdit::singleline(url).desired_width(f32::INFINITY).hint_text("https://github.com/owner/repo.git"));
+                        if focus_now {
+                            url_resp.request_focus();
+                        }
+
+                        // Auto-suggest path if path is empty when url changes
+                        if *url != prev_url && path.trim().is_empty() {
+                            let clean_url = url.trim().trim_end_matches('/').trim_end_matches(".git");
+                            if let Some(name) = clean_url.rsplit('/').next().or_else(|| clean_url.rsplit('\\').next()) {
+                                if !name.is_empty() {
+                                    *path = name.to_string();
+                                }
+                            }
+                        }
+
+                        ui.add_space(6.0);
+                        ui.label("Submodule Path (directory in worktree):");
+                        ui.add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY).hint_text("e.g. deps/mylib"));
+
+                        ui.add_space(6.0);
+                        ui.label("Branch to Track (optional):");
+                        ui.add(egui::TextEdit::singleline(branch).desired_width(f32::INFINITY).hint_text("e.g. main or leave blank for default"));
+
+                        let can_submit = !url.trim().is_empty() && !path.trim().is_empty();
+
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_submit {
+                            let (u, p, b) = (url.trim().to_string(), path.trim().to_string(), branch.trim().to_string());
+                            let b_opt = if b.is_empty() { None } else { Some(b) };
+                            *run = DialogRun::job(queue(format!("Adding submodule '{p}'"), None, move |root| {
+                                ctrlgit_core::ops::add_submodule(root, &u, &p, b_opt.as_deref())
+                                    .map(|_| format!("Submodule '{p}' added successfully"))
+                                    .map_err(|e| format!("Failed to add submodule: {e}"))
+                            }));
+                            close = true;
+                        }
+
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn = ui.add_enabled(can_submit, egui::Button::new("Add Submodule"));
+                                if btn.clicked() {
+                                    let (u, p, b) = (url.trim().to_string(), path.trim().to_string(), branch.trim().to_string());
+                                    let b_opt = if b.is_empty() { None } else { Some(b) };
+                                    *run = DialogRun::job(queue(format!("Adding submodule '{p}'"), None, move |root| {
+                                        ctrlgit_core::ops::add_submodule(root, &u, &p, b_opt.as_deref())
+                                            .map(|_| format!("Submodule '{p}' added successfully"))
+                                            .map_err(|e| format!("Failed to add submodule: {e}"))
+                                    }));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::DeinitSubmoduleConfirm { path, force } => {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!(
+                                    "Deinitialize submodule '{}'?\n\n                                     This unbinds the submodule from the working tree and removes its checked-out                                      files from disk. The repository's registration in .gitmodules and history                                      in .git/modules remain intact.",
+                                    path
+                                ))
+                                .color(text_dim())
+                            ).wrap()
+                        );
+                        ui.add_space(8.0);
+                        ui.checkbox(force, "Force (--force - discard uncommitted changes in submodule)");
+
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn = egui::Button::new(
+                                    egui::RichText::new("Deinitialize Submodule")
+                                        .font(font_small())
+                                        .color(danger())
+                                )
+                                .fill(egui::Color32::TRANSPARENT);
+
+                                if ui.add(btn).clicked() {
+                                    let p = path.clone();
+                                    let f = *force;
+                                    *run = DialogRun::job(queue(format!("Deinitializing submodule '{p}'"), None, move |root| {
+                                        ctrlgit_core::ops::deinit_submodule(root, &p, f)
+                                            .map(|_| format!("Deinitialized submodule '{p}'"))
+                                            .map_err(|e| format!("Failed to deinitialize submodule: {e}"))
                                     }));
                                     close = true;
                                 }

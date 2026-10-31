@@ -41,6 +41,9 @@ pub enum PaletteCommand {
     ManageLocallyIgnored,
     ClearAssumeUnchanged,
     ClearSkipWorktree,
+    AddSubmodule,
+    SyncAllSubmodules,
+    UpdateAllSubmodules,
 }
 
 impl PaletteCommand {
@@ -75,6 +78,9 @@ impl PaletteCommand {
         PaletteCommand::ManageLocallyIgnored,
         PaletteCommand::ClearAssumeUnchanged,
         PaletteCommand::ClearSkipWorktree,
+        PaletteCommand::AddSubmodule,
+        PaletteCommand::SyncAllSubmodules,
+        PaletteCommand::UpdateAllSubmodules,
     ];
 
     pub fn title(&self) -> &'static str {
@@ -109,6 +115,9 @@ impl PaletteCommand {
             PaletteCommand::ManageLocallyIgnored => "Git: Manage Locally Ignored Files (Assume-Unchanged / Skip-Worktree)...",
             PaletteCommand::ClearAssumeUnchanged => "Git: Clear All Assume-Unchanged Files",
             PaletteCommand::ClearSkipWorktree => "Git: Clear All Skip-Worktree Files",
+            PaletteCommand::AddSubmodule => "Git: Add Submodule...",
+            PaletteCommand::SyncAllSubmodules => "Git: Sync All Submodules (git submodule sync)",
+            PaletteCommand::UpdateAllSubmodules => "Git: Update All Submodules (git submodule update --init --recursive)",
         }
     }
 
@@ -162,6 +171,9 @@ impl PaletteCommand {
             PaletteCommand::ManageLocallyIgnored => Codicon::Eye,
             PaletteCommand::ClearAssumeUnchanged => Codicon::Refresh,
             PaletteCommand::ClearSkipWorktree => Codicon::Refresh,
+            PaletteCommand::AddSubmodule => Codicon::Folder,
+            PaletteCommand::SyncAllSubmodules => Codicon::Refresh,
+            PaletteCommand::UpdateAllSubmodules => Codicon::Refresh,
         }
     }
 }

@@ -607,3 +607,57 @@ fn test_assume_unchanged_and_skip_worktree_crud() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_submodule_crud_ops() {
+    let base_dir = std::env::temp_dir().join(format!("ctrlgit_test_subm_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base_dir);
+    std::fs::create_dir_all(&base_dir).unwrap();
+
+    let child_dir = base_dir.join("child");
+    let parent_dir = base_dir.join("parent");
+    std::fs::create_dir_all(&child_dir).unwrap();
+    std::fs::create_dir_all(&parent_dir).unwrap();
+
+    let run_git = |cwd: &std::path::Path, args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {:?} failed in {:?}", args, cwd);
+    };
+
+    // Setup child repository
+    run_git(&child_dir, &["init", "-b", "main"]);
+    run_git(&child_dir, &["config", "user.name", "Test User"]);
+    run_git(&child_dir, &["config", "user.email", "test@user.org"]);
+    std::fs::write(child_dir.join("child.txt"), "child data\n").unwrap();
+    run_git(&child_dir, &["add", "child.txt"]);
+    run_git(&child_dir, &["commit", "-m", "child initial"]);
+
+    // Setup parent repository
+    run_git(&parent_dir, &["init", "-b", "main"]);
+    run_git(&parent_dir, &["config", "user.name", "Test User"]);
+    run_git(&parent_dir, &["config", "user.email", "test@user.org"]);
+    run_git(&parent_dir, &["config", "protocol.file.allow", "always"]);
+    std::fs::write(parent_dir.join("parent.txt"), "parent data\n").unwrap();
+    run_git(&parent_dir, &["add", "parent.txt"]);
+    run_git(&parent_dir, &["commit", "-m", "parent initial"]);
+
+    let parent_root = parent_dir.to_str().unwrap();
+    let child_root = child_dir.to_str().unwrap();
+
+    // 1. Add submodule
+    ctrlgit_core::ops::add_submodule(parent_root, child_root, "deps/child", Some("main")).unwrap();
+    assert!(parent_dir.join(".gitmodules").exists(), ".gitmodules must exist");
+    assert!(parent_dir.join("deps/child/child.txt").exists(), "submodule files must be checked out");
+
+    // 2. Sync submodule
+    ctrlgit_core::ops::sync_submodules(parent_root, Some(&["deps/child".to_string()]), false).unwrap();
+
+    // 3. Deinit submodule
+    ctrlgit_core::ops::deinit_submodule(parent_root, "deps/child", true).unwrap();
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}

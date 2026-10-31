@@ -31,6 +31,11 @@ pub enum SidebarAction {
     PushTag(String),
     CopyTagName(String),
     UpdateSubmodule { path: String, recursive: bool },
+    AddSubmodulePrompt,
+    SyncSubmodule(String),
+    SyncAllSubmodules,
+    UpdateAllSubmodules,
+    DeinitSubmodulePrompt(String),
     OpenSubmodule(String),
     RevealPath(String),
     TerminalPath(String),
@@ -1577,7 +1582,8 @@ Push:  {push}"));
         }
 
         // Submodules with status badges (SUBMODULES)
-        if !repo.submodules.is_empty() {
+        {
+            let mut add_submodule_clicked = false;
             let submodules_id = ui.make_persistent_id("sidebar_submodules_section");
             let mut submodules_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), submodules_id, state.submodules_open);
             if let Some(open) = toggle_all {
@@ -1585,13 +1591,20 @@ Push:  {push}"));
             }
             let mut submodules_title_clicked = false;
             let mut submodules_header = submodules_collapsing.show_header(ui, |ui| {
-                let header = render_collapsing_section_header(ui, Codicon::Folder, "SUBMODULES", repo.submodules.len(), None);
+                let header = render_collapsing_section_header(ui, Codicon::Folder, "SUBMODULES", repo.submodules.len(), Some("Add submodule..."));
+                add_submodule_clicked |= header.add_clicked;
                 submodules_title_clicked = header.title_clicked;
             });
+            if add_submodule_clicked {
+                requested_action = Some(SidebarAction::AddSubmodulePrompt);
+            }
             if submodules_title_clicked {
                 submodules_header.toggle();
             }
             let (_, _, body_opt) = submodules_header.body(|ui| {
+                if repo.submodules.is_empty() {
+                    ui.label(egui::RichText::new("  (No submodules)").font(font_small()).color(text_dim()));
+                }
                 for sub in &repo.submodules {
                     if !filter_lower.is_empty() && !sub.path.to_lowercase().contains(&filter_lower) {
                         continue;
@@ -1700,6 +1713,14 @@ Push:  {push}"));
                             requested_action = Some(SidebarAction::UpdateSubmodule { path: sub_path.clone(), recursive: true });
                             ui.close();
                         }
+                        if ui.button("Sync Submodule (git submodule sync)").clicked() {
+                            requested_action = Some(SidebarAction::SyncSubmodule(sub_path.clone()));
+                            ui.close();
+                        }
+                        if ui.button("Deinitialize Submodule...").clicked() {
+                            requested_action = Some(SidebarAction::DeinitSubmodulePrompt(sub_path.clone()));
+                            ui.close();
+                        }
                         ui.separator();
                         if ui.button("Show in File Manager").clicked() {
                             requested_action = Some(SidebarAction::RevealPath(sub_full_path.clone()));
@@ -1720,6 +1741,18 @@ Push:  {push}"));
                         if ui.button("Copy Relative Path").clicked() {
                             requested_action = Some(SidebarAction::CopyBranchName(sub_path.clone()));
                             ui.close();
+                        }
+                    });
+                }
+                if !repo.submodules.is_empty() {
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        if ui.small_button("Sync all").on_hover_text("Synchronize submodule remote URLs (git submodule sync)").clicked() {
+                            requested_action = Some(SidebarAction::SyncAllSubmodules);
+                        }
+                        if ui.small_button("Update all").on_hover_text("Update all submodules recursively (git submodule update --init --recursive)").clicked() {
+                            requested_action = Some(SidebarAction::UpdateAllSubmodules);
                         }
                     });
                 }

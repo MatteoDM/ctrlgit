@@ -2263,6 +2263,50 @@ pub fn update_submodules(root: &str, paths: Option<&[String]>, recursive: bool) 
     Ok(())
 }
 
+/// Adds a new submodule to the repository: `git -c protocol.file.allow=always submodule add [-b <branch>] -- <url> <path>`.
+pub fn add_submodule(root: &str, url: &str, path: &str, branch: Option<&str>) -> AppResult<()> {
+    let mut args = vec!["-c", "protocol.file.allow=always", "submodule", "add"];
+    let b_str;
+    if let Some(b) = branch.filter(|b| !b.trim().is_empty()) {
+        args.push("-b");
+        b_str = b.trim();
+        args.push(b_str);
+    }
+    args.push("--");
+    args.push(url);
+    args.push(path);
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+/// Deinitializes a submodule: `git submodule deinit [-f] -- <path>`.
+pub fn deinit_submodule(root: &str, path: &str, force: bool) -> AppResult<()> {
+    let mut args = vec!["submodule", "deinit"];
+    if force {
+        args.push("-f");
+    }
+    args.push("--");
+    args.push(path);
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+/// Synchronizes submodules' remote URL configuration: `git submodule sync [--recursive] [-- <paths>]`.
+pub fn sync_submodules(root: &str, paths: Option<&[String]>, recursive: bool) -> AppResult<()> {
+    let mut args = vec!["submodule", "sync"];
+    if recursive {
+        args.push("--recursive");
+    }
+    if let Some(p) = paths {
+        args.push("--");
+        for path in p {
+            args.push(path.as_str());
+        }
+    }
+    git_exec(root, &args)?;
+    Ok(())
+}
+
 static DIFF_FULL_CONTEXT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
