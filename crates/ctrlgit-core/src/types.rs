@@ -149,6 +149,23 @@ pub struct RemoteDetail {
     pub push_url: Option<String>,
 }
 
+/// Detailed information about a Git tag (lightweight, annotated, or signed).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct TagDetail {
+    pub name: String,
+    pub hash: String,
+    pub target_commit: String,
+    pub is_annotated: bool,
+    pub is_signed: bool,
+    pub tagger_name: Option<String>,
+    pub tagger_email: Option<String>,
+    pub tagger_date: Option<String>,
+    pub message: Option<String>,
+    pub signature_status: SignatureStatus,
+    pub signature_signer: Option<String>,
+    pub signature_key: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Stash {
     #[serde(rename = "ref")]

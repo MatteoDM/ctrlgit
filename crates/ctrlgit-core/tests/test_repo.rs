@@ -387,3 +387,80 @@ fn test_remote_crud_operations() {
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&bare);
 }
+
+#[test]
+fn test_tag_annotated_and_signed_crud() {
+    let dir = std::env::temp_dir().join(format!("ctrlgit_test_tags_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.to_str().unwrap();
+
+    let run_git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .expect("git exec");
+        assert!(output.status.success(), "git {:?} failed: {:?}", args, String::from_utf8_lossy(&output.stderr));
+    };
+
+    run_git(&["init", "-q"]);
+    run_git(&["config", "user.name", "Tag Tester"]);
+    run_git(&["config", "user.email", "tag@tester.org"]);
+    run_git(&["commit", "--allow-empty", "-m", "initial commit", "-q"]);
+
+    // 1. Lightweight tag
+    ctrlgit_core::ops::create_tag(root, "v0.1.0-light", "HEAD", None, false).expect("create lightweight tag");
+    let detail_light = ctrlgit_core::ops::read_tag_detail(root, "v0.1.0-light").expect("read light tag");
+    assert_eq!(detail_light.name, "v0.1.0-light");
+    assert!(!detail_light.is_annotated);
+    assert!(!detail_light.is_signed);
+    assert_eq!(detail_light.signature_status, ctrlgit_core::types::SignatureStatus::None);
+
+    // 2. Annotated tag
+    let ann_msg = "Version 1.0.0 Release
+
+- Feature A
+- Feature B";
+    ctrlgit_core::ops::create_tag(root, "v1.0.0-ann", "HEAD", Some(ann_msg), false).expect("create annotated tag");
+    let detail_ann = ctrlgit_core::ops::read_tag_detail(root, "v1.0.0-ann").expect("read annotated tag");
+    assert_eq!(detail_ann.name, "v1.0.0-ann");
+    assert!(detail_ann.is_annotated);
+    assert!(!detail_ann.is_signed);
+    assert_eq!(detail_ann.tagger_name.as_deref(), Some("Tag Tester"));
+    assert_eq!(detail_ann.tagger_email.as_deref(), Some("tag@tester.org"));
+    assert!(detail_ann.message.as_deref().unwrap().contains("Version 1.0.0 Release"));
+    assert!(detail_ann.message.as_deref().unwrap().contains("- Feature A"));
+
+    // 3. Signed tag using SSH key
+    let key_file = dir.join("ssh_key");
+    let key_path = key_file.to_str().unwrap();
+    let key_pub = format!("{key_path}.pub");
+    let ssh_keygen = std::process::Command::new("ssh-keygen")
+        .args(&["-t", "ed25519", "-N", "", "-f", key_path, "-q"])
+        .status();
+    if let Ok(status) = ssh_keygen {
+        if status.success() {
+            run_git(&["config", "gpg.format", "ssh"]);
+            run_git(&["config", "user.signingkey", &key_pub]);
+            let allowed_signers = dir.join("allowed_signers");
+            let pub_content = std::fs::read_to_string(&key_pub).unwrap();
+            std::fs::write(&allowed_signers, format!("tag@tester.org {pub_content}")).unwrap();
+            run_git(&["config", "gpg.ssh.allowedSignersFile", allowed_signers.to_str().unwrap()]);
+
+            let signed_msg = "Version 2.0.0 Signed
+
+Cryptographically verified release.";
+            ctrlgit_core::ops::create_tag(root, "v2.0.0-signed", "HEAD", Some(signed_msg), true).expect("create signed tag");
+            let detail_signed = ctrlgit_core::ops::read_tag_detail(root, "v2.0.0-signed").expect("read signed tag");
+            assert_eq!(detail_signed.name, "v2.0.0-signed");
+            assert!(detail_signed.is_annotated);
+            assert!(detail_signed.is_signed);
+            assert_eq!(detail_signed.signature_status, ctrlgit_core::types::SignatureStatus::Good);
+            assert!(detail_signed.signature_signer.as_deref().unwrap_or("").contains("tag@tester.org"));
+            assert!(detail_signed.message.as_deref().unwrap().contains("Version 2.0.0 Signed"));
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

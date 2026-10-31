@@ -161,12 +161,13 @@ fn branch_tag_remote_and_pull_workflows_use_local_remotes() {
     rename_branch(root(&local), "rename-me", "renamed").expect("rename branch");
     delete_branch(root(&local), "renamed", false).expect("delete merged branch");
 
-    create_tag(root(&local), "lightweight", "HEAD", None).expect("create lightweight tag");
+    create_tag(root(&local), "lightweight", "HEAD", None, false).expect("create lightweight tag");
     create_tag(
         root(&local),
         "annotated",
         "HEAD",
         Some("annotated test tag"),
+        false,
     )
     .expect("create annotated tag");
     push_tag(root(&local), "lightweight").expect("push tag to local remote");
@@ -2283,7 +2284,7 @@ fn tags_go_to_the_remote_the_branch_pushes_to() {
     let bare = area.path().join("upstream.git");
     git(area.path(), &["init", "--bare", "-q", bare.to_str().unwrap()]);
     git(&repo, &["remote", "add", "upstream", bare.to_str().unwrap()]);
-    create_tag(root, "v1", "HEAD", None).expect("tag");
+    create_tag(root, "v1", "HEAD", None, false).expect("tag");
 
     assert_eq!(push_tag(root, "v1").expect("push the tag"), "upstream");
     assert!(git(&repo, &["ls-remote", "--tags", "upstream"]).contains("refs/tags/v1"));

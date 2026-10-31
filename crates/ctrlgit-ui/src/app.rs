@@ -103,7 +103,10 @@ pub enum PromptModal {
     CreateTag {
         at: String,
         name: String,
+        message: String,
+        sign: bool,
     },
+    TagDetail(ctrlgit_core::types::TagDetail),
     AddRemote {
         name: String,
         url: String,
@@ -2493,6 +2496,8 @@ impl CtrlGitApp {
                 self.prompt_modal = Some(PromptModal::CreateTag {
                     at: "HEAD".to_string(),
                     name: String::new(),
+                    message: String::new(),
+                    sign: false,
                 });
             }
             PaletteCommand::StashSave => {
@@ -4412,7 +4417,12 @@ impl CtrlGitApp {
                 self.prompt_modal = Some(PromptModal::CreateBranch { at, name: String::new() });
             }
             BranchAction::CreateTagPrompt(at) => {
-                self.prompt_modal = Some(PromptModal::CreateTag { at, name: String::new() });
+                self.prompt_modal = Some(PromptModal::CreateTag {
+                    at,
+                    name: String::new(),
+                    message: String::new(),
+                    sign: false,
+                });
             }
             BranchAction::CreateWorktreePrompt(branch) => self.open_add_worktree(Some(branch)),
             BranchAction::Solo(branch) => {
@@ -6032,7 +6042,22 @@ impl eframe::App for CtrlGitApp {
                                 self.prompt_modal = Some(PromptModal::CreateBranch { at, name: String::new() });
                             }
                             SidebarAction::CreateTagPrompt(at) => {
-                                self.prompt_modal = Some(PromptModal::CreateTag { at, name: String::new() });
+                                self.prompt_modal = Some(PromptModal::CreateTag {
+                                    at,
+                                    name: String::new(),
+                                    message: String::new(),
+                                    sign: false,
+                                });
+                            }
+                            SidebarAction::ViewTagDetails(name) => {
+                                match ctrlgit_core::ops::read_tag_detail(&repo.root, &name) {
+                                    Ok(detail) => self.prompt_modal = Some(PromptModal::TagDetail(detail)),
+                                    Err(e) => {
+                                        self.queue_local_job(&format!("Reading tag '{name}'"), None, move |_| {
+                                            Err(format!("Failed to read tag details: {e}"))
+                                        });
+                                    }
+                                }
                             }
                             SidebarAction::SoloRemoteBranch(branch) => {
                                 self.set_solo(Some(crate::branch_menu::remote_solo_ref(&branch)));
@@ -7187,7 +7212,12 @@ impl eframe::App for CtrlGitApp {
                                     self.prompt_modal = Some(PromptModal::CreateBranch { at: hash, name: String::new() });
                                 }
                                 GraphAction::CreateTagPrompt(hash) => {
-                                    self.prompt_modal = Some(PromptModal::CreateTag { at: hash, name: String::new() });
+                                    self.prompt_modal = Some(PromptModal::CreateTag {
+                                        at: hash,
+                                        name: String::new(),
+                                        message: String::new(),
+                                        sign: false,
+                                    });
                                 }
                                 GraphAction::CompareCommits { from, to } => {
                                     self.compare_base = from.clone();
@@ -7841,6 +7871,7 @@ fn render_prompt_modal(
             },
             PromptModal::CreateBranch { .. } => "Create Branch",
             PromptModal::CreateTag { .. } => "Create Tag",
+            PromptModal::TagDetail(_) => "Tag Details",
             PromptModal::AddRemote { .. } => "Add Remote",
             PromptModal::EditRemoteUrl { .. } => "Edit Remote URL",
             PromptModal::RenameRemote { .. } => "Rename Remote",
@@ -8135,38 +8166,166 @@ fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::CreateTag { at, name } => {
+                    PromptModal::CreateTag { at, name, message, sign } => {
                         let short_at = at.char_indices().nth(7).map(|(i, _)| &at[..i]).unwrap_or(at);
                         ui.label(egui::RichText::new(format!("Create tag at {}", short_at)).color(text_dim()));
                         ui.add_space(6.0);
                         ui.label("Tag name:");
-                        let text_resp = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                        let text_resp = ui.add(egui::TextEdit::singleline(name).hint_text("e.g. v1.0.0").desired_width(f32::INFINITY));
                         if focus_now {
                             text_resp.request_focus();
                         }
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty() {
-                            let (name, at) = (name.trim().to_string(), at.clone());
-                            *run = DialogRun::job(queue(format!("Creating tag '{name}'"), None, move |root| {
-                                create_tag(root, &name, &at, None)
-                                    .map(|_| format!("Created tag '{name}'"))
-                                    .map_err(|e| format!("Error: {e}"))
-                            }));
-                            close = true;
-                        }
+                        ui.add_space(6.0);
+                        ui.label("Message (optional, creates an annotated tag):");
+                        ui.add(
+                            egui::TextEdit::multiline(message)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Release notes or tag description...")
+                        );
+                        ui.add_space(6.0);
+                        ui.checkbox(sign, "Sign tag with GPG / SSH key (-s)")
+                            .on_hover_text("Create a cryptographically signed tag using git's configured signing key.");
+
+                        let ctrl_enter = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+                        let name_enter = text_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && message.trim().is_empty();
+                        let can_submit = !name.trim().is_empty();
+                        let is_signed = *sign;
+                        let is_annotated = !message.trim().is_empty();
+
+                        let mut submit_now = (ctrl_enter || name_enter) && can_submit;
+
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             if ui.button("Cancel").clicked() {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let valid = !name.trim().is_empty();
-                                if ui.add_enabled(valid, egui::Button::new("Create Tag")).clicked() {
-                                    let (name, at) = (name.trim().to_string(), at.clone());
-                                    *run = DialogRun::job(queue(format!("Creating tag '{name}'"), None, move |root| {
-                                        create_tag(root, &name, &at, None)
-                                            .map(|_| format!("Created tag '{name}'"))
-                                            .map_err(|e| format!("Error: {e}"))
-                                    }));
+                                let btn_label = if is_signed {
+                                    "Create Signed Tag"
+                                } else if is_annotated {
+                                    "Create Annotated Tag"
+                                } else {
+                                    "Create Tag"
+                                };
+                                if ui.add_enabled(can_submit, egui::Button::new(btn_label)).clicked() {
+                                    submit_now = true;
+                                }
+                            });
+                        });
+
+                        if submit_now && can_submit {
+                            let (name_val, at_val) = (name.trim().to_string(), at.clone());
+                            let msg_val = if message.trim().is_empty() { None } else { Some(message.trim().to_string()) };
+                            let tag_type = if is_signed {
+                                "signed"
+                            } else if msg_val.is_some() {
+                                "annotated"
+                            } else {
+                                "lightweight"
+                            };
+                            *run = DialogRun::job(queue(format!("Creating {tag_type} tag '{name_val}'"), None, move |root| {
+                                create_tag(root, &name_val, &at_val, msg_val.as_deref(), is_signed)
+                                    .map(|_| format!("Created {tag_type} tag '{name_val}'"))
+                                    .map_err(|e| format!("Error: {e}"))
+                            }));
+                            close = true;
+                        }
+                    }
+                    PromptModal::TagDetail(d) => {
+                        use ctrlgit_core::types::SignatureStatus;
+                        ui.horizontal(|ui| {
+                            let (icon, color) = match (d.is_annotated, d.signature_status) {
+                                (_, SignatureStatus::Good | SignatureStatus::GoodUntrusted) => (Codicon::Lock, success()),
+                                (_, SignatureStatus::Bad | SignatureStatus::RevokedKey) => (Codicon::Error, danger()),
+                                (_, SignatureStatus::Expired | SignatureStatus::ExpiredKey | SignatureStatus::Error) => (Codicon::Warning, warning()),
+                                (true, _) => (Codicon::Tag, warning()),
+                                (false, _) => (Codicon::Tag, text_dim()),
+                            };
+                            let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                            paint_codicon(ui.painter(), rect, icon, color);
+                            ui.label(egui::RichText::new(&d.name).font(font_body()).strong().size(15.0));
+                            let kind_label = match (d.is_annotated, d.is_signed) {
+                                (_, true) => "Signed Tag",
+                                (true, false) => "Annotated Tag",
+                                (false, false) => "Lightweight Tag",
+                            };
+                            ui.label(egui::RichText::new(format!("({kind_label})")).color(text_dim()));
+                        });
+                        ui.add_space(8.0);
+
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Target Commit:").color(text_dim()));
+                            let short_hash = d.target_commit.get(..8).unwrap_or(&d.target_commit);
+                            ui.monospace(short_hash);
+                        });
+
+                        if d.is_annotated {
+                            if let Some(tagger) = &d.tagger_name {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("Tagger:").color(text_dim()));
+                                    let email_part = d.tagger_email.as_deref().map(|e| format!(" <{e}>")).unwrap_or_default();
+                                    ui.label(format!("{tagger}{email_part}"));
+                                });
+                            }
+                            if let Some(date) = &d.tagger_date {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("Date:").color(text_dim()));
+                                    ui.label(date);
+                                });
+                            }
+                        }
+
+                        if d.is_signed || d.signature_status != SignatureStatus::None {
+                            ui.add_space(4.0);
+                            let (status_str, status_color) = match d.signature_status {
+                                SignatureStatus::Good => ("Cryptographically Verified (Good Signature)", success()),
+                                SignatureStatus::GoodUntrusted => ("Good Signature (Untrusted / Unknown Key)", warning()),
+                                SignatureStatus::Bad => ("Invalid Signature (BAD)", danger()),
+                                SignatureStatus::Expired | SignatureStatus::ExpiredKey => ("Expired Signature / Key", danger()),
+                                SignatureStatus::RevokedKey => ("Revoked Key", danger()),
+                                SignatureStatus::Error => ("Signature Verification Error", danger()),
+                                SignatureStatus::None => ("Signed (Unverified)", warning()),
+                            };
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Signature:").color(text_dim()));
+                                ui.label(egui::RichText::new(status_str).color(status_color));
+                            });
+                            if let Some(signer) = &d.signature_signer {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("Signer:").color(text_dim()));
+                                    ui.label(signer);
+                                });
+                            }
+                            if let Some(key) = &d.signature_key {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("Key ID:").color(text_dim()));
+                                    ui.monospace(key);
+                                });
+                            }
+                        }
+
+                        if let Some(msg) = &d.message {
+                            if !msg.trim().is_empty() {
+                                ui.add_space(6.0);
+                                ui.label(egui::RichText::new("Message:").color(text_dim()));
+                                egui::Frame::new()
+                                    .fill(bg_hover())
+                                    .corner_radius(4.0)
+                                    .inner_margin(8.0)
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                                            ui.label(egui::RichText::new(msg.trim()));
+                                        });
+                                    });
+                            }
+                        }
+
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("Close").clicked() {
                                     close = true;
                                 }
                             });

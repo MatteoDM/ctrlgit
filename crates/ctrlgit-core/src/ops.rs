@@ -462,13 +462,160 @@ pub fn delete_remote_branch(root: &str, remote_branch: &str) -> AppResult<()> {
     Ok(())
 }
 
-pub fn create_tag(root: &str, name: &str, at: &str, message: Option<&str>) -> AppResult<()> {
-    if let Some(msg) = message {
-        git_exec(root, &["tag", "-a", name, "-m", msg, at])?;
-    } else {
-        git_exec(root, &["tag", name, at])?;
+pub fn create_tag(
+    root: &str,
+    name: &str,
+    at: &str,
+    message: Option<&str>,
+    sign: bool,
+) -> AppResult<()> {
+    let mut args = vec!["tag"];
+    if sign {
+        args.push("-s");
     }
+    if let Some(msg) = message {
+        if !sign {
+            args.push("-a");
+        }
+        args.push("-m");
+        args.push(msg);
+    } else if sign {
+        args.push("-m");
+        args.push("");
+    }
+    args.push(name);
+    args.push(at);
+    git_exec(root, &args)?;
     Ok(())
+}
+
+pub fn create_tag_annotated(root: &str, name: &str, at: &str, message: &str) -> AppResult<()> {
+    create_tag(root, name, at, Some(message), false)
+}
+
+pub fn create_tag_signed(root: &str, name: &str, at: &str, message: Option<&str>) -> AppResult<()> {
+    create_tag(root, name, at, message, true)
+}
+
+/// Reads detailed information for a local tag, including annotation and cryptographic signature.
+pub fn read_tag_detail(root: &str, tag_name: &str) -> AppResult<TagDetail> {
+    let format = "%(refname:short)%00%(objecttype)%00%(objectname)%00%(*objectname)%00%(taggername)%00%(taggeremail)%00%(taggerdate:iso)%00%(contents:subject)%00%(contents:body)%00%(contents:signature)";
+    let ref_spec = format!("refs/tags/{tag_name}");
+    let output = git_exec(root, &["for-each-ref", &format!("--format={format}"), &ref_spec])?;
+    let line = output.trim();
+    if line.is_empty() {
+        return Err(AppError::GitError(format!("Tag '{tag_name}' not found")));
+    }
+    let parts: Vec<&str> = line.split(" ").collect();
+    if parts.len() < 10 {
+        return Err(AppError::GitError(format!("Unexpected tag format for '{tag_name}'")));
+    }
+
+    let name = parts[0].to_string();
+    let obj_type = parts[1];
+    let obj_hash = parts[2].to_string();
+    let peeled = parts[3].to_string();
+    let tagger_name = if parts[4].is_empty() { None } else { Some(parts[4].to_string()) };
+    let tagger_email = if parts[5].is_empty() { None } else { Some(parts[5].trim_matches(|c| c == '<' || c == '>').to_string()) };
+    let tagger_date = if parts[6].is_empty() { None } else { Some(parts[6].to_string()) };
+    let subject = parts[7];
+    let body = parts[8];
+    let signature_block = parts[9].trim();
+
+    let is_annotated = obj_type == "tag";
+    let is_signed = !signature_block.is_empty();
+    let target_commit = if !peeled.is_empty() {
+        peeled
+    } else {
+        obj_hash.clone()
+    };
+
+    let message = if is_annotated {
+        let mut full_msg = String::new();
+        if !subject.is_empty() {
+            full_msg.push_str(subject);
+        }
+        if !body.is_empty() {
+            if !full_msg.is_empty() {
+                full_msg.push_str("
+
+");
+            }
+            full_msg.push_str(body);
+        }
+        if full_msg.is_empty() { None } else { Some(full_msg) }
+    } else {
+        None
+    };
+
+    let (signature_status, signature_signer, signature_key) = if is_signed {
+        match crate::git::exec::git_exec_with_stderr(root, &["verify-tag", "-v", tag_name]) {
+            Ok((stdout, stderr)) => {
+                let combined = format!("{stderr}\n{stdout}");
+                let (signer, key) = parse_verify_tag_output(&combined);
+                (SignatureStatus::Good, signer, key)
+            }
+            Err(AppError::GitError(err_msg)) => {
+                let err_lower = err_msg.to_lowercase();
+                let (signer, key) = parse_verify_tag_output(&err_msg);
+                let status = if err_lower.contains("untrusted") || err_lower.contains("unknown validity") {
+                    SignatureStatus::GoodUntrusted
+                } else if err_lower.contains("expired") {
+                    SignatureStatus::Expired
+                } else if err_lower.contains("revoked") {
+                    SignatureStatus::RevokedKey
+                } else if err_lower.contains("bad signature") {
+                    SignatureStatus::Bad
+                } else {
+                    SignatureStatus::Error
+                };
+                (status, signer, key)
+            }
+            Err(_) => (SignatureStatus::Error, None, None),
+        }
+    } else {
+        (SignatureStatus::None, None, None)
+    };
+
+    Ok(TagDetail {
+        name,
+        hash: obj_hash,
+        target_commit,
+        is_annotated,
+        is_signed,
+        tagger_name,
+        tagger_email,
+        tagger_date,
+        message,
+        signature_status,
+        signature_signer,
+        signature_key,
+    })
+}
+
+fn parse_verify_tag_output(output: &str) -> (Option<String>, Option<String>) {
+    let mut signer = None;
+    let mut key = None;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(r#"Good "git" signature for "#) {
+            if let Some((s, k)) = rest.split_once(" with ") {
+                signer = Some(s.trim().to_string());
+                if let Some((_, key_val)) = k.split_once(" key ") {
+                    key = Some(key_val.trim().to_string());
+                }
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix("gpg: Good signature from ") {
+            signer = Some(rest.trim_matches(|c| c == '"' || c == ' ').to_string());
+        }
+        if let Some(idx) = trimmed.find("using RSA key ") {
+            key = Some(trimmed[idx + 14..].trim().to_string());
+        } else if let Some(idx) = trimmed.find("using ED25519 key ") {
+            key = Some(trimmed[idx + 18..].trim().to_string());
+        }
+    }
+    (signer, key)
 }
 
 pub fn delete_tag(root: &str, name: &str) -> AppResult<()> {
@@ -5070,7 +5217,7 @@ index 84275f9..1913d68 100644\n\
         let _ = git_exec(&tmp_str, &["commit", "-m", "initial"]);
 
         // Create tag
-        assert!(create_tag(&tmp_str, "v1.0.0", "HEAD", Some("Release 1.0.0")).is_ok());
+        assert!(create_tag(&tmp_str, "v1.0.0", "HEAD", Some("Release 1.0.0"), false).is_ok());
         let tags_out = git_exec(&tmp_str, &["tag"]).unwrap();
         assert!(tags_out.contains("v1.0.0"));
 

@@ -183,7 +183,7 @@ pub fn git_exec<P: AsRef<Path>, S: AsRef<str>>(repo_path: P, args: &[S]) -> AppR
 /// [`crate::askpass::forbid_prompts`]), a remote that needs an answer fails instead.
 pub fn git_exec_without_prompts<P: AsRef<Path>, S: AsRef<str>>(repo_path: P, args: &[S]) -> AppResult<String> {
     git_exec_raw(repo_path.as_ref(), args, None, &[], false)
-        .map(|stdout| String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+        .map(|(stdout, _)| String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 /// [`git_exec`] returning the output as git wrote it, for text that may not be UTF-8 (a file
@@ -192,7 +192,7 @@ pub fn git_exec_bytes<P: AsRef<Path>, S: AsRef<str>>(
     repo_path: P,
     args: &[S],
 ) -> AppResult<Vec<u8>> {
-    git_exec_raw(repo_path.as_ref(), args, None, &[], true)
+    git_exec_raw(repo_path.as_ref(), args, None, &[], true).map(|(stdout, _)| stdout)
 }
 
 /// [`git_exec_stdin`] returning the output as git wrote it (`git cat-file --batch`, whose
@@ -202,7 +202,7 @@ pub fn git_exec_stdin_bytes<P: AsRef<Path>, S: AsRef<str>>(
     args: &[S],
     stdin_data: &str,
 ) -> AppResult<Vec<u8>> {
-    git_exec_raw(repo_path.as_ref(), args, Some(stdin_data.as_bytes()), &[], true)
+    git_exec_raw(repo_path.as_ref(), args, Some(stdin_data.as_bytes()), &[], true).map(|(stdout, _)| stdout)
 }
 
 /// [`git_exec_stdin`] passing standard input as bytes: a patch whose files may not be UTF-8.
@@ -212,7 +212,18 @@ pub fn git_exec_stdin_raw<P: AsRef<Path>, S: AsRef<str>>(
     stdin_data: &[u8],
 ) -> AppResult<String> {
     git_exec_raw(repo_path.as_ref(), args, Some(stdin_data), &[], true)
-        .map(|stdout| String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+        .map(|(stdout, _)| String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
+/// Executes a git command and returns both (stdout, stderr) as Strings.
+pub fn git_exec_with_stderr<P: AsRef<Path>, S: AsRef<str>>(
+    repo_path: P,
+    args: &[S],
+) -> AppResult<(String, String)> {
+    let (stdout_bytes, stderr_bytes) = git_exec_raw(repo_path.as_ref(), args, None, &[], true)?;
+    let stdout = String::from_utf8(stdout_bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let stderr = String::from_utf8(stderr_bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    Ok((stdout, stderr))
 }
 
 /// Executes a git command with extra environment variables, e.g. to forbid credential prompts.
@@ -250,7 +261,7 @@ fn git_exec_internal<S: AsRef<str>>(
     envs: &[(&str, &str)],
 ) -> AppResult<String> {
     git_exec_raw(repo_path, args, stdin_data.map(str::as_bytes), envs, true)
-        .map(|stdout| String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+        .map(|(stdout, _)| String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 /// Runs git. With `prompts`, git and ssh may ask the user through CtrlGit's dialog
@@ -261,7 +272,7 @@ fn git_exec_raw<S: AsRef<str>>(
     stdin_data: Option<&[u8]>,
     envs: &[(&str, &str)],
     prompts: bool,
-) -> AppResult<Vec<u8>> {
+) -> AppResult<(Vec<u8>, Vec<u8>)> {
     let start_time = Instant::now();
     let git_bin = find_git()?;
     let str_args: Vec<&str> = args.iter().map(|s| s.as_ref()).collect();
@@ -357,7 +368,7 @@ fn git_exec_raw<S: AsRef<str>>(
 
     if success {
         drop(stdout);
-        Ok(output.stdout)
+        Ok((output.stdout, output.stderr))
     } else {
         let err_msg = if !stderr.trim().is_empty() {
             stderr.trim().to_string()

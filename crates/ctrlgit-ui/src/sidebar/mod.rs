@@ -23,6 +23,7 @@ pub enum SidebarAction {
     CopyBranchName(String),
     DeleteRemoteBranch(String),
     CheckoutTag(String),
+    ViewTagDetails(String),
     /// Recreate a tag that exists only on a remote.
     FetchRemoteTag { remote: String, tag: String },
     DeleteRemoteTagPrompt(String),
@@ -1789,6 +1790,11 @@ Push:  {push}"));
                     let tag_hash = t.hash.clone();
                     resp.context_menu(|ui| {
                         ui.set_min_width(200.0);
+                        if ui.button("ℹ View Tag Details...").clicked() {
+                            requested_action = Some(SidebarAction::ViewTagDetails(tag_name.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
                         if ui.button("✓ Checkout Tag (detached)").clicked() {
                             requested_action = Some(SidebarAction::CheckoutTag(tag_name.clone()));
                             ui.close();

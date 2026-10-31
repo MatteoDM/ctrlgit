@@ -4956,6 +4956,54 @@ fn e2e_diffs_and_refreshes_start_no_git_process() {
     });
 }
 
+#[test]
+fn e2e_annotated_and_signed_tag_creation_and_details() {
+    run_isolated("e2e_annotated_and_signed_tag_creation_and_details", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+
+        // 1. Open CreateTag modal from commit context menu
+        d.context_click_label("second");
+        d.click_label("🏷 Create Tag Here...");
+        match d.app.prompt_modal.as_mut() {
+            Some(PromptModal::CreateTag { name, message, .. }) => {
+                *name = "v1.2.0".into();
+                *message = "Release v1.2.0\n\n- Highlight 1\n- Highlight 2".into();
+            }
+            _ => panic!("expected CreateTag modal"),
+        }
+        d.settle();
+        assert!(d.has("Create Annotated Tag"));
+
+        // 2. Click Create Annotated Tag
+        d.click_label("Create Annotated Tag");
+        d.run_until("the annotated tag appears", |app| {
+            app.local_jobs_pending == 0
+                && !app.is_refreshing
+                && app.repo_state.as_ref().is_some_and(|r| r.tags.iter().any(|t| t.name == "v1.2.0"))
+        });
+
+        // 3. Inspect tag detail
+        let detail = ctrlgit_core::ops::read_tag_detail(repo.to_str().unwrap(), "v1.2.0").expect("read tag detail");
+        assert_eq!(detail.name, "v1.2.0");
+        assert!(detail.is_annotated);
+        assert!(!detail.is_signed);
+        assert!(detail.message.as_deref().unwrap().contains("Release v1.2.0"));
+        assert!(detail.message.as_deref().unwrap().contains("- Highlight 1"));
+
+        // 4. Open TagDetail modal
+        d.app.prompt_modal = Some(PromptModal::TagDetail(detail));
+        d.settle();
+        assert!(d.has("Close"));
+        assert!(d.has("v1.2.0"));
+        assert!(d.has("(Annotated Tag)"));
+
+        // 5. Close modal
+        d.click_label("Close");
+        assert!(d.app.prompt_modal.is_none());
+    });
+}
+
 /// The benchmarks read the repositories with no user or system git configuration, so their
 /// numbers compare between machines: a `diff.algorithm=histogram` in the developer's config
 /// alone makes the 100k-line diff take 8 s to read instead of 60 ms. Set
