@@ -101,7 +101,15 @@ fn refresh(
     };
 
     let status_out = working_status(root)?;
-    let working = parse_status(&status_out);
+    let mut working = parse_status(&status_out);
+    if let Ok(ignored) = crate::ops::list_locally_ignored_files(root) {
+        for f in ignored {
+            match f.kind {
+                LocalIgnoreKind::AssumeUnchanged => working.assume_unchanged.push(f.path),
+                LocalIgnoreKind::SkipWorktree => working.skip_worktree.push(f.path),
+            }
+        }
+    }
     let operation = crate::git::gitdir::detect_operation(root_path);
     let mut next = RefreshCursor {
         history,
@@ -297,7 +305,15 @@ fn assemble_repo_state_with_status(
         });
         let t_status = checks.spawn(s, || {
             let status_out = working_status(root).unwrap_or_default();
-            let working = parse_status(&status_out);
+            let mut working = parse_status(&status_out);
+            if let Ok(ignored) = crate::ops::list_locally_ignored_files(root) {
+                for f in ignored {
+                    match f.kind {
+                        LocalIgnoreKind::AssumeUnchanged => working.assume_unchanged.push(f.path),
+                        LocalIgnoreKind::SkipWorktree => working.skip_worktree.push(f.path),
+                    }
+                }
+            }
             (status_out, working)
         });
         let t_identity = checks.spawn(s, || {

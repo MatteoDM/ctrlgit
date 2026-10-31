@@ -2020,6 +2020,77 @@ pub fn unstage_all(root: &str) -> AppResult<()> {
     Ok(())
 }
 
+
+/// Lists all files marked as `--assume-unchanged` or `--skip-worktree` in the repository index.
+pub fn list_locally_ignored_files(root: &str) -> AppResult<Vec<LocalIgnoredFile>> {
+    if crate::git::inproc::enabled() {
+        if let Ok(files) = crate::git::inproc::locally_ignored_files(root) {
+            return Ok(files);
+        }
+    }
+    let out = git_exec_bytes(root, &["ls-files", "-v", "-z"])?;
+    let mut files = Vec::new();
+    for entry in out.split(|&b| b == 0) {
+        if entry.len() >= 3 && entry[1] == b' ' {
+            let tag = entry[0];
+            let path = String::from_utf8_lossy(&entry[2..]).into_owned();
+            match tag {
+                b'h' => files.push(LocalIgnoredFile { path, kind: LocalIgnoreKind::AssumeUnchanged }),
+                b'S' => files.push(LocalIgnoredFile { path, kind: LocalIgnoreKind::SkipWorktree }),
+                b's' => {
+                    files.push(LocalIgnoredFile { path: path.clone(), kind: LocalIgnoreKind::AssumeUnchanged });
+                    files.push(LocalIgnoredFile { path, kind: LocalIgnoreKind::SkipWorktree });
+                }
+                _ => {}
+            }
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+/// Sets or clears `--assume-unchanged` for the given files.
+pub fn set_assume_unchanged(root: &str, paths: &[String], assume: bool) -> AppResult<()> {
+    let flag = if assume { "--assume-unchanged" } else { "--no-assume-unchanged" };
+    git_exec_paths(root, &["update-index", flag], paths)
+}
+
+/// Sets or clears `--skip-worktree` for the given files.
+pub fn set_skip_worktree(root: &str, paths: &[String], skip: bool) -> AppResult<()> {
+    let flag = if skip { "--skip-worktree" } else { "--no-skip-worktree" };
+    git_exec_paths(root, &["update-index", flag], paths)
+}
+
+/// Clears all `--assume-unchanged` flags in the repository.
+pub fn clear_all_assume_unchanged(root: &str) -> AppResult<usize> {
+    let ignored = list_locally_ignored_files(root)?;
+    let paths: Vec<String> = ignored
+        .into_iter()
+        .filter(|f| f.kind == LocalIgnoreKind::AssumeUnchanged)
+        .map(|f| f.path)
+        .collect();
+    let count = paths.len();
+    if count > 0 {
+        set_assume_unchanged(root, &paths, false)?;
+    }
+    Ok(count)
+}
+
+/// Clears all `--skip-worktree` flags in the repository.
+pub fn clear_all_skip_worktree(root: &str) -> AppResult<usize> {
+    let ignored = list_locally_ignored_files(root)?;
+    let paths: Vec<String> = ignored
+        .into_iter()
+        .filter(|f| f.kind == LocalIgnoreKind::SkipWorktree)
+        .map(|f| f.path)
+        .collect();
+    let count = paths.len();
+    if count > 0 {
+        set_skip_worktree(root, &paths, false)?;
+    }
+    Ok(count)
+}
+
 /// Throws away the changes to `paths`: tracked ones go back to `HEAD` (or out of the index
 /// before the first commit), untracked ones are deleted. A staged rename is undone by passing
 /// both of its paths. A handful of git commands for any number of paths, not two per path: on

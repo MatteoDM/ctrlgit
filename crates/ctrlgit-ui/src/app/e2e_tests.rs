@@ -7918,3 +7918,76 @@ fn e2e_hex_and_binary_diff_viewer() {
         assert!(d.has("Stage Binary"), "expected Stage Binary button back when unstaged");
     });
 }
+
+#[test]
+fn e2e_assume_unchanged_and_skip_worktree() {
+    run_isolated("e2e_assume_unchanged_and_skip_worktree", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+
+        fs::write(repo.join("tracked.txt"), "hello world\n").expect("write tracked.txt");
+        git(&repo, &["add", "tracked.txt"]);
+        git(&repo, &["commit", "-qm", "initial commit"]);
+
+        // Uncommitted file so driver.open succeeds with repo.changes > 0
+        fs::write(repo.join("dummy.txt"), "dummy unstaged\n").expect("write dummy.txt");
+
+        let repo_str = repo.to_string_lossy().to_string();
+
+        // 1. Mark file as assume-unchanged via ops
+        ctrlgit_core::ops::set_assume_unchanged(&repo_str, &["tracked.txt".to_string()], true).expect("set assume-unchanged");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("assume-unchanged is tracked in repo_state", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.working.assume_unchanged.contains(&"tracked.txt".to_string())
+            })
+        });
+        d.settle();
+
+        // Check section heading and badge
+        assert!(d.has("▼ Locally Ignored Files (1)"), "expected Locally Ignored Files section heading");
+        assert!(d.has("assumed"), "expected 'assumed' badge");
+        assert!(d.has("tracked.txt"), "expected 'tracked.txt' in list");
+
+        // 2. Open Command Palette and run ManageLocallyIgnored
+        d.app.execute_palette_command(crate::modals::command_palette::PaletteCommand::ManageLocallyIgnored);
+        d.settle();
+        assert!(matches!(d.app.prompt_modal, Some(PromptModal::LocallyIgnoredFiles { .. })));
+        assert!(d.has("Locally Ignored Files (update-index)"));
+        assert!(d.has("[ASSUMED]"));
+
+        // Close modal
+        d.click_label("Close");
+        d.settle();
+        assert!(d.app.prompt_modal.is_none());
+
+        // 3. Switch to skip-worktree
+        ctrlgit_core::ops::set_assume_unchanged(&repo_str, &["tracked.txt".to_string()], false).expect("clear assume-unchanged");
+        ctrlgit_core::ops::set_skip_worktree(&repo_str, &["tracked.txt".to_string()], true).expect("set skip-worktree");
+
+        d.app.refresh_state();
+        d.run_until("skip-worktree is tracked in repo_state", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.working.skip_worktree.contains(&"tracked.txt".to_string())
+            })
+        });
+        d.settle();
+
+        assert!(d.has("skipped"), "expected 'skipped' badge");
+
+        // 4. Clear skip-worktree via Command Palette
+        d.app.execute_palette_command(crate::modals::command_palette::PaletteCommand::ClearSkipWorktree);
+        d.run_until("skip-worktree cleared in repo_state", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.working.skip_worktree.is_empty()
+            })
+        });
+        d.settle();
+        assert!(!d.has("skipped"));
+    });
+}

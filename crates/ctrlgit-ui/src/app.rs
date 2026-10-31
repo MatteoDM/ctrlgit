@@ -108,6 +108,10 @@ pub enum PromptModal {
         sign: bool,
     },
     TagDetail(ctrlgit_core::types::TagDetail),
+    LocallyIgnoredFiles {
+        filter: String,
+        files: Vec<ctrlgit_core::types::LocalIgnoredFile>,
+    },
     AddRemote {
         name: String,
         url: String,
@@ -2647,6 +2651,28 @@ impl CtrlGitApp {
                 self.hex_diff_override = Some(!current);
                 self.hex_diff_state.reset_cache();
                 self.set_status(format!("Hex diff viewer {}", if !current { "enabled" } else { "disabled" }));
+            }
+            PaletteCommand::ManageLocallyIgnored => {
+                let repo_path = self.repo_root.clone();
+                let files = ctrlgit_core::ops::list_locally_ignored_files(&repo_path).unwrap_or_default();
+                self.prompt_modal = Some(PromptModal::LocallyIgnoredFiles {
+                    filter: String::new(),
+                    files,
+                });
+            }
+            PaletteCommand::ClearAssumeUnchanged => {
+                self.queue_local_job("Clearing assume-unchanged files", None, |root| {
+                    ctrlgit_core::ops::clear_all_assume_unchanged(root)
+                        .map(|count| format!("Cleared {count} assume-unchanged file(s)"))
+                        .map_err(|e| format!("Failed to clear assume-unchanged files: {e}"))
+                });
+            }
+            PaletteCommand::ClearSkipWorktree => {
+                self.queue_local_job("Clearing skip-worktree files", None, |root| {
+                    ctrlgit_core::ops::clear_all_skip_worktree(root)
+                        .map(|count| format!("Cleared {count} skip-worktree file(s)"))
+                        .map_err(|e| format!("Failed to clear skip-worktree files: {e}"))
+                });
             }
         }
     }
@@ -6539,6 +6565,39 @@ impl eframe::App for CtrlGitApp {
                                                     .map_err(|e| format!("Failed to update .gitignore: {e}"))
                                             });
                                         }
+                                        InspectorAction::SetAssumeUnchanged { paths, assume } => {
+                                            let count = paths.len();
+                                            let label = if assume { "Assuming unchanged" } else { "Tracking changes" };
+                                            self.queue_local_job(label, None, move |root| {
+                                                ctrlgit_core::ops::set_assume_unchanged(root, &paths, assume)
+                                                    .map(|_| format!("{} {} file(s)", if assume { "Assumed unchanged" } else { "Restored tracking for" }, count))
+                                                    .map_err(|e| format!("Failed to update index: {e}"))
+                                            });
+                                        }
+                                        InspectorAction::SetSkipWorktree { paths, skip } => {
+                                            let count = paths.len();
+                                            let label = if skip { "Skipping worktree" } else { "Tracking worktree" };
+                                            self.queue_local_job(label, None, move |root| {
+                                                ctrlgit_core::ops::set_skip_worktree(root, &paths, skip)
+                                                    .map(|_| format!("{} {} file(s)", if skip { "Skipped worktree on" } else { "Restored tracking for" }, count))
+                                                    .map_err(|e| format!("Failed to update index: {e}"))
+                                            });
+                                        }
+                                        InspectorAction::ClearAllLocallyIgnored => {
+                                            self.queue_local_job("Restoring all locally ignored files", None, move |root| {
+                                                let c1 = ctrlgit_core::ops::clear_all_assume_unchanged(root)?;
+                                                let c2 = ctrlgit_core::ops::clear_all_skip_worktree(root)?;
+                                                Ok(format!("Restored tracking for {} assume-unchanged and {} skip-worktree file(s)", c1, c2))
+                                            });
+                                        }
+                                        InspectorAction::OpenLocallyIgnoredModal => {
+                                            let repo_path = self.repo_root.clone();
+                                            let files = ctrlgit_core::ops::list_locally_ignored_files(&repo_path).unwrap_or_default();
+                                            self.prompt_modal = Some(PromptModal::LocallyIgnoredFiles {
+                                                filter: String::new(),
+                                                files,
+                                            });
+                                        }
                                         InspectorAction::Commit {
                                             message,
                                             amend,
@@ -7988,6 +8047,7 @@ fn render_prompt_modal(
                 DestructiveAction::DropStash { .. } => "Drop Stash",
                 DestructiveAction::ClearStashes => "Clear All Stashes",
             },
+            PromptModal::LocallyIgnoredFiles { .. } => "Locally Ignored Files (update-index)",
             PromptModal::CreateBranch { .. } => "Create Branch",
             PromptModal::CreateTag { .. } => "Create Tag",
             PromptModal::TagDetail(_) => "Tag Details",
@@ -8038,12 +8098,15 @@ fn render_prompt_modal(
         }
 
         let is_resolver = matches!(m, PromptModal::ConflictResolver { .. });
-        let prompt_w = 440.0;
+        let is_locally_ignored = matches!(m, PromptModal::LocallyIgnoredFiles { .. });
+        let prompt_w = if is_locally_ignored { 560.0 } else { 440.0 };
         egui::Window::new(title)
             .collapsible(false)
-            .resizable(is_resolver)
+            .resizable(is_resolver || is_locally_ignored)
             .default_size(if is_resolver {
                 vec2(1000.0, 760.0)
+            } else if is_locally_ignored {
+                vec2(580.0, 380.0)
             } else {
                 vec2(prompt_w, 320.0)
             })
@@ -9252,6 +9315,96 @@ Commits on your local branches will not be affected."
                                             .map(|_| format!("Deleted remote tag '{tag}' from {remote}"))
                                             .map_err(|e| format!("Failed to delete remote tag: {e}"))
                                     }));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::LocallyIgnoredFiles { filter, files } => {
+                        ui.label(
+                            egui::RichText::new(
+                                "Files marked as assume-unchanged or skip-worktree via git update-index. \
+                                Git ignores local modifications to these files without altering .gitignore."
+                            ).color(text_dim())
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Filter:");
+                            let text_resp = ui.add(egui::TextEdit::singleline(filter).desired_width(f32::INFINITY));
+                            if focus_now {
+                                text_resp.request_focus();
+                            }
+                        });
+                        ui.add_space(6.0);
+
+                        let filter_lower = filter.to_lowercase();
+                        let matching_files: Vec<_> = files.iter()
+                            .filter(|f| filter_lower.is_empty() || f.path.to_lowercase().contains(&filter_lower))
+                            .cloned()
+                            .collect();
+
+                        if matching_files.is_empty() {
+                            ui.add_space(10.0);
+                            ui.label(egui::RichText::new(if files.is_empty() {
+                                "No files are currently marked as assume-unchanged or skip-worktree."
+                            } else {
+                                "No files match the search filter."
+                            }).color(text_dim()));
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .max_height(240.0)
+                                .show(ui, |ui| {
+                                    for item in matching_files {
+                                        ui.horizontal(|ui| {
+                                            let (badge_text, badge_color) = match item.kind {
+                                                ctrlgit_core::types::LocalIgnoreKind::AssumeUnchanged => ("ASSUMED", egui::Color32::from_rgb(86, 156, 214)),
+                                                ctrlgit_core::types::LocalIgnoreKind::SkipWorktree => ("SKIPPED", egui::Color32::from_rgb(180, 140, 220)),
+                                            };
+                                            ui.label(
+                                                egui::RichText::new(format!("[{badge_text}]"))
+                                                    .font(font_small())
+                                                    .color(badge_color)
+                                                    .strong()
+                                            );
+                                            ui.label(egui::RichText::new(&item.path).monospace());
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if ui.button("Track File").clicked() {
+                                                    let path = item.path.clone();
+                                                    let kind = item.kind;
+                                                    *run = DialogRun::job(queue(format!("Tracking changes for {path}"), None, move |root| {
+                                                        match kind {
+                                                            ctrlgit_core::types::LocalIgnoreKind::AssumeUnchanged => {
+                                                                ctrlgit_core::ops::set_assume_unchanged(root, &[path], false)?;
+                                                            }
+                                                            ctrlgit_core::types::LocalIgnoreKind::SkipWorktree => {
+                                                                ctrlgit_core::ops::set_skip_worktree(root, &[path], false)?;
+                                                            }
+                                                        }
+                                                        Ok("Restored tracking for file".to_string())
+                                                    }));
+                                                    close = true;
+                                                }
+                                            });
+                                        });
+                                        ui.separator();
+                                    }
+                                });
+                        }
+
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if !files.is_empty() {
+                                if ui.button("Restore All Files").clicked() {
+                                    *run = DialogRun::job(queue("Restoring all locally ignored files", None, move |root| {
+                                        let c1 = ctrlgit_core::ops::clear_all_assume_unchanged(root)?;
+                                        let c2 = ctrlgit_core::ops::clear_all_skip_worktree(root)?;
+                                        Ok(format!("Restored tracking for {} assume-unchanged and {} skip-worktree file(s)", c1, c2))
+                                    }));
+                                    close = true;
+                                }
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("Close").clicked() {
                                     close = true;
                                 }
                             });

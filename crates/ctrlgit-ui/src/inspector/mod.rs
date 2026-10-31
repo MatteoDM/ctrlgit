@@ -39,6 +39,10 @@ pub enum InspectorAction {
     AddToGitignore(String),
     /// Add multiple patterns to the repository's `.gitignore`.
     AddToGitignoreMultiple(Vec<String>),
+    SetAssumeUnchanged { paths: Vec<String>, assume: bool },
+    SetSkipWorktree { paths: Vec<String>, skip: bool },
+    ClearAllLocallyIgnored,
+    OpenLocallyIgnoredModal,
     Commit { message: String, amend: bool, signoff: bool, gpg_sign: bool },
     /// The Amend box was ticked or unticked: the app fills in or takes back the last message.
     AmendToggled(bool),
@@ -1032,6 +1036,8 @@ pub fn render_inspector(
                                     &mut state.last_clicked_file,
                                     &repo.working.unstaged,
                                     false,
+                                    &repo.working.assume_unchanged,
+                                    &repo.working.skip_worktree,
                                 );
                                 if let Some(a) = act {
                                     requested_action = Some(a);
@@ -1185,6 +1191,14 @@ pub fn render_inspector(
                                     ui,
                                     &f_path,
                                     &unstaged_selected,
+                                    &mut requested_action,
+                                );
+                                ui.separator();
+                                render_local_ignore_menu(
+                                    ui,
+                                    &f_path,
+                                    &repo.working.assume_unchanged,
+                                    &repo.working.skip_worktree,
                                     &mut requested_action,
                                 );
                                 ui.separator();
@@ -1405,6 +1419,8 @@ pub fn render_inspector(
                                     &mut state.last_clicked_file,
                                     &repo.working.staged,
                                     true,
+                                    &repo.working.assume_unchanged,
+                                    &repo.working.skip_worktree,
                                 );
                                 if let Some(a) = act {
                                     requested_action = Some(a);
@@ -1525,6 +1541,14 @@ pub fn render_inspector(
                                         ui.close();
                                     }
                                 }
+                                ui.separator();
+                                render_local_ignore_menu(
+                                    ui,
+                                    &f_path,
+                                    &repo.working.assume_unchanged,
+                                    &repo.working.skip_worktree,
+                                    &mut requested_action,
+                                );
                                 if ui.button("Copy File Path").clicked() {
                                     ui.ctx().copy_text(f_path.clone());
                                     ui.close();
@@ -1572,6 +1596,99 @@ pub fn render_inspector(
                             if btn_resp.clicked() {
                                 requested_action =
                                     Some(InspectorAction::UnstageFiles(vec![file.path.clone()]));
+                            }
+                        }
+                    }
+                    let ignored_count = repo.working.assume_unchanged.len() + repo.working.skip_worktree.len();
+                    if ignored_count > 0 {
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+
+                        ui.horizontal(|ui| {
+                            let avail_w = ui.available_width();
+                            let title = format!("▼ Locally Ignored Files ({})", ignored_count);
+                            ui.label(
+                                egui::RichText::new(title)
+                                    .font(font_body())
+                                    .color(purple())
+                                    .strong(),
+                            );
+
+                            ui.allocate_ui_with_layout(
+                                vec2(avail_w.max(60.0), ui_px(22.0)),
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .small_button("Restore all")
+                                        .on_hover_text("Restore normal tracking for all locally ignored files")
+                                        .clicked()
+                                    {
+                                        requested_action = Some(InspectorAction::ClearAllLocallyIgnored);
+                                    }
+                                },
+                            );
+                        });
+
+                        ui.add_space(2.0);
+
+                        for path in &repo.working.assume_unchanged {
+                            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
+                            if resp.hovered() {
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                            }
+
+                            let b_rect = Rect::from_min_size(pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0), vec2(58.0, 16.0));
+                            ui.painter().rect_filled(b_rect, CornerRadius::same(3), egui::Color32::from_rgba_unmultiplied(140, 100, 240, 35));
+                            ui.painter().text(b_rect.center(), Align2::CENTER_CENTER, "assumed", font_small(), purple());
+
+                            ui.painter().text(
+                                pos2(row_rect.left() + 68.0, row_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                path,
+                                font_small(),
+                                text_primary(),
+                            );
+
+                            let x_rect = Rect::from_min_size(pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0), vec2(16.0, 16.0));
+                            let x_resp = ui.allocate_rect(x_rect, Sense::click());
+                            if x_resp.hovered() {
+                                ui.painter().rect_filled(x_rect, CornerRadius::same(2), bg_active());
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            paint_codicon(ui.painter(), x_rect, Codicon::Close, text_muted());
+                            if x_resp.clicked() {
+                                requested_action = Some(InspectorAction::SetAssumeUnchanged { paths: vec![path.clone()], assume: false });
+                            }
+                        }
+
+                        for path in &repo.working.skip_worktree {
+                            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
+                            if resp.hovered() {
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                            }
+
+                            let b_rect = Rect::from_min_size(pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0), vec2(58.0, 16.0));
+                            ui.painter().rect_filled(b_rect, CornerRadius::same(3), egui::Color32::from_rgba_unmultiplied(220, 160, 60, 35));
+                            ui.painter().text(b_rect.center(), Align2::CENTER_CENTER, "skipped", font_small(), warning());
+
+                            ui.painter().text(
+                                pos2(row_rect.left() + 68.0, row_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                path,
+                                font_small(),
+                                text_primary(),
+                            );
+
+                            let x_rect = Rect::from_min_size(pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0), vec2(16.0, 16.0));
+                            let x_resp = ui.allocate_rect(x_rect, Sense::click());
+                            if x_resp.hovered() {
+                                ui.painter().rect_filled(x_rect, CornerRadius::same(2), bg_active());
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            paint_codicon(ui.painter(), x_rect, Codicon::Close, text_muted());
+                            if x_resp.clicked() {
+                                requested_action = Some(InspectorAction::SetSkipWorktree { paths: vec![path.clone()], skip: false });
                             }
                         }
                     }
@@ -1743,6 +1860,57 @@ fn untracked_files_heading(ui: &mut Ui, d: &CommitDetail) {
 }
 
 /// Context submenu to add file, extension, or directory patterns to `.gitignore`.
+
+/// Context submenu to assume-unchanged or skip-worktree on files.
+pub fn render_local_ignore_menu(
+    ui: &mut Ui,
+    file_path: &str,
+    assume_unchanged: &[String],
+    skip_worktree: &[String],
+    requested_action: &mut Option<InspectorAction>,
+) {
+    let is_assumed = assume_unchanged.iter().any(|p| p == file_path);
+    let is_skipped = skip_worktree.iter().any(|p| p == file_path);
+
+    ui.menu_button("Local Ignore (update-index)", |ui| {
+        if !is_assumed {
+            if ui.button("Assume Unchanged (--assume-unchanged)")
+                .on_hover_text("Ignore local modifications to this file without modifying .gitignore")
+                .clicked()
+            {
+                *requested_action = Some(InspectorAction::SetAssumeUnchanged { paths: vec![file_path.to_string()], assume: true });
+                ui.close();
+            }
+        } else {
+            if ui.button("Stop Assuming Unchanged (--no-assume-unchanged)")
+                .on_hover_text("Resume normal tracking of local changes for this file")
+                .clicked()
+            {
+                *requested_action = Some(InspectorAction::SetAssumeUnchanged { paths: vec![file_path.to_string()], assume: false });
+                ui.close();
+            }
+        }
+
+        if !is_skipped {
+            if ui.button("Skip Worktree (--skip-worktree)")
+                .on_hover_text("Tell Git this file should not be updated from worktree")
+                .clicked()
+            {
+                *requested_action = Some(InspectorAction::SetSkipWorktree { paths: vec![file_path.to_string()], skip: true });
+                ui.close();
+            }
+        } else {
+            if ui.button("Stop Skipping Worktree (--no-skip-worktree)")
+                .on_hover_text("Resume normal worktree tracking for this file")
+                .clicked()
+            {
+                *requested_action = Some(InspectorAction::SetSkipWorktree { paths: vec![file_path.to_string()], skip: false });
+                ui.close();
+            }
+        }
+    });
+}
+
 pub fn render_gitignore_menu(
     ui: &mut Ui,
     file_path: &str,

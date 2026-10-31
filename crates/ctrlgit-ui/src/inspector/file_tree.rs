@@ -510,6 +510,8 @@ pub fn render_working_tree_node(
     last_clicked: &mut Option<String>,
     all_files: &[FileChange],
     is_staged: bool,
+    assume_unchanged: &[String],
+    skip_worktree: &[String],
 ) -> (Option<FileChange>, Option<InspectorAction>) {
     let mut selected_file = None;
     let mut action = None;
@@ -607,6 +609,8 @@ pub fn render_working_tree_node(
                             last_clicked,
                             all_files,
                             is_staged,
+                            assume_unchanged,
+                            skip_worktree,
                         );
                         if child_file.is_some() {
                             selected_file = child_file;
@@ -758,6 +762,14 @@ pub fn render_working_tree_node(
                         ui,
                         &f_path,
                         &relevant_selected,
+                        &mut action,
+                    );
+                    ui.separator();
+                    crate::inspector::render_local_ignore_menu(
+                        ui,
+                        &f_path,
+                        assume_unchanged,
+                        skip_worktree,
                         &mut action,
                     );
                 }

@@ -300,6 +300,8 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                 &mut last_clicked,
                 std::slice::from_ref(&file),
                 false,
+                &[],
+                &[],
             );
         }
         let _ = render_conflict_merge(ui, &mut conflict);

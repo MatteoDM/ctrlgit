@@ -182,6 +182,8 @@ pub fn parse_status(output: &str) -> WorkingState {
         staged,
         unstaged,
         conflicts,
+        assume_unchanged: Vec::new(),
+        skip_worktree: Vec::new(),
     }
 }
 

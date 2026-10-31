@@ -38,6 +38,9 @@ pub enum PaletteCommand {
     ToggleCommitSignoff,
     ToggleCommitGpgSign,
     ToggleHexDiff,
+    ManageLocallyIgnored,
+    ClearAssumeUnchanged,
+    ClearSkipWorktree,
 }
 
 impl PaletteCommand {
@@ -69,6 +72,9 @@ impl PaletteCommand {
         PaletteCommand::ToggleCommitSignoff,
         PaletteCommand::ToggleCommitGpgSign,
         PaletteCommand::ToggleHexDiff,
+        PaletteCommand::ManageLocallyIgnored,
+        PaletteCommand::ClearAssumeUnchanged,
+        PaletteCommand::ClearSkipWorktree,
     ];
 
     pub fn title(&self) -> &'static str {
@@ -100,6 +106,9 @@ impl PaletteCommand {
             PaletteCommand::ToggleCommitSignoff => "Git: Toggle Commit Sign-off (--signoff)",
             PaletteCommand::ToggleCommitGpgSign => "Git: Toggle Commit GPG Signing (-S)",
             PaletteCommand::ToggleHexDiff => "View: Toggle Hex Diff Viewer (Binary / Hex)",
+            PaletteCommand::ManageLocallyIgnored => "Git: Manage Locally Ignored Files (Assume-Unchanged / Skip-Worktree)...",
+            PaletteCommand::ClearAssumeUnchanged => "Git: Clear All Assume-Unchanged Files",
+            PaletteCommand::ClearSkipWorktree => "Git: Clear All Skip-Worktree Files",
         }
     }
 
@@ -150,6 +159,9 @@ impl PaletteCommand {
             PaletteCommand::ToggleCommitSignoff => Codicon::Edit,
             PaletteCommand::ToggleCommitGpgSign => Codicon::Lock,
             PaletteCommand::ToggleHexDiff => Codicon::Code,
+            PaletteCommand::ManageLocallyIgnored => Codicon::Eye,
+            PaletteCommand::ClearAssumeUnchanged => Codicon::Refresh,
+            PaletteCommand::ClearSkipWorktree => Codicon::Refresh,
         }
     }
 }

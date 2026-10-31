@@ -240,11 +240,27 @@ impl FileChange {
 /// Git's empty tree (SHA-1): what a root commit is compared against.
 pub const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LocalIgnoreKind {
+    AssumeUnchanged,
+    SkipWorktree,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalIgnoredFile {
+    pub path: String,
+    pub kind: LocalIgnoreKind,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct WorkingState {
     pub staged: Vec<FileChange>,
     pub unstaged: Vec<FileChange>,
     pub conflicts: Vec<FileChange>,
+    #[serde(rename = "assumeUnchanged", default)]
+    pub assume_unchanged: Vec<String>,
+    #[serde(rename = "skipWorktree", default)]
+    pub skip_worktree: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

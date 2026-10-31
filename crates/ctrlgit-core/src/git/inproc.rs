@@ -1597,3 +1597,26 @@ impl ConsumeHunk for GitHunks<'_> {
         self.out
     }
 }
+
+/// Reads assume-unchanged and skip-worktree entries from the index in process.
+pub fn locally_ignored_files(root: &str) -> InprocResult<Vec<crate::types::LocalIgnoredFile>> {
+    let repo = open(root)?;
+    let index = repo.index_or_empty().map_err(err)?;
+    use gix::index::entry::Flags;
+    let mut result = Vec::new();
+    for entry in index.entries() {
+        if entry.flags.contains(Flags::ASSUME_VALID) {
+            result.push(crate::types::LocalIgnoredFile {
+                path: lossy(entry.path(&index)),
+                kind: crate::types::LocalIgnoreKind::AssumeUnchanged,
+            });
+        }
+        if entry.flags.contains(Flags::SKIP_WORKTREE) {
+            result.push(crate::types::LocalIgnoredFile {
+                path: lossy(entry.path(&index)),
+                kind: crate::types::LocalIgnoreKind::SkipWorktree,
+            });
+        }
+    }
+    Ok(result)
+}

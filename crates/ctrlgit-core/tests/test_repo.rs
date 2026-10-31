@@ -541,3 +541,69 @@ fn test_commit_changes_ext_signoff_and_gpg() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn test_assume_unchanged_and_skip_worktree_crud() {
+    use ctrlgit_core::types::LocalIgnoreKind;
+    let dir = std::env::temp_dir().join(format!("ctrlgit_test_local_ignore_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.to_str().unwrap();
+
+    let run_git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {:?} failed", args);
+    };
+
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.name", "Test User"]);
+    run_git(&["config", "user.email", "test@user.org"]);
+
+    let config_file = dir.join("config.local.json");
+    std::fs::write(&config_file, r#"{"env": "dev"}"#).unwrap();
+    let normal_file = dir.join("normal.txt");
+    std::fs::write(&normal_file, "normal content
+").unwrap();
+
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "initial commit"]);
+
+    // Initially, no files locally ignored
+    let list_initial = ctrlgit_core::ops::list_locally_ignored_files(root).unwrap();
+    assert!(list_initial.is_empty());
+
+    // 1. Mark config.local.json as assume-unchanged
+    ctrlgit_core::ops::set_assume_unchanged(root, &["config.local.json".to_string()], true).unwrap();
+    let list1 = ctrlgit_core::ops::list_locally_ignored_files(root).unwrap();
+    assert_eq!(list1.len(), 1);
+    assert_eq!(list1[0].path, "config.local.json");
+    assert_eq!(list1[0].kind, LocalIgnoreKind::AssumeUnchanged);
+
+    // 2. Mark normal.txt as skip-worktree
+    ctrlgit_core::ops::set_skip_worktree(root, &["normal.txt".to_string()], true).unwrap();
+    let list2 = ctrlgit_core::ops::list_locally_ignored_files(root).unwrap();
+    assert_eq!(list2.len(), 2);
+    assert!(list2.iter().any(|f| f.path == "config.local.json" && f.kind == LocalIgnoreKind::AssumeUnchanged));
+    assert!(list2.iter().any(|f| f.path == "normal.txt" && f.kind == LocalIgnoreKind::SkipWorktree));
+
+    // 3. Clear all assume-unchanged
+    let cleared_assume = ctrlgit_core::ops::clear_all_assume_unchanged(root).unwrap();
+    assert_eq!(cleared_assume, 1);
+    let list3 = ctrlgit_core::ops::list_locally_ignored_files(root).unwrap();
+    assert_eq!(list3.len(), 1);
+    assert_eq!(list3[0].path, "normal.txt");
+    assert_eq!(list3[0].kind, LocalIgnoreKind::SkipWorktree);
+
+    // 4. Clear all skip-worktree
+    let cleared_skip = ctrlgit_core::ops::clear_all_skip_worktree(root).unwrap();
+    assert_eq!(cleared_skip, 1);
+    let list4 = ctrlgit_core::ops::list_locally_ignored_files(root).unwrap();
+    assert!(list4.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
