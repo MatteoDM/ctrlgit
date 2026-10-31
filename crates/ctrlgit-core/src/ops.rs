@@ -5082,3 +5082,119 @@ index 84275f9..1913d68 100644\n\
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
+
+
+// --- Remote Management Operations ---
+
+/// Adds a new git remote: `git remote add <name> <url>`.
+pub fn add_remote(root: &str, name: &str, url: &str) -> AppResult<()> {
+    let name = name.trim();
+    let url = url.trim();
+    if name.is_empty() {
+        return Err(AppError::General("Remote name cannot be empty".to_string()));
+    }
+    if name.starts_with("-") || name.contains(" ") || name.contains("	") || name.contains("
+") {
+        return Err(AppError::General(format!("Invalid remote name: \x27{name}\x27")));
+    }
+    if url.is_empty() {
+        return Err(AppError::General("Remote URL cannot be empty".to_string()));
+    }
+    git_exec(root, &["remote", "add", name, url])?;
+    Ok(())
+}
+
+/// Renames an existing git remote: `git remote rename <old_name> <new_name>`.
+pub fn rename_remote(root: &str, old_name: &str, new_name: &str) -> AppResult<()> {
+    let old_name = old_name.trim();
+    let new_name = new_name.trim();
+    if old_name.is_empty() || new_name.is_empty() {
+        return Err(AppError::General("Remote name cannot be empty".to_string()));
+    }
+    if new_name.starts_with("-") || new_name.contains(" ") || new_name.contains("	") || new_name.contains("
+") {
+        return Err(AppError::General(format!("Invalid remote name: \x27{new_name}\x27")));
+    }
+    git_exec(root, &["remote", "rename", old_name, new_name])?;
+    Ok(())
+}
+
+/// Changes the fetch and optional push URL for a remote:
+/// `git remote set-url <name> <new_url>` and optionally `--push`.
+pub fn set_remote_url(root: &str, name: &str, new_url: &str, push_url: Option<&str>) -> AppResult<()> {
+    let name = name.trim();
+    let new_url = new_url.trim();
+    if name.is_empty() {
+        return Err(AppError::General("Remote name cannot be empty".to_string()));
+    }
+    if new_url.is_empty() {
+        return Err(AppError::General("Remote URL cannot be empty".to_string()));
+    }
+    git_exec(root, &["remote", "set-url", name, new_url])?;
+    if let Some(push) = push_url.map(str::trim).filter(|p| !p.is_empty() && *p != new_url) {
+        git_exec(root, &["remote", "set-url", "--push", name, push])?;
+    }
+    Ok(())
+}
+
+/// Removes a git remote: `git remote remove <name>`.
+pub fn remove_remote(root: &str, name: &str) -> AppResult<()> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::General("Remote name cannot be empty".to_string()));
+    }
+    git_exec(root, &["remote", "remove", name])?;
+    Ok(())
+}
+
+/// Prunes stale remote-tracking branches: `git remote prune <name>`.
+pub fn prune_remote(root: &str, name: &str) -> AppResult<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::General("Remote name cannot be empty".to_string()));
+    }
+    git_exec(root, &["remote", "prune", name])
+}
+
+/// Fetches a specific remote, optionally pruning stale branches:
+/// `git fetch [--prune] <name>`.
+pub fn fetch_remote_named(root: &str, name: &str, prune: bool) -> AppResult<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::General("Remote name cannot be empty".to_string()));
+    }
+    let mut args = vec!["fetch"];
+    if prune {
+        args.push("--prune");
+    }
+    args.push(name);
+    git_exec(root, &args)
+}
+
+/// Prunes stale branches for all configured remotes.
+pub fn prune_all_remotes(root: &str) -> AppResult<String> {
+    let remotes_out = git_exec(root, &["remote"])?;
+    let mut outputs = Vec::new();
+    for remote in remotes_out.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        let out = git_exec(root, &["remote", "prune", remote])?;
+        if !out.trim().is_empty() {
+            outputs.push(out.trim().to_string());
+        }
+    }
+    if outputs.is_empty() {
+        Ok("All remotes pruned (no stale branches found)".to_string())
+    } else {
+        Ok(outputs.join("
+"))
+    }
+}
+
+
+/// Splits a remote branch reference name (e.g. `origin/feature/x`) into (`origin`, `feature/x`).
+pub fn split_remote_branch(remotes: &[String], name: &str) -> Option<(String, String)> {
+    remotes
+        .iter()
+        .filter(|remote| name.len() > remote.len() + 1 && name.starts_with(remote.as_str()) && name.as_bytes()[remote.len()] == b'/')
+        .max_by_key(|remote| remote.len())
+        .map(|remote| (remote.clone(), name[remote.len() + 1..].to_string()))
+}

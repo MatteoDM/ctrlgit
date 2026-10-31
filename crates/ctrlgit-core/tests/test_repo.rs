@@ -333,3 +333,57 @@ fn searching_commits_matches_the_text_not_a_pattern() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_remote_crud_operations() {
+    let root = std::env::temp_dir().join(format!("ctrlgit_remote_crud_{}", std::process::id()));
+    let bare = std::env::temp_dir().join(format!("ctrlgit_remote_bare_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&bare);
+    std::fs::create_dir_all(&root).expect("create repo");
+    std::fs::create_dir_all(&bare).expect("create bare repo");
+
+    run_git(&bare, &["init", "--bare", "-b", "main"]);
+    run_git(&root, &["init", "-b", "main"]);
+    run_git(&root, &["config", "user.name", "CtrlGit Test"]);
+    run_git(&root, &["config", "user.email", "ctrlgit@example.invalid"]);
+    let root_str = root.to_str().unwrap();
+    let bare_str = bare.to_str().unwrap();
+
+    // 1. Add remote
+    ctrlgit_core::ops::add_remote(root_str, "origin", bare_str).expect("add_remote");
+    
+    // Check with assemble_repo_state
+    let config = AppConfig::default();
+    let state = assemble_repo_state(root_str, 10, None, None, &config).expect("assemble_repo_state");
+    assert_eq!(state.remotes, vec!["origin"]);
+    assert_eq!(state.remote_details.len(), 1);
+    assert_eq!(state.remote_details[0].name, "origin");
+    assert_eq!(state.remote_details[0].fetch_url.as_deref(), Some(bare_str));
+
+    // 2. Set remote URL with separate push URL
+    let push_url = format!("file://{}", bare_str);
+    ctrlgit_core::ops::set_remote_url(root_str, "origin", bare_str, Some(&push_url)).expect("set_remote_url");
+    let state2 = assemble_repo_state(root_str, 10, None, None, &config).expect("assemble_repo_state");
+    assert_eq!(state2.remote_details[0].fetch_url.as_deref(), Some(bare_str));
+    assert_eq!(state2.remote_details[0].push_url.as_deref(), Some(push_url.as_str()));
+
+    // 3. Rename remote
+    ctrlgit_core::ops::rename_remote(root_str, "origin", "upstream").expect("rename_remote");
+    let state3 = assemble_repo_state(root_str, 10, None, None, &config).expect("assemble_repo_state");
+    assert_eq!(state3.remotes, vec!["upstream"]);
+    assert_eq!(state3.remote_details[0].name, "upstream");
+
+    // 4. Prune remote
+    let prune_out = ctrlgit_core::ops::prune_remote(root_str, "upstream").expect("prune_remote");
+    assert!(prune_out.contains("upstream") || prune_out.is_empty());
+
+    // 5. Remove remote
+    ctrlgit_core::ops::remove_remote(root_str, "upstream").expect("remove_remote");
+    let state4 = assemble_repo_state(root_str, 10, None, None, &config).expect("assemble_repo_state");
+    assert!(state4.remotes.is_empty());
+    assert!(state4.remote_details.is_empty());
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&bare);
+}

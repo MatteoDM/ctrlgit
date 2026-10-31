@@ -444,6 +444,50 @@ pub fn remote_output(root: &str) -> InprocResult<String> {
     Ok(names.into_iter().map(|name| name + "\n").collect())
 }
 
+/// `git remote -v`: the names and URLs of the configured remotes.
+pub fn remote_v_output(root: &str) -> InprocResult<String> {
+    let repo = open(root)?;
+    let common = repo.common_dir();
+    let defines_remotes = |dir: std::path::PathBuf| {
+        dir.exists() && std::fs::read_dir(&dir).map_or(true, |mut entries| entries.next().is_some())
+    };
+    if defines_remotes(common.join("remotes")) || defines_remotes(common.join("branches")) {
+        return Err("remotes defined outside the configuration".into());
+    }
+    let config = repo.config_snapshot();
+    let mut names: Vec<String> = Vec::new();
+    if let Some(sections) = config.plumbing().sections_by_name("remote") {
+        for section in sections {
+            let Some(name) = section.header().subsection_name() else {
+                continue;
+            };
+            if section.body().num_values() == 0 {
+                continue;
+            }
+            let name = name.to_string();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names.sort();
+    let mut out = String::new();
+    for name in &names {
+        if let Some(fetch_url) = config.string(&format!("remote.{name}.url")) {
+            let fetch_str = fetch_url.to_str().map_err(|_| "remote url is not UTF-8")?;
+            out.push_str(&format!("{name}	{fetch_str} (fetch)
+"));
+            let push_str = config
+                .string(&format!("remote.{name}.pushurl"))
+                .and_then(|p| p.to_str().ok().map(|s| s.to_string()))
+                .unwrap_or_else(|| fetch_str.to_string());
+            out.push_str(&format!("{name}	{push_str} (push)
+"));
+        }
+    }
+    Ok(out)
+}
+
 /// `git config --get-regexp ^user\.(name|email)$`, reduced to the values in effect.
 pub fn identity_output(root: &str) -> InprocResult<String> {
     let repo = open(root)?;

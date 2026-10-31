@@ -141,6 +141,14 @@ pub struct RemoteTag {
     pub remotes: Vec<String>,
 }
 
+/// Detailed information about a configured git remote.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct RemoteDetail {
+    pub name: String,
+    pub fetch_url: Option<String>,
+    pub push_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Stash {
     #[serde(rename = "ref")]
@@ -326,6 +334,8 @@ pub struct RepoState {
     pub worktrees: Vec<Worktree>,
     pub submodules: Vec<Submodule>,
     pub remotes: Vec<String>,
+    #[serde(rename = "remoteDetails", default)]
+    pub remote_details: Vec<RemoteDetail>,
     pub rows: Vec<Row>,
     #[serde(rename = "hasMore")]
     pub has_more: bool,

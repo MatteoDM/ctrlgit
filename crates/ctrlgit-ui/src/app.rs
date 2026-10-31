@@ -104,6 +104,23 @@ pub enum PromptModal {
         at: String,
         name: String,
     },
+    AddRemote {
+        name: String,
+        url: String,
+    },
+    EditRemoteUrl {
+        name: String,
+        url: String,
+        push_url: String,
+        separate_push: bool,
+    },
+    RenameRemote {
+        old: String,
+        new: String,
+    },
+    RemoveRemoteConfirm {
+        name: String,
+    },
     RenameBranch {
         old: String,
         new: String,
@@ -1219,6 +1236,80 @@ impl CtrlGitApp {
         } else {
             DiffSource::Unstaged
         }
+    }
+
+    pub fn open_add_remote(&mut self) {
+        let default_name = if self.repo_state.as_ref().is_some_and(|r| r.remotes.is_empty()) {
+            "origin".to_string()
+        } else {
+            String::new()
+        };
+        self.prompt_modal = Some(PromptModal::AddRemote {
+            name: default_name,
+            url: String::new(),
+        });
+    }
+
+    pub fn open_edit_remote_url(&mut self, remote_name: &str) {
+        let (fetch, push) = self
+            .repo_state
+            .as_ref()
+            .and_then(|r| r.remote_details.iter().find(|d| d.name == remote_name))
+            .map(|d| (d.fetch_url.clone().unwrap_or_default(), d.push_url.clone().unwrap_or_default()))
+            .unwrap_or_default();
+        let separate_push = !push.is_empty() && push != fetch;
+        self.prompt_modal = Some(PromptModal::EditRemoteUrl {
+            name: remote_name.to_string(),
+            url: fetch,
+            push_url: push,
+            separate_push,
+        });
+    }
+
+    pub fn open_rename_remote(&mut self, remote_name: &str) {
+        self.prompt_modal = Some(PromptModal::RenameRemote {
+            old: remote_name.to_string(),
+            new: String::new(),
+        });
+    }
+
+    pub fn open_remove_remote(&mut self, remote_name: &str) {
+        self.prompt_modal = Some(PromptModal::RemoveRemoteConfirm {
+            name: remote_name.to_string(),
+        });
+    }
+
+    pub fn prune_remote_named(&mut self, remote_name: &str) {
+        let name = remote_name.to_string();
+        self.queue_local_job(&format!("Pruning remote '{name}'"), None, move |root| {
+            ctrlgit_core::ops::prune_remote(root, &name)
+                .map(|out| {
+                    if out.trim().is_empty() {
+                        format!("Pruned remote '{name}': up to date")
+                    } else {
+                        format!("Pruned remote '{name}':
+{}", out.trim())
+                    }
+                })
+                .map_err(|e| format!("Error pruning remote '{name}': {e}"))
+        });
+    }
+
+    pub fn fetch_remote_named(&mut self, remote_name: &str, prune: bool) {
+        let name = remote_name.to_string();
+        self.queue_local_job(&format!("Fetching remote '{name}'"), None, move |root| {
+            ctrlgit_core::ops::fetch_remote_named(root, &name, prune)
+                .map(|_| format!("Fetched remote '{name}'"))
+                .map_err(|e| format!("Error fetching remote '{name}': {e}"))
+        });
+    }
+
+    pub fn prune_all_remotes(&mut self) {
+        self.queue_local_job("Pruning all remotes", None, move |root| {
+            ctrlgit_core::ops::prune_all_remotes(root)
+                .map(|out| format!("{out}"))
+                .map_err(|e| format!("Error pruning remotes: {e}"))
+        });
     }
 
     /// Shows the history of `path`, read again unless it is already on screen.
@@ -2481,6 +2572,12 @@ impl CtrlGitApp {
             }
             PaletteCommand::ClearPathFilter => {
                 self.set_graph_path_filter(None);
+            }
+            PaletteCommand::AddRemote => {
+                self.open_add_remote();
+            }
+            PaletteCommand::PruneRemotes => {
+                self.prune_all_remotes();
             }
         }
     }
@@ -6073,6 +6170,13 @@ impl eframe::App for CtrlGitApp {
                             SidebarAction::OpenRepo(path) => {
                                 next_open_repo = Some(path);
                             }
+                            SidebarAction::AddRemotePrompt => self.open_add_remote(),
+                            SidebarAction::EditRemoteUrlPrompt(name) => self.open_edit_remote_url(&name),
+                            SidebarAction::RenameRemotePrompt(name) => self.open_rename_remote(&name),
+                            SidebarAction::RemoveRemotePrompt(name) => self.open_remove_remote(&name),
+                            SidebarAction::PruneRemote(name) => self.prune_remote_named(&name),
+                            SidebarAction::FetchRemote(name) => self.fetch_remote_named(&name, false),
+                            SidebarAction::PruneAllRemotes => self.prune_all_remotes(),
                             SidebarAction::AddRepoPrompt => {
                                 spawn_safe_folder_dialog(self.folder_pick_tx.clone(), Some(PathBuf::from(&self.repo_root)));
                             }
@@ -7737,6 +7841,10 @@ fn render_prompt_modal(
             },
             PromptModal::CreateBranch { .. } => "Create Branch",
             PromptModal::CreateTag { .. } => "Create Tag",
+            PromptModal::AddRemote { .. } => "Add Remote",
+            PromptModal::EditRemoteUrl { .. } => "Edit Remote URL",
+            PromptModal::RenameRemote { .. } => "Rename Remote",
+            PromptModal::RemoveRemoteConfirm { .. } => "Remove Remote",
             PromptModal::RenameBranch { .. } => "Rename Branch",
             PromptModal::RewordCommit { .. } => "Reword Commit",
             PromptModal::AddWorktree(_) => "Add Worktree",
@@ -8058,6 +8166,169 @@ fn render_prompt_modal(
                                         create_tag(root, &name, &at, None)
                                             .map(|_| format!("Created tag '{name}'"))
                                             .map_err(|e| format!("Error: {e}"))
+                                    }));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::AddRemote { name, url } => {
+                        ui.add(egui::Label::new(egui::RichText::new("Add a remote repository to track and sync branches.").color(text_dim())).wrap());
+                        ui.add_space(6.0);
+                        ui.label("Remote name:");
+                        let name_resp = ui.add(egui::TextEdit::singleline(name).hint_text("e.g. origin or upstream").desired_width(f32::INFINITY));
+                        if focus_now {
+                            name_resp.request_focus();
+                        }
+                        ui.add_space(6.0);
+                        ui.label("Remote URL:");
+                        ui.add(egui::TextEdit::singleline(url).hint_text("https://github.com/user/repo.git or git@...").desired_width(f32::INFINITY));
+
+                        let valid = !name.trim().is_empty() && !url.trim().is_empty();
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid {
+                            let (name, url) = (name.trim().to_string(), url.trim().to_string());
+                            *run = DialogRun::job(queue(format!("Adding remote '{name}'"), None, move |root| {
+                                ctrlgit_core::ops::add_remote(root, &name, &url)
+                                    .map(|_| format!("Added remote '{name}'"))
+                                    .map_err(|e| format!("Error adding remote: {e}"))
+                            }));
+                            close = true;
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn = egui::Button::new("Add Remote");
+                                if ui.add_enabled(valid, btn).clicked() {
+                                    let (name, url) = (name.trim().to_string(), url.trim().to_string());
+                                    *run = DialogRun::job(queue(format!("Adding remote '{name}'"), None, move |root| {
+                                        ctrlgit_core::ops::add_remote(root, &name, &url)
+                                            .map(|_| format!("Added remote '{name}'"))
+                                            .map_err(|e| format!("Error adding remote: {e}"))
+                                    }));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::EditRemoteUrl { name, url, push_url, separate_push } => {
+                        ui.add(egui::Label::new(egui::RichText::new(format!("Change repository URL for remote '{name}'")).color(text_dim())).wrap());
+                        ui.add_space(6.0);
+                        ui.label("Fetch URL:");
+                        let url_resp = ui.add(egui::TextEdit::singleline(url).desired_width(f32::INFINITY));
+                        if focus_now {
+                            url_resp.request_focus();
+                        }
+                        ui.add_space(6.0);
+                        ui.checkbox(separate_push, "Use separate Push URL");
+                        if *separate_push {
+                            ui.add_space(4.0);
+                            ui.label("Push URL:");
+                            ui.add(egui::TextEdit::singleline(push_url).desired_width(f32::INFINITY));
+                        }
+
+                        let valid = !url.trim().is_empty() && (!*separate_push || !push_url.trim().is_empty());
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid {
+                            let (name, url) = (name.clone(), url.trim().to_string());
+                            let push = if *separate_push { Some(push_url.trim().to_string()) } else { None };
+                            *run = DialogRun::job(queue(format!("Updating remote '{name}' URL"), None, move |root| {
+                                ctrlgit_core::ops::set_remote_url(root, &name, &url, push.as_deref())
+                                    .map(|_| format!("Updated URL for remote '{name}'"))
+                                    .map_err(|e| format!("Error updating URL: {e}"))
+                            }));
+                            close = true;
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn = egui::Button::new("Save Changes");
+                                if ui.add_enabled(valid, btn).clicked() {
+                                    let (name, url) = (name.clone(), url.trim().to_string());
+                                    let push = if *separate_push { Some(push_url.trim().to_string()) } else { None };
+                                    *run = DialogRun::job(queue(format!("Updating remote '{name}' URL"), None, move |root| {
+                                        ctrlgit_core::ops::set_remote_url(root, &name, &url, push.as_deref())
+                                            .map(|_| format!("Updated URL for remote '{name}'"))
+                                            .map_err(|e| format!("Error updating URL: {e}"))
+                                    }));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::RenameRemote { old, new } => {
+                        ui.add(egui::Label::new(egui::RichText::new(format!("Rename remote '{old}' to a new name")).color(text_dim())).wrap());
+                        ui.add_space(6.0);
+                        ui.label("New name:");
+                        let text_resp = ui.add(egui::TextEdit::singleline(new).desired_width(f32::INFINITY));
+                        if focus_now {
+                            text_resp.request_focus();
+                        }
+                        let valid = !new.trim().is_empty() && new.trim() != old;
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid {
+                            let (old, new) = (old.clone(), new.trim().to_string());
+                            *run = DialogRun::job(queue(format!("Renaming remote '{old}'"), None, move |root| {
+                                ctrlgit_core::ops::rename_remote(root, &old, &new)
+                                    .map(|_| format!("Renamed remote '{old}' to '{new}'"))
+                                    .map_err(|e| format!("Error renaming remote: {e}"))
+                            }));
+                            close = true;
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn = egui::Button::new("Rename Remote");
+                                if ui.add_enabled(valid, btn).clicked() {
+                                    let (old, new) = (old.clone(), new.trim().to_string());
+                                    *run = DialogRun::job(queue(format!("Renaming remote '{old}'"), None, move |root| {
+                                        ctrlgit_core::ops::rename_remote(root, &old, &new)
+                                            .map(|_| format!("Renamed remote '{old}' to '{new}'"))
+                                            .map_err(|e| format!("Error renaming remote: {e}"))
+                                    }));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::RemoveRemoteConfirm { name } => {
+                        ui.label(
+                            egui::RichText::new(format!("Remove remote '{name}'?"))
+                                .font(font_heading())
+                                .color(danger()),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "This will remove the remote configuration and all remote-tracking branches (refs/remotes/{name}/*) from your local repository.
+
+Commits on your local branches will not be affected."
+                            ))
+                            .font(font_small())
+                            .color(text_secondary()),
+                        );
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(format!("Remove '{name}'"))
+                                        .color(egui::Color32::WHITE),
+                                ).fill(danger());
+                                if ui.add(btn).clicked() {
+                                    let name = name.clone();
+                                    *run = DialogRun::job(queue(format!("Removing remote '{name}'"), None, move |root| {
+                                        ctrlgit_core::ops::remove_remote(root, &name)
+                                            .map(|_| format!("Removed remote '{name}'"))
+                                            .map_err(|e| format!("Error removing remote: {e}"))
                                     }));
                                     close = true;
                                 }

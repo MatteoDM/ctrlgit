@@ -236,7 +236,7 @@ fn assemble_repo_state_with_status(
         parsed_refs,
         stashes,
         worktrees,
-        remotes,
+        (remotes, remote_details),
         (status_out, working),
         identity,
         op,
@@ -279,9 +279,21 @@ fn assemble_repo_state_with_status(
             worktrees
         });
         let t_remotes = checks.spawn(s, || {
-            let remote_out =
-                read_or_git(root, inproc_state::remote_output, &["remote"]).unwrap_or_default();
-            parse_remotes(&remote_out)
+            let remote_v_out = read_or_git(
+                root,
+                inproc_state::remote_v_output,
+                &["remote", "-v"],
+            )
+            .unwrap_or_default();
+            let remote_details = parse_remotes_v(&remote_v_out);
+            let remotes = if !remote_details.is_empty() {
+                remote_details.iter().map(|r| r.name.clone()).collect()
+            } else {
+                let remote_out =
+                    read_or_git(root, inproc_state::remote_output, &["remote"]).unwrap_or_default();
+                parse_remotes(&remote_out)
+            };
+            (remotes, remote_details)
         });
         let t_status = checks.spawn(s, || {
             let status_out = working_status(root).unwrap_or_default();
@@ -469,6 +481,7 @@ fn assemble_repo_state_with_status(
         worktrees,
         submodules,
         remotes,
+        remote_details,
         rows,
         has_more,
         history,

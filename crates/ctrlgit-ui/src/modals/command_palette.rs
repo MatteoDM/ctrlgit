@@ -33,6 +33,8 @@ pub enum PaletteCommand {
     CloneRepo,
     OpenSettings,
     ClearPathFilter,
+    AddRemote,
+    PruneRemotes,
 }
 
 impl PaletteCommand {
@@ -59,6 +61,8 @@ impl PaletteCommand {
         PaletteCommand::CloneRepo,
         PaletteCommand::OpenSettings,
         PaletteCommand::ClearPathFilter,
+        PaletteCommand::AddRemote,
+        PaletteCommand::PruneRemotes,
     ];
 
     pub fn title(&self) -> &'static str {
@@ -85,6 +89,8 @@ impl PaletteCommand {
             PaletteCommand::CloneRepo => "File: Clone Repository...",
             PaletteCommand::OpenSettings => "Preferences: Open Settings",
             PaletteCommand::ClearPathFilter => "Git: Clear Path Filter from Graph",
+            PaletteCommand::AddRemote => "Git: Add Remote...",
+            PaletteCommand::PruneRemotes => "Git: Prune All Remotes",
         }
     }
 
@@ -130,6 +136,8 @@ impl PaletteCommand {
             PaletteCommand::CloneRepo => Codicon::Cloud,
             PaletteCommand::OpenSettings => Codicon::Settings,
             PaletteCommand::ClearPathFilter => Codicon::Filter,
+            PaletteCommand::AddRemote => Codicon::Cloud,
+            PaletteCommand::PruneRemotes => Codicon::RepoFetch,
         }
     }
 }

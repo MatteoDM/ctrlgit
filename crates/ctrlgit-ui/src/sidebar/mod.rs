@@ -40,6 +40,14 @@ pub enum SidebarAction {
     BranchFromStashPrompt(String),
     StashPrompt,
     ClearStashes,
+    // Remote Management Actions
+    AddRemotePrompt,
+    EditRemoteUrlPrompt(String),
+    RenameRemotePrompt(String),
+    RemoveRemotePrompt(String),
+    PruneRemote(String),
+    FetchRemote(String),
+    PruneAllRemotes,
     // Repo Header & Switcher Actions
     OpenRepo(String),
     AddRepoPrompt,
@@ -1285,8 +1293,9 @@ pub fn render_sidebar(
 
         ui.add_space(6.0);
 
-        // Remote Branches (REMOTE)
-        if !repo.remote_branches.is_empty() {
+        // Remote Branches & Remotes (REMOTE)
+        if !repo.remote_branches.is_empty() || !repo.remotes.is_empty() {
+            let mut add_remote_clicked = false;
             let remotes_id = ui.make_persistent_id("sidebar_remotes_section");
             let mut remotes_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), remotes_id, state.remotes_open);
             if let Some(open) = toggle_all {
@@ -1294,112 +1303,275 @@ pub fn render_sidebar(
             }
             let mut remotes_title_clicked = false;
             let mut remotes_header = remotes_collapsing.show_header(ui, |ui| {
-                let header = render_collapsing_section_header(ui, Codicon::Cloud, "REMOTE", repo.remote_branches.len(), None);
+                let header = render_collapsing_section_header(ui, Codicon::Cloud, "REMOTE", repo.remote_branches.len(), Some("Add remote..."));
+                add_remote_clicked |= header.add_clicked;
                 remotes_title_clicked = header.title_clicked;
             });
             if remotes_title_clicked {
                 remotes_header.toggle();
             }
             let (_, _, body_opt) = remotes_header.body(|ui| {
+                let mut remotes_list = repo.remotes.clone();
                 for rb in &repo.remote_branches {
-                    if !filter_lower.is_empty() && !rb.name.to_lowercase().contains(&filter_lower) {
-                        continue;
+                    if let Some(idx) = rb.name.find('/') {
+                        let r = &rb.name[..idx];
+                        if !remotes_list.iter().any(|existing| existing == r) {
+                            remotes_list.push(r.to_string());
+                        }
                     }
+                }
 
-                    let rb_name = rb.name.clone();
-                    let current_branch = repo.branch.clone();
-
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click_and_drag());
-                    let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Remote branch {rb_name}"));
-                    let _ = branch_drag_and_drop(ui, &resp, row_rect, &rb_name, true);
-                    if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-
-                    if resp.clicked() {
-                        requested_action = Some(SidebarAction::SelectCommit(rb.hash.clone()));
-                    }
-
-                    if resp.double_clicked() {
-                        requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
-                    }
-
-                    let painter = ui.painter();
-                    let icon_rect = Rect::from_min_size(
-                        pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
-                        vec2(14.0, 14.0),
-                    );
-                    paint_codicon(painter, icon_rect, Codicon::Cloud, text_muted());
-
-                    let text_clip = painter.with_clip_rect(Rect::from_min_max(
-                        pos2(row_rect.left() + 24.0, row_rect.top()),
-                        pos2(row_rect.right() - 8.0, row_rect.bottom()),
-                    ));
-                    crate::fit::paint_elided(
-                        &text_clip,
-                        pos2(row_rect.left() + 24.0, row_rect.center().y),
-                        egui::Align::Min,
-                        &rb_name,
-                        font_small(),
-                        text_muted(),
-                        row_rect.right() - 8.0 - (row_rect.left() + 24.0),
-                    );
-
-                    resp.context_menu(|ui| {
-                        ui.set_min_width(220.0);
-                        if ui.button("✓ Checkout as Local Branch").clicked() {
-                            requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
-                            ui.close();
-                        }
-                        if let Some(ref current) = current_branch {
-                            let short_name = if let Some(idx) = rb_name.find('/') { &rb_name[idx + 1..] } else { &rb_name };
-                            if short_name == current {
-                                if ui.button(format!("⏩ Fast-forward '{}' to '{}'", current, rb_name)).on_hover_text("Align local branch with remote commits (--ff-only)").clicked() {
-                                    requested_action = Some(SidebarAction::FastForward(rb_name.clone()));
-                                    ui.close();
-                                }
-                            }
-                        }
-                        ui.separator();
-                        if let Some(ref current) = current_branch {
-                            if ui.button(format!("Merge '{}' into '{}'", rb_name, current)).clicked() {
-                                requested_action = Some(SidebarAction::MergeBranch(rb_name.clone()));
-                                ui.close();
-                            }
-                            if ui.button(format!("Rebase '{}' onto '{}'", current, rb_name)).clicked() {
-                                requested_action = Some(SidebarAction::RebaseOnto(rb_name.clone()));
-                                ui.close();
-                            }
-                        }
-                        ui.separator();
-                        if crate::branch_menu::is_solo_ref(repo, &crate::branch_menu::remote_solo_ref(&rb_name)) {
-                            if ui.button("✕ Show All Branches (exit solo)").clicked() {
-                                requested_action = Some(SidebarAction::ExitSolo);
-                                ui.close();
-                            }
-                        } else if ui.button("🎯 Solo this Branch in Graph").clicked() {
-                            requested_action = Some(SidebarAction::SoloRemoteBranch(rb_name.clone()));
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Create Worktree...").clicked() {
-                            requested_action = Some(SidebarAction::AddWorktreePrompt(Some(rb_name.clone())));
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("🗑 Delete Remote Branch").clicked() {
-                            requested_action = Some(SidebarAction::DeleteRemoteBranch(rb_name.clone()));
-                            ui.close();
-                        }
-                        if ui.button("📋 Copy Branch Name").clicked() {
-                            requested_action = Some(SidebarAction::CopyBranchName(rb_name.clone()));
-                            ui.close();
+                if remotes_list.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new("No remotes configured.").font(font_small()).color(text_dim()));
+                        if ui.button(egui::RichText::new("+ Add").font(font_small())).clicked() {
+                            requested_action = Some(SidebarAction::AddRemotePrompt);
                         }
                     });
+                } else {
+                    for r_name in &remotes_list {
+                        let remote_branches: Vec<&ctrlgit_core::types::NamedRef> = repo
+                            .remote_branches
+                            .iter()
+                            .filter(|rb| {
+                                ctrlgit_core::ops::split_remote_branch(&remotes_list, &rb.name)
+                                    .is_some_and(|(r, _)| r == *r_name)
+                                    || (rb.name.starts_with(r_name) && rb.name.chars().nth(r_name.len()) == Some('/'))
+                            })
+                            .collect();
+
+                        if !filter_lower.is_empty()
+                            && !remote_branches.iter().any(|rb| rb.name.to_lowercase().contains(&filter_lower))
+                            && !r_name.to_lowercase().contains(&filter_lower)
+                        {
+                            continue;
+                        }
+
+                        let r_detail = repo.remote_details.iter().find(|d| d.name == *r_name);
+                        let tooltip = match r_detail {
+                            Some(d) => {
+                                let mut tip = format!("Remote '{}'", r_name);
+                                if let Some(ref fetch) = d.fetch_url {
+                                    tip.push_str(&format!("
+Fetch: {fetch}"));
+                                }
+                                if let Some(ref push) = d.push_url {
+                                    if Some(push) != d.fetch_url.as_ref() {
+                                        tip.push_str(&format!("
+Push:  {push}"));
+                                    }
+                                }
+                                tip
+                            }
+                            None => format!("Remote '{}'", r_name),
+                        };
+
+                        let group_id = ui.make_persistent_id(format!("sidebar_remote_group_{r_name}"));
+                        let mut group_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), group_id, true);
+                        if let Some(open) = toggle_all {
+                            group_collapsing.set_open(open);
+                        }
+
+                        let r_name_clone = r_name.clone();
+                        let count = remote_branches.len();
+
+                        let group_header = group_collapsing.show_header(ui, |ui| {
+                            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(20.0)), Sense::click());
+                            if resp.hovered() {
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                            }
+
+                            let painter = ui.painter();
+                            let icon_rect = Rect::from_min_size(
+                                pos2(row_rect.left() + 2.0, row_rect.center().y - 6.0),
+                                vec2(12.0, 12.0),
+                            );
+                            paint_codicon(painter, icon_rect, Codicon::Cloud, accent());
+
+                            let label_rect = Rect::from_min_max(
+                                pos2(row_rect.left() + 18.0, row_rect.top()),
+                                pos2(row_rect.right() - 36.0, row_rect.bottom()),
+                            );
+                            crate::fit::paint_elided(
+                                &painter.with_clip_rect(label_rect),
+                                pos2(row_rect.left() + 18.0, row_rect.center().y),
+                                egui::Align::Min,
+                                &r_name_clone,
+                                font_body(),
+                                text_primary(),
+                                label_rect.width(),
+                            );
+
+                            // Branch count badge
+                            let count_text = count.to_string();
+                            painter.text(
+                                pos2(row_rect.right() - 8.0, row_rect.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                count_text,
+                                font_small(),
+                                text_dim(),
+                            );
+
+                            resp.on_hover_text(tooltip).context_menu(|ui| {
+                                ui.set_min_width(200.0);
+                                ui.label(egui::RichText::new(format!("Remote: {r_name_clone}")).font(font_small()).color(text_dim()));
+                                ui.separator();
+                                if ui.button(format!("Fetch '{r_name_clone}'")).clicked() {
+                                    requested_action = Some(SidebarAction::FetchRemote(r_name_clone.clone()));
+                                    ui.close();
+                                }
+                                if ui.button(format!("Prune Stale Branches ('{r_name_clone}')")).clicked() {
+                                    requested_action = Some(SidebarAction::PruneRemote(r_name_clone.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("Edit Remote URL...").clicked() {
+                                    requested_action = Some(SidebarAction::EditRemoteUrlPrompt(r_name_clone.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Rename Remote...").clicked() {
+                                    requested_action = Some(SidebarAction::RenameRemotePrompt(r_name_clone.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Remove Remote...").clicked() {
+                                    requested_action = Some(SidebarAction::RemoveRemotePrompt(r_name_clone.clone()));
+                                    ui.close();
+                                }
+                                if let Some(detail) = r_detail {
+                                    if let Some(ref fetch) = detail.fetch_url {
+                                        ui.separator();
+                                        if ui.button("Copy Remote URL").clicked() {
+                                            ui.ctx().copy_text(fetch.clone());
+                                            ui.close();
+                                        }
+                                    }
+                                }
+                            });
+                        });
+
+                        group_header.body(|ui| {
+                            if remote_branches.is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(20.0);
+                                    ui.label(egui::RichText::new("(no branches fetched)").font(font_small()).color(text_dim()));
+                                    if ui.button(egui::RichText::new("Fetch").font(font_small())).clicked() {
+                                        requested_action = Some(SidebarAction::FetchRemote(r_name_clone.clone()));
+                                    }
+                                });
+                            } else {
+                                for rb in remote_branches {
+                                    if !filter_lower.is_empty() && !rb.name.to_lowercase().contains(&filter_lower) {
+                                        continue;
+                                    }
+
+                                    let rb_name = rb.name.clone();
+                                    let current_branch = repo.branch.clone();
+
+                                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click_and_drag());
+                                    let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Remote branch {rb_name}"));
+                                    let _ = branch_drag_and_drop(ui, &resp, row_rect, &rb_name, true);
+                                    if resp.hovered() {
+                                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+
+                                    if resp.clicked() {
+                                        requested_action = Some(SidebarAction::SelectCommit(rb.hash.clone()));
+                                    }
+
+                                    if resp.double_clicked() {
+                                        requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
+                                    }
+
+                                    let painter = ui.painter();
+                                    let icon_rect = Rect::from_min_size(
+                                        pos2(row_rect.left() + 16.0, row_rect.center().y - 7.0),
+                                        vec2(14.0, 14.0),
+                                    );
+                                    paint_codicon(painter, icon_rect, Codicon::Cloud, text_muted());
+
+                                    let display_name = if let Some(idx) = rb_name.find('/') {
+                                        &rb_name[idx + 1..]
+                                    } else {
+                                        &rb_name
+                                    };
+
+                                    let text_clip = painter.with_clip_rect(Rect::from_min_max(
+                                        pos2(row_rect.left() + 34.0, row_rect.top()),
+                                        pos2(row_rect.right() - 8.0, row_rect.bottom()),
+                                    ));
+                                    crate::fit::paint_elided(
+                                        &text_clip,
+                                        pos2(row_rect.left() + 34.0, row_rect.center().y),
+                                        egui::Align::Min,
+                                        display_name,
+                                        font_small(),
+                                        text_muted(),
+                                        row_rect.right() - 8.0 - (row_rect.left() + 34.0),
+                                    );
+
+                                    resp.on_hover_text(&rb_name).context_menu(|ui| {
+                                        ui.set_min_width(220.0);
+                                        if ui.button("✓ Checkout as Local Branch").clicked() {
+                                            requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
+                                            ui.close();
+                                        }
+                                        if let Some(ref current) = current_branch {
+                                            let short_name = if let Some(idx) = rb_name.find('/') { &rb_name[idx + 1..] } else { &rb_name };
+                                            if short_name == current {
+                                                if ui.button(format!("⏩ Fast-forward '{}' to '{}'", current, rb_name)).on_hover_text("Align local branch with remote commits (--ff-only)").clicked() {
+                                                    requested_action = Some(SidebarAction::FastForward(rb_name.clone()));
+                                                    ui.close();
+                                                }
+                                            }
+                                        }
+                                        ui.separator();
+                                        if let Some(ref current) = current_branch {
+                                            if ui.button(format!("Merge '{}' into '{}'", rb_name, current)).clicked() {
+                                                requested_action = Some(SidebarAction::MergeBranch(rb_name.clone()));
+                                                ui.close();
+                                            }
+                                            if ui.button(format!("Rebase '{}' onto '{}'", current, rb_name)).clicked() {
+                                                requested_action = Some(SidebarAction::RebaseOnto(rb_name.clone()));
+                                                ui.close();
+                                            }
+                                        }
+                                        ui.separator();
+                                        if crate::branch_menu::is_solo_ref(repo, &crate::branch_menu::remote_solo_ref(&rb_name)) {
+                                            if ui.button("✕ Show All Branches (exit solo)").clicked() {
+                                                requested_action = Some(SidebarAction::ExitSolo);
+                                                ui.close();
+                                            }
+                                        } else if ui.button("🎯 Solo this Branch in Graph").clicked() {
+                                            requested_action = Some(SidebarAction::SoloRemoteBranch(rb_name.clone()));
+                                            ui.close();
+                                        }
+                                        ui.separator();
+                                        if ui.button("Create Worktree...").clicked() {
+                                            requested_action = Some(SidebarAction::AddWorktreePrompt(Some(rb_name.clone())));
+                                            ui.close();
+                                        }
+                                        ui.separator();
+                                        if ui.button("🗑 Delete Remote Branch").clicked() {
+                                            requested_action = Some(SidebarAction::DeleteRemoteBranch(rb_name.clone()));
+                                            ui.close();
+                                        }
+                                        if ui.button("📋 Copy Branch Name").clicked() {
+                                            requested_action = Some(SidebarAction::CopyBranchName(rb_name.clone()));
+                                            ui.close();
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    }
                 }
             });
             state.remotes_open = body_opt.is_some();
+            if add_remote_clicked {
+                requested_action = Some(SidebarAction::AddRemotePrompt);
+            }
             ui.add_space(6.0);
         }
 

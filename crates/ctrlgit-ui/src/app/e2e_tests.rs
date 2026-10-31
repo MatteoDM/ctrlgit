@@ -7648,3 +7648,105 @@ fn e2e_visual_image_diffing_modes_and_interactions() {
         });
     });
 }
+
+#[test]
+fn e2e_remote_management_in_sidebar_and_modals() {
+    run_isolated("e2e_remote_management_in_sidebar_and_modals", |area| {
+        let repo = area.join("repo");
+        let bare = area.join("bare_origin");
+        fs::create_dir_all(&repo).expect("create repo");
+        fs::create_dir_all(&bare).expect("create bare");
+
+        git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+
+        fs::write(repo.join("file.txt"), "hello\n").expect("write file");
+        git(&repo, &["add", "file.txt"]);
+        git(&repo, &["commit", "-qm", "initial"]);
+
+        let bare_str = bare.to_str().unwrap();
+        git(&repo, &["remote", "add", "origin", bare_str]);
+        git(&repo, &["push", "-u", "origin", "main"]);
+
+        // Leave a working tree change so Driver::open finishes its initial check
+        fs::write(repo.join("file.txt"), "hello modified
+").expect("write uncommitted");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("origin remote is loaded", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.remotes.contains(&"origin".to_string()))
+        });
+        d.settle();
+
+        // 1. Check sidebar has REMOTE section and origin
+        assert!(d.has("REMOTE"), "expected REMOTE section header");
+        assert!(d.has("origin"), "expected origin remote row");
+
+        // 2. Open Rename Remote modal from context menu
+        d.context_click_label("origin");
+        d.settle();
+        assert!(d.has("Rename Remote..."), "expected Rename Remote menu item");
+        d.click_label("Rename Remote...");
+        d.settle();
+        assert!(matches!(d.app.prompt_modal, Some(crate::app::PromptModal::RenameRemote { .. })));
+
+        // Type new name \x27upstream\x27 and press Enter
+        d.type_text("upstream");
+        d.key(Key::Enter, Modifiers::NONE);
+        d.run_until("remote renamed to upstream", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.remotes.contains(&"upstream".to_string()) && !r.remotes.contains(&"origin".to_string()))
+        });
+        d.settle();
+        assert!(d.has("upstream"));
+
+        // 3. Open Add Remote modal from Command Palette
+        d.key(
+            Key::P,
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        );
+        d.settle();
+        d.type_text("add remote");
+        d.settle();
+        d.key(Key::Enter, Modifiers::NONE);
+        d.settle();
+        assert!(matches!(d.app.prompt_modal, Some(crate::app::PromptModal::AddRemote { .. })));
+
+        // Cancel Add Remote
+        d.click_label("Cancel");
+        d.settle();
+        assert!(d.app.prompt_modal.is_none());
+
+        // 4. Test Edit Remote URL modal
+        d.context_click_label("upstream");
+        d.settle();
+        assert!(d.has("Edit Remote URL..."));
+        d.click_label("Edit Remote URL...");
+        d.settle();
+        assert!(matches!(d.app.prompt_modal, Some(crate::app::PromptModal::EditRemoteUrl { .. })));
+        d.click_label("Cancel");
+        d.settle();
+
+        // 5. Test Remove Remote modal
+        d.context_click_label("upstream");
+        d.settle();
+        assert!(d.has("Remove Remote..."));
+        d.click_label("Remove Remote...");
+        d.settle();
+        assert!(matches!(d.app.prompt_modal, Some(crate::app::PromptModal::RemoveRemoteConfirm { .. })));
+
+        // Click Remove button
+        d.click_label("Remove \x27upstream\x27");
+        d.run_until("upstream remote removed", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.remotes.is_empty())
+        });
+        d.settle();
+        assert!(!d.has("upstream"));
+    });
+}

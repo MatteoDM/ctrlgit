@@ -316,6 +316,42 @@ pub fn parse_remotes(output: &str) -> Vec<String> {
         .collect()
 }
 
+/// Parses  output into detailed remote entries with fetch and push URLs.
+pub fn parse_remotes_v(output: &str) -> Vec<RemoteDetail> {
+    let mut names = Vec::new();
+    let mut map: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() >= 3 {
+            let name = parts[0].to_string();
+            let url = parts[1].to_string();
+            let kind = parts[2];
+            if !map.contains_key(&name) {
+                names.push(name.clone());
+            }
+            let entry = map.entry(name).or_insert((None, None));
+            if kind.contains("fetch") {
+                entry.0 = Some(url);
+            } else if kind.contains("push") {
+                entry.1 = Some(url);
+            }
+        }
+    }
+
+    names
+        .into_iter()
+        .map(|name| {
+            let (fetch_url, push_url) = map.remove(&name).unwrap_or((None, None));
+            RemoteDetail {
+                name,
+                fetch_url,
+                push_url,
+            }
+        })
+        .collect()
+}
+
 /// Parses `git worktree list --porcelain`.
 pub fn parse_worktrees(output: &str, current_root: &str) -> Vec<Worktree> {
     let mut worktrees = Vec::new();
@@ -921,6 +957,23 @@ mod tests {
         assert_eq!(commits[1].subject, "Unsigned commit 2");
         assert_eq!(commits[2].signature_status, SignatureStatus::Bad);
         assert_eq!(commits[2].subject, "Bad signature 3");
+    }
+
+    #[test]
+    fn test_parse_remotes_v() {
+        let sample = "origin	https://github.com/user/repo.git (fetch)
+                      origin	git@github.com:user/repo.git (push)
+                      upstream	https://github.com/upstream/repo.git (fetch)
+                      upstream	https://github.com/upstream/repo.git (push)
+";
+        let remotes = parse_remotes_v(sample);
+        assert_eq!(remotes.len(), 2);
+        assert_eq!(remotes[0].name, "origin");
+        assert_eq!(remotes[0].fetch_url.as_deref(), Some("https://github.com/user/repo.git"));
+        assert_eq!(remotes[0].push_url.as_deref(), Some("git@github.com:user/repo.git"));
+        assert_eq!(remotes[1].name, "upstream");
+        assert_eq!(remotes[1].fetch_url.as_deref(), Some("https://github.com/upstream/repo.git"));
+        assert_eq!(remotes[1].push_url.as_deref(), Some("https://github.com/upstream/repo.git"));
     }
 
     #[test]
