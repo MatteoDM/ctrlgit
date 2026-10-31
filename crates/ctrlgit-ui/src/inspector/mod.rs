@@ -37,7 +37,7 @@ pub enum InspectorAction {
     AddToGitignore(String),
     /// Add multiple patterns to the repository's `.gitignore`.
     AddToGitignoreMultiple(Vec<String>),
-    Commit { message: String, amend: bool },
+    Commit { message: String, amend: bool, signoff: bool, gpg_sign: bool },
     /// The Amend box was ticked or unticked: the app fills in or takes back the last message.
     AmendToggled(bool),
     RewordCommitPrompt { hash: String },
@@ -73,6 +73,8 @@ pub struct InspectorState {
     pub commit_message: String,
     pub commit_description: String,
     pub amend: bool,
+    pub signoff: bool,
+    pub gpg_sign: bool,
     /// The last commit's message as Amend filled it in, to take it back when Amend is unticked
     /// and it was not edited.
     pub amend_prefill: Option<(String, String)>,
@@ -125,6 +127,8 @@ impl Default for InspectorState {
             commit_message: String::new(),
             commit_description: String::new(),
             amend: false,
+            signoff: false,
+            gpg_sign: false,
             amend_prefill: None,
             amend_published: false,
             is_working_tree: false,
@@ -1592,6 +1596,8 @@ pub fn render_inspector(
                     requested_action = Some(InspectorAction::Commit {
                         message: full_msg.clone(),
                         amend: state.amend,
+                        signoff: state.signoff,
+                        gpg_sign: state.gpg_sign,
                     });
                     state.commit_message.clear();
                     state.commit_description.clear();
@@ -1631,6 +1637,17 @@ pub fn render_inspector(
                     "Summary (Ctrl+Enter to commit)",
                 );
 
+                commit_ui.add_space(4.0);
+
+                // Commit options row: Sign-off & GPG Sign
+                commit_ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
+                    ui.checkbox(&mut state.signoff, "Sign-off")
+                        .on_hover_text("Append 'Signed-off-by: Author <email>' trailer to commit message (--signoff)");
+                    ui.checkbox(&mut state.gpg_sign, "GPG Sign")
+                        .on_hover_text("Cryptographically sign this commit using your configured GPG or SSH key (-S)");
+                });
+
                 commit_ui.add_space(6.0);
 
                 // Full-width commit button
@@ -1651,6 +1668,8 @@ pub fn render_inspector(
                     requested_action = Some(InspectorAction::Commit {
                         message: full_msg,
                         amend: state.amend,
+                        signoff: state.signoff,
+                        gpg_sign: state.gpg_sign,
                     });
                     state.commit_message.clear();
                     state.commit_description.clear();

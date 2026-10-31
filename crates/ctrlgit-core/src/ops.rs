@@ -506,7 +506,7 @@ pub fn read_tag_detail(root: &str, tag_name: &str) -> AppResult<TagDetail> {
     if line.is_empty() {
         return Err(AppError::GitError(format!("Tag '{tag_name}' not found")));
     }
-    let parts: Vec<&str> = line.split(" ").collect();
+    let parts: Vec<&str> = line.split('\0').collect();
     if parts.len() < 10 {
         return Err(AppError::GitError(format!("Unexpected tag format for '{tag_name}'")));
     }
@@ -2136,15 +2136,34 @@ pub fn discard_all(root: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// Commits with `message` as typed: lines starting with `#` are kept, whatever
-/// `commit.cleanup` says (it is meant for the editor, where such lines are git's comments).
-pub fn commit_changes(root: &str, message: &str, amend: bool) -> AppResult<()> {
+/// Commits with `message` as typed, with extended options for --signoff and GPG / SSH signing.
+pub fn commit_changes_ext(
+    root: &str,
+    message: &str,
+    amend: bool,
+    signoff: bool,
+    gpg_sign: Option<bool>,
+) -> AppResult<()> {
     let mut args = vec!["commit", "--cleanup=whitespace", "-m", message];
     if amend {
         args.push("--amend");
     }
+    if signoff {
+        args.push("--signoff");
+    }
+    match gpg_sign {
+        Some(true) => args.push("-S"),
+        Some(false) => args.push("--no-gpg-sign"),
+        None => {}
+    }
     git_exec(root, &args)?;
     Ok(())
+}
+
+/// Commits with `message` as typed: lines starting with `#` are kept, whatever
+/// `commit.cleanup` says (it is meant for the editor, where such lines are git's comments).
+pub fn commit_changes(root: &str, message: &str, amend: bool) -> AppResult<()> {
+    commit_changes_ext(root, message, amend, false, None)
 }
 
 /// After a checkout, moves the submodules the user initialised to the commits the new HEAD

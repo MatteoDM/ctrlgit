@@ -1402,6 +1402,43 @@ fn e2e_changes_commit_staged_file() {
 }
 
 #[test]
+fn e2e_commit_box_controls_signoff_and_gpg_toggles() {
+    run_isolated("e2e_commit_box_controls_signoff_and_gpg_toggles", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.click_label("Stage all");
+        d.run_until("the working-tree change to be staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| !r.working.staged.is_empty())
+        });
+
+        // Verify the checkboxes exist in the Commit Box
+        assert!(d.has("Sign-off"));
+        assert!(d.has("GPG Sign"));
+
+        // Enable sign-off
+        d.app.inspector_state.signoff = true;
+        d.settle();
+
+        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.type_text("feat: signed off commit");
+        d.click_label("Commit changes to 1 file");
+        d.run_until("the commit to be created", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.is_empty() && r.working.unstaged.is_empty())
+        });
+
+        let full_msg = git_stdout(&repo, &["log", "-1", "--format=%B"]);
+        assert!(full_msg.contains("feat: signed off commit"));
+        assert!(full_msg.contains("Signed-off-by:"));
+        assert!(d.app.inspector_state.signoff, "sign-off setting remains active");
+    });
+}
+
+#[test]
 fn e2e_a_refused_commit_keeps_its_message() {
     run_isolated("e2e_a_refused_commit_keeps_its_message", |area| {
         // The message box empties on click; a commit-msg hook that rejects the commit used to

@@ -464,3 +464,80 @@ Cryptographically verified release.";
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_commit_changes_ext_signoff_and_gpg() {
+    let dir = std::env::temp_dir().join(format!("ctrlgit_test_commit_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.to_str().unwrap();
+
+    let run_git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .expect("git exec");
+        assert!(output.status.success(), "git {:?} failed: {:?}", args, String::from_utf8_lossy(&output.stderr));
+    };
+
+    run_git(&["init", "-q"]);
+    run_git(&["config", "user.name", "Signoff Dev"]);
+    run_git(&["config", "user.email", "dev@signoff.org"]);
+
+    // 1. Commit with signoff = true
+    std::fs::write(dir.join("file.txt"), "hello world\n").unwrap();
+    run_git(&["add", "file.txt"]);
+    ctrlgit_core::ops::commit_changes_ext(root, "feat: first commit", false, true, None).expect("commit with signoff");
+    let log_out = std::process::Command::new("git")
+        .current_dir(root)
+        .args(&["log", "-1"])
+        .output()
+        .unwrap();
+    let log_str = String::from_utf8_lossy(&log_out.stdout);
+    assert!(log_str.contains("Signed-off-by: Signoff Dev <dev@signoff.org>"));
+
+    // 2. Commit with amend = true, signoff = true
+    std::fs::write(dir.join("file.txt"), "hello world amended\n").unwrap();
+    run_git(&["add", "file.txt"]);
+    ctrlgit_core::ops::commit_changes_ext(root, "feat: first commit amended", true, true, None).expect("amend with signoff");
+    let log_out2 = std::process::Command::new("git")
+        .current_dir(root)
+        .args(&["log", "-1"])
+        .output()
+        .unwrap();
+    let log_str2 = String::from_utf8_lossy(&log_out2.stdout);
+    assert!(log_str2.contains("feat: first commit amended"));
+    assert!(log_str2.contains("Signed-off-by: Signoff Dev <dev@signoff.org>"));
+
+    // 3. Commit with gpg_sign = Some(true) using SSH key
+    let key_file = dir.join("ssh_key");
+    let key_path = key_file.to_str().unwrap();
+    let key_pub = format!("{key_path}.pub");
+    let ssh_keygen = std::process::Command::new("ssh-keygen")
+        .args(&["-t", "ed25519", "-N", "", "-f", key_path, "-q"])
+        .status();
+    if let Ok(status) = ssh_keygen {
+        if status.success() {
+            run_git(&["config", "gpg.format", "ssh"]);
+            run_git(&["config", "user.signingkey", &key_pub]);
+            let allowed_signers = dir.join("allowed_signers");
+            let pub_content = std::fs::read_to_string(&key_pub).unwrap();
+            std::fs::write(&allowed_signers, format!("dev@signoff.org {pub_content}")).unwrap();
+            run_git(&["config", "gpg.ssh.allowedSignersFile", allowed_signers.to_str().unwrap()]);
+
+            std::fs::write(dir.join("signed.txt"), "signed data\n").unwrap();
+            run_git(&["add", "signed.txt"]);
+            ctrlgit_core::ops::commit_changes_ext(root, "feat: signed commit", false, true, Some(true)).expect("commit with gpg_sign");
+            let log_sig = std::process::Command::new("git")
+                .current_dir(root)
+                .args(&["log", "-1", "--show-signature"])
+                .output()
+                .unwrap();
+            let sig_str = format!("{}{}", String::from_utf8_lossy(&log_sig.stdout), String::from_utf8_lossy(&log_sig.stderr));
+            assert!(sig_str.contains("Good") || sig_str.contains("signature"));
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

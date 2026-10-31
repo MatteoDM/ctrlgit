@@ -2584,6 +2584,14 @@ impl CtrlGitApp {
             PaletteCommand::PruneRemotes => {
                 self.prune_all_remotes();
             }
+            PaletteCommand::ToggleCommitSignoff => {
+                self.inspector_state.signoff = !self.inspector_state.signoff;
+                self.set_status(format!("Commit sign-off {}", if self.inspector_state.signoff { "enabled" } else { "disabled" }));
+            }
+            PaletteCommand::ToggleCommitGpgSign => {
+                self.inspector_state.gpg_sign = !self.inspector_state.gpg_sign;
+                self.set_status(format!("Commit GPG signing {}", if self.inspector_state.gpg_sign { "enabled" } else { "disabled" }));
+            }
         }
     }
 
@@ -6475,7 +6483,12 @@ impl eframe::App for CtrlGitApp {
                                                     .map_err(|e| format!("Failed to update .gitignore: {e}"))
                                             });
                                         }
-                                        InspectorAction::Commit { message, amend } => {
+                                        InspectorAction::Commit {
+                                            message,
+                                            amend,
+                                            signoff,
+                                            gpg_sign,
+                                        } => {
                                             if let Some(refusal) = self.unfinished_submodule_staged() {
                                                 self.set_status(refusal);
                                             } else {
@@ -6485,9 +6498,15 @@ impl eframe::App for CtrlGitApp {
                                                     crate::inspector::panel_kit::split_message(&message);
                                                 let follow_up = JobFollowUp::Commit { summary, description };
                                                 self.queue_local_job("Committing", Some(follow_up), move |root| {
-                                                    commit_changes(root, &message, amend)
-                                                        .map(|_| "Changes committed".to_string())
-                                                        .map_err(|e| format!("Commit failed: {}", e))
+                                                    ctrlgit_core::ops::commit_changes_ext(
+                                                        root,
+                                                        &message,
+                                                        amend,
+                                                        signoff,
+                                                        if gpg_sign { Some(true) } else { None },
+                                                    )
+                                                    .map(|_| "Changes committed".to_string())
+                                                    .map_err(|e| format!("Commit failed: {}", e))
                                                 });
                                             }
                                         }

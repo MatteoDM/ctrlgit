@@ -35,6 +35,8 @@ pub enum PaletteCommand {
     ClearPathFilter,
     AddRemote,
     PruneRemotes,
+    ToggleCommitSignoff,
+    ToggleCommitGpgSign,
 }
 
 impl PaletteCommand {
@@ -63,6 +65,8 @@ impl PaletteCommand {
         PaletteCommand::ClearPathFilter,
         PaletteCommand::AddRemote,
         PaletteCommand::PruneRemotes,
+        PaletteCommand::ToggleCommitSignoff,
+        PaletteCommand::ToggleCommitGpgSign,
     ];
 
     pub fn title(&self) -> &'static str {
@@ -91,6 +95,8 @@ impl PaletteCommand {
             PaletteCommand::ClearPathFilter => "Git: Clear Path Filter from Graph",
             PaletteCommand::AddRemote => "Git: Add Remote...",
             PaletteCommand::PruneRemotes => "Git: Prune All Remotes",
+            PaletteCommand::ToggleCommitSignoff => "Git: Toggle Commit Sign-off (--signoff)",
+            PaletteCommand::ToggleCommitGpgSign => "Git: Toggle Commit GPG Signing (-S)",
         }
     }
 
@@ -138,6 +144,8 @@ impl PaletteCommand {
             PaletteCommand::ClearPathFilter => Codicon::Filter,
             PaletteCommand::AddRemote => Codicon::Cloud,
             PaletteCommand::PruneRemotes => Codicon::RepoFetch,
+            PaletteCommand::ToggleCommitSignoff => Codicon::Edit,
+            PaletteCommand::ToggleCommitGpgSign => Codicon::Lock,
         }
     }
 }
