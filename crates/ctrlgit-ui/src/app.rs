@@ -6046,6 +6046,22 @@ impl eframe::App for CtrlGitApp {
                                         InspectorAction::DiscardAll => {
                                             self.request_destructive(DestructiveAction::DiscardAll);
                                         }
+                                        InspectorAction::AddToGitignore(pattern) => {
+                                            let p = pattern.clone();
+                                            self.queue_local_job("Adding to .gitignore", None, move |root| {
+                                                add_to_gitignore(root, &p)
+                                                    .map(|_| format!("Added '{p}' to .gitignore"))
+                                                    .map_err(|e| format!("Failed to update .gitignore: {e}"))
+                                            });
+                                        }
+                                        InspectorAction::AddToGitignoreMultiple(patterns) => {
+                                            let count = patterns.len();
+                                            self.queue_local_job("Adding to .gitignore", None, move |root| {
+                                                add_patterns_to_gitignore(root, &patterns)
+                                                    .map(|_| format!("Added {count} pattern(s) to .gitignore"))
+                                                    .map_err(|e| format!("Failed to update .gitignore: {e}"))
+                                            });
+                                        }
                                         InspectorAction::Commit { message, amend } => {
                                             if let Some(refusal) = self.unfinished_submodule_staged() {
                                                 self.set_status(refusal);

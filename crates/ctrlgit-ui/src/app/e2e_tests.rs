@@ -7265,3 +7265,86 @@ fn e2e_the_status_bar_terminal_runs_a_shell_in_the_repository_over_the_graph() {
         assert!(!d.has("Close the terminal"), "it slid away");
     });
 }
+
+#[test]
+fn e2e_add_untracked_file_to_gitignore_from_context_menu() {
+    run_isolated("e2e_add_untracked_file_to_gitignore_from_context_menu", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("debug.log"), "some debug output
+").expect("write debug.log");
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.run_until("debug.log to appear in unstaged", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.working.unstaged.iter().any(|f| f.path == "debug.log")
+            })
+        });
+        d.settle();
+
+        // Right-click debug.log in working changes
+        d.context_click_label("debug.log");
+        d.settle();
+        assert!(d.has("Add to .gitignore"), "context menu should have 'Add to .gitignore': {:?}", d.visible_labels());
+
+        // Open "Add to .gitignore" submenu
+        d.click_label("Add to .gitignore");
+        d.settle();
+        assert!(d.has("File '/debug.log'"), "expected File '/debug.log': {:?}", d.visible_labels());
+        assert!(d.has("All '*.log' Files"), "expected All '*.log' Files: {:?}", d.visible_labels());
+
+        // Click "File '/debug.log'"
+        d.click_label("File '/debug.log'");
+
+        // Wait for background job to finish and refresh state
+        d.run_until("debug.log to be ignored and removed from unstaged", |app| {
+            app.local_jobs_pending == 0
+                && app.repo_state.as_ref().is_some_and(|r| {
+                    !r.working.unstaged.iter().any(|f| f.path == "debug.log")
+                })
+        });
+
+        // Verify .gitignore was created and contains /debug.log
+        let content = fs::read_to_string(repo.join(".gitignore")).expect("read .gitignore");
+        assert!(content.contains("/debug.log"), ".gitignore should contain /debug.log, got: {content}");
+    });
+}
+
+#[test]
+fn e2e_add_extension_and_directory_to_gitignore() {
+    run_isolated("e2e_add_extension_and_directory_to_gitignore", |area| {
+        let repo = fixture_repo(area);
+        let temp_dir = repo.join("temp_dir");
+        fs::create_dir_all(&temp_dir).expect("create temp_dir");
+        fs::write(temp_dir.join("one.tmp"), "temp1
+").expect("write one.tmp");
+        fs::write(temp_dir.join("two.tmp"), "temp2
+").expect("write two.tmp");
+
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.run_until("temp_dir files to appear in unstaged", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.working.unstaged.iter().any(|f| f.path == "temp_dir/one.tmp")
+            })
+        });
+        d.settle();
+
+        // Right-click one.tmp and ignore all *.tmp files
+        d.context_click_label("one.tmp");
+        d.settle();
+        d.click_label("Add to .gitignore");
+        d.settle();
+        assert!(d.has("All '*.tmp' Files"), "{:?}", d.visible_labels());
+        d.click_label("All '*.tmp' Files");
+
+        d.run_until("all *.tmp files to be ignored", |app| {
+            app.local_jobs_pending == 0
+                && app.repo_state.as_ref().is_some_and(|r| {
+                    !r.working.unstaged.iter().any(|f| f.path.ends_with(".tmp"))
+                })
+        });
+
+        let content = fs::read_to_string(repo.join(".gitignore")).expect("read .gitignore");
+        assert!(content.contains("*.tmp"), ".gitignore should contain *.tmp, got: {content}");
+    });
+}

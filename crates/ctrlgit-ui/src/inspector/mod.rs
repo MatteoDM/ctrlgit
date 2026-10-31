@@ -29,6 +29,10 @@ pub enum InspectorAction {
     UnstageFiles(Vec<String>),
     DiscardFiles(Vec<String>),
     DiscardAll,
+    /// Add a pattern to the repository's `.gitignore`.
+    AddToGitignore(String),
+    /// Add multiple patterns to the repository's `.gitignore`.
+    AddToGitignoreMultiple(Vec<String>),
     Commit { message: String, amend: bool },
     /// The Amend box was ticked or unticked: the app fills in or takes back the last message.
     AmendToggled(bool),
@@ -1158,6 +1162,13 @@ pub fn render_inspector(
                                     }
                                 }
                                 ui.separator();
+                                render_gitignore_menu(
+                                    ui,
+                                    &f_path,
+                                    &unstaged_selected,
+                                    &mut requested_action,
+                                );
+                                ui.separator();
                                 if ui.button("Copy File Path").clicked() {
                                     ui.ctx().copy_text(f_path.clone());
                                     ui.close();
@@ -1684,6 +1695,61 @@ fn untracked_files_heading(ui: &mut Ui, d: &CommitDetail) {
     ui.label(egui::RichText::new(format!("Untracked Files ({count})")).font(font_small()).strong())
         .on_hover_text("Files that were not tracked by Git when the stash was saved; applying the stash restores them");
     ui.add_space(2.0);
+}
+
+/// Context submenu to add file, extension, or directory patterns to `.gitignore`.
+pub fn render_gitignore_menu(
+    ui: &mut Ui,
+    file_path: &str,
+    selected_files: &[String],
+    requested_action: &mut Option<InspectorAction>,
+) {
+    if selected_files.len() > 1 && selected_files.contains(&file_path.to_string()) {
+        ui.menu_button("Add to .gitignore", |ui| {
+            if ui
+                .button(format!(
+                    "Add {} Selected Files",
+                    selected_files.len()
+                ))
+                .clicked()
+            {
+                let patterns: Vec<String> = selected_files
+                    .iter()
+                    .map(|p| format!("/{}", p.trim_start_matches('/')))
+                    .collect();
+                *requested_action = Some(InspectorAction::AddToGitignoreMultiple(patterns));
+                ui.close();
+            }
+        });
+    } else {
+        let opts = ctrlgit_core::GitignoreOptions::for_path(file_path);
+        ui.menu_button("Add to .gitignore", |ui| {
+            if ui.button(format!("File '{}'", opts.file_pattern)).clicked() {
+                *requested_action = Some(InspectorAction::AddToGitignore(opts.file_pattern.clone()));
+                ui.close();
+            }
+            if let Some(ext) = &opts.ext_pattern {
+                if ui.button(format!("All '{}' Files", ext)).clicked() {
+                    *requested_action = Some(InspectorAction::AddToGitignore(ext.clone()));
+                    ui.close();
+                }
+            }
+            if let Some(dir) = &opts.dir_pattern {
+                if ui.button(format!("Directory '{}'", dir)).clicked() {
+                    *requested_action = Some(InspectorAction::AddToGitignore(dir.clone()));
+                    ui.close();
+                }
+            }
+            if let Some(top_dir) = &opts.top_dir_pattern {
+                if Some(top_dir) != opts.dir_pattern.as_ref() {
+                    if ui.button(format!("Top Directory '{}'", top_dir)).clicked() {
+                        *requested_action = Some(InspectorAction::AddToGitignore(top_dir.clone()));
+                        ui.close();
+                    }
+                }
+            }
+        });
+    }
 }
 
 #[cfg(test)]

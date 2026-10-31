@@ -505,7 +505,7 @@ pub fn render_working_tree_node(
 
     match node {
         TreeNode::Folder {
-            path: _,
+            path,
             name,
             children,
             file_count,
@@ -553,6 +553,23 @@ pub fn render_working_tree_node(
                     );
                     if resp.clicked() {
                         clicked = true;
+                    }
+                    if !is_staged {
+                        let p = path.clone();
+                        resp.context_menu(|ui| {
+                            ui.menu_button("Add to .gitignore", |ui| {
+                                let dir_pattern = format!("/{}/", p.trim_matches('/'));
+                                if ui.button(format!("Directory '{}'", dir_pattern)).clicked() {
+                                    action = Some(InspectorAction::AddToGitignore(dir_pattern));
+                                    ui.close();
+                                }
+                            });
+                            ui.separator();
+                            if ui.button("Copy Folder Path").clicked() {
+                                ui.ctx().copy_text(p);
+                                ui.close();
+                            }
+                        });
                     }
                 });
 
@@ -707,6 +724,13 @@ pub fn render_working_tree_node(
                             ui.close();
                         }
                     }
+                    ui.separator();
+                    crate::inspector::render_gitignore_menu(
+                        ui,
+                        &f_path,
+                        &relevant_selected,
+                        &mut action,
+                    );
                 }
                 ui.separator();
                 if ui.button("Copy File Path").clicked() {

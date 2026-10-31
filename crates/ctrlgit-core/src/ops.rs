@@ -2734,6 +2734,100 @@ pub fn build_hunk_patch(
     build_selected_patch(diff_text, file_path, &selected_lines, mode)
 }
 
+/// Options for ignoring a file in `.gitignore`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitignoreOptions {
+    /// Exact file anchored to repository root, e.g. `"/src/main.rs"`.
+    pub file_pattern: String,
+    /// Wildcard for all files with the same extension, e.g. `"*.rs"`.
+    pub ext_pattern: Option<String>,
+    /// Immediate folder containing the file, e.g. `"/src/"`.
+    pub dir_pattern: Option<String>,
+    /// Top-level folder if nested in multiple subdirectories, e.g. `"/target/"`.
+    pub top_dir_pattern: Option<String>,
+}
+
+impl GitignoreOptions {
+    pub fn for_path(path: &str) -> Self {
+        let clean = path.trim_start_matches('/');
+        let file_pattern = format!("/{clean}");
+
+        let file_name = clean.rsplit('/').next().unwrap_or(clean);
+        let ext_pattern = if let Some(dot_idx) = file_name.rfind('.') {
+            if dot_idx > 0 && dot_idx < file_name.len() - 1 {
+                Some(format!("*.{}", &file_name[dot_idx + 1..]))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let (dir_pattern, top_dir_pattern) = if let Some(last_slash) = clean.rfind('/') {
+            let immediate = format!("/{}/", &clean[..last_slash]);
+            let top = if let Some(first_slash) = clean.find('/') {
+                if first_slash < last_slash {
+                    Some(format!("/{}/", &clean[..first_slash]))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            (Some(immediate), top)
+        } else {
+            (None, None)
+        };
+
+        Self {
+            file_pattern,
+            ext_pattern,
+            dir_pattern,
+            top_dir_pattern,
+        }
+    }
+}
+
+/// Appends multiple patterns to `.gitignore` at `root`, skipping any already present.
+/// Creates `.gitignore` if it does not exist, and preserves CRLF if already used.
+pub fn add_patterns_to_gitignore(root: &str, patterns: &[String]) -> AppResult<()> {
+    let gitignore_path = std::path::Path::new(root).join(".gitignore");
+    let mut content = if gitignore_path.exists() {
+        std::fs::read_to_string(&gitignore_path)?
+    } else {
+        String::new()
+    };
+
+    let eol = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut modified = false;
+
+    for pattern in patterns {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if content.lines().any(|line| line.trim() == trimmed) {
+            continue;
+        }
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push_str(eol);
+        }
+        content.push_str(trimmed);
+        content.push_str(eol);
+        modified = true;
+    }
+
+    if modified || !gitignore_path.exists() {
+        std::fs::write(&gitignore_path, content)?;
+    }
+    Ok(())
+}
+
+/// Appends a single pattern to `.gitignore` at `root`, skipping it if already present.
+pub fn add_to_gitignore(root: &str, pattern: &str) -> AppResult<()> {
+    add_patterns_to_gitignore(root, &[pattern.to_string()])
+}
+
 pub fn get_blame(root: &str, file_path: &str) -> AppResult<String> {
     let output = git_exec(root, &["blame", "--line-porcelain", "--", file_path])?;
     Ok(output)
@@ -4311,6 +4405,66 @@ mergetag object {}\n type commit\n tag v1\n\nmessage\n",
         let reworded = rewrite_commit_object(object, &new_ids, "Me <me@example.invalid> 2 +0000", Some(b"new\n"));
         let reworded = String::from_utf8(reworded).unwrap();
         assert!(!reworded.contains("encoding") && reworded.ends_with("\n\nnew\n"), "{reworded}");
+    }
+
+    #[test]
+    fn test_gitignore_options_for_various_paths() {
+        let opt1 = GitignoreOptions::for_path("notes.txt");
+        assert_eq!(opt1.file_pattern, "/notes.txt");
+        assert_eq!(opt1.ext_pattern.as_deref(), Some("*.txt"));
+        assert_eq!(opt1.dir_pattern, None);
+        assert_eq!(opt1.top_dir_pattern, None);
+
+        let opt2 = GitignoreOptions::for_path("target/debug/app.log");
+        assert_eq!(opt2.file_pattern, "/target/debug/app.log");
+        assert_eq!(opt2.ext_pattern.as_deref(), Some("*.log"));
+        assert_eq!(opt2.dir_pattern.as_deref(), Some("/target/debug/"));
+        assert_eq!(opt2.top_dir_pattern.as_deref(), Some("/target/"));
+
+        let opt3 = GitignoreOptions::for_path(".env");
+        assert_eq!(opt3.file_pattern, "/.env");
+        assert_eq!(opt3.ext_pattern, None);
+        assert_eq!(opt3.dir_pattern, None);
+
+        let opt4 = GitignoreOptions::for_path("a/b/c/binary");
+        assert_eq!(opt4.file_pattern, "/a/b/c/binary");
+        assert_eq!(opt4.ext_pattern, None);
+        assert_eq!(opt4.dir_pattern.as_deref(), Some("/a/b/c/"));
+        assert_eq!(opt4.top_dir_pattern.as_deref(), Some("/a/"));
+    }
+
+    #[test]
+    fn test_add_to_gitignore_creates_and_appends() {
+        let temp = std::env::temp_dir().join(format!("ctrlgit_gitignore_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).expect("create temp dir");
+        let root = temp.to_str().unwrap();
+
+        // 1. Creates new .gitignore
+        add_to_gitignore(root, "*.log").expect("add *.log");
+        let path = temp.join(".gitignore");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "*.log
+");
+
+        // 2. Appends another pattern
+        add_to_gitignore(root, "/target/").expect("add /target/");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "*.log
+/target/
+");
+
+        // 3. Idempotent: adding existing does not duplicate
+        add_to_gitignore(root, "*.log").expect("duplicate add");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "*.log
+/target/
+");
+
+        // 4. Multiple patterns
+        add_patterns_to_gitignore(root, &["/secret.env".into(), "*.tmp".into()]).expect("add multiple");
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.contains("/secret.env
+"));
+        assert!(content.contains("*.tmp
+"));
     }
 
     #[test]
