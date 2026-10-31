@@ -39,7 +39,8 @@ use crate::inspector::diff_view::{DiffAction, DiffMode, DiffViewOptions, render_
 use crate::inspector::file_tree::TreeNode;
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
 use crate::modals::{
-    AddWorktreeForm, AddWorktreeOutcome, CloneRepoModal, PreferencesModalState, render_add_worktree,
+    AddWorktreeForm, AddWorktreeOutcome, CloneRepoModal, CommandPaletteModal, PaletteAction,
+    PaletteCommand, PaletteMode, PreferencesModalState, render_add_worktree,
     render_preferences_modal,
 };
 use crate::rebase_editor::{
@@ -612,6 +613,7 @@ pub struct CtrlGitApp {
     pub preferences_modal: PreferencesModalState,
     pub settings_state: SettingsState,
     pub clone_repo_modal: CloneRepoModal,
+    pub command_palette: CommandPaletteModal,
     pub console_state: ConsoleDrawerState,
     pub terminal_state: TerminalDrawerState,
 
@@ -951,6 +953,7 @@ impl CtrlGitApp {
             preferences_modal: PreferencesModalState::default(),
             settings_state: SettingsState::default(),
             clone_repo_modal,
+            command_palette: CommandPaletteModal::default(),
             console_state: ConsoleDrawerState::default(),
             terminal_state: TerminalDrawerState::default(),
 
@@ -2276,6 +2279,112 @@ impl CtrlGitApp {
             }
             Err(error) => {
                 self.set_status(format!("Could not restart conflict resolution: {error}"));
+            }
+        }
+    }
+
+    pub fn execute_palette_command(&mut self, cmd: PaletteCommand) {
+        match cmd {
+            PaletteCommand::Fetch => {
+                self.run_toolbar_fetch(ToolbarFetchMode::FetchAll);
+            }
+            PaletteCommand::Pull => {
+                let (configured, autostash) = self.configured_pull();
+                self.run_git_action_async(configured.label(), move |root| {
+                    pull(&root, configured, autostash).map_err(|error| error.to_string())
+                });
+            }
+            PaletteCommand::Push => {
+                self.run_git_action_async("Push", |root| {
+                    push(&root, None).map_err(|error| error.to_string())
+                });
+            }
+            PaletteCommand::CreateBranch => {
+                self.prompt_modal = Some(PromptModal::CreateBranch {
+                    at: "HEAD".to_string(),
+                    name: String::new(),
+                });
+            }
+            PaletteCommand::CreateTag => {
+                self.prompt_modal = Some(PromptModal::CreateTag {
+                    at: "HEAD".to_string(),
+                    name: String::new(),
+                });
+            }
+            PaletteCommand::StashSave => {
+                self.prompt_modal = Some(PromptModal::StashSave {
+                    message: String::new(),
+                    staged_only: false,
+                    include_untracked: true,
+                });
+            }
+            PaletteCommand::StashPop => {
+                self.run_git_action_async("Pop stash", |root| {
+                    stash_pop(&root, "stash@{0}").map_err(|error| error.to_string())
+                });
+            }
+            PaletteCommand::StageAll => {
+                self.queue_local_job("Staging all changes", None, |root| {
+                    stage_all(root)
+                        .map(|_| "Staged all changes".to_string())
+                        .map_err(|e| format!("Stage all failed: {}", e))
+                });
+            }
+            PaletteCommand::UnstageAll => {
+                self.queue_local_job("Unstaging all changes", None, |root| {
+                    unstage_all(root)
+                        .map(|_| "Unstaged all changes".to_string())
+                        .map_err(|e| format!("Unstage all failed: {}", e))
+                });
+            }
+            PaletteCommand::Refresh => {
+                self.refresh_state();
+            }
+            PaletteCommand::FindInGraph => {
+                self.graph_search_open = true;
+                self.graph_search_focus = true;
+                self.active_tab = AppTab::Graph;
+            }
+            PaletteCommand::ToggleSidebar => {
+                self.toggle_sidebar();
+            }
+            PaletteCommand::ToggleInspector => {
+                self.config.show_inspector = !self.config.show_inspector;
+                let _ = ctrlgit_core::config::save_config(&self.config);
+            }
+            PaletteCommand::ToggleConsole => {
+                self.console_state.is_open = !self.console_state.is_open;
+                if self.console_state.is_open {
+                    self.terminal_state.is_open = false;
+                }
+            }
+            PaletteCommand::ToggleTerminal => {
+                self.terminal_state.is_open = !self.terminal_state.is_open;
+                if self.terminal_state.is_open {
+                    self.console_state.is_open = false;
+                }
+            }
+            PaletteCommand::ToggleWordWrap => {
+                self.toggle_word_wrap();
+            }
+            PaletteCommand::Undo => {
+                self.run_undo();
+            }
+            PaletteCommand::Redo => {
+                self.run_redo();
+            }
+            PaletteCommand::OpenRepo => {
+                self.open_repository_dialog();
+            }
+            PaletteCommand::CloneRepo => {
+                self.open_clone_dialog();
+            }
+            PaletteCommand::OpenSettings => {
+                if self.active_tab == AppTab::Settings {
+                    self.active_tab = AppTab::Graph;
+                } else {
+                    self.active_tab = AppTab::Settings;
+                }
             }
         }
     }
@@ -4889,6 +4998,26 @@ impl eframe::App for CtrlGitApp {
         if ui.input(|i| {
             (i.modifiers.command || i.modifiers.ctrl)
                 && i.modifiers.shift
+                && i.key_pressed(egui::Key::P)
+        }) {
+            if self.command_palette.is_open && self.command_palette.mode == PaletteMode::Commands {
+                self.command_palette.close();
+            } else {
+                self.command_palette.open(PaletteMode::Commands, &self.repo_root);
+            }
+        } else if ui.input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && !i.modifiers.shift
+                && i.key_pressed(egui::Key::P)
+        }) {
+            if self.command_palette.is_open && self.command_palette.mode == PaletteMode::Files {
+                self.command_palette.close();
+            } else {
+                self.command_palette.open(PaletteMode::Files, &self.repo_root);
+            }
+        } else if ui.input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && i.modifiers.shift
                 && i.key_pressed(egui::Key::O)
         }) {
             self.open_clone_dialog();
@@ -5031,7 +5160,9 @@ impl eframe::App for CtrlGitApp {
             self.refresh_state();
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.active_tab == AppTab::Settings {
+            if self.command_palette.is_open {
+                self.command_palette.close();
+            } else if self.active_tab == AppTab::Settings {
                 self.active_tab = AppTab::Graph;
             } else if self.clone_repo_modal.is_open && !self.clone_repo_modal.is_cloning {
                 self.clone_repo_modal.close();
@@ -6701,7 +6832,8 @@ impl eframe::App for CtrlGitApp {
                         let branch_colors = self.config.graph_branch_label_colors;
 
                         let keyboard = self.prompt_modal.is_none()
-                            && !self.clone_repo_modal.is_open;
+                            && !self.clone_repo_modal.is_open
+                            && !self.command_palette.is_open;
                         self.graph_state.show_avatars = self.config.graph_avatars;
                         if let Some(action) = render_graph_canvas(
                             ui,
@@ -7058,6 +7190,17 @@ impl eframe::App for CtrlGitApp {
         paint_drag_ghost(&ctx);
 
         render_preferences_modal(&ctx, &mut self.preferences_modal, &mut self.config);
+
+        if let Some(palette_action) = self.command_palette.render(&ctx) {
+            match palette_action {
+                PaletteAction::OpenFile(path) => {
+                    self.open_editor_file(path);
+                }
+                PaletteAction::ExecuteCommand(cmd) => {
+                    self.execute_palette_command(cmd);
+                }
+            }
+        }
 
         if let Some((url, target_path, recurse)) = self.clone_repo_modal.render(&ctx) {
             let (cancel, progress) = self.clone_repo_modal.begin_clone();

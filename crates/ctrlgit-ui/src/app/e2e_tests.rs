@@ -7394,3 +7394,64 @@ fn e2e_signed_commit_displays_verified_badge_in_graph_and_details() {
         assert!(d.has("Verified"), "Commit detail should display 'Verified' chip: {:?}", d.visible_labels());
     });
 }
+
+#[test]
+fn e2e_command_palette_and_quick_file_open() {
+    run_isolated("e2e_command_palette_and_quick_file_open", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.settle();
+
+        // 1. Press Ctrl+P to open quick file search
+        d.key(Key::P, Modifiers::CTRL);
+        assert!(d.app.command_palette.is_open, "Command palette should open on Ctrl+P");
+        assert_eq!(d.app.command_palette.mode, PaletteMode::Files);
+        assert!(d.has("a.txt"), "Should show tracked file a.txt: {:?}", d.visible_labels());
+
+        // Filter files for 'b.txt'
+        d.type_text("b.txt");
+        d.settle();
+
+        // Press Enter to open the selected file
+        d.key(Key::Enter, Modifiers::NONE);
+
+        assert!(!d.app.command_palette.is_open, "Command palette should close after selection");
+        assert_eq!(
+            d.app.editor_file_path.as_deref(),
+            Some("dir/b.txt"),
+            "Editor should open dir/b.txt"
+        );
+
+        // 2. Press Ctrl+Shift+P to open Command Palette
+        d.key(
+            Key::P,
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(d.app.command_palette.is_open, "Command palette should open on Ctrl+Shift+P");
+        assert_eq!(d.app.command_palette.mode, PaletteMode::Commands);
+        assert!(d.has("Git: Fetch All Remotes"), "Should list commands: {:?}", d.visible_labels());
+
+        // Filter for terminal
+        d.type_text("terminal");
+        d.settle();
+
+        // Press Enter to toggle terminal drawer
+        assert!(!d.app.terminal_state.is_open);
+        d.key(Key::Enter, Modifiers::NONE);
+
+        assert!(!d.app.command_palette.is_open, "Command palette should close after execution");
+        assert!(d.app.terminal_state.is_open, "Terminal drawer should be opened by command");
+
+        // 3. Test Escape closes palette without executing
+        d.key(Key::P, Modifiers::CTRL);
+        assert!(d.app.command_palette.is_open);
+
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(!d.app.command_palette.is_open, "Escape should close palette");
+    });
+}

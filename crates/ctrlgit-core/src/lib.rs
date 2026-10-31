@@ -5,6 +5,7 @@ pub mod config;
 pub mod credential_cache;
 pub mod encoding;
 pub mod error;
+pub mod fuzzy;
 pub mod git;
 pub mod inline_diff;
 pub mod interactive_rebase;
@@ -20,6 +21,7 @@ pub mod watcher;
 pub use bisect::*;
 pub use config::CtrlGitConfig;
 pub use error::{AppError, AppResult};
+pub use fuzzy::*;
 pub use git::exec::{
     GitCommandLogEntry, clear_git_command_log, get_git_command_log, get_git_command_log_summary,
     git_exec, git_exec_bytes, git_exec_env, git_exec_stdin, git_exec_stdin_env, git_exec_without_prompts,
