@@ -2688,6 +2688,52 @@ pub fn build_selected_patch(
     Some(full_patch)
 }
 
+/// Builds a unified diff patch for an entire hunk by index (`hunk_index`, 0-based),
+/// keeping the file header and recounting offsets for git apply.
+pub fn build_hunk_patch(
+    diff_text: &str,
+    file_path: &str,
+    hunk_index: usize,
+    mode: SelectedPatchMode,
+) -> Option<String> {
+    let mut selected_lines = std::collections::HashSet::new();
+    let mut current_hunk = 0usize;
+    let mut in_hunk = false;
+    let mut line_in_hunk = 0usize;
+
+    for line in diff_text.split_terminator('\n') {
+        if line.starts_with("diff ") {
+            if in_hunk {
+                current_hunk += 1;
+            }
+            in_hunk = false;
+            continue;
+        }
+        if line.starts_with("@@") {
+            if in_hunk {
+                current_hunk += 1;
+            }
+            in_hunk = true;
+            line_in_hunk = 0;
+            continue;
+        }
+        if in_hunk {
+            if current_hunk == hunk_index && !line.starts_with('\\') {
+                selected_lines.insert((hunk_index, line_in_hunk));
+            }
+            if !line.starts_with('\\') {
+                line_in_hunk += 1;
+            }
+        }
+    }
+
+    if selected_lines.is_empty() {
+        return None;
+    }
+
+    build_selected_patch(diff_text, file_path, &selected_lines, mode)
+}
+
 pub fn get_blame(root: &str, file_path: &str) -> AppResult<String> {
     let output = git_exec(root, &["blame", "--line-porcelain", "--", file_path])?;
     Ok(output)
@@ -4265,6 +4311,44 @@ mergetag object {}\n type commit\n tag v1\n\nmessage\n",
         let reworded = rewrite_commit_object(object, &new_ids, "Me <me@example.invalid> 2 +0000", Some(b"new\n"));
         let reworded = String::from_utf8(reworded).unwrap();
         assert!(!reworded.contains("encoding") && reworded.ends_with("\n\nnew\n"), "{reworded}");
+    }
+
+    #[test]
+    fn test_build_hunk_patch_stage_and_unstage() {
+        let diff = r#"diff --git a/multi.txt b/multi.txt
+index 84275f9..1913d68 100644
+--- a/multi.txt
++++ b/multi.txt
+@@ -1,4 +1,4 @@
+ line1
+-line2
++line2_mod
+ line3
+ line4
+@@ -10,4 +10,4 @@
+ line10
+-line11
++line11_mod
+ line12
+ line13
+"#;
+
+        // Stage Hunk 0 only
+        let patch0 = build_hunk_patch(diff, "multi.txt", 0, SelectedPatchMode::Stage)
+            .expect("hunk 0 patch should be generated");
+        assert!(patch0.contains("+line2_mod"));
+        assert!(!patch0.contains("+line11_mod"));
+
+        // Stage Hunk 1 only
+        let patch1 = build_hunk_patch(diff, "multi.txt", 1, SelectedPatchMode::Stage)
+            .expect("hunk 1 patch should be generated");
+        assert!(!patch1.contains("+line2_mod"));
+        assert!(patch1.contains("+line11_mod"));
+
+        // Unstage Hunk 1
+        let unstage_patch1 = build_hunk_patch(diff, "multi.txt", 1, SelectedPatchMode::Unstage)
+            .expect("unstage hunk 1 patch");
+        assert!(unstage_patch1.contains("+line11_mod"));
     }
 
     #[test]

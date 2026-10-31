@@ -82,6 +82,7 @@ pub enum DestructiveAction {
     DiscardFiles(Vec<String>),
     DiscardAll,
     DiscardSelectedPatch { file: FileChange, patch: String },
+    DiscardHunkPatch { file: FileChange, patch: String },
     HardReset { hash: String },
     DropStash { stash_ref: String },
     ClearStashes,
@@ -1551,7 +1552,7 @@ impl CtrlGitApp {
         let confirm = match &action {
             DestructiveAction::DiscardAll => self.config.confirm_discard_all,
             DestructiveAction::DiscardFiles(_) => self.config.confirm_discard_files,
-            DestructiveAction::DiscardSelectedPatch { .. } => self.config.confirm_discard_selected_lines,
+            DestructiveAction::DiscardSelectedPatch { .. } | DestructiveAction::DiscardHunkPatch { .. } => self.config.confirm_discard_selected_lines,
             DestructiveAction::HardReset { .. } => self.config.confirm_hard_reset,
             DestructiveAction::DropStash { .. } => self.config.confirm_drop_stash,
             DestructiveAction::ClearStashes => self.config.confirm_clear_stashes,
@@ -1568,7 +1569,7 @@ impl CtrlGitApp {
     fn queue_destructive(&mut self, action: DestructiveAction) {
         let follow_up = match &action {
             // Keep the file open on what is left of its diff; close it when nothing is.
-            DestructiveAction::DiscardSelectedPatch { file, .. } => Some(JobFollowUp::ReloadDiff {
+            DestructiveAction::DiscardSelectedPatch { file, .. } | DestructiveAction::DiscardHunkPatch { file, .. } => Some(JobFollowUp::ReloadDiff {
                 file: file.clone(),
                 source: DiffSource::Unstaged,
             }),
@@ -3321,6 +3322,25 @@ impl CtrlGitApp {
                 build_selected_patch(raw, path, &lines, mode)
             }
             _ => build_selected_patch(diff, path, selected, mode),
+        }
+    }
+
+    /// Builds a patch for an entire hunk (`hunk_idx`), mapping lines back to raw if whitespace
+    /// changes are hidden.
+    fn build_hunk_patch(&self, diff: &std::sync::Arc<str>, path: &str, hunk_idx: usize, mode: SelectedPatchMode) -> Option<String> {
+        match &self.diff_whitespace_hidden {
+            Some((shown, raw, map)) if std::sync::Arc::ptr_eq(shown, diff) => {
+                let mut lines = std::collections::HashSet::new();
+                if let Some(hunk_map) = map.get(hunk_idx) {
+                    for (_line_idx, raw_pos) in hunk_map.iter().enumerate() {
+                        if let Some((raw_hunk, raw_line)) = raw_pos {
+                            lines.insert((*raw_hunk as usize, *raw_line as usize));
+                        }
+                    }
+                }
+                build_selected_patch(raw, path, &lines, mode)
+            }
+            _ => build_hunk_patch(diff, path, hunk_idx, mode),
         }
     }
 
@@ -6500,6 +6520,51 @@ impl eframe::App for CtrlGitApp {
                                         self.set_status("No valid changes selected to unstage");
                                     }
                                 }
+                                DiffAction::StageHunk(hunk_idx) => {
+                                    let patch_opt = self.build_hunk_patch(diff, &file.path, hunk_idx, SelectedPatchMode::Stage);
+                                    if let Some(patch) = patch_opt {
+                                        let path = file.path.clone();
+                                        self.queue_local_job(
+                                            "Staging hunk",
+                                            Some(JobFollowUp::ReloadDiff { file: file.clone(), source: DiffSource::Unstaged }),
+                                            move |root| {
+                                                stage_hunk(root, &patch)
+                                                    .map(|_| format!("Staged hunk in {}", path))
+                                                    .map_err(|e| format!("Stage hunk failed: {}", e))
+                                            },
+                                        );
+                                    } else {
+                                        self.set_status("No valid changes in hunk to stage");
+                                    }
+                                }
+                                DiffAction::DiscardHunk(hunk_idx) => {
+                                    let patch_opt = self.build_hunk_patch(diff, &file.path, hunk_idx, SelectedPatchMode::Discard);
+                                    if let Some(patch) = patch_opt {
+                                        self.request_destructive(DestructiveAction::DiscardHunkPatch {
+                                            file: file.clone(),
+                                            patch,
+                                        });
+                                    } else {
+                                        self.set_status("No valid changes in hunk to discard");
+                                    }
+                                }
+                                DiffAction::UnstageHunk(hunk_idx) => {
+                                    let patch_opt = self.build_hunk_patch(diff, &file.path, hunk_idx, SelectedPatchMode::Unstage);
+                                    if let Some(patch) = patch_opt {
+                                        let path = file.path.clone();
+                                        self.queue_local_job(
+                                            "Unstaging hunk",
+                                            Some(JobFollowUp::ReloadDiff { file: file.clone(), source: DiffSource::Staged }),
+                                            move |root| {
+                                                unstage_hunk(root, &patch)
+                                                    .map(|_| format!("Unstaged hunk in {}", path))
+                                                    .map_err(|e| format!("Unstage hunk failed: {}", e))
+                                            },
+                                        );
+                                    } else {
+                                        self.set_status("No valid changes in hunk to unstage");
+                                    }
+                                }
                             }
                         }
 
@@ -7228,6 +7293,13 @@ fn destructive_question(action: &DestructiveAction) -> (String, &'static str) {
             ),
             "Discard selected lines",
         ),
+        DestructiveAction::DiscardHunkPatch { file, .. } => (
+            format!(
+                "Discard this change block in {}? These changes will be lost. This cannot be undone.",
+                file.path
+            ),
+            "Discard hunk",
+        ),
         DestructiveAction::DropStash { stash_ref } => (
             format!("Drop {}? Its changes will be permanently removed from the stash list.", stash_ref),
             "Drop stash",
@@ -7258,6 +7330,12 @@ fn run_destructive(action: &DestructiveAction, repo_root: &str) -> String {
             match discard_selected_patch(repo_root, patch) {
                 Ok(()) => format!("Discarded selected changes in {}", file.path),
                 Err(e) => format!("Discard selected failed: {}", e),
+            }
+        }
+        DestructiveAction::DiscardHunkPatch { file, patch } => {
+            match discard_hunk(repo_root, patch) {
+                Ok(()) => format!("Discarded hunk in {}", file.path),
+                Err(e) => format!("Discard hunk failed: {}", e),
             }
         }
         DestructiveAction::DropStash { stash_ref } => match stash_drop(repo_root, stash_ref) {
@@ -7298,6 +7376,7 @@ fn render_prompt_modal(
                 DestructiveAction::DiscardFiles(_) => "Discard Changes",
                 DestructiveAction::DiscardAll => "Discard All Changes",
                 DestructiveAction::DiscardSelectedPatch { .. } => "Discard Selected Lines",
+                DestructiveAction::DiscardHunkPatch { .. } => "Discard Hunk",
                 DestructiveAction::HardReset { .. } => "Hard Reset",
                 DestructiveAction::DropStash { .. } => "Drop Stash",
                 DestructiveAction::ClearStashes => "Clear All Stashes",

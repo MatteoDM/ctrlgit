@@ -120,6 +120,9 @@ pub enum DiffAction {
     StageSelectedLines,
     DiscardSelectedLines,
     UnstageSelectedLines,
+    StageHunk(usize),
+    DiscardHunk(usize),
+    UnstageHunk(usize),
     ClearSelection,
     /// Show the changes of whitespace at the start and end of lines again.
     ShowWhitespaceChanges,
@@ -1499,6 +1502,13 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
     let clip = ui.clip_rect();
     let layout = view.doc.layout;
     let mut requested_action = None;
+    let mut on_hunk_btn = false;
+
+    // Register text content interaction first, so hunk buttons registered later take click precedence
+    let content_response = view.interactive.then(|| {
+        let content = Rect::from_min_size(pos2(view.left, view.top), vec2(view.width, layout.height));
+        ui.interact(content.intersect(clip), ui.make_persistent_id("diff_text"), Sense::click_and_drag())
+    });
 
     for (hunk, top) in layout.banner_tops.iter().enumerate() {
         let rect = Rect::from_min_size(pos2(view.left, view.top + top), vec2(view.width, BANNER_H));
@@ -1512,7 +1522,66 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
             Stroke::new(1.0, hunk_border()),
             egui::epaint::StrokeKind::Inside,
         );
-        ui.painter().with_clip_rect(rect.intersect(clip)).text(
+
+        let mut right_cursor = rect.right() - 8.0;
+        if view.selectable && view.interactive {
+            let btn_h = 18.0;
+            let btn_y = rect.top() + (BANNER_H - btn_h) * 0.5;
+
+            let mut draw_btn = |right: f32, w: f32, label: &'static str, color: Color32, id_tag: &str| -> (Rect, bool) {
+                let btn_rect = Rect::from_min_size(pos2(right - w, btn_y), vec2(w, btn_h));
+                let btn_id = ui.make_persistent_id(("hunk_btn", hunk, id_tag));
+                let resp = ui.interact(btn_rect.intersect(clip), btn_id, Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                let hovered = resp.hovered();
+                if hovered {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    on_hunk_btn = true;
+                }
+                let fill = color.gamma_multiply(if resp.is_pointer_button_down_on() {
+                    0.30
+                } else if hovered {
+                    0.20
+                } else {
+                    0.10
+                });
+                let stroke = Stroke::new(1.0, color.gamma_multiply(if hovered { 0.90 } else { 0.60 }));
+                let text_col = if hovered { text_bright() } else { color };
+                ui.painter().rect_filled(btn_rect, CornerRadius::same(3), fill);
+                ui.painter().rect_stroke(btn_rect, CornerRadius::same(3), stroke, egui::epaint::StrokeKind::Inside);
+                ui.painter().text(
+                    btn_rect.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    font_small(),
+                    text_col,
+                );
+                (btn_rect, resp.clicked())
+            };
+
+            if view.is_staged {
+                let (_, clicked) = draw_btn(right_cursor, 96.0, "- Unstage Hunk", warning(), "unstage");
+                right_cursor -= 96.0 + 8.0;
+                if clicked {
+                    requested_action = Some(DiffAction::UnstageHunk(hunk));
+                }
+            } else {
+                let (_, clicked_stage) = draw_btn(right_cursor, 86.0, "+ Stage Hunk", success(), "stage");
+                right_cursor -= 86.0 + 6.0;
+                if clicked_stage {
+                    requested_action = Some(DiffAction::StageHunk(hunk));
+                }
+
+                let (_, clicked_discard) = draw_btn(right_cursor, 80.0, "Discard Hunk", danger(), "discard");
+                right_cursor -= 80.0 + 8.0;
+                if clicked_discard {
+                    requested_action = Some(DiffAction::DiscardHunk(hunk));
+                }
+            }
+        }
+
+        let header_clip = Rect::from_min_max(rect.min, pos2(right_cursor.max(rect.left()), rect.bottom()));
+        ui.painter().with_clip_rect(header_clip.intersect(clip)).text(
             pos2(rect.left() + 10.0, rect.center().y),
             Align2::LEFT_CENTER,
             layout.parsed.header(view.doc.text, hunk),
@@ -1521,9 +1590,7 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
         );
     }
 
-    if view.interactive {
-        let content = Rect::from_min_size(pos2(view.left, view.top), vec2(view.width, layout.height));
-        let response = ui.interact(content.intersect(clip), ui.make_persistent_id("diff_text"), Sense::click_and_drag());
+    if let Some(response) = content_response {
         let (pointer, pressed, down, shift, ctrl) = ui.input(|i| {
             let ev_mods = i.raw.events.iter().find_map(|e| match e {
                 egui::Event::PointerButton { modifiers, .. } => Some(*modifiers),
@@ -1543,7 +1610,7 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
             // Where the pointer is, found once a frame (each lookup lays out the line under
             // it); a drag keeps to its side, which is found again only when it is the other.
             let hovered = response.hovered().then(|| hit_test(ui, view, pos, None)).flatten();
-            if pressed && response.hovered() {
+            if pressed && response.hovered() && !on_hunk_btn && requested_action.is_none() {
                 if let Some(hit) = &hovered {
                     if view.selectable && ctrl {
                         if state.picked_lines.is_empty()
@@ -1612,7 +1679,7 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                 {
                     state.view.selection = Some(TextSelection::caret(hit.side, hit.at));
                 }
-                if state.view.dragging.is_none() {
+                if state.view.dragging.is_none() && !on_hunk_btn {
                     ui.ctx().set_cursor_icon(if hit.in_gutter || (view.selectable && ctrl) {
                         CursorIcon::Default
                     } else {

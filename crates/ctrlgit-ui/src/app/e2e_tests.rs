@@ -6690,6 +6690,86 @@ fn e2e_a_diff_of_only_hidden_whitespace_changes_says_so() {
 }
 
 #[test]
+fn e2e_diff_banner_stage_and_unstage_hunk_buttons() {
+    run_isolated("e2e_diff_banner_stage_and_unstage_hunk_buttons", |area| {
+        let repo = fixture_repo(area);
+        let mut initial = String::from("header\nblock1_a\nblock1_b\n");
+        for i in 0..15 {
+            initial.push_str(&format!("context_line_{i}\n"));
+        }
+        initial.push_str("block2_a\nblock2_b\nfooter\n");
+        fs::write(repo.join("hunk.txt"), &initial).expect("write initial");
+        git(&repo, &["add", "hunk.txt"]);
+        git(&repo, &["commit", "-qm", "initial"]);
+
+        let mut modified = String::from("header\nBLOCK1_A\nBLOCK1_B\n");
+        for i in 0..15 {
+            modified.push_str(&format!("context_line_{i}\n"));
+        }
+        modified.push_str("BLOCK2_A\nBLOCK2_B\nfooter\n");
+        fs::write(repo.join("hunk.txt"), modified).expect("write modified");
+
+        let mut d = Driver::open(&repo);
+        open_unstaged_diff(&mut d, "hunk.txt", "+BLOCK1_A");
+
+        // Check buttons exist on the hunk banners (both hunks have stage & discard buttons)
+        let mut stage_buttons = d.widget_matches("+ Stage Hunk");
+        assert_eq!(stage_buttons.len(), 2, "each hunk has a stage button");
+        stage_buttons.sort_by(|a, b| a.center.y.partial_cmp(&b.center.y).unwrap());
+
+        // Click + Stage Hunk on the first hunk (topmost on screen)
+        d.click(stage_buttons[0].center);
+        d.run_until("the hunk is staged", |app| {
+            app.repo_state.as_ref().is_some_and(|repo| repo.working.staged.iter().any(|f| f.path == "hunk.txt"))
+        });
+
+        let staged = git_output(&repo, &["diff", "--cached", "--", "hunk.txt"]);
+        assert!(staged.contains("+BLOCK1_A") && !staged.contains("+BLOCK2_A"), "{staged}");
+
+        // Now select the staged version of the file
+        let file = FileChange { status: "M".into(), path: "hunk.txt".into(), old_path: None };
+        d.app.inspector_state.selected_file = Some(file.clone());
+        d.app.inspector_state.is_working_tree = true;
+        d.app.inspector_state.is_staged = true;
+        d.app.request_file_diff(DiffSource::Staged, &file, true);
+        d.run_until("the staged diff loaded", |app| !app.diff_loading && app.inspector_state.diff_content.is_some());
+        d.settle();
+
+        let unstage_buttons = d.widget_matches("- Unstage Hunk");
+        assert_eq!(unstage_buttons.len(), 1, "staged diff has 1 hunk");
+        d.click(unstage_buttons[0].center);
+        d.run_until("the hunk is unstaged", |app| {
+            app.repo_state.as_ref().is_some_and(|repo| !repo.working.staged.iter().any(|f| f.path == "hunk.txt"))
+        });
+
+        let staged_after = git_output(&repo, &["diff", "--cached", "--", "hunk.txt"]);
+        assert!(!staged_after.contains("+BLOCK1_A"), "{staged_after}");
+
+        // Now reopen the unstaged diff to test Discard Hunk
+        open_unstaged_diff(&mut d, "hunk.txt", "+BLOCK1_A");
+
+        let mut discard_buttons = d.widget_matches("Discard Hunk");
+        assert_eq!(discard_buttons.len(), 2);
+        discard_buttons.sort_by(|a, b| a.center.y.partial_cmp(&b.center.y).unwrap());
+
+        // Click Discard Hunk on the first hunk (topmost)
+        d.click(discard_buttons[0].center);
+        d.settle();
+
+        // Confirmation modal appears: click "Discard hunk"
+        assert!(d.has("Discard hunk"), "{:?}", d.visible_labels());
+        d.click_label("Discard hunk");
+        d.run_until("hunk 0 is discarded", |app| {
+            app.inspector_state.diff_content.as_deref().is_some_and(|diff| !diff.contains("+BLOCK1_A") && diff.contains("+BLOCK2_A"))
+        });
+
+        let content_after = fs::read_to_string(repo.join("hunk.txt")).expect("read hunk.txt");
+        assert!(content_after.contains("block1_a"), "hunk 0 was discarded back to original");
+        assert!(content_after.contains("BLOCK2_A"), "hunk 1 is still modified");
+    });
+}
+
+#[test]
 fn e2e_previous_comes_before_next_in_the_diff_and_compare_headers() {
     run_isolated("e2e_previous_comes_before_next_in_the_diff_and_compare_headers", |area| {
         let repo = fixture_repo(area);

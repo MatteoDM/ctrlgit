@@ -12,6 +12,7 @@ use ctrlgit_core::ops::{
     get_repo_files, get_unresolved_conflict_paths, mark_conflicts_resolved,
     merge, open_in_editor, open_terminal, push_tag, rebase, rebase_abort,
     rebase_continue, rename_branch, reset, revert, revert_multiple, reword_commit, search_commits,
+    build_hunk_patch, SelectedPatchMode,
     stage_all, stage_files, stage_hunk, stage_selected_patch, stash_apply, stash_branch,
     stash_clear, stash_drop, stash_pop, stash_push, stash_push_with_options, undo, unstage_all,
     unstage_files, unstage_hunk, unstage_selected_patch, update_submodules, worktree_add,
@@ -2424,4 +2425,67 @@ fn file_history_follows_the_file_across_a_rename() {
     let file = ctrlgit_core::FileChange { status: grow.status.clone(), path: grow.path.clone(), old_path: grow.old_path.clone() };
     let diff = ctrlgit_core::ops::get_change_diff(root(&repo), &source, &file).expect("diff");
     assert!(diff.contains("+six"), "{diff}");
+}
+
+#[test]
+fn stage_and_unstage_individual_hunk_workflow() {
+    let area = TestArea::new("hunk_e2e");
+    let repo = area.repo("repo");
+    let r = root(&repo);
+
+    let mut initial = String::from("header\nblock1_a\nblock1_b\n");
+    for i in 0..15 {
+        initial.push_str(&format!("context_line_{i}\n"));
+    }
+    initial.push_str("block2_a\nblock2_b\nfooter\n");
+    commit_file(&repo, "multi.txt", &initial, "initial commit");
+
+    let mut modified = String::from("header\nBLOCK1_A\nBLOCK1_B\n");
+    for i in 0..15 {
+        modified.push_str(&format!("context_line_{i}\n"));
+    }
+    modified.push_str("BLOCK2_A\nBLOCK2_B\nfooter\n");
+    fs::write(repo.join("multi.txt"), modified).expect("write modified");
+
+    let unstaged = get_file_diff(r, &DiffSource::Unstaged, "multi.txt", "M")
+        .expect("read unstaged diff");
+
+    // Build patch for hunk 0 only
+    let patch_hunk0 = build_hunk_patch(&unstaged, "multi.txt", 0, SelectedPatchMode::Stage)
+        .expect("build patch for hunk 0");
+    assert!(patch_hunk0.contains("+BLOCK1_A"));
+    assert!(!patch_hunk0.contains("+BLOCK2_A"));
+
+    // Stage hunk 0
+    stage_hunk(r, &patch_hunk0).expect("stage hunk 0");
+
+    // Verify index has hunk 0 staged and hunk 1 unstaged
+    let staged_diff = get_file_diff(r, &DiffSource::Staged, "multi.txt", "M")
+        .expect("read staged diff");
+    assert!(staged_diff.contains("+BLOCK1_A"));
+    assert!(!staged_diff.contains("+BLOCK2_A"));
+
+    let remaining_unstaged = get_file_diff(r, &DiffSource::Unstaged, "multi.txt", "M")
+        .expect("read remaining unstaged diff");
+    assert!(!remaining_unstaged.contains("+BLOCK1_A"));
+    assert!(remaining_unstaged.contains("+BLOCK2_A"));
+
+    // Now unstage hunk 0
+    let unstage_hunk0 = build_hunk_patch(&staged_diff, "multi.txt", 0, SelectedPatchMode::Unstage)
+        .expect("build unstage patch for hunk 0");
+    unstage_hunk(r, &unstage_hunk0).expect("unstage hunk 0");
+
+    let staged_after_unstage = get_file_diff(r, &DiffSource::Staged, "multi.txt", "M").unwrap_or_default();
+    assert!(!staged_after_unstage.contains("+BLOCK1_A"));
+
+    // Now discard hunk 0 from working tree
+    let unstaged_again = get_file_diff(r, &DiffSource::Unstaged, "multi.txt", "M")
+        .expect("read unstaged diff again");
+    let discard_hunk0 = build_hunk_patch(&unstaged_again, "multi.txt", 0, SelectedPatchMode::Discard)
+        .expect("build discard patch for hunk 0");
+    discard_hunk(r, &discard_hunk0).expect("discard hunk 0");
+
+    let content_after_discard = fs::read_to_string(repo.join("multi.txt")).expect("read file");
+    assert!(content_after_discard.contains("block1_a")); // Reverted back to original
+    assert!(content_after_discard.contains("BLOCK2_A")); // Hunk 1 still modified
 }
