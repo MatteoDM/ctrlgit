@@ -7590,3 +7590,61 @@ fn e2e_context_menu_filter_graph_by_file() {
         assert!(!d.app.command_palette.is_open);
     });
 }
+
+#[test]
+fn e2e_visual_image_diffing_modes_and_interactions() {
+    run_isolated("e2e_visual_image_diffing_modes_and_interactions", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+
+        let svg_v1 = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="red"/></svg>"#;
+        fs::write(repo.join("icon.svg"), svg_v1).expect("write icon.svg");
+        git(&repo, &["add", "icon.svg"]);
+        git(&repo, &["commit", "-qm", "add icon"]);
+
+        let svg_v2 = r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="blue"/></svg>"#;
+        fs::write(repo.join("icon.svg"), svg_v2).expect("modify icon.svg");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("unstaged icon.svg is visible", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.working.unstaged.iter().any(|f| f.path == "icon.svg")
+            })
+        });
+
+        d.click_label("icon.svg");
+        d.run_until("image diff is active", |app| {
+            app.inspector_state.selected_file.as_ref().is_some_and(|f| f.path == "icon.svg")
+        });
+        d.settle();
+
+        // Check header and mode selector
+        assert!(d.has("Image Diff"), "expected Image Diff header label");
+        assert!(d.has("2-Up"), "expected 2-Up mode button");
+        assert!(d.has("Swipe"), "expected Swipe mode button");
+        assert!(d.has("Onion Skin"), "expected Onion Skin mode button");
+
+        // Click Swipe mode
+        d.click_label("Swipe");
+        d.settle();
+        assert_eq!(d.app.image_diff_state.mode, crate::inspector::ImageDiffMode::Swipe);
+
+        // Click Onion Skin mode
+        d.click_label("Onion Skin");
+        d.settle();
+        assert_eq!(d.app.image_diff_state.mode, crate::inspector::ImageDiffMode::OnionSkin);
+
+        // Check Stage Image button in toolbar
+        assert!(d.has("Stage Image"), "expected Stage Image button");
+        d.click_label("Stage Image");
+        d.run_until("icon.svg is staged", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.working.staged.iter().any(|f| f.path == "icon.svg")
+            })
+        });
+    });
+}

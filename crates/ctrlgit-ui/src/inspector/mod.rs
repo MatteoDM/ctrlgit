@@ -8,6 +8,8 @@ pub mod file_tree;
 pub mod history_view;
 pub mod operation_panel;
 pub mod panel_kit;
+pub mod image_diff;
+pub use image_diff::*;
 
 use crate::icons::*;
 use crate::inspector::conflict_merge::ConflictEditorState;

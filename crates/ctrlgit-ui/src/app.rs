@@ -36,6 +36,8 @@ use crate::inspector::code_editor::{CodeEditor, EditorAction, render_code_editor
 use crate::inspector::history_view::{FileHistoryState, HISTORY_LIMIT, HistoryAction, render_file_history};
 use crate::inspector::code_view::{CodeViewState, encoding_picker};
 use crate::inspector::diff_view::{DiffAction, DiffMode, DiffViewOptions, render_diff_content, render_diff_viewer};
+use crate::inspector::image_diff::{ImageDiffState, is_image_path, is_svg_path};
+use ctrlgit_core::read_diff_images_raw_bytes;
 use crate::inspector::file_tree::TreeNode;
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
 use crate::modals::{
@@ -650,6 +652,8 @@ pub struct CtrlGitApp {
     pub diff_loading: bool,
     /// A diff request whose empty answer closes the diff panel (after staging selected lines).
     pub diff_close_if_empty: Option<u64>,
+    pub image_diff_state: ImageDiffState,
+    pub active_diff_source: Option<DiffSource>,
 
     /// Serial worker for local Git jobs: one at a time, in click order, so a commit never runs
     /// before the staging clicked just before it.
@@ -982,6 +986,8 @@ impl CtrlGitApp {
             diff_request_id: 0,
             diff_loading: false,
             diff_close_if_empty: None,
+            image_diff_state: ImageDiffState::default(),
+            active_diff_source: None,
             local_job_tx,
             local_result_rx,
             local_jobs_pending: 0,
@@ -1158,6 +1164,60 @@ impl CtrlGitApp {
                 }
                 Err(error) => message(ui, error),
             }
+        }
+    }
+
+    /// Visual image diffing for images (PNG, JPG, WebP, GIF, BMP, ICO, SVG).
+    fn render_image_diff(&mut self, ui: &mut egui::Ui, file: &FileChange) {
+        let diff_source = self.current_diff_source_for(file);
+        let commit_hash = match &diff_source {
+            DiffSource::Commit { hash, .. } => hash.clone(),
+            DiffSource::Compare { from, to } => format!("{from}..{to}"),
+            _ => String::new(),
+        };
+
+        let key = format!(
+            "{}:{}:{}:{}:{:?}:{}",
+            self.repo_root,
+            file.path,
+            file.status,
+            commit_hash,
+            diff_source,
+            self.inspector_state.is_staged
+        );
+
+        if self.image_diff_state.current_key.as_deref() != Some(&key) {
+            let (old_bytes, new_bytes) =
+                read_diff_images_raw_bytes(&self.repo_root, &diff_source, file);
+            let is_svg = is_svg_path(&file.path);
+            self.image_diff_state.update_images(
+                ui.ctx(),
+                key,
+                old_bytes.as_deref(),
+                new_bytes.as_deref(),
+                is_svg,
+            );
+        }
+
+        self.image_diff_state.render(ui, &file.path);
+    }
+
+    /// Determines the active or inferred DiffSource for a given file change.
+    pub fn current_diff_source_for(&self, file: &FileChange) -> DiffSource {
+        if let Some(ref src) = self.active_diff_source {
+            return src.clone();
+        }
+        if let Some(ref md) = self.multi_commit_detail {
+            DiffSource::Compare {
+                from: md.base.clone(),
+                to: md.target.clone(),
+            }
+        } else if let Some(ref d) = self.commit_detail {
+            d.diff_source_for(file)
+        } else if self.inspector_state.is_staged {
+            DiffSource::Staged
+        } else {
+            DiffSource::Unstaged
         }
     }
 
@@ -3092,6 +3152,7 @@ impl CtrlGitApp {
     /// `show_loading` the panel shows a spinner until it arrives; otherwise (background
     /// refreshes) the current diff stays on screen and is replaced in place.
     fn request_file_diff(&mut self, source: DiffSource, file: &FileChange, show_loading: bool) {
+        self.active_diff_source = Some(source.clone());
         self.diff_request_id += 1;
         let id = self.diff_request_id;
         let encoding = self.file_encodings.get(&file.path).cloned();
@@ -6529,44 +6590,46 @@ impl eframe::App for CtrlGitApp {
                                     if codicon_icon_button(ui, Codicon::Close, 14.0, "Close diff (Esc)").clicked() {
                                         close_diff = true;
                                     }
-                                    ui.separator();
-                                    let is_split = self.inspector_state.diff_mode == DiffMode::SideBySide;
-                                    let is_unified = self.inspector_state.diff_mode == DiffMode::Unified;
-                                    if codicon_icon_toggle_button(ui, Codicon::DiffSplit, 14.0, is_split, "Side-by-Side Diff").clicked() {
-                                        self.set_diff_mode(DiffMode::SideBySide);
+                                    if !is_image_path(&file.path) {
+                                        ui.separator();
+                                        let is_split = self.inspector_state.diff_mode == DiffMode::SideBySide;
+                                        let is_unified = self.inspector_state.diff_mode == DiffMode::Unified;
+                                        if codicon_icon_toggle_button(ui, Codicon::DiffSplit, 14.0, is_split, "Side-by-Side Diff").clicked() {
+                                            self.set_diff_mode(DiffMode::SideBySide);
+                                        }
+                                        if codicon_icon_toggle_button(ui, Codicon::DiffUnified, 14.0, is_unified, "Unified Diff").clicked() {
+                                            self.set_diff_mode(DiffMode::Unified);
+                                        }
+                                        ui.separator();
+                                        // Right to left: Previous shows on the left of Next.
+                                        if codicon_icon_button(ui, Codicon::ArrowDown, 14.0, "Next Change").clicked() {
+                                            self.inspector_state.diff_selection.step_change(true);
+                                        }
+                                        if codicon_icon_button(ui, Codicon::ArrowUp, 14.0, "Previous Change").clicked() {
+                                            self.inspector_state.diff_selection.step_change(false);
+                                        }
+                                        ui.separator();
+                                        if codicon_icon_toggle_button(ui, Codicon::WordWrap, 14.0, self.config.diff_word_wrap, "Word Wrap (Alt+Z)").clicked() {
+                                            self.toggle_word_wrap();
+                                        }
+                                        let full_file = !self.config.flow_diff_collapse_unchanged;
+                                        let full_file_tip = if full_file { "Show Changes Only" } else { "Show Full File" };
+                                        if codicon_icon_toggle_button(ui, Codicon::ExpandAll, 14.0, full_file, full_file_tip).clicked() {
+                                            self.toggle_collapse_unchanged();
+                                        }
+                                        let show_whitespace = !self.config.diff_ignore_trim_whitespace;
+                                        if codicon_icon_toggle_button(ui, Codicon::Whitespace, 14.0, show_whitespace, "Show Leading/Trailing Whitespace Differences").clicked() {
+                                            self.toggle_trim_whitespace();
+                                        }
+                                        let guessed = self.file_encodings.get(&file.path).is_some_and(|c| c == ctrlgit_core::encoding::GUESS);
+                                        encoding_choice = encoding_picker(
+                                            ui,
+                                            self.diff_encoding.unwrap_or(ctrlgit_core::encoding::UTF8),
+                                            guessed,
+                                            true,
+                                            self.diff_has_invalid_utf8,
+                                        );
                                     }
-                                    if codicon_icon_toggle_button(ui, Codicon::DiffUnified, 14.0, is_unified, "Unified Diff").clicked() {
-                                        self.set_diff_mode(DiffMode::Unified);
-                                    }
-                                    ui.separator();
-                                    // Right to left: Previous shows on the left of Next.
-                                    if codicon_icon_button(ui, Codicon::ArrowDown, 14.0, "Next Change").clicked() {
-                                        self.inspector_state.diff_selection.step_change(true);
-                                    }
-                                    if codicon_icon_button(ui, Codicon::ArrowUp, 14.0, "Previous Change").clicked() {
-                                        self.inspector_state.diff_selection.step_change(false);
-                                    }
-                                    ui.separator();
-                                    if codicon_icon_toggle_button(ui, Codicon::WordWrap, 14.0, self.config.diff_word_wrap, "Word Wrap (Alt+Z)").clicked() {
-                                        self.toggle_word_wrap();
-                                    }
-                                    let full_file = !self.config.flow_diff_collapse_unchanged;
-                                    let full_file_tip = if full_file { "Show Changes Only" } else { "Show Full File" };
-                                    if codicon_icon_toggle_button(ui, Codicon::ExpandAll, 14.0, full_file, full_file_tip).clicked() {
-                                        self.toggle_collapse_unchanged();
-                                    }
-                                    let show_whitespace = !self.config.diff_ignore_trim_whitespace;
-                                    if codicon_icon_toggle_button(ui, Codicon::Whitespace, 14.0, show_whitespace, "Show Leading/Trailing Whitespace Differences").clicked() {
-                                        self.toggle_trim_whitespace();
-                                    }
-                                    let guessed = self.file_encodings.get(&file.path).is_some_and(|c| c == ctrlgit_core::encoding::GUESS);
-                                    encoding_choice = encoding_picker(
-                                        ui,
-                                        self.diff_encoding.unwrap_or(ctrlgit_core::encoding::UTF8),
-                                        guessed,
-                                        true,
-                                        self.diff_has_invalid_utf8,
-                                    );
                                     ui.separator();
                                     // Hidden when blame is turned off in Settings.
                                     if self.config.blame_enabled {
@@ -6604,7 +6667,9 @@ impl eframe::App for CtrlGitApp {
                                         self.active_tab = AppTab::Graph;
                                     }
                                     let dirty = self.editors.get(&file.path).is_some_and(|e| e.is_dirty());
-                                    let (mode_label, mode_color) = if self.diff_history_active {
+                                    let (mode_label, mode_color) = if is_image_path(&file.path) {
+                                        ("Image Diff", accent())
+                                    } else if self.diff_history_active {
                                         ("History", info())
                                     } else if self.diff_blame_active {
                                         ("Blame", info())
@@ -6644,6 +6709,35 @@ impl eframe::App for CtrlGitApp {
                                                 diff_action = Some(DiffAction::StageSelectedLines);
                                             }
                                         }
+                                    } else if is_image_path(&file.path) && is_working_tree {
+                                        ui.separator();
+                                        if is_staged {
+                                            let unstage_btn = tinted_button("Unstage Image", warning());
+                                            if ui.add(unstage_btn).clicked() {
+                                                let paths = vec![file.path.clone()];
+                                                let count = paths.len();
+                                                let paths = self.with_renamed_from(paths);
+                                                self.queue_local_job("Unstaging", None, move |root| {
+                                                    ctrlgit_core::ops::unstage_files(root, &paths)
+                                                        .map(|_| format!("Unstaged {count} file(s)"))
+                                                        .map_err(|e| format!("Unstage failed: {}", e))
+                                                });
+                                            }
+                                        } else {
+                                            let discard_btn = tinted_button("Discard Image", danger());
+                                            if ui.add(discard_btn).clicked() {
+                                                self.request_destructive(DestructiveAction::DiscardFiles(vec![file.path.clone()]));
+                                            }
+                                            let stage_btn = tinted_button("Stage Image", success());
+                                            if ui.add(stage_btn).clicked() {
+                                                let paths = vec![file.path.clone()];
+                                                self.queue_local_job("Staging", None, move |root| {
+                                                    ctrlgit_core::ops::stage_files(root, &paths)
+                                                        .map(|_| format!("Staged {} file(s)", paths.len()))
+                                                        .map_err(|e| format!("Stage failed: {}", e))
+                                                });
+                                            }
+                                        }
                                     }
                                 });
                             });
@@ -6663,6 +6757,8 @@ impl eframe::App for CtrlGitApp {
                                         ui.spinner();
                                     });
                                 }
+                            } else if is_image_path(&file.path) {
+                                self.render_image_diff(ui, file);
                             } else if self.diff_loading {
                                 ui.centered_and_justified(|ui| {
                                     ui.spinner();
@@ -6840,6 +6936,8 @@ impl eframe::App for CtrlGitApp {
                             self.diff_blame_result = None;
                             self.diff_file_mode = false;
                             self.diff_history_active = false;
+                            self.active_diff_source = None;
+                            self.image_diff_state.reset_cache();
                         }
                     } else if let (Some(file_path), Some(content)) = (&self.editor_file_path.clone(), &self.editor_file_content.clone()) {
                         let mut toggle_blame = false;

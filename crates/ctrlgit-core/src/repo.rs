@@ -1176,3 +1176,109 @@ fn search_commits_universal(
     all_commits.sort_by(|a, b| b.date.cmp(&a.date));
     all_commits
 }
+
+
+/// Reads raw file bytes from disk or a git revision/index.
+/// - `revision = None`: reads working copy file from disk.
+/// - `revision = Some(":")`: reads staged file from git index.
+/// - `revision = Some(rev)`: reads file at revision `rev` via `git show <rev>:<path>`.
+pub fn read_file_raw_bytes(
+    root: &str,
+    revision: Option<&str>,
+    file_path: &str,
+) -> AppResult<Vec<u8>> {
+    let clean_path = file_path.trim_start_matches('/');
+    match revision {
+        None => {
+            let full_path = std::path::Path::new(root).join(clean_path);
+            let bytes = std::fs::read(&full_path)?;
+            Ok(bytes)
+        }
+        Some(rev) => {
+            let target = if rev == ":" {
+                format!(":{clean_path}")
+            } else {
+                format!("{rev}:{clean_path}")
+            };
+            crate::git::exec::git_exec_bytes(root, &["show", &target])
+        }
+    }
+}
+
+/// Reads raw bytes for image diffing before and after versions according to the given `DiffSource`.
+/// Returns `(old_bytes, new_bytes)`.
+pub fn read_diff_images_raw_bytes(
+    root: &str,
+    source: &DiffSource,
+    file: &FileChange,
+) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    let old_path = file.old_path.as_deref().unwrap_or(&file.path);
+    let new_path = &file.path;
+    let status = file.status.as_str();
+
+    match source {
+        DiffSource::Commit { hash, parent } => {
+            let old_bytes = if status == "A" {
+                None
+            } else {
+                let parent_rev = parent
+                    .as_deref()
+                    .map(|p| p.to_string())
+                    .unwrap_or_else(|| format!("{hash}^"));
+                read_file_raw_bytes(root, Some(&parent_rev), old_path).ok()
+            };
+            let new_bytes = if status == "D" {
+                None
+            } else {
+                read_file_raw_bytes(root, Some(hash), new_path).ok()
+            };
+            (old_bytes, new_bytes)
+        }
+        DiffSource::Compare { from, to } => {
+            let old_bytes = if status == "A" {
+                None
+            } else {
+                read_file_raw_bytes(root, Some(from), old_path).ok()
+            };
+            let new_bytes = if status == "D" {
+                None
+            } else {
+                read_file_raw_bytes(root, Some(to), new_path).ok()
+            };
+            (old_bytes, new_bytes)
+        }
+        DiffSource::Staged => {
+            let old_bytes = if status == "A" {
+                None
+            } else {
+                read_file_raw_bytes(root, Some("HEAD"), old_path).ok()
+            };
+            let new_bytes = if status == "D" {
+                None
+            } else {
+                read_file_raw_bytes(root, Some(":"), new_path).ok()
+            };
+            (old_bytes, new_bytes)
+        }
+        DiffSource::Unstaged | DiffSource::Worktree => {
+            let old_bytes = if status == "A" || status == "?" {
+                None
+            } else {
+                read_file_raw_bytes(root, Some(":"), old_path)
+                    .or_else(|_| read_file_raw_bytes(root, Some("HEAD"), old_path))
+                    .ok()
+            };
+            let new_bytes = if status == "D" {
+                None
+            } else {
+                read_file_raw_bytes(root, None, new_path).ok()
+            };
+            (old_bytes, new_bytes)
+        }
+        DiffSource::Conflict => {
+            let old_bytes = read_file_raw_bytes(root, Some("HEAD"), old_path).ok();
+            let new_bytes = read_file_raw_bytes(root, None, new_path).ok();
+            (old_bytes, new_bytes)
+        }
+    }
+}

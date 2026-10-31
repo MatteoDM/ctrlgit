@@ -1,0 +1,766 @@
+//! Visual Image Diffing for GPU-accelerated wgpu rendering in CtrlGit.
+//! Supports 2-Up (side-by-side), Swipe (draggable split divider), and Onion Skin (alpha cross-fade)
+//! for PNG, JPG/JPEG, WebP, GIF, BMP, ICO, and SVG files.
+
+use crate::icons::{Codicon, paint_codicon};
+use crate::theme::{
+    accent, bg_secondary, danger, font_code, font_heading, font_small, success,
+    text_dim, text_primary, text_secondary, warning,
+};
+use egui::{
+    Align2, Color32, ColorImage, CornerRadius, Rect, Sense, Stroke, TextureHandle,
+    TextureOptions, Ui, pos2, vec2,
+};
+
+/// Returns whether a given path is an image file supported by visual image diffing.
+pub fn is_image_path(path: &str) -> bool {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "tif" | "tiff"
+    )
+}
+
+/// Returns whether a file path is an SVG image.
+pub fn is_svg_path(path: &str) -> bool {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    ext == "svg"
+}
+
+/// Decodes raw file bytes into an `egui::ColorImage` for GPU texture creation.
+pub fn decode_image(bytes: &[u8], is_svg: bool) -> Result<ColorImage, String> {
+    if bytes.is_empty() {
+        return Err("File is empty (0 bytes)".to_string());
+    }
+
+    if is_svg || bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml") {
+        match egui_extras::image::load_svg_bytes(bytes, &Default::default()) {
+            Ok(img) => return Ok(img),
+            Err(e) if !is_svg => {
+                // If it wasn't explicitly named .svg, fall through to raster decoder
+                log::debug!("SVG decode attempt failed, falling back to raster: {e}");
+            }
+            Err(e) => return Err(format!("SVG decode failed: {e}")),
+        }
+    }
+
+    let dyn_img = image::load_from_memory(bytes).map_err(|e| format!("Image decode error: {e}"))?;
+    let rgba = dyn_img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    Ok(ColorImage::from_rgba_unmultiplied(
+        [w as usize, h as usize],
+        rgba.as_raw(),
+    ))
+}
+
+/// Formats a byte size into readable KB or MB.
+pub fn format_bytes(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// A decoded image with metadata and an uploaded GPU texture handle.
+#[derive(Clone)]
+pub struct ImageEntry {
+    pub width: usize,
+    pub height: usize,
+    pub byte_size: usize,
+    pub texture: TextureHandle,
+}
+
+/// Modes of visual image diffing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImageDiffMode {
+    #[default]
+    TwoUp,
+    Swipe,
+    OnionSkin,
+}
+
+impl ImageDiffMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::TwoUp => "2-Up",
+            Self::Swipe => "Swipe",
+            Self::OnionSkin => "Onion Skin",
+        }
+    }
+
+    pub fn tooltip(&self) -> &'static str {
+        match self {
+            Self::TwoUp => "Side-by-side comparison of before and after images",
+            Self::Swipe => "Interactive draggable vertical divider to reveal before and after",
+            Self::OnionSkin => "Alpha transparency cross-fade between before and after",
+        }
+    }
+}
+
+/// State of the image diff viewer widget.
+pub struct ImageDiffState {
+    pub mode: ImageDiffMode,
+    /// 0.0 to 1.0 position of the swipe divider line.
+    pub swipe_position: f32,
+    /// 0.0 (100% Old) to 1.0 (100% New) opacity in Onion Skin mode.
+    pub onion_opacity: f32,
+    /// Whether the images scale to fit the available viewport or render at 100% 1:1 scale.
+    pub fit_to_view: bool,
+    /// Cache key to avoid re-decoding unmodified images across frames.
+    pub current_key: Option<String>,
+    pub old_image: Option<Result<ImageEntry, String>>,
+    pub new_image: Option<Result<ImageEntry, String>>,
+}
+
+impl Default for ImageDiffState {
+    fn default() -> Self {
+        Self {
+            mode: ImageDiffMode::TwoUp,
+            swipe_position: 0.5,
+            onion_opacity: 0.5,
+            fit_to_view: true,
+            current_key: None,
+            old_image: None,
+            new_image: None,
+        }
+    }
+}
+
+impl ImageDiffState {
+    /// Clears any cached textures when the file selection is closed or changed.
+    pub fn reset_cache(&mut self) {
+        self.current_key = None;
+        self.old_image = None;
+        self.new_image = None;
+    }
+
+    /// Loads and decodes Old and New images into GPU textures when the key changes.
+    pub fn update_images(
+        &mut self,
+        ctx: &egui::Context,
+        key: String,
+        old_bytes: Option<&[u8]>,
+        new_bytes: Option<&[u8]>,
+        is_svg: bool,
+    ) {
+        if self.current_key.as_ref() == Some(&key) {
+            return;
+        }
+
+        self.old_image = old_bytes.map(|bytes| {
+            let color_img = decode_image(bytes, is_svg)?;
+            let size = color_img.size;
+            let texture = ctx.load_texture(
+                "image_diff_before",
+                color_img,
+                TextureOptions::LINEAR,
+            );
+            Ok(ImageEntry {
+                width: size[0],
+                height: size[1],
+                byte_size: bytes.len(),
+                texture,
+            })
+        });
+
+        self.new_image = new_bytes.map(|bytes| {
+            let color_img = decode_image(bytes, is_svg)?;
+            let size = color_img.size;
+            let texture = ctx.load_texture(
+                "image_diff_after",
+                color_img,
+                TextureOptions::LINEAR,
+            );
+            Ok(ImageEntry {
+                width: size[0],
+                height: size[1],
+                byte_size: bytes.len(),
+                texture,
+            })
+        });
+
+        self.current_key = Some(key);
+    }
+
+    /// Renders the visual image diff viewer in the provided egui UI area.
+    pub fn render(&mut self, ui: &mut Ui, file_path: &str) {
+        let _ = is_svg_path(file_path);
+
+        // 1. Control Toolbar (Mode selector, metadata chips, fit toggle)
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+
+            // Mode Selector Buttons
+            for m in [ImageDiffMode::TwoUp, ImageDiffMode::Swipe, ImageDiffMode::OnionSkin] {
+                let selected = self.mode == m;
+                let btn = if selected {
+                    egui::Button::new(
+                        egui::RichText::new(m.label())
+                            .font(font_small())
+                            .color(text_primary())
+                            .strong(),
+                    )
+                    .fill(accent())
+                    .corner_radius(CornerRadius::same(3))
+                } else {
+                    egui::Button::new(
+                        egui::RichText::new(m.label())
+                            .font(font_small())
+                            .color(text_secondary()),
+                    )
+                    .fill(bg_secondary())
+                    .corner_radius(CornerRadius::same(3))
+                };
+
+                if ui.add(btn).on_hover_text(m.tooltip()).clicked() {
+                    self.mode = m;
+                }
+            }
+
+            ui.separator();
+
+            // Zoom / Fit Toggle
+            let fit_label = if self.fit_to_view { "Fit" } else { "1:1" };
+            let fit_tooltip = if self.fit_to_view {
+                "Scaling images to fit viewport (click for 1:1 pixel scale)"
+            } else {
+                "Showing 1:1 pixel size (click to fit to window)"
+            };
+            if ui
+                .button(egui::RichText::new(fit_label).font(font_small()))
+                .on_hover_text(fit_tooltip)
+                .clicked()
+            {
+                self.fit_to_view = !self.fit_to_view;
+            }
+
+            // Mode-specific slider in toolbar
+            match self.mode {
+                ImageDiffMode::Swipe => {
+                    ui.separator();
+                    let (ic_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                    paint_codicon(ui.painter(), ic_rect, Codicon::GitCompare, accent());
+                    ui.label(
+                        egui::RichText::new(format!("Swipe: {}%", (self.swipe_position * 100.0) as i32))
+                            .font(font_small())
+                            .color(text_dim()),
+                    );
+                    if ui
+                        .button(egui::RichText::new("Reset").font(font_small()))
+                        .on_hover_text("Center swipe divider (50%)")
+                        .clicked()
+                    {
+                        self.swipe_position = 0.5;
+                    }
+                }
+                ImageDiffMode::OnionSkin => {
+                    ui.separator();
+                    ui.label(egui::RichText::new("Before").font(font_small()).color(danger()));
+                    ui.add(
+                        egui::Slider::new(&mut self.onion_opacity, 0.0..=1.0)
+                            .show_value(false)
+                            .text(""),
+                    );
+                    ui.label(egui::RichText::new("After").font(font_small()).color(success()));
+                }
+                ImageDiffMode::TwoUp => {}
+            }
+
+            // Right-aligned Metadata Badges
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+
+                let old_res = self.old_image.as_ref().and_then(|r| r.as_ref().ok());
+                let new_res = self.new_image.as_ref().and_then(|r| r.as_ref().ok());
+
+                match (old_res, new_res) {
+                    (Some(old), Some(new)) => {
+                        // Dimension diff
+                        if old.width != new.width || old.height != new.height {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{}×{} → {}×{} px",
+                                    old.width, old.height, new.width, new.height
+                                ))
+                                .font(font_code())
+                                .color(warning()),
+                            );
+                        } else {
+                            ui.label(
+                                egui::RichText::new(format!("{}×{} px", new.width, new.height))
+                                    .font(font_code())
+                                    .color(text_dim()),
+                            );
+                        }
+
+                        // Size delta
+                        let delta = new.byte_size as i64 - old.byte_size as i64;
+                        let delta_text = if delta > 0 {
+                            format!("+{}", format_bytes(delta as usize))
+                        } else if delta < 0 {
+                            format!("-{}", format_bytes((-delta) as usize))
+                        } else {
+                            "0 B".to_string()
+                        };
+                        let delta_color = if delta > 0 {
+                            warning()
+                        } else if delta < 0 {
+                            success()
+                        } else {
+                            text_dim()
+                        };
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} → {} ({})",
+                                format_bytes(old.byte_size),
+                                format_bytes(new.byte_size),
+                                delta_text
+                            ))
+                            .font(font_code())
+                            .color(delta_color),
+                        );
+                    }
+                    (None, Some(new)) => {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Added: {}×{} px · {}",
+                                new.width,
+                                new.height,
+                                format_bytes(new.byte_size)
+                            ))
+                            .font(font_code())
+                            .color(success()),
+                        );
+                    }
+                    (Some(old), None) => {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Deleted: {}×{} px · {}",
+                                old.width,
+                                old.height,
+                                format_bytes(old.byte_size)
+                            ))
+                            .font(font_code())
+                            .color(danger()),
+                        );
+                    }
+                    (None, None) => {}
+                }
+            });
+        });
+
+        ui.add_space(4.0);
+        ui.separator();
+
+        // 2. Main Canvas Viewport
+        let available_size = ui.available_size();
+        let (viewport_rect, response) = ui.allocate_exact_size(
+            available_size.max(vec2(100.0, 100.0)),
+            Sense::click_and_drag(),
+        );
+
+        let painter = ui.painter().with_clip_rect(viewport_rect);
+
+        // Handle swipe dragging interaction before borrowing images
+        if self.mode == ImageDiffMode::Swipe && (response.dragged() || response.clicked()) {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let clamped_x = pos.x.clamp(viewport_rect.left(), viewport_rect.right());
+                self.swipe_position = ((clamped_x - viewport_rect.left()) / viewport_rect.width()).clamp(0.0, 1.0);
+            }
+        }
+
+        // Transparent Checkerboard Background
+        paint_checkerboard(
+            &painter,
+            viewport_rect,
+            16.0,
+            Color32::from_gray(26),
+            Color32::from_gray(36),
+        );
+
+        let old_res = self.old_image.as_ref().and_then(|r| r.as_ref().ok());
+        let new_res = self.new_image.as_ref().and_then(|r| r.as_ref().ok());
+
+        match self.mode {
+            ImageDiffMode::TwoUp => {
+                self.render_two_up(&painter, viewport_rect, old_res, new_res);
+            }
+            ImageDiffMode::Swipe => {
+                self.render_swipe(&painter, viewport_rect, old_res, new_res);
+            }
+            ImageDiffMode::OnionSkin => {
+                self.render_onion_skin(&painter, viewport_rect, old_res, new_res);
+            }
+        }
+    }
+
+    fn render_two_up(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        old_img: Option<&ImageEntry>,
+        new_img: Option<&ImageEntry>,
+    ) {
+        let half_w = rect.width() / 2.0;
+        let left_rect = Rect::from_min_size(rect.min, vec2(half_w - 1.0, rect.height()));
+        let right_rect = Rect::from_min_size(
+            pos2(rect.left() + half_w + 1.0, rect.top()),
+            vec2(half_w - 1.0, rect.height()),
+        );
+
+        // Divider line between sides
+        painter.line_segment(
+            [pos2(rect.left() + half_w, rect.top()), pos2(rect.left() + half_w, rect.bottom())],
+            Stroke::new(1.0, Color32::from_gray(50)),
+        );
+
+        // Left: Before
+        if let Some(old) = old_img {
+            let target_rect = fit_aspect_ratio(left_rect, old.width as f32, old.height as f32, self.fit_to_view);
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            painter.image(old.texture.id(), target_rect, uv, Color32::WHITE);
+        } else {
+            painter.text(
+                left_rect.center(),
+                Align2::CENTER_CENTER,
+                "No previous version
+(New file added)",
+                font_heading(),
+                text_dim(),
+            );
+        }
+        // Label Before
+        painter.rect_filled(
+            Rect::from_min_size(pos2(left_rect.left() + 8.0, left_rect.top() + 8.0), vec2(60.0, 20.0)),
+            CornerRadius::same(3),
+            Color32::from_rgba_unmultiplied(180, 40, 40, 200),
+        );
+        painter.text(
+            pos2(left_rect.left() + 38.0, left_rect.top() + 18.0),
+            Align2::CENTER_CENTER,
+            "BEFORE",
+            font_small(),
+            Color32::WHITE,
+        );
+
+        // Right: After
+        if let Some(new) = new_img {
+            let target_rect = fit_aspect_ratio(right_rect, new.width as f32, new.height as f32, self.fit_to_view);
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            painter.image(new.texture.id(), target_rect, uv, Color32::WHITE);
+        } else {
+            painter.text(
+                right_rect.center(),
+                Align2::CENTER_CENTER,
+                "File deleted",
+                font_heading(),
+                danger(),
+            );
+        }
+        // Label After
+        painter.rect_filled(
+            Rect::from_min_size(pos2(right_rect.right() - 68.0, right_rect.top() + 8.0), vec2(60.0, 20.0)),
+            CornerRadius::same(3),
+            Color32::from_rgba_unmultiplied(40, 160, 60, 200),
+        );
+        painter.text(
+            pos2(right_rect.right() - 38.0, right_rect.top() + 18.0),
+            Align2::CENTER_CENTER,
+            "AFTER",
+            font_small(),
+            Color32::WHITE,
+        );
+    }
+
+    fn render_swipe(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        old_img: Option<&ImageEntry>,
+        new_img: Option<&ImageEntry>,
+    ) {
+
+        let (max_w, max_h) = match (old_img, new_img) {
+            (Some(o), Some(n)) => (o.width.max(n.width) as f32, o.height.max(n.height) as f32),
+            (Some(o), None) => (o.width as f32, o.height as f32),
+            (None, Some(n)) => (n.width as f32, n.height as f32),
+            (None, None) => (100.0, 100.0),
+        };
+
+        let target_rect = fit_aspect_ratio(rect, max_w, max_h, self.fit_to_view);
+        let divider_x = rect.left() + rect.width() * self.swipe_position;
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+
+        // 1. Draw Old Image clipped to the left of the divider
+        if let Some(old) = old_img {
+            let left_clip = Rect::from_min_max(rect.min, pos2(divider_x, rect.bottom()));
+            let clipped_painter = painter.with_clip_rect(left_clip);
+            clipped_painter.image(old.texture.id(), target_rect, uv, Color32::WHITE);
+        }
+
+        // 2. Draw New Image clipped to the right of the divider
+        if let Some(new) = new_img {
+            let right_clip = Rect::from_min_max(pos2(divider_x, rect.top()), rect.max);
+            let clipped_painter = painter.with_clip_rect(right_clip);
+            clipped_painter.image(new.texture.id(), target_rect, uv, Color32::WHITE);
+        }
+
+        // 3. Draw vertical divider line
+        painter.line_segment(
+            [pos2(divider_x, rect.top()), pos2(divider_x, rect.bottom())],
+            Stroke::new(2.5, accent()),
+        );
+
+        // 4. Draw central draggable handle with arrows
+        let handle_center = pos2(divider_x, rect.center().y);
+        // handle center used for painting
+        painter.circle_filled(handle_center, 16.0, accent());
+        painter.circle_stroke(handle_center, 16.0, Stroke::new(2.0, Color32::WHITE));
+        painter.text(
+            handle_center,
+            Align2::CENTER_CENTER,
+            "◀ ▶",
+            font_small(),
+            Color32::WHITE,
+        );
+
+        // Labels
+        painter.rect_filled(
+            Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 8.0), vec2(60.0, 20.0)),
+            CornerRadius::same(3),
+            Color32::from_rgba_unmultiplied(180, 40, 40, 200),
+        );
+        painter.text(
+            pos2(rect.left() + 38.0, rect.top() + 18.0),
+            Align2::CENTER_CENTER,
+            "BEFORE",
+            font_small(),
+            Color32::WHITE,
+        );
+
+        painter.rect_filled(
+            Rect::from_min_size(pos2(rect.right() - 68.0, rect.top() + 8.0), vec2(60.0, 20.0)),
+            CornerRadius::same(3),
+            Color32::from_rgba_unmultiplied(40, 160, 60, 200),
+        );
+        painter.text(
+            pos2(rect.right() - 38.0, rect.top() + 18.0),
+            Align2::CENTER_CENTER,
+            "AFTER",
+            font_small(),
+            Color32::WHITE,
+        );
+    }
+
+    fn render_onion_skin(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        old_img: Option<&ImageEntry>,
+        new_img: Option<&ImageEntry>,
+    ) {
+        let (max_w, max_h) = match (old_img, new_img) {
+            (Some(o), Some(n)) => (o.width.max(n.width) as f32, o.height.max(n.height) as f32),
+            (Some(o), None) => (o.width as f32, o.height as f32),
+            (None, Some(n)) => (n.width as f32, n.height as f32),
+            (None, None) => (100.0, 100.0),
+        };
+
+        let target_rect = fit_aspect_ratio(rect, max_w, max_h, self.fit_to_view);
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+
+        let alpha = self.onion_opacity.clamp(0.0, 1.0);
+        let old_alpha = ((1.0 - alpha) * 255.0) as u8;
+        let new_alpha = (alpha * 255.0) as u8;
+
+        if let Some(old) = old_img {
+            painter.image(
+                old.texture.id(),
+                target_rect,
+                uv,
+                Color32::from_white_alpha(old_alpha),
+            );
+        }
+
+        if let Some(new) = new_img {
+            painter.image(
+                new.texture.id(),
+                target_rect,
+                uv,
+                Color32::from_white_alpha(new_alpha),
+            );
+        }
+    }
+}
+
+/// Paints an alternating checkerboard pattern to visualize transparency clearly.
+pub fn paint_checkerboard(
+    painter: &egui::Painter,
+    rect: Rect,
+    square_size: f32,
+    c1: Color32,
+    c2: Color32,
+) {
+    let mut y = rect.top();
+    let mut row_idx = 0;
+    while y < rect.bottom() {
+        let h = (y + square_size).min(rect.bottom()) - y;
+        let mut x = rect.left();
+        let mut col_idx = row_idx % 2;
+        while x < rect.right() {
+            let w = (x + square_size).min(rect.right()) - x;
+            let color = if col_idx % 2 == 0 { c1 } else { c2 };
+            painter.rect_filled(
+                Rect::from_min_size(pos2(x, y), vec2(w, h)),
+                CornerRadius::ZERO,
+                color,
+            );
+            x += square_size;
+            col_idx += 1;
+        }
+        y += square_size;
+        row_idx += 1;
+    }
+}
+
+/// Scales and centers dimensions within a target boundary.
+pub fn fit_aspect_ratio(bounds: Rect, img_w: f32, img_h: f32, fit_to_view: bool) -> Rect {
+    if img_w <= 0.0 || img_h <= 0.0 {
+        return bounds;
+    }
+    let scale = if fit_to_view {
+        let sx = (bounds.width() - 16.0) / img_w;
+        let sy = (bounds.height() - 16.0) / img_h;
+        sx.min(sy)
+    } else {
+        1.0
+    };
+
+    let target_w = img_w * scale;
+    let target_h = img_h * scale;
+    let x = bounds.left() + (bounds.width() - target_w) / 2.0;
+    let y = bounds.top() + (bounds.height() - target_h) / 2.0;
+    Rect::from_min_size(pos2(x, y), vec2(target_w, target_h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_image_path() {
+        assert!(is_image_path("icon.png"));
+        assert!(is_image_path("photo.JPG"));
+        assert!(is_image_path("hero.jpeg"));
+        assert!(is_image_path("animation.gif"));
+        assert!(is_image_path("banner.webp"));
+        assert!(is_image_path("diagram.svg"));
+        assert!(is_image_path("bitmap.bmp"));
+        assert!(is_image_path("favicon.ico"));
+        assert!(!is_image_path("code.rs"));
+        assert!(!is_image_path("data.json"));
+    }
+
+    #[test]
+    fn test_format_bytes() {
+        assert_eq!(format_bytes(500), "500 B");
+        assert_eq!(format_bytes(2048), "2.0 KB");
+        assert_eq!(format_bytes(1024 * 1024 * 3), "3.00 MB");
+    }
+
+    #[test]
+    fn test_fit_aspect_ratio() {
+        let bounds = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 100.0));
+        let fitted = fit_aspect_ratio(bounds, 100.0, 100.0, true);
+        assert!(fitted.width() <= bounds.width());
+        assert!(fitted.height() <= bounds.height());
+        // 1:1 scale
+        let exact = fit_aspect_ratio(bounds, 50.0, 50.0, false);
+        assert_eq!(exact.width(), 50.0);
+        assert_eq!(exact.height(), 50.0);
+    }
+
+    #[test]
+    fn test_svg_decode() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+            <rect width="20" height="20" fill="blue"/>
+        </svg>"#;
+        let img = decode_image(svg, true).expect("should decode valid svg");
+        assert_eq!(img.size[0], 20);
+        assert_eq!(img.size[1], 20);
+    }
+
+    #[test]
+    fn test_empty_bytes_error() {
+        let err = decode_image(&[], false).unwrap_err();
+        assert!(err.contains("empty"));
+    }
+
+    #[test]
+    fn test_raster_png_decode() {
+        let mut png_bytes = Vec::new();
+        let dyn_img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            16,
+            16,
+            image::Rgba([255, 0, 0, 255]),
+        ));
+        dyn_img
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("encode png");
+        let decoded = decode_image(&png_bytes, false).expect("decode png");
+        assert_eq!(decoded.size, [16, 16]);
+    }
+
+    #[test]
+    fn test_image_diff_modes_and_rendering() {
+        let ctx = egui::Context::default();
+        let mut state = ImageDiffState::default();
+        assert_eq!(state.mode, ImageDiffMode::TwoUp);
+        assert_eq!(state.mode.label(), "2-Up");
+        assert_eq!(ImageDiffMode::Swipe.label(), "Swipe");
+        assert_eq!(ImageDiffMode::OnionSkin.label(), "Onion Skin");
+
+        let svg_old = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"#;
+        let svg_new = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="green"/></svg>"#;
+
+        let key = "test_repo:test.svg:M:head".to_string();
+        state.update_images(&ctx, key.clone(), Some(svg_old), Some(svg_new), true);
+
+        assert!(state.old_image.is_some());
+        assert!(state.new_image.is_some());
+        let old_entry = state.old_image.as_ref().unwrap().as_ref().unwrap();
+        let new_entry = state.new_image.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(old_entry.width, 10);
+        assert_eq!(new_entry.width, 20);
+
+        // Test rendering across all 3 modes
+        for mode in [ImageDiffMode::TwoUp, ImageDiffMode::Swipe, ImageDiffMode::OnionSkin] {
+            state.mode = mode;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.set_height(400.0);
+                ui.set_width(400.0);
+                state.render(ui, "test.svg");
+            });
+            output.textures_delta.clear();
+        }
+
+        // Test reset cache
+        state.reset_cache();
+        assert!(state.current_key.is_none());
+        assert!(state.old_image.is_none());
+    }
+}
