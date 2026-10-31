@@ -224,7 +224,7 @@ fn public_git_output_parsers_handle_realistic_records() {
     assert_eq!(bad.as_deref(), Some("bbb"));
     assert_eq!(skipped, ["ccc"]);
 
-    assert_eq!(LOG_FORMAT, "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s");
+    assert_eq!(LOG_FORMAT, "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%G?%x1f%s");
     assert!(DETAIL_FORMAT.contains("%ct"));
     assert!(STASH_FORMAT.contains("%gd"));
 }

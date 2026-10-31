@@ -524,6 +524,26 @@ pub fn commit_detail(root: &str, hash: &str) -> InprocResult<Option<CommitDetail
         None
     };
 
+    let (signature_status, signer, key) = if decoded
+        .extra_headers
+        .iter()
+        .any(|(k, _)| *k == "gpgsig" || *k == "gpgsig-sha256")
+    {
+        match crate::git_exec(root, &["show", "-s", "-z", "--format=%G?%x1f%GS%x1f%GK", hash]) {
+            Ok(out) => {
+                let parts: Vec<&str> = out.trim_end_matches('\0').split('\x1f').collect();
+                let flag = parts.first().and_then(|s| s.chars().next()).unwrap_or('N');
+                let status = crate::types::SignatureStatus::from_flag(flag);
+                let signer = parts.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()).map(String::from);
+                let key = parts.get(2).map(|s| s.trim()).filter(|s| !s.is_empty()).map(String::from);
+                (status, signer, key)
+            }
+            Err(_) => (crate::types::SignatureStatus::None, None, None),
+        }
+    } else {
+        (crate::types::SignatureStatus::None, None, None)
+    };
+
     Ok(Some(CommitDetail {
         hash: commit.id.to_string(),
         parents,
@@ -537,6 +557,9 @@ pub fn commit_detail(root: &str, hash: &str) -> InprocResult<Option<CommitDetail
         body,
         files,
         untracked,
+        signature_status,
+        signer,
+        key,
     }))
 }
 

@@ -7348,3 +7348,49 @@ fn e2e_add_extension_and_directory_to_gitignore() {
         assert!(content.contains("*.tmp"), ".gitignore should contain *.tmp, got: {content}");
     });
 }
+
+#[test]
+fn e2e_signed_commit_displays_verified_badge_in_graph_and_details() {
+    run_isolated("e2e_signed_commit_displays_verified_badge", |area| {
+        let repo = fixture_repo(area);
+        let key_path = area.join("test_ssh_key");
+        let mut keygen = Command::new("ssh-keygen");
+        keygen.args(["-q", "-t", "ed25519", "-N", "", "-f", key_path.to_str().unwrap()]);
+        assert!(keygen.status().expect("run ssh-keygen").success());
+
+        let pub_key = fs::read_to_string(format!("{}.pub", key_path.display())).expect("read pubkey");
+        let allowed_file = area.join("allowed_signers");
+        fs::write(&allowed_file, format!("signer@example.invalid {pub_key}\n")).expect("write allowed_signers");
+
+        git(&repo, &["config", "user.name", "Signer Test"]);
+        git(&repo, &["config", "user.email", "signer@example.invalid"]);
+        git(&repo, &["config", "gpg.format", "ssh"]);
+        git(&repo, &["config", "user.signingkey", key_path.to_str().unwrap()]);
+        git(&repo, &["config", "gpg.ssh.allowedSignersFile", allowed_file.to_str().unwrap()]);
+
+        fs::write(repo.join("signed_file.txt"), "signed content\n").expect("write file");
+        git(&repo, &["add", "signed_file.txt"]);
+        git(&repo, &["commit", "-S", "-m", "A cryptographically signed commit"]);
+        let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+        let mut d = Driver::open(&repo);
+        d.settle();
+
+        // Check that the graph row has the "Verified" badge chip
+        assert!(d.has("Verified"), "Graph should display 'Verified' badge: {:?}", d.visible_labels());
+
+        // Select the signed commit by clicking on its subject
+        d.click_label("A cryptographically signed commit");
+        d.settle();
+
+        // Wait for commit details to load and verify signature status
+        d.run_until("commit detail to show signature", |app| {
+            app.commit_detail.as_ref().is_some_and(|detail| {
+                detail.hash == head && detail.signature_status.is_verified()
+            })
+        });
+        d.settle();
+        assert!(d.has("Signature"), "Commit detail should have 'Signature' heading: {:?}", d.visible_labels());
+        assert!(d.has("Verified"), "Commit detail should display 'Verified' chip: {:?}", d.visible_labels());
+    });
+}

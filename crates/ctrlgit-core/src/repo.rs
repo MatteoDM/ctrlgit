@@ -505,6 +505,7 @@ fn commit_row(commit: Commit) -> Row {
             top: Vec::new(),
             bottom: Vec::new(),
         },
+        signature_status: commit.signature_status,
     }
 }
 

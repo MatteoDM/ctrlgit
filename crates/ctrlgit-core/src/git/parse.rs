@@ -2,8 +2,8 @@ use crate::types::*;
 use std::collections::{HashMap, HashSet};
 
 pub const FIELD_SEP: char = '\x1f';
-pub const LOG_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s";
-pub const DETAIL_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%B";
+pub const LOG_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%G?%x1f%s";
+pub const DETAIL_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%G?%x1f%GS%x1f%GK%x1f%B";
 pub const STASH_FORMAT: &str = "%H%x1f%gd%x1f%gs%x1f%at%x1f%P";
 pub const REF_FORMAT: &str = "%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream)%1f%(upstream:remotename)%1f%(upstream:remoteref)%1f%(upstream:track)%1f%(HEAD)";
 
@@ -26,7 +26,18 @@ pub fn parse_log(output: &str) -> Vec<Commit> {
             let author = parts[2].to_string();
             let email = parts[3].to_string();
             let date = parts[4].parse::<i64>().unwrap_or(0);
-            let subject = parts.get(5).copied().unwrap_or("").to_string();
+            let (signature_status, subject) = if parts.len() >= 7 {
+                let flag = parts[5].chars().next().unwrap_or('N');
+                (
+                    SignatureStatus::from_flag(flag),
+                    parts[6..].join(&FIELD_SEP.to_string()),
+                )
+            } else {
+                (
+                    SignatureStatus::None,
+                    parts.get(5).copied().unwrap_or("").to_string(),
+                )
+            };
 
             Some(Commit {
                 hash,
@@ -35,6 +46,7 @@ pub fn parse_log(output: &str) -> Vec<Commit> {
                 email,
                 date,
                 subject,
+                signature_status,
             })
         })
         .collect()
@@ -58,8 +70,26 @@ pub fn parse_commit_detail(output: &str, files: Vec<FileChange>) -> Option<Commi
     let committer = parts[5].to_string();
     let committer_email = parts[6].to_string();
     let commit_date = parts[7].parse::<i64>().unwrap_or(0);
+    let (signature_status, signer, key, body_parts) = if parts.len() >= 12 {
+        let flag = parts[8].chars().next().unwrap_or('N');
+        let status = SignatureStatus::from_flag(flag);
+        let signer = if parts[9].trim().is_empty() {
+            None
+        } else {
+            Some(parts[9].trim().to_string())
+        };
+        let key = if parts[10].trim().is_empty() {
+            None
+        } else {
+            Some(parts[10].trim().to_string())
+        };
+        (status, signer, key, &parts[11..])
+    } else {
+        (SignatureStatus::None, None, None, &parts[8..])
+    };
+
     // `git show -z` ends the record with a NUL; it is not part of the message.
-    let body = parts[8..]
+    let body = body_parts
         .join(&FIELD_SEP.to_string())
         .trim_end_matches('\0')
         .trim()
@@ -79,6 +109,9 @@ pub fn parse_commit_detail(output: &str, files: Vec<FileChange>) -> Option<Commi
         body,
         files,
         untracked: None,
+        signature_status,
+        signer,
+        key,
     })
 }
 
@@ -867,4 +900,38 @@ fn parse_gitlink_hashes(output: &str) -> HashMap<String, String> {
             Some((path.to_string(), fields.nth(1)?.to_string()))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_log_with_signatures() {
+        let rec1 = format!("hash1{FIELD_SEP}p1 p2{FIELD_SEP}Alice{FIELD_SEP}alice@example.com{FIELD_SEP}1700000000{FIELD_SEP}G{FIELD_SEP}Signed commit 1");
+        let rec2 = format!("hash2{FIELD_SEP}{FIELD_SEP}Bob{FIELD_SEP}bob@example.com{FIELD_SEP}1700000100{FIELD_SEP}N{FIELD_SEP}Unsigned commit 2");
+        let rec3 = format!("hash3{FIELD_SEP}p1{FIELD_SEP}Eve{FIELD_SEP}eve@example.com{FIELD_SEP}1700000200{FIELD_SEP}B{FIELD_SEP}Bad signature 3");
+        let output = format!("{rec1}\0{rec2}\0{rec3}\0");
+
+        let commits = parse_log(&output);
+        assert_eq!(commits.len(), 3);
+        assert_eq!(commits[0].signature_status, SignatureStatus::Good);
+        assert_eq!(commits[0].subject, "Signed commit 1");
+        assert_eq!(commits[1].signature_status, SignatureStatus::None);
+        assert_eq!(commits[1].subject, "Unsigned commit 2");
+        assert_eq!(commits[2].signature_status, SignatureStatus::Bad);
+        assert_eq!(commits[2].subject, "Bad signature 3");
+    }
+
+    #[test]
+    fn test_parse_commit_detail_with_signature() {
+        let output = format!(
+            "hash123{FIELD_SEP}p1{FIELD_SEP}Author{FIELD_SEP}auth@ex.com{FIELD_SEP}1700000000{FIELD_SEP}Comm{FIELD_SEP}comm@ex.com{FIELD_SEP}1700000010{FIELD_SEP}G{FIELD_SEP}Signer Name <signer@ex.com>{FIELD_SEP}KEY123456{FIELD_SEP}Commit subject\n\nFull body here"
+        );
+        let detail = parse_commit_detail(&output, Vec::new()).expect("parse detail");
+        assert_eq!(detail.signature_status, SignatureStatus::Good);
+        assert_eq!(detail.signer.as_deref(), Some("Signer Name <signer@ex.com>"));
+        assert_eq!(detail.key.as_deref(), Some("KEY123456"));
+        assert_eq!(detail.subject, "Commit subject");
+    }
 }

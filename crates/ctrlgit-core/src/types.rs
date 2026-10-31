@@ -18,6 +18,70 @@ pub struct GraphRow {
     pub bottom: Vec<GraphLine>,
 }
 
+/// Status of a cryptographic commit or tag signature (GPG / SSH).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SignatureStatus {
+    #[default]
+    None,
+    /// Good, valid signature ('G')
+    Good,
+    /// Good signature with untrusted key or unknown validity ('U')
+    GoodUntrusted,
+    /// Bad signature ('B')
+    Bad,
+    /// Signature expired ('X')
+    Expired,
+    /// Signature made by an expired key ('Y')
+    ExpiredKey,
+    /// Signature made by a revoked key ('R')
+    RevokedKey,
+    /// Cannot be checked, e.g. missing public key ('E')
+    Error,
+}
+
+impl SignatureStatus {
+    pub fn from_flag(flag: char) -> Self {
+        match flag {
+            'G' => Self::Good,
+            'U' => Self::GoodUntrusted,
+            'B' => Self::Bad,
+            'X' => Self::Expired,
+            'Y' => Self::ExpiredKey,
+            'R' => Self::RevokedKey,
+            'E' => Self::Error,
+            _ => Self::None,
+        }
+    }
+
+    pub fn to_flag(self) -> char {
+        match self {
+            Self::Good => 'G',
+            Self::GoodUntrusted => 'U',
+            Self::Bad => 'B',
+            Self::Expired => 'X',
+            Self::ExpiredKey => 'Y',
+            Self::RevokedKey => 'R',
+            Self::Error => 'E',
+            Self::None => 'N',
+        }
+    }
+
+    pub fn is_signed(self) -> bool {
+        self != Self::None
+    }
+
+    pub fn is_verified(self) -> bool {
+        matches!(self, Self::Good | Self::GoodUntrusted)
+    }
+
+    pub fn is_warning(self) -> bool {
+        matches!(
+            self,
+            Self::Bad | Self::Expired | Self::ExpiredKey | Self::RevokedKey | Self::Error
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Commit {
     pub hash: String,
@@ -26,6 +90,8 @@ pub struct Commit {
     pub email: String,
     pub date: i64,
     pub subject: String,
+    #[serde(default)]
+    pub signature_status: SignatureStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +103,8 @@ pub struct Row {
     pub date: i64,
     pub subject: String,
     pub graph: GraphRow,
+    #[serde(default)]
+    pub signature_status: SignatureStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -314,6 +382,12 @@ pub struct CommitDetail {
     pub files: Vec<FileChange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub untracked: Option<UntrackedFiles>,
+    #[serde(default)]
+    pub signature_status: SignatureStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 impl CommitDetail {
@@ -456,6 +530,9 @@ mod tests {
                 hash: "w^3".into(),
                 files: vec![change("A", "x.txt"), change("A", "y.txt")],
             }),
+            signature_status: SignatureStatus::None,
+            signer: None,
+            key: None,
         };
         assert!(!detail.is_untracked_file(&change("D", "x.txt")));
         assert!(detail.is_untracked_file(&change("A", "x.txt")));

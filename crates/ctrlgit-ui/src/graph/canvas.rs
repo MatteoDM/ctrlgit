@@ -2429,6 +2429,58 @@ pub fn render_graph_canvas(
                     }
                 }
 
+                // Signature Badge (GPG / SSH verification chip)
+                if row.signature_status.is_signed() {
+                    let (badge_text, badge_color, icon) = if row.signature_status.is_verified() {
+                        ("Verified", success(), Codicon::Lock)
+                    } else {
+                        ("Unverified", warning(), Codicon::Warning)
+                    };
+                    let chip_width = crate::fit::text_width(ui, badge_text, font_small()) + 24.0;
+                    if content_x + chip_width + 30.0 < max_content_x {
+                        let c_rect = Rect::from_min_size(
+                            pos2(content_x, y_mid - chip_h / 2.0),
+                            vec2(chip_width, chip_h),
+                        );
+                        let chip_resp = ui.interact(
+                            c_rect,
+                            ui.make_persistent_id((row.hash.as_str(), "sig")),
+                            Sense::hover(),
+                        ).on_hover_text(if row.signature_status.is_verified() {
+                            "Verified commit signature (GPG / SSH)"
+                        } else {
+                            "Unverified or invalid commit signature"
+                        });
+                        if chip_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
+                        }
+                        row_painter.rect_filled(
+                            c_rect,
+                            CornerRadius::same(3),
+                            badge_color.linear_multiply(0.22),
+                        );
+                        row_painter.rect_stroke(
+                            c_rect,
+                            CornerRadius::same(3),
+                            Stroke::new(1.0, badge_color),
+                            egui::epaint::StrokeKind::Inside,
+                        );
+                        let ic_rect = Rect::from_min_size(
+                            pos2(c_rect.left() + 4.0, c_rect.center().y - 6.0),
+                            vec2(12.0, 12.0),
+                        );
+                        paint_codicon(&row_painter, ic_rect, icon, badge_color);
+                        row_painter.text(
+                            pos2(c_rect.left() + 18.0, c_rect.center().y),
+                            Align2::LEFT_CENTER,
+                            badge_text,
+                            font_small(),
+                            mix(badge_color, text_bright(), 0.55),
+                        );
+                        content_x += chip_width + 5.0;
+                    }
+                }
+
                 // Subject Text (strictly clipped to available width without overlapping metadata)
                 if content_x < max_content_x {
                     let subject_color = if is_selected {
@@ -2664,7 +2716,7 @@ mod tests {
             email: String::new(),
             date: 0,
             subject: String::new(),
-            graph: GraphRow { col: 0, color: 0, top: vec![], bottom: vec![] },
+            graph: GraphRow { col: 0, color: 0, top: vec![], bottom: vec![] }, signature_status: ctrlgit_core::types::SignatureStatus::None,
         };
         // Newest first, as in the graph.
         let rows = [row("new"), row("mid"), row("old")];
@@ -2684,7 +2736,7 @@ mod tests {
             email: String::new(),
             date: 0,
             subject: String::new(),
-            graph: GraphRow { col: 0, color: 0, top: vec![], bottom: vec![] },
+            graph: GraphRow { col: 0, color: 0, top: vec![], bottom: vec![] }, signature_status: ctrlgit_core::types::SignatureStatus::None,
         };
         // main: base - m1 - m2, feature: base - f1 - f2, drawn interleaved.
         let rows = [
@@ -2776,6 +2828,7 @@ mod tests {
                 top: vec![],
                 bottom: vec![],
             },
+            signature_status: ctrlgit_core::types::SignatureStatus::None,
         };
 
         let mut repo = RepoState {

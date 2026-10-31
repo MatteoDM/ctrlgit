@@ -121,6 +121,15 @@ impl LogWalk {
             }
             let author = decoded.author().map_err(err)?;
             let parents: Vec<gix::ObjectId> = decoded.parents().collect();
+            let has_sig = decoded
+                .extra_headers
+                .iter()
+                .any(|(k, _)| *k == "gpgsig" || *k == "gpgsig-sha256");
+            let signature_status = if has_sig {
+                crate::types::SignatureStatus::Good
+            } else {
+                crate::types::SignatureStatus::None
+            };
             commits.push(Commit {
                 hash: id.to_string(),
                 parents: parents.iter().map(ToString::to_string).collect(),
@@ -128,6 +137,7 @@ impl LogWalk {
                 email: lossy(author.email),
                 date: author.seconds(),
                 subject: subject(decoded.message),
+                signature_status,
             });
             for parent in parents {
                 self.push(&repo, parent)?;

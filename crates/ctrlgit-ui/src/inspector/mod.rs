@@ -1766,7 +1766,7 @@ mod tests {
             email: String::new(),
             date: 0,
             subject: String::new(),
-            graph: GraphRow { col: 0, color: 0, top: Vec::new(), bottom: Vec::new() },
+            graph: GraphRow { col: 0, color: 0, top: Vec::new(), bottom: Vec::new() }, signature_status: ctrlgit_core::types::SignatureStatus::None,
         };
         let mut repo = RepoState {
             rows: vec![row("c", &["b"]), row("d", &["a"]), row("b", &["a"]), row("a", &[])],

@@ -190,6 +190,68 @@ pub fn render_commit_info(
         person_row(ui, "Committed", &d.committer, &d.committer_email, d.commit_date, now);
     }
 
+    // Signature status (GPG / SSH verification badge)
+    if d.signature_status.is_signed() {
+        ui.add_space(8.0);
+        let (badge_label, badge_color, icon, hover_desc) = match d.signature_status {
+            ctrlgit_core::types::SignatureStatus::Good => (
+                "Verified",
+                success(),
+                Codicon::Lock,
+                "Cryptographic signature is valid and trusted.",
+            ),
+            ctrlgit_core::types::SignatureStatus::GoodUntrusted => (
+                "Verified (untrusted key)",
+                success(),
+                Codicon::Lock,
+                "Cryptographic signature is valid, but the key has unknown validity or trust.",
+            ),
+            ctrlgit_core::types::SignatureStatus::Bad => (
+                "Invalid Signature",
+                danger(),
+                Codicon::Error,
+                "Cryptographic signature is invalid or corrupted!",
+            ),
+            ctrlgit_core::types::SignatureStatus::Expired => (
+                "Signature Expired",
+                warning(),
+                Codicon::Warning,
+                "The signature has expired.",
+            ),
+            ctrlgit_core::types::SignatureStatus::ExpiredKey => (
+                "Key Expired",
+                warning(),
+                Codicon::Warning,
+                "Signature was made by an expired key.",
+            ),
+            ctrlgit_core::types::SignatureStatus::RevokedKey => (
+                "Key Revoked",
+                danger(),
+                Codicon::Error,
+                "Signature was made by a revoked key!",
+            ),
+            ctrlgit_core::types::SignatureStatus::Error => (
+                "Unverified",
+                warning(),
+                Codicon::Warning,
+                "The signature could not be verified (e.g. missing public key).",
+            ),
+            ctrlgit_core::types::SignatureStatus::None => ("", text_muted(), Codicon::Lock, ""),
+        };
+
+        ui.horizontal(|ui| {
+            small_heading(ui, "Signature");
+            let mut tooltip = hover_desc.to_string();
+            if let Some(signer) = &d.signer {
+                tooltip.push_str(&format!("\nSigner: {signer}"));
+            }
+            if let Some(key) = &d.key {
+                tooltip.push_str(&format!("\nKey ID: {key}"));
+            }
+            chip(ui, icon, badge_label, badge_color).on_hover_text(tooltip);
+        });
+    }
+
     // Branches and tags on this commit.
     let branches: Vec<&str> = repo.branches.iter().filter(|b| b.hash == d.hash).map(|b| b.name.as_str()).collect();
     let remotes: Vec<&str> = repo
