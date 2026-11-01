@@ -152,21 +152,33 @@ impl CtrlGitApp {
                 });
             });
 
+            // Column Widths & Layout (dynamically sized based on selected ref to prevent any text overlaps)
+            let sel_sample = format!("{}@{{99}}", self.reflog_state.selected_ref);
+            let sel_w = (crate::fit::text_width(ui, &sel_sample, font_small()) + 16.0).clamp(84.0, 180.0);
+            let act_w = 115.0_f32;
+            let hash_w = 70.0_f32;
+            let author_w = 120.0_f32;
+            let time_w = 95.0_f32;
+
             // Column Header Band
             let header_bg = bg_secondary();
             let (h_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::hover());
             ui.painter().rect_filled(h_rect, CornerRadius::ZERO, header_bg);
 
-            ui.painter().text(pos2(h_rect.left() + 10.0, h_rect.center().y), Align2::LEFT_CENTER, "SELECTOR", font_small(), text_muted());
-            ui.painter().text(pos2(h_rect.left() + 94.0, h_rect.center().y), Align2::LEFT_CENTER, "ACTION", font_small(), text_muted());
-            ui.painter().text(pos2(h_rect.left() + 174.0, h_rect.center().y), Align2::LEFT_CENTER, "COMMIT", font_small(), text_muted());
-            ui.painter().text(pos2(h_rect.left() + 244.0, h_rect.center().y), Align2::LEFT_CENTER, "MESSAGE", font_small(), text_muted());
+            let sel_start = h_rect.left() + 6.0;
+            let act_start = sel_start + sel_w + 8.0;
+            let hash_start = act_start + act_w + 10.0;
+            let msg_start = hash_start + hash_w + 12.0;
 
-            let author_header_x = (h_rect.right() - 110.0).max(h_rect.left() + 350.0);
-            let time_header_x = (author_header_x - 110.0).max(h_rect.left() + 250.0);
+            let author_x = (h_rect.right() - author_w - 6.0).max(msg_start + 180.0);
+            let time_x = (author_x - time_w - 8.0).max(msg_start + 80.0);
 
-            ui.painter().text(pos2(time_header_x, h_rect.center().y), Align2::LEFT_CENTER, "TIME", font_small(), text_muted());
-            ui.painter().text(pos2(author_header_x, h_rect.center().y), Align2::LEFT_CENTER, "AUTHOR", font_small(), text_muted());
+            ui.painter().text(pos2(sel_start + 4.0, h_rect.center().y), Align2::LEFT_CENTER, "SELECTOR", font_small(), text_muted());
+            ui.painter().text(pos2(act_start + 4.0, h_rect.center().y), Align2::LEFT_CENTER, "ACTION", font_small(), text_muted());
+            ui.painter().text(pos2(hash_start, h_rect.center().y), Align2::LEFT_CENTER, "COMMIT", font_small(), text_muted());
+            ui.painter().text(pos2(msg_start, h_rect.center().y), Align2::LEFT_CENTER, "MESSAGE", font_small(), text_muted());
+            ui.painter().text(pos2(time_x, h_rect.center().y), Align2::LEFT_CENTER, "TIME", font_small(), text_muted());
+            ui.painter().text(pos2(author_x, h_rect.center().y), Align2::LEFT_CENTER, "AUTHOR", font_small(), text_muted());
 
             ui.separator();
 
@@ -218,68 +230,112 @@ impl CtrlGitApp {
                                 ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                             }
 
-                            // 1. Selector chip (e.g. HEAD@{0})
-                            let sel_rect = Rect::from_min_size(pos2(row_rect.left() + 6.0, row_rect.center().y - 8.0), vec2(78.0, 16.0));
+                            let sel_start = row_rect.left() + 6.0;
+                            let act_start = sel_start + sel_w + 8.0;
+                            let hash_start = act_start + act_w + 10.0;
+                            let msg_start = hash_start + hash_w + 12.0;
+
+                            let author_x = (row_rect.right() - author_w - 6.0).max(msg_start + 180.0);
+                            let time_x = (author_x - time_w - 8.0).max(msg_start + 80.0);
+
+                            // 1. Selector chip (e.g. HEAD@{0} or branch@{0})
+                            let sel_rect = Rect::from_min_size(pos2(sel_start, row_rect.center().y - 8.0), vec2(sel_w, 16.0));
                             ui.painter().rect_filled(sel_rect, CornerRadius::same(3), Color32::from_rgba_unmultiplied(120, 100, 200, 30));
-                            ui.painter().text(sel_rect.center(), Align2::CENTER_CENTER, &entry.selector, font_small(), purple());
+                            let sel_clip = ui.painter().with_clip_rect(sel_rect.intersect(ui.clip_rect()));
+                            crate::fit::paint_elided(
+                                &sel_clip,
+                                pos2(sel_rect.left() + 5.0, sel_rect.center().y),
+                                Align::Min,
+                                &entry.selector,
+                                font_small(),
+                                purple(),
+                                sel_w - 10.0,
+                            );
 
                             // 2. Action badge
-                            let act_rect = Rect::from_min_size(pos2(row_rect.left() + 90.0, row_rect.center().y - 8.0), vec2(74.0, 16.0));
-                            let (bg_color, fg_color) = match entry.action.as_str() {
-                                "commit" => (Color32::from_rgba_unmultiplied(60, 160, 80, 35), success()),
-                                "checkout" => (Color32::from_rgba_unmultiplied(60, 130, 240, 35), Color32::from_rgb(100, 170, 255)),
-                                "merge" => (Color32::from_rgba_unmultiplied(160, 100, 240, 35), purple()),
-                                "rebase" => (Color32::from_rgba_unmultiplied(240, 140, 40, 35), warning()),
-                                "reset" => (Color32::from_rgba_unmultiplied(240, 60, 60, 35), danger()),
-                                "cherry-pick" => (Color32::from_rgba_unmultiplied(220, 180, 40, 35), warning()),
-                                "pull" | "fetch" => (Color32::from_rgba_unmultiplied(40, 200, 200, 35), Color32::from_rgb(80, 220, 220)),
-                                _ => (Color32::from_rgba_unmultiplied(120, 120, 120, 35), text_muted()),
+                            let act_rect = Rect::from_min_size(pos2(act_start, row_rect.center().y - 8.0), vec2(act_w, 16.0));
+                            let act_lower = entry.action.to_lowercase();
+                            let (bg_color, fg_color) = if act_lower.starts_with("commit") {
+                                (Color32::from_rgba_unmultiplied(60, 160, 80, 35), success())
+                            } else if act_lower.starts_with("checkout") {
+                                (Color32::from_rgba_unmultiplied(60, 130, 240, 35), Color32::from_rgb(100, 170, 255))
+                            } else if act_lower.starts_with("merge") {
+                                (Color32::from_rgba_unmultiplied(160, 100, 240, 35), purple())
+                            } else if act_lower.starts_with("rebase") {
+                                (Color32::from_rgba_unmultiplied(240, 140, 40, 35), warning())
+                            } else if act_lower.starts_with("reset") {
+                                (Color32::from_rgba_unmultiplied(240, 60, 60, 35), danger())
+                            } else if act_lower.starts_with("cherry-pick") {
+                                (Color32::from_rgba_unmultiplied(220, 180, 40, 35), warning())
+                            } else if act_lower.starts_with("pull") || act_lower.starts_with("fetch") {
+                                (Color32::from_rgba_unmultiplied(40, 200, 200, 35), Color32::from_rgb(80, 220, 220))
+                            } else if act_lower.starts_with("branch") {
+                                (Color32::from_rgba_unmultiplied(60, 180, 220, 35), accent())
+                            } else {
+                                (Color32::from_rgba_unmultiplied(120, 120, 120, 35), text_muted())
                             };
                             ui.painter().rect_filled(act_rect, CornerRadius::same(3), bg_color);
-                            ui.painter().text(act_rect.center(), Align2::CENTER_CENTER, &entry.action, font_small(), fg_color);
+                            let act_clip = ui.painter().with_clip_rect(act_rect.intersect(ui.clip_rect()));
+                            crate::fit::paint_elided(
+                                &act_clip,
+                                pos2(act_rect.left() + 5.0, act_rect.center().y),
+                                Align::Min,
+                                &entry.action,
+                                font_small(),
+                                fg_color,
+                                act_w - 10.0,
+                            );
 
                             // 3. Short hash
-                            ui.painter().text(
-                                pos2(row_rect.left() + 172.0, row_rect.center().y),
-                                Align2::LEFT_CENTER,
+                            let hash_clip = ui.painter().with_clip_rect(Rect::from_min_size(pos2(hash_start, row_rect.top()), vec2(hash_w, row_height)).intersect(ui.clip_rect()));
+                            crate::fit::paint_elided(
+                                &hash_clip,
+                                pos2(hash_start, row_rect.center().y),
+                                Align::Min,
                                 &entry.short_hash,
                                 font_small(),
                                 text_muted(),
+                                hash_w,
                             );
 
-                            // Columns on right: Author and Time
-                            let author_x = (row_rect.right() - 110.0).max(row_rect.left() + 350.0);
-                            let time_x = (author_x - 110.0).max(row_rect.left() + 250.0);
-
-                            ui.painter().text(
-                                pos2(author_x, row_rect.center().y),
-                                Align2::LEFT_CENTER,
-                                &entry.author_name,
-                                font_small(),
-                                text_muted(),
-                            );
-
-                            ui.painter().text(
+                            // Columns on right: Time and Author
+                            let time_clip = ui.painter().with_clip_rect(Rect::from_min_size(pos2(time_x, row_rect.top()), vec2(time_w, row_height)).intersect(ui.clip_rect()));
+                            crate::fit::paint_elided(
+                                &time_clip,
                                 pos2(time_x, row_rect.center().y),
-                                Align2::LEFT_CENTER,
+                                Align::Min,
                                 &entry.relative_date,
                                 font_small(),
                                 text_dim(),
+                                time_w,
+                            );
+
+                            let author_clip = ui.painter().with_clip_rect(Rect::from_min_size(pos2(author_x, row_rect.top()), vec2(author_w, row_height)).intersect(ui.clip_rect()));
+                            crate::fit::paint_elided(
+                                &author_clip,
+                                pos2(author_x, row_rect.center().y),
+                                Align::Min,
+                                &entry.author_name,
+                                font_small(),
+                                text_muted(),
+                                author_w,
                             );
 
                             // 4. Message
-                            let msg_start = row_rect.left() + 244.0;
-                            let msg_clip = ui.painter().with_clip_rect(Rect::from_min_max(
-                                pos2(msg_start, row_rect.top()),
-                                pos2(time_x - 8.0, row_rect.bottom()),
-                            ));
-                            crate::fit::paint_elided_clipped(
-                                &msg_clip,
-                                pos2(msg_start, row_rect.center().y),
-                                &entry.message,
-                                font_small(),
-                                if is_selected { text_bright() } else { text_primary() },
-                            );
+                            let msg_max_w = (time_x - 10.0 - msg_start).max(0.0);
+                            if msg_max_w > 0.0 {
+                                let msg_clip = ui.painter().with_clip_rect(Rect::from_min_max(
+                                    pos2(msg_start, row_rect.top()),
+                                    pos2(time_x - 10.0, row_rect.bottom()),
+                                ).intersect(ui.clip_rect()));
+                                crate::fit::paint_elided_clipped(
+                                    &msg_clip,
+                                    pos2(msg_start, row_rect.center().y),
+                                    &entry.message,
+                                    font_small(),
+                                    if is_selected { text_bright() } else { text_primary() },
+                                );
+                            }
 
                             if resp.clicked() {
                                 requested_action = Some(ReflogAction::SelectCommit(entry.full_hash.clone()));

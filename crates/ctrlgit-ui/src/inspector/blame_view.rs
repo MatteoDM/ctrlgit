@@ -60,43 +60,57 @@ pub fn render_file_editor_view(
 
     ui.vertical(|ui| {
         // Top Toolbar
-        let total_w = ui.available_width();
-        let right_w = 520.0_f32.min((total_w - 100.0).max(380.0));
-        let left_w = (total_w - right_w - 10.0).max(60.0);
+        let (bar_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+        let min_left_w: f32 = 180.0;
+        let right_w = 520.0_f32.min((bar_rect.width() - min_left_w).max(280.0));
+        let left_w = (bar_rect.width() - right_w - 8.0).max(60.0);
 
-        ui.horizontal(|ui| {
-            // Left: Back button, File Icon & Path, Line Count
-            ui.allocate_ui_with_layout(
-                vec2(left_w, 28.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    if render_tab_item(ui, false, Codicon::GitCommit, "Graph (Esc)", None) {
-                        *on_close = true;
-                    }
+        let left_rect = Rect::from_min_max(
+            bar_rect.min,
+            pos2(bar_rect.min.x + left_w, bar_rect.max.y),
+        );
+        let right_rect = Rect::from_min_max(
+            pos2(bar_rect.max.x - right_w, bar_rect.min.y),
+            bar_rect.max,
+        );
 
-                    ui.add_space(6.0);
-                    let (f_icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                    crate::inspector::file_tree::paint_file_icon(ui.painter(), f_icon_rect, file_path);
+        // Left: Back button, File Icon & Path, Line Count
+        crate::app::top_bar_zone(
+            ui,
+            left_rect,
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                if render_tab_item(ui, false, Codicon::GitCommit, "Graph (Esc)", None) {
+                    *on_close = true;
+                }
 
-                    ui.label(
-                        egui::RichText::new(file_path)
-                            .font(font_heading())
-                            .strong()
-                            .color(text_bright()),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!("({} lines)", total_lines))
-                            .font(font_small())
-                            .color(text_dim()),
-                    );
-                },
-            );
+                ui.add_space(6.0);
+                let (f_icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                crate::inspector::file_tree::paint_file_icon(ui.painter(), f_icon_rect, file_path);
 
-            // Right: Blame Toggle, External Editor, Close Button
-            ui.allocate_ui_with_layout(
-                vec2(right_w, 28.0),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
+                let lines_str = format!("({} lines)", total_lines);
+                let lines_w = crate::fit::text_width(ui, &lines_str, font_small()) + 8.0;
+                let path_room = (ui.available_width() - lines_w - 4.0).max(20.0);
+
+                let galley = crate::fit::elided(ui, file_path, font_heading(), text_bright(), path_room);
+                let (p_rect, p_resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                ui.painter().galley(p_rect.min, galley, text_bright());
+                p_resp.on_hover_text(file_path);
+
+                ui.label(
+                    egui::RichText::new(lines_str)
+                        .font(font_small())
+                        .color(text_dim()),
+                );
+            },
+        );
+
+        // Right: Blame Toggle, External Editor, Close Button
+        crate::app::top_bar_zone(
+            ui,
+            right_rect,
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
                     if codicon_icon_button(ui, Codicon::Close, 14.0, "Close Editor (Esc)").clicked()
                     {
                         *on_close = true;
@@ -231,9 +245,8 @@ pub fn render_file_editor_view(
                             *on_toggle_blame = true;
                         }
                     }
-                },
-            );
-        });
+            },
+        );
 
         ui.separator();
 

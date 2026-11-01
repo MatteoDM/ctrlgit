@@ -7791,7 +7791,6 @@ impl eframe::App for CtrlGitApp {
                         let mut encoding_choice = None;
                         ui.vertical(|ui| {
                             // Center-Stage Diff Top Bar (tabbed editor)
-                            let total_w = ui.available_width();
                             let is_working_tree = self.inspector_state.is_working_tree;
                             let is_staged = self.inspector_state.is_staged;
                             // What the actions would change: the selected added and removed lines.
@@ -7799,21 +7798,38 @@ impl eframe::App for CtrlGitApp {
                             let sel_count = self.inspector_state.diff_selection.selected_changes;
                             let has_text_selection = is_working_tree && !is_hex && !is_image_path(&file.path) && sel_count > 0;
                             let has_action_buttons = is_working_tree && (has_text_selection || is_hex || is_image_path(&file.path));
-                            let right_w: f32 = (if has_action_buttons { 820.0_f32 } else { 500.0_f32 }).min((total_w - 120.0).max(500.0));
-                            let left_w = (total_w - right_w - 10.0).max(60.0);
 
-                            ui.horizontal(|ui| {
-                                ui.allocate_ui_with_layout(vec2(left_w, ui_px(26.0)), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    if render_tab_item(ui, false, Codicon::GitCommit, "Graph (Esc)", None) {
-                                        close_diff = true;
-                                    }
-                                    let (b_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                    paint_file_status(ui.painter(), b_rect, &file.status);
+                            let (bar_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(28.0)), Sense::hover());
+                            let min_left_w: f32 = 120.0;
+                            let right_req_w: f32 = if has_action_buttons { 990.0 } else { 530.0 };
+                            let right_w = right_req_w.min((bar_rect.width() - min_left_w).max(280.0));
+                            let left_w = (bar_rect.width() - right_w - 6.0).max(60.0);
 
-                                    ui.add(egui::Label::new(egui::RichText::new(file.display_path()).font(font_heading()).strong()).truncate());
-                                });
+                            let left_rect = Rect::from_min_max(
+                                bar_rect.min,
+                                pos2(bar_rect.min.x + left_w, bar_rect.max.y),
+                            );
+                            let right_rect = Rect::from_min_max(
+                                pos2(bar_rect.max.x - right_w, bar_rect.min.y),
+                                bar_rect.max,
+                            );
 
-                                ui.allocate_ui_with_layout(vec2(right_w, ui_px(26.0)), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            top_bar_zone(ui, left_rect, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                if render_tab_item(ui, false, Codicon::GitCommit, "Graph (Esc)", None) {
+                                    close_diff = true;
+                                }
+                                let (b_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                paint_file_status(ui.painter(), b_rect, &file.status);
+
+                                let disp_path = file.display_path();
+                                let path_room = (ui.available_width() - 4.0).max(10.0);
+                                let galley = crate::fit::elided(ui, &disp_path, font_heading(), text_bright(), path_room);
+                                let (p_rect, p_resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                                ui.painter().galley(p_rect.min, galley, text_bright());
+                                p_resp.on_hover_text(&*disp_path);
+                            });
+
+                            top_bar_zone(ui, right_rect, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if codicon_icon_button(ui, Codicon::Close, 14.0, "Close diff (Esc)").clicked() {
                                         close_diff = true;
                                     }
@@ -8007,7 +8023,6 @@ impl eframe::App for CtrlGitApp {
                                             }
                                         }
                                     }
-                                });
                             });
                             ui.separator();
 
@@ -11663,7 +11678,7 @@ fn render_primary_tab(
 
 /// Lays out one top-bar zone inside a fixed rect. Overflowing content is clipped instead of
 /// pushing the following zones sideways, which `allocate_ui_with_layout` would do.
-fn top_bar_zone<R>(
+pub(crate) fn top_bar_zone<R>(
     ui: &mut egui::Ui,
     rect: Rect,
     layout: egui::Layout,
