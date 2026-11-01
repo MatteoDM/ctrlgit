@@ -307,27 +307,6 @@ fn get_saved_forge_token(host: &str) -> Option<String> {
             }
         }
     }
-    let mut cmd = Command::new(crate::git::exec::find_git().unwrap_or_else(|_| PathBuf::from("git")));
-    crate::askpass::forbid_prompts(&mut cmd);
-    cmd.args(["-c", "credential.helper=", "credential", "fill"]);
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    if let Ok(mut child) = cmd.spawn() {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = std::io::Write::write_all(&mut stdin, query.as_bytes());
-        }
-        if let Ok(output) = child.wait_with_output()
-            && output.status.success()
-        {
-            for line in String::from_utf8_lossy(&output.stdout).lines() {
-                if let Some(pw) = line.strip_prefix("password=") {
-                    let trimmed = pw.trim();
-                    if !trimmed.is_empty() {
-                        return Some(trimmed.to_string());
-                    }
-                }
-            }
-        }
-    }
     None
 }
 
@@ -437,29 +416,45 @@ fn fetch_gitlab_mrs_via_rest(
         .filter(|s| !s.is_empty())
         .or_else(|| get_saved_forge_token(host));
 
-    let curl_bin = find_cli_binary("curl").unwrap_or_else(|| PathBuf::from("curl"));
-    let mut cmd = Command::new(curl_bin);
-    crate::git::exec::hide_console_window(&mut cmd);
-    cmd.stdin(Stdio::null());
-    cmd.args(["-sS", "-L", "--max-time", "15", "-H", "User-Agent: CtrlGit"]);
-    if let Some(ref tok) = env_token {
-        cmd.args(["-H", &format!("PRIVATE-TOKEN: {tok}")]);
-    }
-    cmd.arg(&url);
+    let run_curl = |token: Option<&str>| -> Result<Vec<u8>, String> {
+        let curl_bin = find_cli_binary("curl").unwrap_or_else(|| PathBuf::from("curl"));
+        let mut cmd = Command::new(curl_bin);
+        crate::git::exec::hide_console_window(&mut cmd);
+        cmd.stdin(Stdio::null());
+        cmd.args(["-sS", "-L", "--max-time", "15", "-H", "User-Agent: CtrlGit"]);
+        if let Some(t) = token {
+            cmd.args(["-H", &format!("PRIVATE-TOKEN: {t}")]);
+        }
+        cmd.arg(&url);
+        let output = cmd.output().map_err(|e| format!("Failed to execute curl: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(format!("GitLab API request failed: {stderr}"));
+        }
+        Ok(output.stdout)
+    };
 
-    let output = cmd.output().map_err(|e| format!("Failed to execute curl: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(format!("GitLab API request failed: {stderr}"));
-    }
+    let body = if let Some(ref tok) = env_token {
+        let res = run_curl(Some(tok))?;
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&res)
+            && (v.get("message").is_some() || v.get("error").is_some())
+        {
+            // Token might be invalid or expired; retry unauthenticated for public repositories
+            run_curl(None)?
+        } else {
+            res
+        }
+    } else {
+        run_curl(None)?
+    };
 
-    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body)
         && let Some(msg) = v.get("message").or_else(|| v.get("error")).and_then(|m| m.as_str())
     {
         return Err(format!("GitLab ({host}): {msg}"));
     }
 
-    parse_glab_mr_list(&output.stdout)
+    parse_glab_mr_list(&body)
 }
 
 /// Lists pull requests / merge requests for the repository using `gh`/`glab` CLI with automatic

@@ -1543,7 +1543,7 @@ impl CtrlGitApp {
     }
 
     pub fn load_pull_requests_async(&mut self) {
-        if self.repo_root.is_empty() {
+        if self.repo_root.is_empty() || self.sidebar_state.pull_requests_loading {
             return;
         }
         let root = self.repo_root.clone();
@@ -1561,6 +1561,7 @@ impl CtrlGitApp {
         if provider == ctrlgit_core::ForgeProvider::None {
             self.sidebar_state.pull_requests.clear();
             self.sidebar_state.pull_requests_loading = false;
+            self.sidebar_state.pull_requests_loaded = false;
             self.sidebar_state.pull_requests_error = None;
             return;
         }
@@ -1797,51 +1798,45 @@ impl CtrlGitApp {
         });
     }
 
-    /// Width of the primary tab strip, mirroring the tabs `render_primary_tabs` lays out.
-    fn primary_tabs_width(&self, ui: &egui::Ui) -> f32 {
+    /// Width of the primary tabs that stay put whatever is selected (Graph, Compare, Reflog,
+    /// Bisect while bisecting, Changes while there are changes), mirroring `render_primary_tabs`.
+    /// The strip is centred on this width alone, so opening a file, switching to Reflog or
+    /// Settings, or hiding a side panel never moves the tabs.
+    fn stable_primary_tabs_width(&self, ui: &egui::Ui) -> f32 {
         let mut widths = vec![
             tab_item_width(ui, "Graph", false),
             tab_item_width(ui, "Compare", false),
             tab_item_width(ui, "Reflog", false),
         ];
-        if self.active_tab != AppTab::Settings {
-            if self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some()) {
-                widths.push(tab_item_width(ui, "Bisect", false));
-            }
-            if let Some(ref path) = self.editor_file_path {
-                let base_name = path.rsplit('/').next().unwrap_or(path.as_str());
-                widths.push(tab_item_width(ui, &format!("{} ✕", base_name), false));
-            }
-            let changes_count = self.repo_state.as_ref().map(|repo| repo.changes).unwrap_or(0);
-            if changes_count > 0 {
-                widths.push(tab_item_width(ui, "Changes", true));
-            }
+        if self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some()) {
+            widths.push(tab_item_width(ui, "Bisect", false));
+        }
+        if self.repo_state.as_ref().is_some_and(|repo| repo.changes > 0) {
+            widths.push(tab_item_width(ui, "Changes", true));
         }
         let gap = ui.spacing().item_spacing.x * (widths.len().saturating_sub(1)) as f32;
         widths.iter().sum::<f32>() + gap
     }
 
-    fn render_primary_tabs(&mut self, ui: &mut egui::Ui) {
-        if self.active_tab == AppTab::Settings {
-            if render_primary_tab(ui, false, Codicon::GitCommit, "Graph", None) {
-                self.active_tab = AppTab::Graph;
-                self.inspector_state.selected_file = None;
-                self.inspector_state.diff_content = None;
-                self.editor_file_path = None;
+    /// Width of the tab of the file open in the editor, laid out after the stable tabs.
+    fn transient_primary_tabs_width(&self, ui: &egui::Ui) -> f32 {
+        match self.editor_file_path.as_ref() {
+            Some(path) if self.active_tab != AppTab::Settings => {
+                ui.spacing().item_spacing.x + tab_item_width(ui, &editor_tab_label(path), false)
             }
-            if render_compare_tab(ui, false) {
-                self.active_tab = AppTab::Compare;
-            }
-            if render_primary_tab(ui, false, Codicon::History, "Reflog", None) {
-                self.active_tab = AppTab::Reflog;
-                self.load_reflog_if_needed();
-            }
-            return;
+            _ => 0.0,
         }
+    }
 
+    fn render_primary_tabs(&mut self, ui: &mut egui::Ui) {
+        // Settings shows the same tabs, none active, so entering it moves nothing.
+        let in_settings = self.active_tab == AppTab::Settings;
         let bisecting = self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some());
-        let bisect_shown = bisecting && self.bisect_open && self.active_tab == AppTab::Graph;
-        let is_graph = self.active_tab == AppTab::Graph && self.editor_file_path.is_none() && !bisect_shown;
+        let bisect_shown = !in_settings && bisecting && self.bisect_open && self.active_tab == AppTab::Graph;
+        let is_graph = !in_settings
+            && self.active_tab == AppTab::Graph
+            && self.editor_file_path.is_none()
+            && !bisect_shown;
         if render_primary_tab(ui, is_graph, Codicon::GitCommit, "Graph", None) {
             self.active_tab = AppTab::Graph;
             self.bisect_open = false;
@@ -1863,24 +1858,12 @@ impl CtrlGitApp {
             self.bisect_open = true;
         }
 
-        if let Some(ref path) = self.editor_file_path {
-            let base_name = path.rsplit('/').next().unwrap_or(path.as_str());
-            let tab_label = format!("{} ✕", base_name);
-            if render_primary_tab(
-                ui,
-                self.active_tab == AppTab::Graph,
-                Codicon::File,
-                &tab_label,
-                None,
-            ) {
-                self.editor_file_path = None;
-            }
-        }
-
         let changes_count = self.repo_state.as_ref().map(|repo| repo.changes).unwrap_or(0);
         if changes_count > 0 {
-            let is_wip_active = self.selected_hashes.contains("WORKTREE")
+            let is_wip_active = !in_settings
+                && self.selected_hashes.contains("WORKTREE")
                 && self.active_tab == AppTab::Graph
+                && self.editor_file_path.is_none()
                 && self.commit_detail.is_none();
             if render_primary_tab(
                 ui,
@@ -1891,6 +1874,20 @@ impl CtrlGitApp {
             ) {
                 self.show_working_changes();
             }
+        }
+
+        // Last, so that opening or closing a file never shifts the tabs before it.
+        if !in_settings
+            && let Some(path) = self.editor_file_path.clone()
+            && render_primary_tab(
+                ui,
+                self.active_tab == AppTab::Graph,
+                Codicon::File,
+                &editor_tab_label(&path),
+                None,
+            )
+        {
+            self.editor_file_path = None;
         }
     }
 
@@ -5059,6 +5056,7 @@ impl CtrlGitApp {
         self.sidebar_state.expanded_folders.clear();
         self.sidebar_state.pull_requests.clear();
         self.sidebar_state.pull_requests_loading = false;
+        self.sidebar_state.pull_requests_loaded = false;
         self.sidebar_state.pull_requests_error = None;
         self.sidebar_state.forge_provider = ctrlgit_core::ForgeProvider::None;
         self.graph_state.invalidate_cache();
@@ -5731,6 +5729,7 @@ impl eframe::App for CtrlGitApp {
                 continue;
             }
             self.sidebar_state.pull_requests_loading = false;
+            self.sidebar_state.pull_requests_loaded = true;
             self.sidebar_state.forge_provider = provider;
             match res {
                 Ok(prs) => {
@@ -5831,8 +5830,9 @@ impl eframe::App for CtrlGitApp {
                 self.repo_state = Some(new_state);
                 if detected_forge == ctrlgit_core::ForgeProvider::None {
                     self.sidebar_state.pull_requests.clear();
+                    self.sidebar_state.pull_requests_loaded = false;
                 } else if prev_forge != detected_forge
-                    || (self.sidebar_state.pull_requests.is_empty()
+                    || (!self.sidebar_state.pull_requests_loaded
                         && !self.sidebar_state.pull_requests_loading
                         && self.sidebar_state.pull_requests_error.is_none())
                 {
@@ -6353,30 +6353,23 @@ impl eframe::App for CtrlGitApp {
             let needed_right_w: f32 = 26.0 * 2.0 + 4.0 + zoom_controls_w;
             let right_need_w = needed_right_w.min((avail_w * 0.88).max(180.0));
 
-            // Primary tabs are centred on the graph area, i.e. between the sidebar and the inspector.
-            let sidebar_w = if self.is_sidebar_visible() {
-                self.config.sidebar_width.clamp(140.0, 600.0)
-            } else {
-                0.0
-            };
-            // Compare keeps the Graph anchor so switching between them doesn't shift the tabs.
-            let inspector_w = if matches!(self.active_tab, AppTab::Graph | AppTab::Compare)
-                && self.config.show_inspector
-            {
-                self.config.inspector_width.clamp(200.0, 750.0)
-            } else {
-                0.0
-            };
-            let graph_center_x = (sidebar_w + (avail_w - inspector_w)) * 0.5;
-            let tabs_w = self.primary_tabs_width(ui);
+            // Primary tabs are centred on the window. Not on the graph area: the sidebar and the
+            // inspector come and go with what is selected (a diff puts the sidebar aside, Reflog
+            // and Settings have no inspector), and the tabs moved with them.
+            let stable_tabs_w = self.stable_primary_tabs_width(ui);
+            let transient_tabs_w = self.transient_primary_tabs_width(ui);
             let gap = ui.spacing().item_spacing.x;
-            let max_left_w = (avail_w - tabs_w - gap * 2.0 - right_need_w).max(0.0);
+            let max_left_w = (avail_w - stable_tabs_w - gap * 2.0 - right_need_w).max(0.0);
             // Keep File / Repository and the current branch visible: on a narrow window the tabs
-            // move right of the graph's centre rather than push the branch out of view.
+            // move right of the centre rather than push the branch out of view. This depends on
+            // the window's width only, never on the selection.
             let min_left_w = 300.0_f32.min(max_left_w);
-            let left_w = (graph_center_x - gap - tabs_w * 0.5)
+            let left_w = (avail_w * 0.5 - gap - stable_tabs_w * 0.5)
                 .max(min_left_w)
                 .min(max_left_w);
+            // The file tab takes what is left before the right zone, and is clipped past it.
+            let tabs_w = (stable_tabs_w + transient_tabs_w)
+                .min((avail_w - left_w - gap * 2.0 - right_need_w).max(stable_tabs_w));
 
             let zone_ltr = egui::Layout::left_to_right(egui::Align::Center);
             let zone_rtl = egui::Layout::right_to_left(egui::Align::Center);
@@ -6595,7 +6588,7 @@ impl eframe::App for CtrlGitApp {
                     });
                 });
 
-                // Centre Zone: Primary tabs (Graph, Compare, Changes), centred on the graph area
+                // Centre Zone: Primary tabs (Graph, Compare, Reflog, Changes), centred on the window
                 top_bar_zone(ui, tabs_rect, zone_ltr, |ui| {
                     self.render_primary_tabs(ui)
                 });
@@ -11647,6 +11640,12 @@ mod action_tests {
     }
 }
 
+/// The label of the primary tab of the file open in the editor: its name and a close mark.
+fn editor_tab_label(path: &str) -> String {
+    let base_name = path.rsplit('/').next().unwrap_or(path);
+    format!("{base_name} ✕")
+}
+
 fn render_compare_tab(ui: &mut egui::Ui, active: bool) -> bool {
     paint_tab_item(ui, TabStyle::Folder, active, Codicon::GitCompare, "Compare", None, purple(), purple_bg())
 }
@@ -12414,6 +12413,102 @@ mod tests {
     }
 
     #[test]
+    fn primary_tabs_keep_their_place_whatever_is_selected() {
+        let repo_path = std::env::temp_dir().join(format!(
+            "ctrlgit_tabs_stable_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock is after Unix epoch")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&repo_path).expect("create repository");
+        git_exec(&repo_path, &["init", "-q", "-b", "main"]).expect("init");
+        git_exec(&repo_path, &["config", "user.name", "CtrlGit UI Test"]).expect("name");
+        git_exec(&repo_path, &["config", "user.email", "ui-test@example.invalid"]).expect("email");
+        fs::write(repo_path.join("file.txt"), "base\n").expect("write");
+        git_exec(&repo_path, &["add", "file.txt"]).expect("add");
+        git_exec(&repo_path, &["commit", "-qm", "base"]).expect("commit");
+        fs::write(repo_path.join("file.txt"), "changed\n").expect("modify");
+
+        let ctx = egui::Context::default();
+        let mut app = CtrlGitApp::from_context(
+            &ctx,
+            Some(repo_path.clone()),
+            CtrlGitConfig { show_sidebar: true, show_inspector: true, ..Default::default() },
+        );
+        app.repo_state = Some(
+            assemble_repo_state(&app.repo_root, 20, None, None, &app.config).expect("repository state"),
+        );
+        assert!(app.repo_state.as_ref().is_some_and(|r| r.changes > 0), "the Changes tab must show");
+
+        let width = 1440.0;
+        let positions = |app: &mut CtrlGitApp, case: &str| -> Vec<f32> {
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 900.0))),
+                    ..Default::default()
+                },
+                |ui| eframe::App::ui(app, ui, &mut frame),
+            );
+            output.textures_delta.clear();
+            ["Graph", "Compare", "Reflog", "Changes"]
+                .iter()
+                .map(|label| {
+                    output
+                        .shapes
+                        .iter()
+                        .find_map(|clipped| match &clipped.shape {
+                            egui::Shape::Text(text) if text.galley.job.text == *label && text.pos.y < 40.0 => {
+                                Some(text.pos.x)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("{label} tab missing from the top bar ({case})"))
+                })
+                .collect()
+        };
+
+        // Two frames per case: the first may settle the panels.
+        let check = |app: &mut CtrlGitApp, case: &str, expected: &Option<Vec<f32>>| -> Vec<f32> {
+            positions(app, case);
+            let now = positions(app, case);
+            if let Some(expected) = expected {
+                for (a, b) in now.iter().zip(expected) {
+                    assert!((a - b).abs() < 0.5, "tabs moved for {case}: {now:?} vs {expected:?}");
+                }
+            }
+            now
+        };
+
+        app.active_tab = AppTab::Graph;
+        let base = Some(check(&mut app, "Graph", &None));
+        app.editor_file_path = Some("file.txt".into());
+        app.editor_file_content = Some("changed\n".into());
+        check(&mut app, "a file open in the editor", &base);
+        app.editor_file_path = None;
+        app.editor_file_content = None;
+        app.active_tab = AppTab::Reflog;
+        check(&mut app, "Reflog", &base);
+        app.active_tab = AppTab::Compare;
+        check(&mut app, "Compare", &base);
+        app.active_tab = AppTab::Settings;
+        check(&mut app, "Settings", &base);
+        app.active_tab = AppTab::Graph;
+        app.config.show_sidebar = false;
+        check(&mut app, "the sidebar hidden", &base);
+        app.config.show_inspector = false;
+        check(&mut app, "the inspector hidden", &base);
+
+        let graph_x = base.as_ref().expect("base positions")[0];
+        assert!(graph_x > width * 0.3 && graph_x < width * 0.5, "tabs must sit around the window centre: {graph_x}");
+
+        drop(app);
+        let _ = fs::remove_dir_all(&repo_path);
+    }
+
+    #[test]
     fn app_renders_all_tabs_responsive_layouts_and_open_modals_headlessly() {
         let repo_path = std::env::temp_dir().join(format!(
             "ctrlgit_app_ui_render_{}_{}",
@@ -12561,14 +12656,12 @@ mod tests {
                         _ => None,
                     })
                     .fold(f32::MIN, f32::max);
-                // The file open in the centre puts the sidebar aside: the area starts at 0.
-                let sidebar_w = if app.is_sidebar_visible() { app.config.sidebar_width.clamp(140.0, 600.0) } else { 0.0 };
-                let inspector_w = app.config.inspector_width.clamp(200.0, 750.0);
-                let graph_center = (sidebar_w + (width - inspector_w)) / 2.0;
+                // Graph … Changes is the stable strip; the file tab comes after it.
                 let tabs_center = (graph_left + changes_right) / 2.0;
                 assert!(
-                    (tabs_center - graph_center).abs() < 40.0,
-                    "Primary tabs must be centred on the graph area: tabs {tabs_center}, graph {graph_center}"
+                    (tabs_center - width / 2.0).abs() < 24.0,
+                    "Primary tabs must be centred on the window: tabs {tabs_center}, window {}",
+                    width / 2.0
                 );
             }
             if tab == AppTab::Compare {

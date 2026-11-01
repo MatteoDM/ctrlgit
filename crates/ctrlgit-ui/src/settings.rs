@@ -140,6 +140,8 @@ pub struct SettingsState {
     /// (a PATH search; core keeps only a found one).
     pub system_git: Option<Option<std::path::PathBuf>>,
     pub ai_test_status: Option<Result<String, String>>,
+    pub ai_test_loading: bool,
+    pub ai_test_rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
     pub initialized: bool,
 }
 
@@ -167,6 +169,8 @@ impl Default for SettingsState {
             git_executable_check: None,
             system_git: None,
             ai_test_status: None,
+            ai_test_loading: false,
+            ai_test_rx: None,
             initialized: false,
         }
     }
@@ -2944,9 +2948,39 @@ fn render_ai_assistant_section(
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(6.0);
+
+            if let Some(ref rx) = state.ai_test_rx {
+                if let Ok(res) = rx.try_recv() {
+                    state.ai_test_status = Some(res);
+                    state.ai_test_loading = false;
+                    state.ai_test_rx = None;
+                }
+            }
+
             ui.horizontal(|ui| {
-                if ui.button("⚡ Test Connection").on_hover_text("Send a lightweight ping request to verify provider endpoint & authentication").clicked() {
-                    state.ai_test_status = Some(ctrlgit_core::ai::test_ai_connection(&config.ai));
+                if state.ai_test_loading {
+                    ui.add_enabled(false, egui::Button::new("Testing..."));
+                    ui.spinner();
+                    ui.label(egui::RichText::new("Connecting to provider...").font(font_small()).color(text_dim()));
+                } else {
+                    let test_btn = ui.button("⚡ Test Connection")
+                        .on_hover_text("Send a lightweight ping request to verify provider endpoint & authentication");
+                    if test_btn.clicked() {
+                        let (tx, rx) = crossbeam_channel::bounded(1);
+                        state.ai_test_loading = true;
+                        state.ai_test_status = None;
+                        state.ai_test_rx = Some(rx);
+                        let ai_config = config.ai.clone();
+                        let ctx = ui.ctx().clone();
+                        std::thread::Builder::new()
+                            .name("ctrlgit-ai-test".into())
+                            .spawn(move || {
+                                let res = ctrlgit_core::ai::test_ai_connection(&ai_config);
+                                let _ = tx.send(res);
+                                ctx.request_repaint();
+                            })
+                            .ok();
+                    }
                 }
                 if let Some(res) = &state.ai_test_status {
                     match res {
