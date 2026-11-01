@@ -307,3 +307,16 @@ Per trasformare CtrlGit nel client Git definitivo per la comunità degli svilupp
     * Allineamento della matrice scorciatoie in `README.md` (`Ctrl+P`, `Ctrl+Shift+P`, `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`, `Ctrl+H`) con la cheat-sheet dell'app.
     * Estensione della guida utente `docs/USER_GUIDE.md` con sezioni dedicate per Multi-Repo Tabs, AI Assistant, Git LFS, Command Palette, Reflog ed Image/Hex Diffs.
     * Risoluzione di tutti i warning `clippy` sui file toccati e superamento del 100% dei test del workspace (475 passati, 0 falliti).
+
+* [x] **4.9 Risoluzione Mute / Hide Branch nel Graph e Parità GitKraken (1-Click Eye Toggles & Scope Isolato)**:
+  * **Root Cause & Fix dell'Engine Core**:
+    * Identificato il difetto fondamentale per cui nascondere/mutare un branch non funzionava: in precedenza l'azione impostava un generico `Scope::Refs { refs }`. Tuttavia il loop di refresh asincrono del frame (`app.rs:5808`) verificava `solo_scope_refs(&state) != self.solo_ref`; poiché per un branch mutato `self.solo_ref` era `None`, la condizione `Some(...) != None` valutava permanentemente a `true`, scartando lo stato ricaricato a ogni frame e forzando cicli di refresh a vuoto infiniti senza mai applicare la vista filtrata.
+    * Creazione della variante dedicata `Scope::Muted { visible_refs, muted_branches }` in `crates/ctrlgit-core/src/types.rs`, eliminando la collisione con il solo mode.
+    * Integrazione in `repo.rs`: `assemble_repo_state_with_status`, `graph_walk_inproc` e `search_commits_universal` caricano i tip dei ref visibili + `--tags` + `HEAD` + stashes, escludendo i branch mutati sia dalla camminata topologica che dalla ricerca universale dei commit.
+  * **Parità UX e Interattività 1-Click tipo GitKraken**:
+    * **Sidebar Interattiva**: compare l'icona occhio (`Codicon::Eye`) al passaggio del mouse su qualsiasi riga di branch locale o remoto per nasconderlo con un solo clic; quando un branch è mutato, mostra permanentemente un'icona ambra di occhio sbarrato (`Codicon::EyeClosed`), attenua il testo del branch in grigio muto e permette di ripristinarlo con un clic.
+    * **Menu Contestuale Reattivo**: etichette intelligenti "👁 Hide Branch in Graph (Mute)" quando visibile, e "👁 Show Branch in Graph (Unmute)" quando nascosto, sia per branch locali che remoti.
+    * **Banner Notifica e Unmute Globale**: quando sono presenti branch nascosti, un banner in alto mostra `👁 {count} branch(es) hidden in graph` con il pulsante rapido `👁 Show All Branches (Unmute All)` per ripristinare tutti i rami con un solo clic.
+    * **Graph Canvas & Cache**: aggiornamento dinamico dell'hash della vista del grafo con la lista dei branch mutati e rimozione automatica dei badge dei branch mutati sia da `branches_by_hash` che da `remote_branches_by_hash`.
+  * **Verifica & E2E Test**:
+    * Nuovo test end-to-end `e2e_muted_branches_and_rerere_info` in `ctrlgit-ui/src/app/e2e_tests.rs`: verifica la creazione di commit esclusivi su feature branch, l'azione di mute con scomparsa dei relativi commit e chip dal grafo, e il ripristino istantaneo tramite banner `Show All Branches`.
