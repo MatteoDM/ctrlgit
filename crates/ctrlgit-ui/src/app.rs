@@ -350,6 +350,7 @@ enum HistoryMessage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeaveTarget {
     OpenRepository(String),
+    CloseTab(usize),
     Quit,
 }
 
@@ -474,7 +475,7 @@ type BlameMessage = (u64, String, String, BlameTarget, Result<FileBlameResult, S
 type BisectMessage = (u64, String, Result<Option<ctrlgit_core::bisect::BisectView>, String>);
 
 /// How many recently left repositories keep their last state for instant switching.
-const REPO_CACHE_SIZE: usize = 8;
+const REPO_CACHE_SIZE: usize = 16;
 
 /// A repository's last state and refresh cursor, kept when switching to another repository
 /// (e.g. into a submodule and back) so it can be shown at once and then revalidated.
@@ -717,6 +718,8 @@ pub struct CtrlGitApp {
     pub more_commits_epoch: Option<u64>,
     /// Recently left repositories, most recent last.
     pub repo_cache: Vec<CachedRepo>,
+    /// Open repository paths in window tabs, ordered from left to right.
+    pub open_repo_tabs: Vec<String>,
 
     pub diff_tx: crossbeam_channel::Sender<DiffMessage>,
     pub diff_rx: crossbeam_channel::Receiver<DiffMessage>,
@@ -966,6 +969,11 @@ impl CtrlGitApp {
                     .unwrap_or_default()
             });
 
+        let open_repo_tabs = if !root_str.is_empty() {
+            vec![root_str.clone()]
+        } else {
+            Vec::new()
+        };
         let mut config = config;
         let blame_options = (config.blame_enabled, config.blame_ignore_whitespace_and_moves);
         let diff_collapse_unchanged = config.flow_diff_collapse_unchanged;
@@ -1173,6 +1181,7 @@ impl CtrlGitApp {
             more_commits_rx,
             more_commits_epoch: None,
             repo_cache: Vec::new(),
+            open_repo_tabs,
             diff_tx,
             diff_rx,
             diff_request_id: 0,
@@ -3071,6 +3080,20 @@ impl CtrlGitApp {
             PaletteCommand::AiGenerateCommitMessage => {
                 self.trigger_ai_commit_generation();
             }
+            PaletteCommand::NewRepoTab => {
+                self.open_repository_dialog();
+            }
+            PaletteCommand::CloseRepoTab => {
+                if let Some(pos) = self.open_repo_tabs.iter().position(|r| r == &self.repo_root) {
+                    self.close_repo_tab(pos);
+                }
+            }
+            PaletteCommand::NextRepoTab => {
+                self.next_repo_tab();
+            }
+            PaletteCommand::PrevRepoTab => {
+                self.prev_repo_tab();
+            }
         }
     }
 
@@ -4560,6 +4583,207 @@ impl CtrlGitApp {
 
     /// Opens the repository at `path`, asking first when leaving the current one would lose work
     /// not saved yet (picks in the merge tool, an interactive rebase plan being edited).
+
+    pub fn close_repo_tab(&mut self, index: usize) {
+        if index >= self.open_repo_tabs.len() {
+            return;
+        }
+        let is_active = self.open_repo_tabs[index] == self.repo_root;
+        if is_active {
+            let reasons = self.unsaved_work(false);
+            if !reasons.is_empty() {
+                self.prompt_modal = Some(PromptModal::LeaveConfirm {
+                    target: LeaveTarget::CloseTab(index),
+                    reasons,
+                    running: false,
+                });
+                return;
+            }
+        }
+        self.close_repo_tab_confirmed(index);
+    }
+
+    pub fn close_repo_tab_confirmed(&mut self, index: usize) {
+        if index >= self.open_repo_tabs.len() {
+            return;
+        }
+        let is_active = self.open_repo_tabs[index] == self.repo_root;
+        if self.open_repo_tabs.len() <= 1 {
+            self.open_repository_dialog();
+            return;
+        }
+        let removed = self.open_repo_tabs.remove(index);
+        self.repo_cache.retain(|c| c.root != removed);
+        if is_active {
+            let next_index = if index >= self.open_repo_tabs.len() {
+                self.open_repo_tabs.len().saturating_sub(1)
+            } else {
+                index
+            };
+            let next_path = self.open_repo_tabs[next_index].clone();
+            self.open_repository_now(next_path);
+        }
+    }
+
+    pub fn next_repo_tab(&mut self) {
+        if self.open_repo_tabs.len() <= 1 {
+            return;
+        }
+        if let Some(pos) = self.open_repo_tabs.iter().position(|r| r == &self.repo_root) {
+            let next_idx = (pos + 1) % self.open_repo_tabs.len();
+            let target = self.open_repo_tabs[next_idx].clone();
+            self.open_repository(target);
+        }
+    }
+
+    pub fn prev_repo_tab(&mut self) {
+        if self.open_repo_tabs.len() <= 1 {
+            return;
+        }
+        if let Some(pos) = self.open_repo_tabs.iter().position(|r| r == &self.repo_root) {
+            let prev_idx = if pos == 0 {
+                self.open_repo_tabs.len() - 1
+            } else {
+                pos - 1
+            };
+            let target = self.open_repo_tabs[prev_idx].clone();
+            self.open_repository(target);
+        }
+    }
+
+    pub fn switch_to_repo_tab(&mut self, index: usize) {
+        if let Some(target) = self.open_repo_tabs.get(index).cloned() {
+            if target != self.repo_root {
+                self.open_repository(target);
+            }
+        }
+    }
+
+    fn render_repo_tabs_bar(&mut self, ui: &mut egui::Ui, next_open_repo: &mut Option<String>, next_close_tab: &mut Option<usize>) {
+        let mut close_tab_idx: Option<usize> = None;
+        let mut switch_to_tab: Option<String> = None;
+        let mut trigger_new_tab = false;
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+
+            for (idx, repo_path) in self.open_repo_tabs.iter().enumerate() {
+                let is_active = repo_path == &self.repo_root;
+
+                let (repo_name, branch_name, has_changes) = if is_active {
+                    let name = self
+                        .repo_state
+                        .as_ref()
+                        .map(|r| r.name.clone())
+                        .unwrap_or_else(|| repo_display_name(repo_path));
+                    let branch = self
+                        .repo_state
+                        .as_ref()
+                        .and_then(|r| r.branch.clone())
+                        .unwrap_or_else(|| "HEAD".to_string());
+                    let changes = self.repo_state.as_ref().map_or(0, |r| r.changes);
+                    (name, branch, changes > 0)
+                } else if let Some(cached) = self.repo_cache.iter().find(|c| &c.root == repo_path) {
+                    let name = cached.state.name.clone();
+                    let branch = cached.state.branch.clone().unwrap_or_else(|| "HEAD".to_string());
+                    let changes = cached.state.changes;
+                    (name, branch, changes > 0)
+                } else {
+                    (repo_display_name(repo_path), String::new(), false)
+                };
+
+                let bg_color = if is_active {
+                    chrome()
+                } else {
+                    bg_secondary()
+                };
+                let stroke_color = if is_active {
+                    accent()
+                } else {
+                    border_subtle()
+                };
+
+                let frame = egui::Frame::new()
+                    .fill(bg_color)
+                    .stroke(Stroke::new(1.0, stroke_color))
+                    .corner_radius(CornerRadius { nw: 4, ne: 4, sw: 2, se: 2 })
+                    .inner_margin(egui::Margin { left: 8, right: 6, top: 3, bottom: 3 });
+
+                frame.show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+
+                        let (ic_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                        paint_codicon(
+                            ui.painter(),
+                            ic_rect,
+                            Codicon::Repo,
+                            if is_active { accent() } else { text_dim() },
+                        );
+
+                        let mut tab_label = repo_name.clone();
+                        if has_changes {
+                            tab_label.push('*');
+                        }
+                        if !branch_name.is_empty() {
+                            tab_label.push_str(&format!(" ({})", branch_name));
+                        }
+
+                        let tab_btn = ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&tab_label)
+                                    .color(if is_active { text_bright() } else { text_primary() })
+                                    .font(font_small()),
+                            )
+                            .sense(Sense::click()),
+                        );
+
+                        if tab_btn.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if tab_btn.clicked() && !is_active {
+                            switch_to_tab = Some(repo_path.clone());
+                        }
+
+                        let close_btn = ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("×")
+                                    .color(if is_active { text_primary() } else { text_dim() })
+                                    .font(font_body()),
+                            )
+                            .sense(Sense::click()),
+                        );
+
+                        if close_btn.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if close_btn.clicked() {
+                            close_tab_idx = Some(idx);
+                        }
+                    });
+                });
+            }
+
+            let plus_btn = ui.add(
+                egui::Button::new(egui::RichText::new("+").font(font_body()))
+                    .min_size(vec2(22.0, 22.0)),
+            );
+            if plus_btn.on_hover_text("Open repository in a new tab (Ctrl+T)").clicked() {
+                trigger_new_tab = true;
+            }
+        });
+
+        if let Some(target) = switch_to_tab {
+            *next_open_repo = Some(target);
+        }
+        if let Some(idx) = close_tab_idx {
+            *next_close_tab = Some(idx);
+        }
+        if trigger_new_tab {
+            self.open_repository_dialog();
+        }
+    }
+
     pub fn open_repository(&mut self, path: String) {
         let target = canonical_path(std::path::Path::new(&path))
             .map(|p| p.to_string_lossy().to_string())
@@ -4726,6 +4950,10 @@ impl CtrlGitApp {
         let path = canonical_path(std::path::Path::new(&path))
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or(path);
+
+        if !path.is_empty() && !self.open_repo_tabs.contains(&path) {
+            self.open_repo_tabs.push(path.clone());
+        }
 
         // A commit message edited for the operation in progress waits for the return.
         if path != self.repo_root
@@ -5833,6 +6061,7 @@ impl eframe::App for CtrlGitApp {
         // Before any shortcut: while the terminal has the keyboard, its keys go to the shell.
         self.terminal_state.capture_input(&ctx);
         let mut next_open_repo = None;
+        let mut next_close_tab = None;
         if self.inspector_state.conflict_editor.is_none() {
             self.conflict_sidebar_override = None;
         }
@@ -5844,6 +6073,24 @@ impl eframe::App for CtrlGitApp {
 
         // Keyboard Shortcuts
         let typing = ui.ctx().text_edit_focused();
+        if !typing {
+            if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && !i.modifiers.shift && i.key_pressed(egui::Key::Tab)) {
+                self.next_repo_tab();
+            } else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.modifiers.shift && i.key_pressed(egui::Key::Tab)) {
+                self.prev_repo_tab();
+            } else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && !i.modifiers.shift && i.key_pressed(egui::Key::W)) {
+                if self.editor_file_path.is_some() {
+                    self.editor_file_path = None;
+                    self.editor_file_content = None;
+                    self.editor_blame_result = None;
+                    self.editor_blame_active = false;
+                } else if let Some(pos) = self.open_repo_tabs.iter().position(|r| r == &self.repo_root) {
+                    next_close_tab = Some(pos);
+                }
+            } else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && !i.modifiers.shift && i.key_pressed(egui::Key::T)) {
+                self.open_repository_dialog();
+            }
+        }
         if !typing && ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && !i.modifiers.shift && i.key_pressed(egui::Key::H)) {
             if self.active_tab == AppTab::Reflog {
                 self.active_tab = AppTab::Graph;
@@ -6129,8 +6376,20 @@ impl eframe::App for CtrlGitApp {
                         // File: where repositories come from and the application itself.
                         // Repository: what to do with the one that is open. Nothing in both.
                         ui.menu_button("File", |ui| {
+                            if ui.add(egui::Button::new("New Repository Tab…").shortcut_text("Ctrl+T")).clicked() {
+                                self.open_repository_dialog();
+                                ui.close();
+                            }
                             if ui.add(egui::Button::new("Open Repository…").shortcut_text("Ctrl+O")).clicked() {
                                 self.open_repository_dialog();
+                                ui.close();
+                            }
+                            if self.open_repo_tabs.len() > 1
+                                && ui.add(egui::Button::new("Close Repository Tab").shortcut_text("Ctrl+W")).clicked()
+                            {
+                                if let Some(pos) = self.open_repo_tabs.iter().position(|r| r == &self.repo_root) {
+                                    next_close_tab = Some(pos);
+                                }
                                 ui.close();
                             }
                             if ui.add(egui::Button::new("Clone Repository…").shortcut_text("Ctrl+Shift+O")).clicked() {
@@ -6354,6 +6613,20 @@ impl eframe::App for CtrlGitApp {
             });
 
         });
+
+        // Repository Tabs Bar (when multiple repositories are open)
+        if self.active_tab != AppTab::Settings && self.open_repo_tabs.len() > 1 {
+            let tabs_bar_frame = egui::Frame::new()
+                .fill(bg_secondary())
+                .stroke(Stroke::new(1.0, border_subtle()))
+                .inner_margin(egui::Margin { left: 8, right: 8, top: 3, bottom: 3 });
+            egui::Panel::top("repo_tabs_bar")
+                .frame(tabs_bar_frame)
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    self.render_repo_tabs_bar(ui, &mut next_open_repo, &mut next_close_tab);
+                });
+        }
 
         // Solo Mode Banner
         if self.active_tab != AppTab::Settings {
@@ -6985,6 +7258,9 @@ impl eframe::App for CtrlGitApp {
 
         if let Some(p) = next_open_repo {
             self.open_repository(p);
+        }
+        if let Some(idx) = next_close_tab {
+            self.close_repo_tab(idx);
         }
 
         // Main Center Content based on Active Tab
@@ -8330,6 +8606,9 @@ impl eframe::App for CtrlGitApp {
             Some(DialogRun::Leave { target: LeaveTarget::OpenRepository(path), .. }) => {
                 self.open_repository_now(path);
             }
+            Some(DialogRun::Leave { target: LeaveTarget::CloseTab(index), .. }) => {
+                self.close_repo_tab_confirmed(index);
+            }
             Some(DialogRun::Leave { target: LeaveTarget::Quit, wait }) => {
                 if wait {
                     self.quit_when_idle = true;
@@ -8768,6 +9047,7 @@ fn render_prompt_modal(
             PromptModal::DeleteAllTagsConfirm { .. } => "Delete All Tags on Commit",
             PromptModal::ConflictResolver { .. } => "Resolve Conflicts",
             PromptModal::LeaveConfirm { target: LeaveTarget::Quit, .. } => "Quit CtrlGit?",
+            PromptModal::LeaveConfirm { target: LeaveTarget::CloseTab(_), .. } => "Close Repository Tab?",
             PromptModal::LeaveConfirm { .. } => "Leave This Repository?",
         };
         let focus_now = ctx.data(|d| d.get_temp::<&'static str>(focus_key)) != Some(title);
@@ -10764,7 +11044,7 @@ Commits on your local branches will not be affected."
                                 let leave_label = match target {
                                     LeaveTarget::Quit if *running => "Quit now",
                                     LeaveTarget::Quit => "Quit anyway",
-                                    LeaveTarget::OpenRepository(_) => "Leave anyway",
+                                    LeaveTarget::OpenRepository(_) | LeaveTarget::CloseTab(_) => "Leave anyway",
                                 };
                                 if ui.add(solid_button(leave_label, Tone::Danger)).clicked() {
                                     *run = Some(DialogRun::Leave { target: target.clone(), wait: false });

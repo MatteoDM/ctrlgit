@@ -55,6 +55,10 @@ pub enum PaletteCommand {
     RerereRun,
     RerereToggle,
     AiGenerateCommitMessage,
+    NewRepoTab,
+    CloseRepoTab,
+    NextRepoTab,
+    PrevRepoTab,
 }
 
 impl PaletteCommand {
@@ -103,6 +107,10 @@ impl PaletteCommand {
         PaletteCommand::RerereRun,
         PaletteCommand::RerereToggle,
         PaletteCommand::AiGenerateCommitMessage,
+        PaletteCommand::NewRepoTab,
+        PaletteCommand::CloseRepoTab,
+        PaletteCommand::NextRepoTab,
+        PaletteCommand::PrevRepoTab,
     ];
 
     pub fn title(&self) -> &'static str {
@@ -151,6 +159,10 @@ impl PaletteCommand {
             PaletteCommand::RerereRun => "Git rerere: Apply Recorded Resolutions (git rerere)",
             PaletteCommand::RerereToggle => "Git rerere: Toggle Enable Auto-resolution (rerere.enabled)",
             PaletteCommand::AiGenerateCommitMessage => "AI: Generate Commit Message from Staged Changes (Ollama / Claude / OpenAI / Gemini)", 
+            PaletteCommand::NewRepoTab => "Tabs: New Repository Tab...",
+            PaletteCommand::CloseRepoTab => "Tabs: Close Active Repository Tab",
+            PaletteCommand::NextRepoTab => "Tabs: Next Repository Tab",
+            PaletteCommand::PrevRepoTab => "Tabs: Previous Repository Tab",
         }
     }
 
@@ -169,6 +181,10 @@ impl PaletteCommand {
             PaletteCommand::CloneRepo => Some("Ctrl+Shift+O"),
             PaletteCommand::OpenSettings => Some("Ctrl+,"),
             PaletteCommand::OpenReflog => Some("Ctrl+H"),
+            PaletteCommand::NewRepoTab => Some("Ctrl+T"),
+            PaletteCommand::CloseRepoTab => Some("Ctrl+W"),
+            PaletteCommand::NextRepoTab => Some("Ctrl+Tab"),
+            PaletteCommand::PrevRepoTab => Some("Ctrl+Shift+Tab"),
             _ => None,
         }
     }
@@ -219,6 +235,10 @@ impl PaletteCommand {
             PaletteCommand::RerereRun => Codicon::GitMerge,
             PaletteCommand::RerereToggle => Codicon::Settings,
             PaletteCommand::AiGenerateCommitMessage => Codicon::Edit,
+            PaletteCommand::NewRepoTab => Codicon::Add,
+            PaletteCommand::CloseRepoTab => Codicon::Close,
+            PaletteCommand::NextRepoTab => Codicon::ChevronRight,
+            PaletteCommand::PrevRepoTab => Codicon::ChevronUp,
         }
     }
 }

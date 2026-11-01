@@ -8579,3 +8579,66 @@ fn e2e_ai_commit_assistant_config_and_actions() {
         assert_eq!(d.app.ai_generating, false);
     });
 }
+
+#[test]
+fn e2e_multi_repo_tabs_switching_and_management() {
+    run_isolated("e2e_multi_repo_tabs_switching_and_management", |area| {
+        let repo1 = fixture_repo(area);
+        let mut d = Driver::open(&repo1);
+        d.settle();
+
+        // 1. Initial state: exactly 1 tab open for repo1
+        assert_eq!(d.app.open_repo_tabs.len(), 1);
+        let repo1_canonical = canonical_path(&repo1).unwrap().to_string_lossy().to_string();
+        assert_eq!(d.app.open_repo_tabs[0], repo1_canonical);
+        assert_eq!(d.app.repo_root, repo1_canonical);
+
+        // 2. Create second repository repo2
+        let repo2 = area.join("second_repo");
+        fs::create_dir_all(&repo2).unwrap();
+        git(&repo2, &["init", "-b", "main"]);
+        git(&repo2, &["config", "user.name", "Test User"]);
+        git(&repo2, &["config", "user.email", "test@example.com"]);
+        fs::write(repo2.join("second.txt"), "hello repo 2\n").unwrap();
+        git(&repo2, &["add", "second.txt"]);
+        git(&repo2, &["commit", "-m", "second repo initial commit"]);
+
+        let repo2_canonical = canonical_path(&repo2).unwrap().to_string_lossy().to_string();
+
+        // 3. Open second repository
+        d.app.open_repository_now(repo2_canonical.clone());
+        d.settle();
+
+        // Both tabs should now be open!
+        assert_eq!(d.app.open_repo_tabs.len(), 2);
+        assert_eq!(d.app.open_repo_tabs[0], repo1_canonical);
+        assert_eq!(d.app.open_repo_tabs[1], repo2_canonical);
+        assert_eq!(d.app.repo_root, repo2_canonical);
+
+        // 4. Test cycling to next tab (Ctrl+Tab)
+        d.app.next_repo_tab();
+        d.settle();
+        assert_eq!(d.app.repo_root, repo1_canonical);
+
+        // 5. Test cycling to prev tab (Ctrl+Shift+Tab)
+        d.app.prev_repo_tab();
+        d.settle();
+        assert_eq!(d.app.repo_root, repo2_canonical);
+
+        // 6. Test Command Palette tabs commands
+        d.app.execute_palette_command(PaletteCommand::NextRepoTab);
+        d.settle();
+        assert_eq!(d.app.repo_root, repo1_canonical);
+
+        d.app.execute_palette_command(PaletteCommand::PrevRepoTab);
+        d.settle();
+        assert_eq!(d.app.repo_root, repo2_canonical);
+
+        // 7. Test closing active tab
+        d.app.execute_palette_command(PaletteCommand::CloseRepoTab);
+        d.settle();
+        assert_eq!(d.app.open_repo_tabs.len(), 1);
+        assert_eq!(d.app.open_repo_tabs[0], repo1_canonical);
+        assert_eq!(d.app.repo_root, repo1_canonical);
+    });
+}
