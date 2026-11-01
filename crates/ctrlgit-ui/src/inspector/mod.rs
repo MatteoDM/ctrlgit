@@ -43,6 +43,7 @@ pub enum InspectorAction {
     SetSkipWorktree { paths: Vec<String>, skip: bool },
     ClearAllLocallyIgnored,
     OpenLocallyIgnoredModal,
+    GenerateAiCommitMessage,
     Commit { message: String, amend: bool, signoff: bool, gpg_sign: bool },
     /// The Amend box was ticked or unticked: the app fills in or takes back the last message.
     AmendToggled(bool),
@@ -1727,7 +1728,7 @@ pub fn render_inspector(
                     state.commit_description.clear();
                 }
 
-                // Header row: Commit Message + Amend checkbox
+                // Header row: Commit Message + Amend checkbox + AI Assistant
                 commit_ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new("Commit Message")
@@ -1738,6 +1739,12 @@ pub fn render_inspector(
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.checkbox(&mut state.amend, "Amend").changed() {
                             requested_action = Some(InspectorAction::AmendToggled(state.amend));
+                        }
+                        if ui.button("✨ AI Generate")
+                            .on_hover_text("Generate Conventional Commit message using configured AI assistant (Ollama, Claude, OpenAI, Gemini, etc.)")
+                            .clicked()
+                        {
+                            requested_action = Some(InspectorAction::GenerateAiCommitMessage);
                         }
                     });
                 });

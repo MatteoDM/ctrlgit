@@ -6444,7 +6444,7 @@ fn e2e_files_folder_menu_expands_and_collapses_it() {
         let repo = fixture_repo(area);
         let mut d = Driver::open(&repo);
         d.click_label("Files");
-        d.run_until("the repository files", |app| app.sidebar_state.cached_tree.is_some());
+        d.run_until("the repository files", |app| app.sidebar_state.expanded_folders.contains("dir"));
         d.settle();
         // The inspector lists a `dir` folder too: the sidebar's is the leftmost.
         let folder = |d: &Driver| {
@@ -8204,6 +8204,7 @@ fn e2e_export_import_patch_and_archive() {
         }
         d.settle();
         d.click_label("Export Patch");
+        d.run_until("patch file exists", |_| target_patch.exists());
         d.settle();
         assert!(target_patch.exists(), "target patch file must have been created on disk");
         let patch_text = fs::read_to_string(&target_patch).unwrap();
@@ -8222,6 +8223,7 @@ fn e2e_export_import_patch_and_archive() {
         }
         d.settle();
         d.click_label("Export Archive");
+        d.run_until("archive file exists", |_| target_archive.exists());
         d.settle();
         assert!(target_archive.exists(), "target archive must have been created on disk");
         assert!(fs::metadata(&target_archive).unwrap().len() > 0, "archive must not be empty");
@@ -8516,5 +8518,64 @@ fn e2e_muted_branches_and_rerere_info() {
 
         let lfs = ctrlgit_core::ops::get_lfs_state(repo_str);
         assert!(!lfs.has_lfs_attributes);
+    });
+}
+
+#[test]
+fn e2e_ai_commit_assistant_config_and_actions() {
+    run_isolated("e2e_ai_commit_assistant_config_and_actions", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+
+        // 1. Verify AI Commit Assistant settings category exists
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.settle();
+        assert_eq!(d.app.active_tab, AppTab::Settings);
+
+        d.click_label("AI Commit Assistant");
+        d.settle();
+        assert!(d.has("AI Provider & Model"), "AI settings page must show provider header: {:?}", d.visible_labels());
+        assert!(d.has("Ollama (Local Offline)"), "must show Ollama option");
+        assert!(d.has("OpenAI / Copilot Pro"), "must show OpenAI option");
+        assert!(d.has("Anthropic Claude"), "must show Claude option");
+        assert!(d.has("Google Gemini"), "must show Gemini option");
+        assert!(d.has("Custom Endpoint / Antigravity / BYOK"), "must show BYOK option");
+
+        // 2. Select Claude provider
+        d.click_label("Anthropic Claude");
+        d.settle();
+        assert_eq!(d.app.config.ai.provider, ctrlgit_core::AiProvider::Claude);
+        assert_eq!(d.app.config.ai.model, "claude-3-5-haiku-20241022");
+        assert_eq!(d.app.config.ai.endpoint, "https://api.anthropic.com/v1");
+
+        // 3. Return to graph and verify Inspector button
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert_eq!(d.app.active_tab, AppTab::Graph);
+
+        // Stage a file change
+        fs::write(repo.join("ai_feature.txt"), "new content for AI commit message\n").unwrap();
+        git(&repo, &["add", "ai_feature.txt"]);
+        d.app.refresh_state();
+        d.settle();
+
+        // Verify Inspector button ✨ AI Generate
+        assert!(d.has("✨ AI Generate"), "WIP commit box must show ✨ AI Generate button: {:?}", d.visible_labels());
+
+        // Test prompt formatting & message splitting
+        let staged_diff = "diff --git a/ai_feature.txt b/ai_feature.txt\n+new content\n";
+        let (sys, user) = ctrlgit_core::ai::build_commit_prompt(d.app.config.ai.prompt_style, staged_diff);
+        assert!(sys.contains("Conventional Commits"));
+        assert!(user.contains("ai_feature.txt"));
+
+        // Simulate incoming response on channel
+        let mock_summary = "feat(ai): integrate multi-provider AI commit assistant";
+        let mock_desc = "- Support Ollama, OpenAI, Claude, Gemini, BYOK\n- Add Settings menu";
+        d.app.ai_commit_tx.send(Ok((mock_summary.to_string(), mock_desc.to_string()))).unwrap();
+        d.settle();
+
+        assert_eq!(d.app.inspector_state.commit_message, mock_summary);
+        assert_eq!(d.app.inspector_state.commit_description, mock_desc);
+        assert_eq!(d.app.ai_generating, false);
     });
 }

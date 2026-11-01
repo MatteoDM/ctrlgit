@@ -23,6 +23,7 @@ pub enum SettingsCategory {
     DiffBlame,
     Editor,
     Confirmations,
+    AiAssistant,
     Shortcuts,
 }
 
@@ -37,6 +38,7 @@ impl SettingsCategory {
             SettingsCategory::DiffBlame,
             SettingsCategory::Editor,
             SettingsCategory::Confirmations,
+            SettingsCategory::AiAssistant,
             SettingsCategory::Shortcuts,
         ]
     }
@@ -51,6 +53,7 @@ impl SettingsCategory {
             SettingsCategory::DiffBlame => "Diff & Blame",
             SettingsCategory::Editor => "Editor & Line Endings",
             SettingsCategory::Confirmations => "Confirmations",
+            SettingsCategory::AiAssistant => "AI Commit Assistant",
             SettingsCategory::Shortcuts => "Shortcuts (Cheat Sheet)",
         }
     }
@@ -81,6 +84,9 @@ impl SettingsCategory {
             SettingsCategory::Confirmations => {
                 "Ask before discarding changes, resetting, or deleting stashes"
             }
+            SettingsCategory::AiAssistant => {
+                "Setup local and cloud AI providers (Claude, Copilot/OpenAI, Gemini, Ollama, Antigravity/BYOK) for commit generation"
+            }
             SettingsCategory::Shortcuts => {
                 "Comprehensive cheatsheet of keyboard shortcuts and navigation gestures"
             }
@@ -97,6 +103,7 @@ impl SettingsCategory {
             SettingsCategory::DiffBlame => Codicon::DiffUnified,
             SettingsCategory::Editor => Codicon::Code,
             SettingsCategory::Confirmations => Codicon::Warning,
+            SettingsCategory::AiAssistant => Codicon::Edit,
             SettingsCategory::Shortcuts => Codicon::Keyboard,
         }
     }
@@ -132,6 +139,7 @@ pub struct SettingsState {
     /// The git on PATH, looked up the first time the page shows it rather than every frame
     /// (a PATH search; core keeps only a found one).
     pub system_git: Option<Option<std::path::PathBuf>>,
+    pub ai_test_status: Option<Result<String, String>>,
     pub initialized: bool,
 }
 
@@ -158,6 +166,7 @@ impl Default for SettingsState {
             request_git_executable_picker: false,
             git_executable_check: None,
             system_git: None,
+            ai_test_status: None,
             initialized: false,
         }
     }
@@ -587,6 +596,7 @@ pub fn render_settings_content(
                     changed |= render_diff_blame_section(ui, config, Some(&filter_str));
                     changed |= render_editor_section(ui, config, state, repo_root, Some(&filter_str));
                     changed |= render_confirmations_section(ui, config, Some(&filter_str));
+                    changed |= render_ai_assistant_section(ui, config, state, Some(&filter_str));
                     render_shortcuts_section(ui, Some(&filter_str));
                 } else {
                     // Category-specific view
@@ -615,6 +625,9 @@ pub fn render_settings_content(
                         }
                         SettingsCategory::Confirmations => {
                             changed |= render_confirmations_section(ui, config, None);
+                        }
+                        SettingsCategory::AiAssistant => {
+                            changed |= render_ai_assistant_section(ui, config, state, None);
                         }
                         SettingsCategory::Shortcuts => {
                             render_shortcuts_section(ui, None);
@@ -2749,6 +2762,153 @@ fn render_key_chips(ui: &mut Ui, keys_str: &str) {
     });
 }
 
+
+fn render_ai_assistant_section(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+    filter: Option<&str>,
+) -> bool {
+    let mut changed = false;
+    if !matches_filter(
+        filter,
+        &[
+            "ai", "assistant", "commit", "copilot", "claude", "gemini", "ollama", "antigravity", "byok", "llm", "model", "token", "key"
+        ],
+    ) {
+        return false;
+    }
+
+    card_frame(
+        ui,
+        "AI Provider & Model",
+        "Configure your AI assistant provider (local or cloud) to auto-generate Conventional Commit messages from staged changes",
+        |ui| {
+            // Provider selector
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Provider").strong().color(text_primary()));
+                ui.add_space(16.0);
+                for p in ctrlgit_core::AiProvider::all() {
+                    let selected = config.ai.provider == *p;
+                    if ui.selectable_label(selected, p.display_name()).clicked() && !selected {
+                        config.ai.provider = *p;
+                        config.ai.model = p.default_model().to_string();
+                        config.ai.endpoint = p.default_endpoint().to_string();
+                        state.ai_test_status = None;
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_space(8.0);
+
+            // Model name
+            changed |= setting_text_row(
+                ui,
+                "Model Identifier",
+                "Model name passed in API requests (e.g. llama3, codellama, gpt-4o-mini, claude-3-5-haiku-20241022, gemini-1.5-flash)",
+                &mut config.ai.model,
+                "llama3",
+            );
+
+            // Endpoint URL
+            changed |= setting_text_row(
+                ui,
+                "API Endpoint URL",
+                "Base URL of the provider (e.g. http://127.0.0.1:11434 for Ollama, https://api.openai.com/v1, or custom proxy)",
+                &mut config.ai.endpoint,
+                "http://127.0.0.1:11434",
+            );
+
+            // API Key
+            if config.ai.provider.requires_api_key() {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("API Key / Secret Token").font(font_body()).color(text_primary()));
+                        let env_note = config.ai.provider.env_var_key().map(|k| format!(" (or via {k} env var)")).unwrap_or_default();
+                        ui.label(egui::RichText::new(format!("Authentication key for API access{env_note}")).font(font_small()).color(text_dim()));
+                    });
+                    let mut key_input = config.ai.api_key.clone();
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut key_input)
+                            .password(true)
+                            .hint_text("sk-...")
+                            .desired_width(280.0),
+                    );
+                    if response.changed() {
+                        config.ai.api_key = key_input;
+                        state.ai_test_status = None;
+                        changed = true;
+                    }
+                });
+                if !config.ai.effective_api_key().is_empty() && config.ai.api_key.is_empty() {
+                    if let Some(var) = config.ai.provider.env_var_key() {
+                        ui.label(egui::RichText::new(format!("✓ Using detected {var} from environment")).font(font_small()).color(success()));
+                    }
+                }
+                ui.add_space(6.0);
+            }
+
+            // Prompt Style
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Commit Message Convention").font(font_body()).color(text_primary()));
+                    ui.label(egui::RichText::new("Structure and formatting rules applied to generated commit message").font(font_small()).color(text_dim()));
+                });
+                for s in ctrlgit_core::AiPromptStyle::all() {
+                    let selected = config.ai.prompt_style == *s;
+                    if ui.selectable_label(selected, s.display_name()).clicked() && !selected {
+                        config.ai.prompt_style = *s;
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_space(8.0);
+
+            // Max tokens
+            changed |= setting_u32_slider_row(
+                ui,
+                "Max Response Tokens",
+                "Maximum token length permitted for commit summary & description",
+                &mut config.ai.max_tokens,
+                50..=1500,
+                "tokens",
+            );
+
+            // Temperature
+            changed |= setting_slider_row(
+                ui,
+                "Temperature",
+                "Lower values produce more deterministic and strictly conventional outputs",
+                &mut config.ai.temperature,
+                0.0..=1.0,
+                "",
+            );
+
+            // Connection Test & Feedback
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("⚡ Test Connection").on_hover_text("Send a lightweight ping request to verify provider endpoint & authentication").clicked() {
+                    state.ai_test_status = Some(ctrlgit_core::ai::test_ai_connection(&config.ai));
+                }
+                if let Some(res) = &state.ai_test_status {
+                    match res {
+                        Ok(msg) => {
+                            setting_status(ui, true, msg);
+                        }
+                        Err(err) => {
+                            setting_status(ui, false, err);
+                        }
+                    }
+                }
+            });
+        },
+    );
+
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2785,7 +2945,7 @@ mod tests {
     #[test]
     fn test_settings_categories_coverage() {
         let all = SettingsCategory::all();
-        assert_eq!(all.len(), 9);
+        assert_eq!(all.len(), 10);
         for cat in all {
             assert!(!cat.title().is_empty());
             assert!(!cat.description().is_empty());

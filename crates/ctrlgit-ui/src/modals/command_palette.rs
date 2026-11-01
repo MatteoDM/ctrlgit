@@ -54,6 +54,7 @@ pub enum PaletteCommand {
     ViewLfsLocks,
     RerereRun,
     RerereToggle,
+    AiGenerateCommitMessage,
 }
 
 impl PaletteCommand {
@@ -101,6 +102,7 @@ impl PaletteCommand {
         PaletteCommand::ViewLfsLocks,
         PaletteCommand::RerereRun,
         PaletteCommand::RerereToggle,
+        PaletteCommand::AiGenerateCommitMessage,
     ];
 
     pub fn title(&self) -> &'static str {
@@ -147,7 +149,8 @@ impl PaletteCommand {
             PaletteCommand::UnmuteAllBranches => "Git: Unmute All Branches in Graph",
             PaletteCommand::ViewLfsLocks => "Git LFS: View Locked Files...",
             PaletteCommand::RerereRun => "Git rerere: Apply Recorded Resolutions (git rerere)",
-            PaletteCommand::RerereToggle => "Git rerere: Toggle Enable Auto-resolution (rerere.enabled)", 
+            PaletteCommand::RerereToggle => "Git rerere: Toggle Enable Auto-resolution (rerere.enabled)",
+            PaletteCommand::AiGenerateCommitMessage => "AI: Generate Commit Message from Staged Changes (Ollama / Claude / OpenAI / Gemini)", 
         }
     }
 
@@ -215,6 +218,7 @@ impl PaletteCommand {
             PaletteCommand::ViewLfsLocks => Codicon::Lock,
             PaletteCommand::RerereRun => Codicon::GitMerge,
             PaletteCommand::RerereToggle => Codicon::Settings,
+            PaletteCommand::AiGenerateCommitMessage => Codicon::Edit,
         }
     }
 }

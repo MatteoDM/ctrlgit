@@ -1,3 +1,5 @@
+pub mod ai;
+pub use ai::*;
 pub mod askpass;
 pub mod avatars;
 pub mod bisect;

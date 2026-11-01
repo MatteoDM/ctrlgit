@@ -366,6 +366,9 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.showInspector", default = "default_true")]
     pub show_inspector: bool,
 
+    #[serde(rename = "ctrlgit.ai", default)]
+    pub ai: crate::ai::AiConfig,
+
     #[serde(rename = "ctrlgit.graph.graphWidth", default)]
     pub graph_width: Option<f32>,
 
@@ -489,6 +492,10 @@ impl AppConfig {
             self.ui_theme = "custom".to_string();
         }
 
+        if self.ai.sanitize() {
+            repaired = true;
+        }
+
         let mut clamp_f32 = |val: &mut f32, min: f32, max: f32, fallback: f32| {
             if !val.is_finite() {
                 *val = fallback;
@@ -498,7 +505,6 @@ impl AppConfig {
                 repaired = true;
             }
         };
-
         clamp_f32(&mut self.ui_zoom_factor, UI_ZOOM_MIN, UI_ZOOM_MAX, default_ui_zoom_factor());
         clamp_f32(
             &mut self.editor_font_size,
@@ -829,6 +835,7 @@ impl Default for AppConfig {
             app_version: default_app_version(),
             command_preview: default_command_preview(),
             identities: Vec::new(),
+            ai: crate::ai::AiConfig::default(),
             blame_enabled: default_true(),
             blame_ignore_whitespace_and_moves: default_false(),
             file_blame_every_file: default_false(),

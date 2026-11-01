@@ -819,6 +819,9 @@ pub struct CtrlGitApp {
     credentials_forgotten_rx: crossbeam_channel::Receiver<Result<(), String>>,
     pub pull_requests_tx: crossbeam_channel::Sender<(ctrlgit_core::ForgeProvider, Result<Vec<ctrlgit_core::PullRequestItem>, String>)>,
     pub pull_requests_rx: crossbeam_channel::Receiver<(ctrlgit_core::ForgeProvider, Result<Vec<ctrlgit_core::PullRequestItem>, String>)>,
+    pub ai_generating: bool,
+    pub ai_commit_tx: crossbeam_channel::Sender<Result<(String, String), String>>,
+    pub ai_commit_rx: crossbeam_channel::Receiver<Result<(String, String), String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1014,6 +1017,7 @@ impl CtrlGitApp {
         let (git_executable_pick_tx, git_executable_pick_rx) = unbounded();
         let (credentials_forgotten_tx, credentials_forgotten_rx) = unbounded();
         let (pull_requests_tx, pull_requests_rx) = unbounded();
+        let (ai_commit_tx, ai_commit_rx) = unbounded();
 
         let clone_dir = if !config.clone_default_folder.trim().is_empty() {
             Some(PathBuf::from(config.clone_default_folder.trim()))
@@ -1231,6 +1235,9 @@ impl CtrlGitApp {
             credentials_forgotten_rx,
             pull_requests_tx,
             pull_requests_rx,
+            ai_generating: false,
+            ai_commit_tx,
+            ai_commit_rx,
         };
 
         if !root_str.is_empty() {
@@ -1242,6 +1249,36 @@ impl CtrlGitApp {
 
     /// File > Open Repository (Ctrl+O): the system's folder dialog, from the folder that holds
     /// the open repository, where its neighbours are. The pick arrives on `folder_pick_rx`.
+
+    pub fn trigger_ai_commit_generation(&mut self) {
+        if self.repo_root.is_empty() {
+            self.set_status("No repository open to generate commit message");
+            return;
+        }
+        let root = self.repo_root.clone();
+
+        if self.ai_generating {
+            self.set_status("AI commit generation already in progress...");
+            return;
+        }
+
+        self.ai_generating = true;
+        self.set_status(format!(
+            "✨ Generating commit message with {} ({})...",
+            self.config.ai.provider.display_name(),
+            self.config.ai.model
+        ));
+
+        let tx = self.ai_commit_tx.clone();
+        let ai_config = self.config.ai.clone();
+        let repaint = self.repaint.clone();
+        std::thread::spawn(move || {
+            let res = ctrlgit_core::ai::generate_ai_commit_message_from_repo(&root, &ai_config);
+            let _ = tx.send(res);
+            repaint.request_repaint();
+        });
+    }
+
     pub fn open_repository_dialog(&mut self) {
         let start = std::path::Path::new(&self.repo_root)
             .parent()
@@ -3030,6 +3067,9 @@ impl CtrlGitApp {
                 } else {
                     self.set_status(format!("Git rerere {}", if next { "enabled" } else { "disabled" }));
                 }
+            }
+            PaletteCommand::AiGenerateCommitMessage => {
+                self.trigger_ai_commit_generation();
             }
         }
     }
@@ -5249,6 +5289,19 @@ impl eframe::App for CtrlGitApp {
         }
 
         self.maybe_start_auto_fetch(ctx);
+        while let Ok(result) = self.ai_commit_rx.try_recv() {
+            self.ai_generating = false;
+            match result {
+                Ok((summary, description)) => {
+                    self.inspector_state.commit_message = summary.clone();
+                    self.inspector_state.commit_description = description;
+                    self.set_status(format!("✨ AI generated commit message: \"{summary}\""));
+                }
+                Err(err) => {
+                    self.set_status(format!("AI generation failed: {err}"));
+                }
+            }
+        }
         while let Ok((root, path, result)) = self.merge_tool_rx.try_recv() {
             self.finish_merge_tool(root, path, result);
         }
@@ -7157,6 +7210,9 @@ impl eframe::App for CtrlGitApp {
                                                     .map(|_| format!("Tracked '{pattern}' with Git LFS"))
                                                     .map_err(|e| format!("Failed to track with LFS: {e}"))
                                             });
+                                        }
+                                        InspectorAction::GenerateAiCommitMessage => {
+                                            self.trigger_ai_commit_generation();
                                         }
                                         InspectorAction::Commit {
                                             message,
