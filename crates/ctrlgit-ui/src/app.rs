@@ -113,6 +113,24 @@ pub enum PromptModal {
         filter: String,
         files: Vec<ctrlgit_core::types::LocalIgnoredFile>,
     },
+    ExportPatch {
+        rev: String,
+        description: String,
+        output_path: String,
+    },
+    ApplyPatch {
+        patch_path: String,
+        as_commit: bool,
+        three_way: bool,
+        index: bool,
+        check_result: Option<Result<(), String>>,
+    },
+    ExportArchive {
+        tree_ish: String,
+        output_path: String,
+        prefix: String,
+        format_is_tar_gz: bool,
+    },
     AddSubmodule {
         url: String,
         path: String,
@@ -768,6 +786,8 @@ pub struct CtrlGitApp {
     pub clone_dest_pick_rx: crossbeam_channel::Receiver<PathBuf>,
     pub clone_res_tx: crossbeam_channel::Sender<(Result<String, String>, String)>,
     pub clone_res_rx: crossbeam_channel::Receiver<(Result<String, String>, String)>,
+    pub patch_file_pick_tx: crossbeam_channel::Sender<PathBuf>,
+    pub patch_file_pick_rx: crossbeam_channel::Receiver<PathBuf>,
     pub export_settings_pick_tx: crossbeam_channel::Sender<PathBuf>,
     pub export_settings_pick_rx: crossbeam_channel::Receiver<PathBuf>,
     pub import_settings_pick_tx: crossbeam_channel::Sender<PathBuf>,
@@ -862,6 +882,7 @@ impl CtrlGitApp {
         let (folder_pick_tx, folder_pick_rx) = unbounded();
         let (clone_dest_pick_tx, clone_dest_pick_rx) = unbounded();
         let (clone_res_tx, clone_res_rx) = unbounded();
+        let (patch_file_pick_tx, patch_file_pick_rx) = unbounded();
         let (export_settings_pick_tx, export_settings_pick_rx) = unbounded();
         let (import_settings_pick_tx, import_settings_pick_rx) = unbounded();
         let (git_executable_pick_tx, git_executable_pick_rx) = unbounded();
@@ -1070,6 +1091,8 @@ impl CtrlGitApp {
             clone_dest_pick_rx,
             clone_res_tx,
             clone_res_rx,
+            patch_file_pick_tx,
+            patch_file_pick_rx,
             export_settings_pick_tx,
             export_settings_pick_rx,
             import_settings_pick_tx,
@@ -1305,6 +1328,72 @@ impl CtrlGitApp {
         } else {
             DiffSource::Unstaged
         }
+    }
+
+    pub fn open_export_commit_patch_prompt(&mut self, rev: &str, subject: &str) {
+        let clean_slug: String = subject
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+            .collect();
+        let slug = clean_slug.trim_matches('_');
+        let short = &rev[..rev.len().min(7)];
+        let default_file = if slug.is_empty() {
+            format!("{short}.patch")
+        } else {
+            format!("{short}-{slug}.patch")
+        };
+        let output_path = PathBuf::from(&self.repo_root)
+            .join(default_file)
+            .to_string_lossy()
+            .to_string();
+        self.prompt_modal = Some(PromptModal::ExportPatch {
+            rev: rev.to_string(),
+            description: format!("Commit {short} ({subject})"),
+            output_path,
+        });
+    }
+
+    pub fn open_export_working_patch_prompt(&mut self, staged: bool) {
+        let default_file = if staged { "staged.patch" } else { "working.patch" };
+        let output_path = PathBuf::from(&self.repo_root)
+            .join(default_file)
+            .to_string_lossy()
+            .to_string();
+        self.prompt_modal = Some(PromptModal::ExportPatch {
+            rev: if staged { "STAGED".to_string() } else { "WORKING".to_string() },
+            description: if staged { "Staged Changes".to_string() } else { "Working Tree Changes".to_string() },
+            output_path,
+        });
+    }
+
+    pub fn open_export_archive_prompt(&mut self, tree_ish: &str) {
+        let repo_name = std::path::Path::new(&self.repo_root)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("repo");
+        let safe_tree = tree_ish.replace('/', "-");
+        let default_file = format!("{repo_name}-{safe_tree}.zip");
+        let output_path = PathBuf::from(&self.repo_root)
+            .join(default_file)
+            .to_string_lossy()
+            .to_string();
+        let prefix = format!("{repo_name}-{safe_tree}/");
+        self.prompt_modal = Some(PromptModal::ExportArchive {
+            tree_ish: tree_ish.to_string(),
+            output_path,
+            prefix,
+            format_is_tar_gz: false,
+        });
+    }
+
+    pub fn open_apply_patch_prompt(&mut self) {
+        self.prompt_modal = Some(PromptModal::ApplyPatch {
+            patch_path: String::new(),
+            as_commit: false,
+            three_way: true,
+            index: false,
+            check_result: None,
+        });
     }
 
     pub fn open_add_remote(&mut self) {
@@ -2723,6 +2812,16 @@ impl CtrlGitApp {
                 self.bisect_open = false;
                 self.editor_file_path = None;
                 self.load_reflog_if_needed();
+            }
+            PaletteCommand::ApplyPatch => {
+                self.open_apply_patch_prompt();
+            }
+            PaletteCommand::ExportWorkingPatch => {
+                self.open_export_working_patch_prompt(false);
+            }
+            PaletteCommand::ExportArchive => {
+                let tree_ish = self.repo_state.as_ref().and_then(|r| r.branch.clone()).unwrap_or_else(|| "HEAD".to_string());
+                self.open_export_archive_prompt(&tree_ish);
             }
         }
     }
@@ -4577,6 +4676,9 @@ impl CtrlGitApp {
                 ctx.copy_text(name.clone());
                 self.set_status(format!("Copied branch name: {name}"));
             }
+            BranchAction::ExportArchive(name) => {
+                self.open_export_archive_prompt(&name);
+            }
             BranchAction::Delete(name) => self.delete_local_branch(name),
             BranchAction::ForceDeletePrompt(name) => {
                 self.prompt_modal = Some(PromptModal::DeleteBranchConfirm { name, unmerged: true });
@@ -5298,6 +5400,24 @@ impl eframe::App for CtrlGitApp {
                     self.clone_repo_modal.finish_error(Some(err.clone()));
                     self.set_status(format!("Clone failed: {}", err));
                 }
+            }
+            ctx.request_repaint();
+        }
+
+        while let Ok(path) = self.patch_file_pick_rx.try_recv() {
+            let path_str = path.to_string_lossy().to_string();
+            match &mut self.prompt_modal {
+                Some(PromptModal::ExportPatch { output_path, .. }) => {
+                    *output_path = path_str;
+                }
+                Some(PromptModal::ApplyPatch { patch_path, check_result, .. }) => {
+                    *patch_path = path_str;
+                    *check_result = None;
+                }
+                Some(PromptModal::ExportArchive { output_path, .. }) => {
+                    *output_path = path_str;
+                }
+                _ => {}
             }
             ctx.request_repaint();
         }
@@ -6387,6 +6507,15 @@ impl eframe::App for CtrlGitApp {
                             SidebarAction::PruneRemote(name) => self.prune_remote_named(&name),
                             SidebarAction::FetchRemote(name) => self.fetch_remote_named(&name, false),
                             SidebarAction::PruneAllRemotes => self.prune_all_remotes(),
+                            SidebarAction::ExportArchive(tree_ish) => {
+                                self.open_export_archive_prompt(&tree_ish);
+                            }
+                            SidebarAction::ApplyPatchPrompt => {
+                                self.open_apply_patch_prompt();
+                            }
+                            SidebarAction::ExportWorkingPatchPrompt => {
+                                self.open_export_working_patch_prompt(false);
+                            }
                             SidebarAction::AddRepoPrompt => {
                                 spawn_safe_folder_dialog(self.folder_pick_tx.clone(), Some(PathBuf::from(&self.repo_root)));
                             }
@@ -7605,6 +7734,19 @@ impl eframe::App for CtrlGitApp {
                                 GraphAction::DiscardAll => {
                                     self.request_destructive(DestructiveAction::DiscardAll);
                                 }
+                                GraphAction::ExportCommitPatch(hash) => {
+                                    let subject = self.repo_state.as_ref().and_then(|repo| repo.rows.iter().find(|r| r.hash == hash)).map(|r| r.subject.clone()).unwrap_or_else(|| "commit".to_string());
+                                    self.open_export_commit_patch_prompt(&hash, &subject);
+                                }
+                                GraphAction::ExportWorkingPatch(staged) => {
+                                    self.open_export_working_patch_prompt(staged);
+                                }
+                                GraphAction::ExportArchive(tree_ish) => {
+                                    self.open_export_archive_prompt(&tree_ish);
+                                }
+                                GraphAction::ApplyPatch => {
+                                    self.open_apply_patch_prompt();
+                                }
                                 GraphAction::CherryPick(hashes) => {
                                     if !self.ask_merge_parent(false, &hashes) {
                                         self.open_cherry_pick_editor(&hashes);
@@ -7751,6 +7893,7 @@ impl eframe::App for CtrlGitApp {
             line_ending,
             active_operation.as_deref(),
             &self.clone_dest_pick_tx,
+            &self.patch_file_pick_tx,
             &mut run,
         );
         match run {
@@ -8121,6 +8264,7 @@ fn render_prompt_modal(
     line_ending: LineEnding,
     active_operation: Option<&str>,
     folder_pick_tx: &crossbeam_channel::Sender<PathBuf>,
+    patch_file_pick_tx: &crossbeam_channel::Sender<PathBuf>,
     run: &mut Option<DialogRun>,
 ) -> Option<String> {
     let mut status_update = None;
@@ -8146,6 +8290,9 @@ fn render_prompt_modal(
                 DestructiveAction::ClearStashes => "Clear All Stashes",
             },
             PromptModal::LocallyIgnoredFiles { .. } => "Locally Ignored Files (update-index)",
+            PromptModal::ExportPatch { .. } => "Export Patch",
+            PromptModal::ApplyPatch { .. } => "Apply Patch from File",
+            PromptModal::ExportArchive { .. } => "Export Archive",
             PromptModal::AddSubmodule { .. } => "Add Submodule",
             PromptModal::DeinitSubmoduleConfirm { .. } => "Deinitialize Submodule",
             PromptModal::CreateBranch { .. } => "Create Branch",
@@ -9606,6 +9753,272 @@ Commits on your local branches will not be affected."
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.button("Close").clicked() {
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::ExportPatch { rev, description, output_path } => {
+                        ui.label(egui::RichText::new("Export Git changeset formatted as a unified patch file.").color(text_dim()));
+                        ui.add_space(6.0);
+
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Target:").strong());
+                            ui.label(description.as_str());
+                        });
+                        ui.add_space(6.0);
+
+                        ui.label("Patch destination file path:");
+                        ui.horizontal(|ui| {
+                            let text_resp = ui.add(egui::TextEdit::singleline(output_path).desired_width(ui.available_width() - 80.0));
+                            if focus_now {
+                                text_resp.request_focus();
+                            }
+                            if ui.button("Browse...").clicked() {
+                                let default_name = std::path::Path::new(output_path.as_str())
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("changes.patch");
+                                crate::dialog::spawn_safe_save_file_dialog(
+                                    patch_file_pick_tx.clone(),
+                                    Some(PathBuf::from(repo_root)),
+                                    default_name,
+                                    "Save Patch File",
+                                );
+                            }
+                        });
+
+                        let can_export = !output_path.trim().is_empty();
+
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_export {
+                            let r = rev.clone();
+                            let out = output_path.trim().to_string();
+                            *run = DialogRun::job(queue(format!("Exporting patch to '{out}'"), None, move |root| {
+                                let path = std::path::Path::new(&out);
+                                if r == "WORKING" {
+                                    ctrlgit_core::ops::export_working_patch(root, false, path)
+                                } else if r == "STAGED" {
+                                    ctrlgit_core::ops::export_working_patch(root, true, path)
+                                } else {
+                                    ctrlgit_core::ops::export_commit_patch(root, &r, path)
+                                }
+                                .map(|p| format!("Exported patch to {}", p.display()))
+                                .map_err(|e| format!("Failed to export patch: {e}"))
+                            }));
+                            close = true;
+                        }
+
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn = ui.add_enabled(can_export, egui::Button::new("Export Patch"));
+                                if btn.clicked() {
+                                    let r = rev.clone();
+                                    let out = output_path.trim().to_string();
+                                    *run = DialogRun::job(queue(format!("Exporting patch to '{out}'"), None, move |root| {
+                                        let path = std::path::Path::new(&out);
+                                        if r == "WORKING" {
+                                            ctrlgit_core::ops::export_working_patch(root, false, path)
+                                        } else if r == "STAGED" {
+                                            ctrlgit_core::ops::export_working_patch(root, true, path)
+                                        } else {
+                                            ctrlgit_core::ops::export_commit_patch(root, &r, path)
+                                        }
+                                        .map(|p| format!("Exported patch to {}", p.display()))
+                                        .map_err(|e| format!("Failed to export patch: {e}"))
+                                    }));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::ApplyPatch { patch_path, as_commit, three_way, index, check_result } => {
+                        ui.label(egui::RichText::new("Apply a patch file generated by git format-patch or git diff.").color(text_dim()));
+                        ui.add_space(6.0);
+
+                        ui.label("Patch file path:");
+                        ui.horizontal(|ui| {
+                            let text_resp = ui.add(egui::TextEdit::singleline(patch_path).desired_width(ui.available_width() - 80.0).hint_text("Path to .patch or .diff file"));
+                            if focus_now {
+                                text_resp.request_focus();
+                            }
+                            if ui.button("Browse...").clicked() {
+                                crate::dialog::spawn_safe_file_dialog(
+                                    patch_file_pick_tx.clone(),
+                                    Some(PathBuf::from(repo_root)),
+                                    "Select Patch File",
+                                );
+                            }
+                        });
+
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new("Application Mode:").strong());
+                        ui.horizontal(|ui| {
+                            if ui.radio(!*as_commit, "Apply to Working Copy (git apply)").clicked() {
+                                *as_commit = false;
+                            }
+                            if ui.radio(*as_commit, "Apply as Commit (git am)").clicked() {
+                                *as_commit = true;
+                            }
+                        });
+
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Options:").strong());
+                        ui.checkbox(three_way, "3-Way Merge fallback (--3way)");
+                        if !*as_commit {
+                            ui.checkbox(index, "Stage changes into index (--index)");
+                        }
+
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            let test_enabled = !patch_path.trim().is_empty();
+                            if ui.add_enabled(test_enabled, egui::Button::new("Test Patch Cleanliness (apply --check)")).clicked() {
+                                let p = std::path::PathBuf::from(patch_path.trim());
+                                let root = repo_root.to_string();
+                                *check_result = Some(ctrlgit_core::ops::check_patch(&root, &p).map_err(|e| e.to_string()));
+                            }
+                        });
+
+                        if let Some(res) = check_result {
+                            ui.add_space(4.0);
+                            match res {
+                                Ok(()) => {
+                                    ui.label(egui::RichText::new("✓ Patch applies cleanly without conflicts.").color(success()).strong());
+                                }
+                                Err(err) => {
+                                    ui.label(egui::RichText::new(format!("⚠ Patch test failed:
+{err}")).color(danger()));
+                                }
+                            }
+                        }
+
+                        let can_apply = !patch_path.trim().is_empty();
+
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_apply {
+                            let p = std::path::PathBuf::from(patch_path.trim());
+                            let c = *as_commit;
+                            let tw = *three_way;
+                            let idx = *index;
+                            *run = DialogRun::job(queue(format!("Applying patch from {}", p.display()), None, move |root| {
+                                if c {
+                                    ctrlgit_core::ops::am_patch(root, &p, tw)
+                                } else {
+                                    ctrlgit_core::ops::apply_patch(root, &p, tw, idx)
+                                }
+                                .map_err(|e| format!("Failed to apply patch: {e}"))
+                            }));
+                            close = true;
+                        }
+
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn = ui.add_enabled(can_apply, egui::Button::new("Apply Patch"));
+                                if btn.clicked() {
+                                    let p = std::path::PathBuf::from(patch_path.trim());
+                                    let c = *as_commit;
+                                    let tw = *three_way;
+                                    let idx = *index;
+                                    *run = DialogRun::job(queue(format!("Applying patch from {}", p.display()), None, move |root| {
+                                        if c {
+                                            ctrlgit_core::ops::am_patch(root, &p, tw)
+                                        } else {
+                                            ctrlgit_core::ops::apply_patch(root, &p, tw, idx)
+                                        }
+                                        .map_err(|e| format!("Failed to apply patch: {e}"))
+                                    }));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::ExportArchive { tree_ish, output_path, prefix, format_is_tar_gz } => {
+                        ui.label(egui::RichText::new("Export repository tree at a specific commit or branch as a compressed archive.").color(text_dim()));
+                        ui.add_space(6.0);
+
+                        ui.label("Revision / Tree-ish to archive:");
+                        ui.add(egui::TextEdit::singleline(tree_ish).desired_width(f32::INFINITY).hint_text("HEAD, branch name, tag, or commit hash"));
+
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Archive Format:").strong());
+                        ui.horizontal(|ui| {
+                            if ui.radio(!*format_is_tar_gz, "ZIP (.zip)").clicked() {
+                                *format_is_tar_gz = false;
+                                if output_path.ends_with(".tar.gz") {
+                                    *output_path = format!("{}.zip", &output_path[..output_path.len() - 7]);
+                                }
+                            }
+                            if ui.radio(*format_is_tar_gz, "Tarball (.tar.gz)").clicked() {
+                                *format_is_tar_gz = true;
+                                if output_path.ends_with(".zip") {
+                                    *output_path = format!("{}.tar.gz", &output_path[..output_path.len() - 4]);
+                                }
+                            }
+                        });
+
+                        ui.add_space(6.0);
+                        ui.label("Archive root prefix (optional):");
+                        ui.add(egui::TextEdit::singleline(prefix).desired_width(f32::INFINITY).hint_text("e.g. project-v1.0/"));
+
+                        ui.add_space(6.0);
+                        ui.label("Output archive destination path:");
+                        ui.horizontal(|ui| {
+                            let text_resp = ui.add(egui::TextEdit::singleline(output_path).desired_width(ui.available_width() - 80.0));
+                            if focus_now {
+                                text_resp.request_focus();
+                            }
+                            if ui.button("Browse...").clicked() {
+                                let default_name = std::path::Path::new(output_path.as_str())
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or(if *format_is_tar_gz { "archive.tar.gz" } else { "archive.zip" });
+                                crate::dialog::spawn_safe_save_file_dialog(
+                                    patch_file_pick_tx.clone(),
+                                    Some(PathBuf::from(repo_root)),
+                                    default_name,
+                                    "Save Archive File",
+                                );
+                            }
+                        });
+
+                        let can_export = !tree_ish.trim().is_empty() && !output_path.trim().is_empty();
+
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_export {
+                            let t = tree_ish.trim().to_string();
+                            let out = output_path.trim().to_string();
+                            let pfx = prefix.trim().to_string();
+                            let pfx_opt = if pfx.is_empty() { None } else { Some(pfx) };
+                            *run = DialogRun::job(queue(format!("Exporting archive to '{out}'"), None, move |root| {
+                                ctrlgit_core::ops::export_archive(root, &t, std::path::Path::new(&out), pfx_opt.as_deref())
+                                    .map(|p| format!("Exported archive to {}", p.display()))
+                                    .map_err(|e| format!("Failed to export archive: {e}"))
+                            }));
+                            close = true;
+                        }
+
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn = ui.add_enabled(can_export, egui::Button::new("Export Archive"));
+                                if btn.clicked() {
+                                    let t = tree_ish.trim().to_string();
+                                    let out = output_path.trim().to_string();
+                                    let pfx = prefix.trim().to_string();
+                                    let pfx_opt = if pfx.is_empty() { None } else { Some(pfx) };
+                                    *run = DialogRun::job(queue(format!("Exporting archive to '{out}'"), None, move |root| {
+                                        ctrlgit_core::ops::export_archive(root, &t, std::path::Path::new(&out), pfx_opt.as_deref())
+                                            .map(|p| format!("Exported archive to {}", p.display()))
+                                            .map_err(|e| format!("Failed to export archive: {e}"))
+                                    }));
                                     close = true;
                                 }
                             });

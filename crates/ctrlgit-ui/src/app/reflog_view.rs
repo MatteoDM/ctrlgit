@@ -36,6 +36,8 @@ pub enum ReflogAction {
     Reset { hash: String, mode: &'static str },
     CopyHash(String),
     CopySelector(String),
+    ExportPatch(String),
+    ExportArchive(String),
     Refresh,
 }
 
@@ -323,6 +325,15 @@ impl CtrlGitApp {
                                     }
                                 });
                                 ui.separator();
+                                if ui.button("Export Entry as Patch...").clicked() {
+                                    requested_action = Some(ReflogAction::ExportPatch(full_h.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Export Entry as Archive...").clicked() {
+                                    requested_action = Some(ReflogAction::ExportArchive(full_h.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
                                 if ui.button("Copy Commit Hash").clicked() {
                                     requested_action = Some(ReflogAction::CopyHash(full_h.clone()));
                                     ui.close();
@@ -372,6 +383,12 @@ impl CtrlGitApp {
                 ReflogAction::CopySelector(sel) => {
                     ui.ctx().copy_text(sel.clone());
                     self.set_status(format!("Copied reflog selector: {sel}"));
+                }
+                ReflogAction::ExportPatch(hash) => {
+                    self.open_export_commit_patch_prompt(&hash, "reflog entry");
+                }
+                ReflogAction::ExportArchive(hash) => {
+                    self.open_export_archive_prompt(&hash);
                 }
                 ReflogAction::Refresh => {
                     self.reflog_state.dirty = true;

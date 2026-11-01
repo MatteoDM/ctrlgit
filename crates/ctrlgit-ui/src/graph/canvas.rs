@@ -298,6 +298,10 @@ pub enum GraphAction {
     StageAll,
     UnstageAll,
     DiscardAll,
+    ExportCommitPatch(String),
+    ExportWorkingPatch(bool),
+    ExportArchive(String),
+    ApplyPatch,
     LoadMore,
     /// An action on one local branch, from its label's menu or a drag and drop.
     Branch(BranchAction),
@@ -1131,6 +1135,17 @@ pub fn render_graph_canvas(
                                 ui.close();
                             }
                         }
+                        ui.separator();
+                        if repo.changes > 0 {
+                            if ui.button("Export Working Changes as Patch...").clicked() {
+                                requested_action = Some(GraphAction::ExportWorkingPatch(false));
+                                ui.close();
+                            }
+                        }
+                        if ui.button("Apply Patch from File...").clicked() {
+                            requested_action = Some(GraphAction::ApplyPatch);
+                            ui.close();
+                        }
                     });
 
                     let painter = ui.painter();
@@ -1718,6 +1733,16 @@ pub fn render_graph_canvas(
                         });
                         ui.separator();
                     }
+                    ui.separator();
+                    if ui.button("Export Commit as Patch...").clicked() {
+                        requested_action = Some(GraphAction::ExportCommitPatch(row.hash.clone()));
+                        ui.close();
+                    }
+                    if ui.button("Export Commit as Archive...").clicked() {
+                        requested_action = Some(GraphAction::ExportArchive(row.hash.clone()));
+                        ui.close();
+                    }
+                    ui.separator();
                     if ui.button("Copy Commit Hash (SHA)").clicked() {
                         requested_action = Some(GraphAction::CopySha(row.hash.clone()));
                         ui.close();

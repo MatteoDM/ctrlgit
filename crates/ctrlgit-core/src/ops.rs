@@ -5496,3 +5496,135 @@ pub fn read_reflog(root: &str, target_ref: Option<&str>, max_count: usize) -> Ap
     let out = git_exec(root, &args)?;
     Ok(crate::git::parse::parse_reflog(&out))
 }
+
+/// Exports a commit as a formatted patch file (`git format-patch -1 <rev>`).
+/// If `output_path` is a directory, writes into that directory; if it is a file path, writes to that file.
+pub fn export_commit_patch(root: &str, rev: &str, output_path: &Path) -> AppResult<PathBuf> {
+    let rev = rev.trim();
+    if rev.is_empty() {
+        return Err(AppError::General("Commit revision cannot be empty".to_string()));
+    }
+    if output_path.is_dir() {
+        let out_str = git_exec(root, &["format-patch", "-1", rev, "-o", &output_path.to_string_lossy()])?;
+        let written = out_str
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| output_path.join(format!("{}.patch", &rev[..rev.len().min(8)])));
+        Ok(written)
+    } else {
+        if let Some(parent) = output_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let patch_bytes = git_exec_bytes(root, &["format-patch", "-1", rev, "--stdout"])?;
+        std::fs::write(output_path, patch_bytes)?;
+        Ok(output_path.to_path_buf())
+    }
+}
+
+/// Exports uncommitted working tree changes as a unified binary patch.
+pub fn export_working_patch(root: &str, staged_only: bool, output_path: &Path) -> AppResult<PathBuf> {
+    if let Some(parent) = output_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let patch_bytes = if staged_only {
+        git_exec_bytes(root, &["diff", "--cached", "--binary"])?
+    } else {
+        git_exec_bytes(root, &["diff", "HEAD", "--binary"])
+            .or_else(|_| git_exec_bytes(root, &["diff", "--binary"]))?
+    };
+    std::fs::write(output_path, patch_bytes)?;
+    Ok(output_path.to_path_buf())
+}
+
+/// Verifies whether a patch file applies cleanly without making changes (`git apply --check`).
+pub fn check_patch(root: &str, patch_path: &Path) -> AppResult<()> {
+    let patch_str = patch_path.to_string_lossy();
+    let (_, stderr) = crate::git::exec::git_exec_with_stderr(root, &["apply", "--check", &patch_str])?;
+    if !stderr.trim().is_empty() {
+        return Err(AppError::GitError(stderr.trim().to_string()));
+    }
+    Ok(())
+}
+
+/// Applies a patch to the working copy or index (`git apply [--3way] [--index] <patch>`).
+pub fn apply_patch(root: &str, patch_path: &Path, three_way: bool, index: bool) -> AppResult<String> {
+    let mut args = vec!["apply".to_string()];
+    if three_way {
+        args.push("--3way".to_string());
+    }
+    if index {
+        args.push("--index".to_string());
+    }
+    args.push(patch_path.to_string_lossy().to_string());
+    let (stdout, stderr) = crate::git::exec::git_exec_with_stderr(root, &args)?;
+    if !stderr.trim().is_empty() {
+        return Err(AppError::GitError(stderr.trim().to_string()));
+    }
+    Ok(if stdout.trim().is_empty() {
+        format!("Patch applied successfully from {}", patch_path.display())
+    } else {
+        stdout
+    })
+}
+
+/// Applies a mailbox/format-patch patch as a commit (`git am [--3way] <patch>`).
+pub fn am_patch(root: &str, patch_path: &Path, three_way: bool) -> AppResult<String> {
+    let mut args = vec!["am".to_string()];
+    if three_way {
+        args.push("--3way".to_string());
+    }
+    args.push(patch_path.to_string_lossy().to_string());
+    let (stdout, stderr) = crate::git::exec::git_exec_with_stderr(root, &args)?;
+    if !stderr.trim().is_empty() && stdout.trim().is_empty() {
+        return Err(AppError::GitError(stderr.trim().to_string()));
+    }
+    Ok(if stdout.trim().is_empty() {
+        format!("Patch committed successfully from {}", patch_path.display())
+    } else {
+        stdout
+    })
+}
+
+/// Exports a repository commit or tree-ish as a compressed archive (`git archive`).
+/// Supports `.zip`, `.tar.gz`, `.tgz`, `.tar`.
+pub fn export_archive(
+    root: &str,
+    tree_ish: &str,
+    output_path: &Path,
+    prefix: Option<&str>,
+) -> AppResult<PathBuf> {
+    let tree_ish = tree_ish.trim();
+    if tree_ish.is_empty() {
+        return Err(AppError::General("Tree-ish revision cannot be empty".to_string()));
+    }
+    if let Some(parent) = output_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let out_str = output_path.to_string_lossy();
+    let fmt = if out_str.ends_with(".tar.gz") || out_str.ends_with(".tgz") {
+        "tar.gz"
+    } else if out_str.ends_with(".tar") {
+        "tar"
+    } else {
+        "zip"
+    };
+
+    let mut args = vec![
+        "archive".to_string(),
+        format!("--format={fmt}"),
+        format!("--output={out_str}"),
+    ];
+    if let Some(pfx) = prefix {
+        let p = pfx.trim();
+        if !p.is_empty() {
+            let normalized = if p.ends_with("/") { p.to_string() } else { format!("{p}/") };
+            args.push(format!("--prefix={normalized}"));
+        }
+    }
+    args.push(tree_ish.to_string());
+
+    git_exec(root, &args)?;
+    Ok(output_path.to_path_buf())
+}

@@ -8164,3 +8164,96 @@ fn e2e_reflog_explorer() {
         assert_eq!(d.app.active_tab, AppTab::Graph);
     });
 }
+
+#[test]
+fn e2e_export_import_patch_and_archive() {
+    run_isolated("e2e_export_import_patch_and_archive", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit Patch E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+
+        // Commit 1
+        fs::write(repo.join("file1.txt"), "hello world\n").unwrap();
+        git(&repo, &["add", "file1.txt"]);
+        git(&repo, &["commit", "-qm", "initial commit"]);
+
+        // Commit 2
+        fs::write(repo.join("file2.txt"), "awesome feature\n").unwrap();
+        git(&repo, &["add", "file2.txt"]);
+        git(&repo, &["commit", "-qm", "add file2 feature"]);
+
+        // Working change so Driver::open succeeds
+        fs::write(repo.join("uncommitted.txt"), "work in progress\n").unwrap();
+
+        let mut d = Driver::open(&repo);
+        d.settle();
+
+        // 1. Test Export Commit as Patch modal
+        d.app.open_export_commit_patch_prompt("HEAD", "add file2 feature");
+        d.settle();
+        assert!(d.has("Export Patch"), "expected Export Patch modal");
+        assert!(d.has("add file2 feature"), "expected target description");
+
+        // Set target output path and click Export Patch
+        let target_patch = area.join("exported_feature.patch");
+        if let Some(crate::app::PromptModal::ExportPatch { ref mut output_path, .. }) = d.app.prompt_modal {
+            *output_path = target_patch.to_string_lossy().to_string();
+        }
+        d.settle();
+        d.click_label("Export Patch");
+        d.settle();
+        assert!(target_patch.exists(), "target patch file must have been created on disk");
+        let patch_text = fs::read_to_string(&target_patch).unwrap();
+        assert!(patch_text.contains("Subject: [PATCH] add file2 feature"));
+        assert!(patch_text.contains("awesome feature"));
+
+        // 2. Test Export Archive modal
+        d.app.open_export_archive_prompt("HEAD");
+        d.settle();
+        assert!(d.has("Export Archive"), "expected Export Archive modal");
+        assert!(d.has("Archive Format:"), "expected Archive Format radio group");
+
+        let target_archive = area.join("repo_archive.zip");
+        if let Some(crate::app::PromptModal::ExportArchive { ref mut output_path, .. }) = d.app.prompt_modal {
+            *output_path = target_archive.to_string_lossy().to_string();
+        }
+        d.settle();
+        d.click_label("Export Archive");
+        d.settle();
+        assert!(target_archive.exists(), "target archive must have been created on disk");
+        assert!(fs::metadata(&target_archive).unwrap().len() > 0, "archive must not be empty");
+
+        // 3. Test Apply Patch modal
+        // Reset to commit 1 so commit 2 / file2 is gone
+        git(&repo, &["reset", "--hard", "HEAD~1"]);
+        assert!(!repo.join("file2.txt").exists(), "file2 should be gone after hard reset");
+
+        d.app.open_apply_patch_prompt();
+        d.settle();
+        assert!(d.has("Apply Patch from File"), "expected Apply Patch modal");
+        assert!(d.has("Application Mode:"), "expected Application Mode section");
+
+        // Set patch path and switch to Apply as Commit (git am)
+        if let Some(crate::app::PromptModal::ApplyPatch { ref mut patch_path, ref mut as_commit, .. }) = d.app.prompt_modal {
+            *patch_path = target_patch.to_string_lossy().to_string();
+            *as_commit = true;
+        }
+        d.settle();
+
+        // Test cleanliness check button
+        d.click_label("Test Patch Cleanliness (apply --check)");
+        d.settle();
+        assert!(d.has("✓ Patch applies cleanly without conflicts."), "cleanliness check should succeed");
+
+        // Click Apply Patch
+        d.click_label("Apply Patch");
+        d.settle();
+
+        // Verify git am restored file2.txt
+        assert!(repo.join("file2.txt").exists(), "file2 must be restored by patch apply");
+        assert_eq!(fs::read_to_string(repo.join("file2.txt")).unwrap(), "awesome feature\n");
+    });
+}

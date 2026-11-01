@@ -54,6 +54,10 @@ pub enum SidebarAction {
     PruneRemote(String),
     FetchRemote(String),
     PruneAllRemotes,
+    // Patch & Archive Actions
+    ExportArchive(String),
+    ApplyPatchPrompt,
+    ExportWorkingPatchPrompt,
     // Repo Header & Switcher Actions
     OpenRepo(String),
     AddRepoPrompt,
@@ -1843,6 +1847,11 @@ Push:  {push}"));
                         }
                         if ui.button("🗑 Delete Tag").clicked() {
                             requested_action = Some(SidebarAction::DeleteTag(tag_name.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("📦 Export Tag as Archive...").clicked() {
+                            requested_action = Some(SidebarAction::ExportArchive(tag_name.clone()));
                             ui.close();
                         }
                         ui.separator();

@@ -36,6 +36,7 @@ pub enum BranchAction {
     ExitSolo,
     RenamePrompt(String),
     CopyName(String),
+    ExportArchive(String),
     Delete(String),
     ForceDeletePrompt(String),
     /// `source` was dropped on local branch `target`: open the drop menu there.
@@ -460,6 +461,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
     ui.separator();
     item(ui, "✏ Rename Branch...".into(), BranchAction::RenamePrompt(name.clone()));
     item(ui, "📋 Copy Branch Name".into(), BranchAction::CopyName(name.clone()));
+    item(ui, "📦 Export Branch as Archive...".into(), BranchAction::ExportArchive(name.clone()));
     if !branch.current {
         ui.separator();
         item(ui, "🗑 Delete Branch".into(), BranchAction::Delete(name.clone()));

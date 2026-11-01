@@ -710,3 +710,85 @@ fn test_read_reflog_parsing_and_execution() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_patch_and_archive_ops() {
+    let dir = std::env::temp_dir().join(format!("ctrlgit_test_patch_archive_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let root = dir.to_str().unwrap();
+    let run_git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {:?} failed", args);
+    };
+
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.name", "Patch Tester"]);
+    run_git(&["config", "user.email", "patch@tester.org"]);
+
+    std::fs::write(dir.join("file1.txt"), "initial content
+").unwrap();
+    run_git(&["add", "file1.txt"]);
+    run_git(&["commit", "-m", "Initial commit"]);
+
+    std::fs::write(dir.join("file2.txt"), "feature content
+").unwrap();
+    run_git(&["add", "file2.txt"]);
+    run_git(&["commit", "-m", "Add file2"]);
+
+    // 1. Export commit patch
+    let patch_file = dir.join("commit2.patch");
+    ctrlgit_core::ops::export_commit_patch(root, "HEAD", &patch_file).unwrap();
+    assert!(patch_file.exists(), "patch file must exist");
+    let patch_content = std::fs::read_to_string(&patch_file).unwrap();
+    assert!(patch_content.contains("Subject: [PATCH] Add file2"), "patch must contain subject");
+    assert!(patch_content.contains("feature content"), "patch must contain diff");
+
+    // 2. Export archive
+    let zip_file = dir.join("repo.zip");
+    ctrlgit_core::ops::export_archive(root, "HEAD", &zip_file, Some("my-project")).unwrap();
+    assert!(zip_file.exists(), "zip archive must exist");
+    assert!(std::fs::metadata(&zip_file).unwrap().len() > 0, "zip archive cannot be empty");
+
+    let tar_file = dir.join("repo.tar.gz");
+    ctrlgit_core::ops::export_archive(root, "HEAD", &tar_file, None).unwrap();
+    assert!(tar_file.exists(), "tar archive must exist");
+
+    // 3. Test working patch export and apply
+    std::fs::write(dir.join("file1.txt"), "modified content
+").unwrap();
+    let work_patch = dir.join("working.patch");
+    ctrlgit_core::ops::export_working_patch(root, false, &work_patch).unwrap();
+    assert!(work_patch.exists());
+    let work_patch_content = std::fs::read_to_string(&work_patch).unwrap();
+    assert!(work_patch_content.contains("modified content"));
+
+    // Reset modified file back to clean state
+    run_git(&["checkout", "--", "file1.txt"]);
+    assert_eq!(std::fs::read_to_string(dir.join("file1.txt")).unwrap(), "initial content
+");
+
+    // Check patch cleanly
+    ctrlgit_core::ops::check_patch(root, &work_patch).unwrap();
+
+    // Apply patch to working copy
+    ctrlgit_core::ops::apply_patch(root, &work_patch, false, false).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("file1.txt")).unwrap(), "modified content
+");
+
+    // 4. Test am_patch
+    run_git(&["checkout", "--", "file1.txt"]);
+    run_git(&["reset", "--hard", "HEAD~1"]);
+    assert!(!dir.join("file2.txt").exists());
+    ctrlgit_core::ops::am_patch(root, &patch_file, true).unwrap();
+    assert!(dir.join("file2.txt").exists());
+    assert_eq!(std::fs::read_to_string(dir.join("file2.txt")).unwrap(), "feature content
+");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
