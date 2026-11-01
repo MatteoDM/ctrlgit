@@ -53,6 +53,7 @@ pub enum PullRequestState {
 }
 
 impl PullRequestState {
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s.to_ascii_uppercase().as_str() {
             "OPEN" | "OPENED" => PullRequestState::Open,

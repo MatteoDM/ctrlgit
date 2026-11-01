@@ -121,12 +121,12 @@ impl AiConfig {
         if !trimmed.is_empty() {
             return trimmed.to_string();
         }
-        if let Some(var) = self.provider.env_var_key() {
-            if let Ok(val) = std::env::var(var) {
-                let v = val.trim();
-                if !v.is_empty() {
-                    return v.to_string();
-                }
+        if let Some(var) = self.provider.env_var_key()
+            && let Ok(val) = std::env::var(var)
+        {
+            let v = val.trim();
+            if !v.is_empty() {
+                return v.to_string();
             }
         }
         String::new()
@@ -174,8 +174,8 @@ pub fn split_commit_message(raw: &str) -> (String, String) {
     // Strip markdown code fences if model enclosed it
     let clean = if trimmed.starts_with("```") {
         let lines: Vec<&str> = trimmed.lines().collect();
-        let start = if lines.first().map_or(false, |l| l.starts_with("```")) { 1 } else { 0 };
-        let end = if lines.last().map_or(false, |l| l.starts_with("```")) { lines.len().saturating_sub(1) } else { lines.len() };
+        let start = if lines.first().is_some_and(|l| l.starts_with("```")) { 1 } else { 0 };
+        let end = if lines.last().is_some_and(|l| l.starts_with("```")) { lines.len().saturating_sub(1) } else { lines.len() };
         if start < end {
             lines[start..end].join("\n").trim().to_string()
         } else {

@@ -8576,7 +8576,7 @@ fn e2e_ai_commit_assistant_config_and_actions() {
 
         assert_eq!(d.app.inspector_state.commit_message, mock_summary);
         assert_eq!(d.app.inspector_state.commit_description, mock_desc);
-        assert_eq!(d.app.ai_generating, false);
+        assert!(!d.app.ai_generating);
     });
 }
 
