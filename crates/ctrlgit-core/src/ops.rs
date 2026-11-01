@@ -812,8 +812,9 @@ pub fn stash_push_with_options(
         )));
     }
 
+    let has_paths = paths.is_some_and(|p| !p.is_empty());
     let mut args = vec!["stash", "push"];
-    if staged {
+    if staged && !has_paths {
         args.push("--staged");
     } else if include_untracked {
         args.push("--include-untracked");

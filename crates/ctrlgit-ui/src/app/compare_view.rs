@@ -826,6 +826,33 @@ impl CtrlGitApp {
             "compare_actions",
             150.0,
             |ui| {
+                if let Some(target_path) = self
+                    .compare_selected_file
+                    .as_ref()
+                    .or_else(|| self.compare_files.first())
+                    .map(|f| f.path.clone())
+                {
+                    if codicon_icon_button(ui, Codicon::Filter, 14.0, "Filter Graph by this File")
+                        .clicked()
+                    {
+                        self.set_graph_path_filter(Some(target_path.clone()));
+                        self.active_tab = AppTab::Graph;
+                    }
+                    if codicon_icon_button(
+                        ui,
+                        Codicon::FolderOpen,
+                        14.0,
+                        "Reveal in File Manager (Open in Folder)",
+                    )
+                    .clicked()
+                    {
+                        self.reveal_path_in_folder(&target_path);
+                    }
+                    if codicon_icon_button(ui, Codicon::Edit, 14.0, "Edit Selected File in Editor").clicked() {
+                        self.open_file_in_editor(target_path);
+                    }
+                    ui.separator();
+                }
                 let is_split = self.inspector_state.diff_mode == DiffMode::SideBySide;
                 if codicon_icon_toggle_button(
                     ui,
@@ -1067,10 +1094,13 @@ impl CtrlGitApp {
 
     /// One file of the stream: its header and, unless collapsed, its diff.
     fn render_compare_file(&mut self, ui: &mut egui::Ui, idx: usize, mode: DiffMode) {
-        let file = &self.compare_files[idx];
+        let file = self.compare_files[idx].clone();
         let file_path = file.path.as_str();
         let is_collapsed = self.compare_collapsed_files.contains(file_path);
         let mut toggle = false;
+        let mut action_edit: Option<String> = None;
+        let mut action_reveal: Option<String> = None;
+        let mut action_filter: Option<String> = None;
         ui.push_id(file_path, |ui| {
             let (h_rect, h_resp) = ui.allocate_exact_size(
                 vec2(ui.available_width().max(640.0), HEADER_H),
@@ -1103,7 +1133,8 @@ impl CtrlGitApp {
                 vec2(16.0, 16.0),
             );
             paint_file_status(ui.painter(), b_r, &file.status);
-            // File path, shortened to the header's width
+            let right_edge = h_rect.right().min(ui.clip_rect().right());
+            // File path, shortened to the header's width leaving room for quick action icons
             crate::fit::paint_elided(
                 ui.painter(),
                 pos2(h_rect.left() + 48.0, h_rect.center().y),
@@ -1111,12 +1142,55 @@ impl CtrlGitApp {
                 &file.display_path(),
                 font_body(),
                 text_bright(),
-                h_rect.right().min(ui.clip_rect().right()) - 8.0 - (h_rect.left() + 48.0),
+                (right_edge - 76.0 - (h_rect.left() + 48.0)).max(24.0),
             );
-            toggle = h_resp.clicked();
+            let edit_r = Rect::from_center_size(pos2(right_edge - 14.0, h_rect.center().y), vec2(20.0, 20.0));
+            let reveal_r = Rect::from_center_size(pos2(right_edge - 36.0, h_rect.center().y), vec2(20.0, 20.0));
+            let filter_r = Rect::from_center_size(pos2(right_edge - 58.0, h_rect.center().y), vec2(20.0, 20.0));
+            let edit_resp = ui.interact(edit_r, ui.scope_id().with("hdr_edit"), Sense::click()).on_hover_text(format!("Edit '{}' in Editor", file.display_path()));
+            let reveal_resp = ui.interact(reveal_r, ui.scope_id().with("hdr_reveal"), Sense::click()).on_hover_text(format!("Reveal '{}' in Folder", file.display_path()));
+            let filter_resp = ui.interact(filter_r, ui.scope_id().with("hdr_filter"), Sense::click()).on_hover_text(format!("Filter Graph by '{}'", file.display_path()));
+            for (r, resp, icon) in [
+                (edit_r, &edit_resp, Codicon::Edit),
+                (reveal_r, &reveal_resp, Codicon::FolderOpen),
+                (filter_r, &filter_resp, Codicon::Filter),
+            ] {
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, CornerRadius::same(3), bg_hover());
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                paint_codicon(
+                    ui.painter(),
+                    Rect::from_center_size(r.center(), vec2(13.0, 13.0)),
+                    icon,
+                    if resp.hovered() { text_bright() } else { text_muted() },
+                );
+            }
+            if edit_resp.clicked() {
+                action_edit = Some(file_path.to_string());
+            } else if reveal_resp.clicked() {
+                action_reveal = Some(file_path.to_string());
+            } else if filter_resp.clicked() {
+                action_filter = Some(file_path.to_string());
+            } else if h_resp.clicked() {
+                toggle = true;
+            }
             h_resp.context_menu(|ui| {
                 if ui.button(if is_collapsed { "Expand File" } else { "Collapse File" }).clicked() {
                     toggle = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Open in Editor").clicked() {
+                    action_edit = Some(file_path.to_string());
+                    ui.close();
+                }
+                if ui.button("Open in Folder").clicked() {
+                    action_reveal = Some(file_path.to_string());
+                    ui.close();
+                }
+                if ui.button(format!("Filter Graph by '{}'", file_path)).clicked() {
+                    action_filter = Some(file_path.to_string());
                     ui.close();
                 }
                 ui.separator();
@@ -1168,6 +1242,16 @@ impl CtrlGitApp {
             if !self.compare_collapsed_files.remove(&path) {
                 self.compare_collapsed_files.insert(path);
             }
+        }
+        if let Some(path) = action_edit {
+            self.open_file_in_editor(path);
+        }
+        if let Some(path) = action_reveal {
+            self.reveal_path_in_folder(&path);
+        }
+        if let Some(path) = action_filter {
+            self.set_graph_path_filter(Some(path));
+            self.active_tab = AppTab::Graph;
         }
     }
 
@@ -1223,6 +1307,9 @@ impl CtrlGitApp {
         let active_path = self.compare_selected_file.as_ref().map(|f| f.path.clone());
         let mut file_to_select = None;
         let mut folder_to_toggle = None;
+        let mut path_to_edit: Option<String> = None;
+        let mut path_to_reveal: Option<String> = None;
+        let mut path_to_filter: Option<String> = None;
         let Some(list) = self.compare_list.as_mut() else {
             return;
         };
@@ -1252,6 +1339,15 @@ impl CtrlGitApp {
                                         ui.close();
                                     }
                                     ui.separator();
+                                    if ui.button("Open in Folder").clicked() {
+                                        path_to_reveal = Some(path.clone());
+                                        ui.close();
+                                    }
+                                    if ui.button(format!("Filter Graph by Folder '{}'", path)).clicked() {
+                                        path_to_filter = Some(path.clone());
+                                        ui.close();
+                                    }
+                                    ui.separator();
                                     if ui.button("Copy Folder Path").clicked() {
                                         ui.ctx().copy_text(path.clone());
                                         ui.close();
@@ -1262,8 +1358,20 @@ impl CtrlGitApp {
                                 let file = &self.compare_files[*idx];
                                 let selected = active_path.as_deref() == Some(file.path.as_str());
                                 let resp = paint_file_row(ui, name, &file.status, *depth, selected);
-                                if file_row_menu(&resp, file) {
-                                    file_to_select = Some(file.clone());
+                                match file_row_menu(&resp, file) {
+                                    Some(CompareFileMenuAction::JumpToDiff) => {
+                                        file_to_select = Some(file.clone());
+                                    }
+                                    Some(CompareFileMenuAction::OpenInEditor(p)) => {
+                                        path_to_edit = Some(p);
+                                    }
+                                    Some(CompareFileMenuAction::RevealInFolder(p)) => {
+                                        path_to_reveal = Some(p);
+                                    }
+                                    Some(CompareFileMenuAction::FilterGraph(p)) => {
+                                        path_to_filter = Some(p);
+                                    }
+                                    None => {}
                                 }
                             }
                         }
@@ -1279,8 +1387,20 @@ impl CtrlGitApp {
                         let file = &self.compare_files[idx];
                         let selected = active_path.as_deref() == Some(file.path.as_str());
                         let resp = paint_file_row(ui, &file.display_path(), &file.status, 0, selected);
-                        if file_row_menu(&resp, file) {
-                            file_to_select = Some(file.clone());
+                        match file_row_menu(&resp, file) {
+                            Some(CompareFileMenuAction::JumpToDiff) => {
+                                file_to_select = Some(file.clone());
+                            }
+                            Some(CompareFileMenuAction::OpenInEditor(p)) => {
+                                path_to_edit = Some(p);
+                            }
+                            Some(CompareFileMenuAction::RevealInFolder(p)) => {
+                                path_to_reveal = Some(p);
+                            }
+                            Some(CompareFileMenuAction::FilterGraph(p)) => {
+                                path_to_filter = Some(p);
+                            }
+                            None => {}
                         }
                     }
                 });
@@ -1297,6 +1417,16 @@ impl CtrlGitApp {
         if let Some(file) = file_to_select {
             self.compare_jump_to(&file);
             ui.ctx().request_repaint();
+        }
+        if let Some(path) = path_to_edit {
+            self.open_file_in_editor(path);
+        }
+        if let Some(path) = path_to_reveal {
+            self.reveal_path_in_folder(&path);
+        }
+        if let Some(path) = path_to_filter {
+            self.set_graph_path_filter(Some(path));
+            self.active_tab = AppTab::Graph;
         }
     }
 }
@@ -1381,12 +1511,35 @@ fn paint_file_row(ui: &mut egui::Ui, name: &str, status: &str, depth: usize, sel
     resp
 }
 
-/// A file row's right-click menu; true when the row was clicked or "Go to Diff" chosen.
-fn file_row_menu(resp: &egui::Response, file: &FileChange) -> bool {
-    let mut open = resp.clicked();
+enum CompareFileMenuAction {
+    JumpToDiff,
+    OpenInEditor(String),
+    RevealInFolder(String),
+    FilterGraph(String),
+}
+
+/// A file row's right-click menu.
+fn file_row_menu(resp: &egui::Response, file: &FileChange) -> Option<CompareFileMenuAction> {
+    let mut action = if resp.clicked() {
+        Some(CompareFileMenuAction::JumpToDiff)
+    } else {
+        None
+    };
     resp.context_menu(|ui| {
         if ui.button("Go to Diff").clicked() {
-            open = true;
+            action = Some(CompareFileMenuAction::JumpToDiff);
+            ui.close();
+        }
+        if ui.button("Open in Editor").clicked() {
+            action = Some(CompareFileMenuAction::OpenInEditor(file.path.clone()));
+            ui.close();
+        }
+        if ui.button("Open in Folder").clicked() {
+            action = Some(CompareFileMenuAction::RevealInFolder(file.path.clone()));
+            ui.close();
+        }
+        if ui.button(format!("Filter Graph by '{}'", file.path)).clicked() {
+            action = Some(CompareFileMenuAction::FilterGraph(file.path.clone()));
             ui.close();
         }
         ui.separator();
@@ -1395,7 +1548,7 @@ fn file_row_menu(resp: &egui::Response, file: &FileChange) -> bool {
             ui.close();
         }
     });
-    open
+    action
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use crate::branch_menu::{BranchAction, branch_drag_and_drop, local_branch_menu};
 use crate::icons::*;
-use crate::inspector::file_tree::{TreeNode, render_repo_tree_node};
+use crate::inspector::file_tree::{RepoTreeAction, TreeNode, render_repo_tree_node_actions};
 use crate::theme::*;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use ctrlgit_core::config::CtrlGitConfig;
@@ -79,6 +79,8 @@ pub enum SidebarAction {
     CopyPullRequestUrl(String),
     // File Explorer Actions
     OpenFile(String),
+    EditFile(String),
+    FilterGraphByPath(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1100,15 +1102,29 @@ pub fn render_sidebar(
                         });
                     } else {
                         for node in tree.values() {
-                            if let Some(path) = render_repo_tree_node(
+                            if let Some(action) = render_repo_tree_node_actions(
                                 ui,
                                 node,
                                 state.selected_file.as_deref(),
                                 &mut state.expanded_folders,
                                 0,
                             ) {
-                                state.selected_file = Some(path.clone());
-                                requested_action = Some(SidebarAction::OpenFile(path));
+                                match action {
+                                    RepoTreeAction::OpenFile(path) => {
+                                        state.selected_file = Some(path.clone());
+                                        requested_action = Some(SidebarAction::OpenFile(path));
+                                    }
+                                    RepoTreeAction::EditFile(path) => {
+                                        state.selected_file = Some(path.clone());
+                                        requested_action = Some(SidebarAction::EditFile(path));
+                                    }
+                                    RepoTreeAction::RevealInFolder(path) => {
+                                        requested_action = Some(SidebarAction::RevealPath(path));
+                                    }
+                                    RepoTreeAction::FilterGraph(path) => {
+                                        requested_action = Some(SidebarAction::FilterGraphByPath(path));
+                                    }
+                                }
                             }
                         }
                     }

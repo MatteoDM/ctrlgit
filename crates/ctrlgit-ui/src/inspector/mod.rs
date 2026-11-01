@@ -17,7 +17,7 @@ use crate::icons::*;
 use crate::inspector::conflict_merge::ConflictEditorState;
 use crate::inspector::diff_view::{DiffMode, DiffSelectionState};
 use crate::inspector::file_tree::{
-    FileRowAction, TreeNode, render_commit_tree_node, render_tree_node, render_working_tree_node,
+    FileRowAction, TreeNode, render_commit_tree_node, render_working_tree_node,
 };
 use crate::buttons::*;
 use crate::theme::*;
@@ -66,6 +66,10 @@ pub enum InspectorAction {
     LfsLockFile(String),
     LfsUnlockFile(String),
     LfsTrackPattern(String),
+    StashFilesPrompt(Vec<String>),
+    QuickStashFiles(Vec<String>),
+    OpenInEditor(String),
+    RevealInFolder(String),
 }
 
 pub struct InspectorState {
@@ -390,8 +394,8 @@ pub fn render_inspector(
                         }
                         if let Some(ref tree) = state.cached_multi_tree {
                             for node in tree.values() {
-                                if let Some(file) = render_tree_node(ui, node, selected_path) {
-                                    requested_action = Some(InspectorAction::SelectFile(file));
+                                if let Some(act) = render_commit_tree_node(ui, node, selected_path, false) {
+                                    requested_action = Some(act.into());
                                 }
                             }
                         }
@@ -449,6 +453,26 @@ pub fn render_inspector(
                                 if ui.button("Open in CtrlGit").clicked() {
                                     requested_action =
                                         Some(InspectorAction::SelectFile(file.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Open in Editor").clicked() {
+                                    requested_action =
+                                        Some(InspectorAction::OpenInEditor(f_path.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Open in Folder").clicked() {
+                                    requested_action =
+                                        Some(InspectorAction::RevealInFolder(f_path.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui
+                                    .button(format!("Filter Graph by '{}'", f_path))
+                                    .on_hover_text("Show only commits modifying this file in the commit graph")
+                                    .clicked()
+                                {
+                                    requested_action =
+                                        Some(InspectorAction::FilterGraphByPath(f_path.clone()));
                                     ui.close();
                                 }
                                 ui.separator();
@@ -835,6 +859,16 @@ pub fn render_inspector(
                                         Some(InspectorAction::SelectConflictFile(file.clone()));
                                     ui.close();
                                 }
+                                if ui.button("Open in Editor").clicked() {
+                                    requested_action =
+                                        Some(InspectorAction::OpenInEditor(file.path.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Open in Folder").clicked() {
+                                    requested_action =
+                                        Some(InspectorAction::RevealInFolder(file.path.clone()));
+                                    ui.close();
+                                }
                                 if ui
                                     .button("Mark resolved")
                                     .on_hover_text("Stage the file as it is now on disk")
@@ -896,8 +930,12 @@ pub fn render_inspector(
                         let is_narrow = avail_w < 270.0;
                         let is_medium = avail_w < 360.0;
 
-                        let stage_all_label = if is_narrow { "+ All" } else { "Stage all" };
-                        let discard_all_label = if is_narrow {
+                        let stage_all_label = if is_narrow || (has_multi_selection && is_medium) {
+                            "+ All"
+                        } else {
+                            "Stage all"
+                        };
+                        let discard_all_label = if is_narrow || (has_multi_selection && is_medium) {
                             "✕ All"
                         } else if is_medium {
                             "Discard"
@@ -917,14 +955,15 @@ pub fn render_inspector(
                                     needed_right_w +=
                                         (count_str.len() as f32 + 3.0) * 7.2 * ui_font_scale() * 2.0 + 32.0;
                                 } else {
-                                    needed_right_w += (count_str.len() as f32 + 8.0) * 7.2 * ui_font_scale() + 16.0;
-                                    needed_right_w += (count_str.len() as f32 + 10.0) * 7.2 * ui_font_scale() + 16.0;
+                                    needed_right_w += (count_str.len() as f32 + 8.0) * 7.2 * ui_font_scale() + 20.0;
+                                    needed_right_w += (count_str.len() as f32 + 10.0) * 7.2 * ui_font_scale() + 20.0;
                                 }
-                                needed_right_w += 6.0;
+                                needed_right_w += 8.0;
                             }
                         }
 
-                        let right_w = needed_right_w.min(avail_w - 70.0);
+                        let min_title_w = if has_multi_selection { 44.0 } else { 70.0 };
+                        let right_w = needed_right_w.min(avail_w - min_title_w);
                         let left_w = (avail_w - right_w - 4.0).max(10.0);
 
                         ui.allocate_ui_with_layout(
@@ -1140,9 +1179,14 @@ pub fn render_inspector(
                                 .map(|f| f.path.clone())
                                 .collect();
                             resp.context_menu(|ui| {
-                                if unstaged_selected.len() > 1
-                                    && state.selected_files.contains(&f_path)
-                                {
+                                let multi = unstaged_selected.len() > 1
+                                    && state.selected_files.contains(&f_path);
+                                let stash_targets = if multi {
+                                    unstaged_selected.clone()
+                                } else {
+                                    vec![f_path.clone()]
+                                };
+                                if multi {
                                     if ui
                                         .button(format!(
                                             "Stage {} Selected Files",
@@ -1182,6 +1226,33 @@ pub fn render_inspector(
                                     }
                                 }
                                 ui.separator();
+                                let stash_prompt_label = if multi {
+                                    format!("Stash {} Selected Files...", stash_targets.len())
+                                } else {
+                                    "Stash File...".to_string()
+                                };
+                                if ui.button(stash_prompt_label).clicked() {
+                                    requested_action = Some(InspectorAction::StashFilesPrompt(stash_targets.clone()));
+                                    ui.close();
+                                }
+                                let quick_stash_label = if multi {
+                                    format!("Quick Stash {} Selected Files", stash_targets.len())
+                                } else {
+                                    "Quick Stash File".to_string()
+                                };
+                                if ui.button(quick_stash_label).clicked() {
+                                    requested_action = Some(InspectorAction::QuickStashFiles(stash_targets));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("Open in Editor").clicked() {
+                                    requested_action = Some(InspectorAction::OpenInEditor(f_path.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Open in Folder").clicked() {
+                                    requested_action = Some(InspectorAction::RevealInFolder(f_path.clone()));
+                                    ui.close();
+                                }
                                 if ui
                                     .button(format!("Filter Graph by '{}'", f_path))
                                     .on_hover_text("Show only commits modifying this file in the commit graph")
@@ -1206,16 +1277,6 @@ pub fn render_inspector(
                                     &mut requested_action,
                                 );
                                 render_lfs_menu(ui, &repo.root, &f_path, &mut requested_action);
-                                ui.separator();
-                                ui.separator();
-                                if ui
-                                    .button(format!("Filter Graph by '{}'", f_path))
-                                    .on_hover_text("Show only commits modifying this file in the commit graph")
-                                    .clicked()
-                                {
-                                    requested_action = Some(InspectorAction::FilterGraphByPath(f_path.clone()));
-                                    ui.close();
-                                }
                                 ui.separator();
                                 if ui.button("Copy File Path").clicked() {
                                     ui.ctx().copy_text(f_path.clone());
@@ -1522,9 +1583,14 @@ pub fn render_inspector(
                                 .map(|f| f.path.clone())
                                 .collect();
                             resp.context_menu(|ui| {
-                                if staged_selected.len() > 1
-                                    && state.selected_staged_files.contains(&f_path)
-                                {
+                                let multi = staged_selected.len() > 1
+                                    && state.selected_staged_files.contains(&f_path);
+                                let stash_targets = if multi {
+                                    staged_selected.clone()
+                                } else {
+                                    vec![f_path.clone()]
+                                };
+                                if multi {
                                     if ui
                                         .button(format!(
                                             "Unstage {} Selected Files",
@@ -1537,14 +1603,48 @@ pub fn render_inspector(
                                         ));
                                         ui.close();
                                     }
+                                } else if ui.button("Unstage File").clicked() {
+                                    requested_action =
+                                        Some(InspectorAction::UnstageFiles(vec![
+                                            f_path.clone(),
+                                        ]));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                let stash_prompt_label = if multi {
+                                    format!("Stash {} Selected Files...", stash_targets.len())
                                 } else {
-                                    if ui.button("Unstage File").clicked() {
-                                        requested_action =
-                                            Some(InspectorAction::UnstageFiles(vec![
-                                                f_path.clone(),
-                                            ]));
-                                        ui.close();
-                                    }
+                                    "Stash File...".to_string()
+                                };
+                                if ui.button(stash_prompt_label).clicked() {
+                                    requested_action = Some(InspectorAction::StashFilesPrompt(stash_targets.clone()));
+                                    ui.close();
+                                }
+                                let quick_stash_label = if multi {
+                                    format!("Quick Stash {} Selected Files", stash_targets.len())
+                                } else {
+                                    "Quick Stash File".to_string()
+                                };
+                                if ui.button(quick_stash_label).clicked() {
+                                    requested_action = Some(InspectorAction::QuickStashFiles(stash_targets));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("Open in Editor").clicked() {
+                                    requested_action = Some(InspectorAction::OpenInEditor(f_path.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Open in Folder").clicked() {
+                                    requested_action = Some(InspectorAction::RevealInFolder(f_path.clone()));
+                                    ui.close();
+                                }
+                                if ui
+                                    .button(format!("Filter Graph by '{}'", f_path))
+                                    .on_hover_text("Show only commits modifying this file in the commit graph")
+                                    .clicked()
+                                {
+                                    requested_action = Some(InspectorAction::FilterGraphByPath(f_path.clone()));
+                                    ui.close();
                                 }
                                 ui.separator();
                                 render_local_ignore_menu(
@@ -1555,6 +1655,7 @@ pub fn render_inspector(
                                     &mut requested_action,
                                 );
                                 render_lfs_menu(ui, &repo.root, &f_path, &mut requested_action);
+                                ui.separator();
                                 if ui.button("Copy File Path").clicked() {
                                     ui.ctx().copy_text(f_path.clone());
                                     ui.close();
@@ -1816,6 +1917,8 @@ impl From<FileRowAction> for InspectorAction {
     fn from(action: FileRowAction) -> Self {
         match action {
             FileRowAction::Open(file) => InspectorAction::SelectFile(file),
+            FileRowAction::OpenInEditor(path) => InspectorAction::OpenInEditor(path),
+            FileRowAction::RevealInFolder(path) => InspectorAction::RevealInFolder(path),
             FileRowAction::ApplyFromStash(file) => InspectorAction::ApplyStashFile(file),
             FileRowAction::FilterGraph(path) => InspectorAction::FilterGraphByPath(path),
         }

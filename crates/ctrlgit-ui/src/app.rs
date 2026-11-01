@@ -255,6 +255,7 @@ pub enum PromptModal {
         message: String,
         staged_only: bool,
         include_untracked: bool,
+        paths: Option<Vec<String>>,
     },
     BranchFromStash {
         stash_ref: String,
@@ -390,12 +391,27 @@ fn create_branch_job(name: &str, at: &str) -> Option<QueuedJob> {
 }
 
 /// `git stash push` with the Stash Changes dialog's options, on the local Git worker.
-fn stash_save_job(message: &str, staged_only: bool, include_untracked: bool) -> Option<QueuedJob> {
+fn stash_save_job(
+    message: &str,
+    staged_only: bool,
+    include_untracked: bool,
+    paths: Option<Vec<String>>,
+) -> Option<QueuedJob> {
     let message = Some(message.trim().to_string()).filter(|m| !m.is_empty());
     queue("Stashing", None, move |root| {
-        stash_push_with_options(root, None, staged_only, include_untracked, message.as_deref())
-            .map(|_| "Saved changes to stash".to_string())
-            .map_err(|e| format!("Stash save failed: {e}"))
+        let count = paths.as_ref().map(|p| p.len());
+        stash_push_with_options(
+            root,
+            paths.as_deref(),
+            staged_only,
+            include_untracked,
+            message.as_deref(),
+        )
+        .map(|_| match count {
+            Some(n) => format!("Stashed {n} selected file(s)"),
+            None => "Saved changes to stash".to_string(),
+        })
+        .map_err(|e| format!("Stash save failed: {e}"))
     })
 }
 
@@ -622,6 +638,7 @@ pub struct CtrlGitApp {
     pub editor_file_content: Option<std::sync::Arc<str>>,
     pub editor_blame_result: Option<FileBlameResult>,
     pub editor_blame_active: bool,
+    pub editor_edit_mode: bool,
     pub diff_blame_active: bool,
     pub diff_blame_result: Option<FileBlameResult>,
     /// The diff's file shown whole instead of its changes: editable for a working-tree file,
@@ -1118,6 +1135,7 @@ impl CtrlGitApp {
             editor_file_content: None,
             editor_blame_result: None,
             editor_blame_active: false,
+            editor_edit_mode: false,
             diff_blame_active: false,
             diff_file_mode: false,
             editors: HashMap::new(),
@@ -1346,6 +1364,40 @@ impl CtrlGitApp {
 
     /// The File mode of the diff: the working-tree file in the editor, or the file as the
     /// commit (or comparison) shown has it, read-only.
+    fn render_editor_file_body(&mut self, ui: &mut egui::Ui, file_path: &str) {
+        if !self.editors.contains_key(file_path) {
+            match CodeEditor::open(&self.repo_root, file_path) {
+                Ok(editor) => {
+                    self.editors.insert(file_path.to_string(), editor);
+                }
+                Err(error) => {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(40.0);
+                        ui.label(egui::RichText::new(&error).font(font_body()).color(text_muted()));
+                    });
+                    return;
+                }
+            }
+        }
+        let Some(editor) = self.editors.get_mut(file_path) else { return };
+        if render_code_editor(ui, editor, self.config.diff_word_wrap) == Some(EditorAction::Save) {
+            self.save_editor_file(file_path);
+        }
+    }
+
+    pub fn save_editor_file(&mut self, file_path: &str) {
+        let Some(editor) = self.editors.get_mut(file_path) else { return };
+        match editor.save(&self.repo_root) {
+            Ok(()) => {
+                self.set_status(format!("Saved '{}'", file_path));
+                self.load_editor_file(file_path);
+                self.refresh_state();
+                self.reload_open_diff();
+            }
+            Err(error) => self.set_status(error),
+        }
+    }
+
     fn render_diff_file(&mut self, ui: &mut egui::Ui, file: &FileChange) {
         let message = |ui: &mut egui::Ui, text: &str| {
             ui.vertical_centered(|ui| {
@@ -2633,6 +2685,7 @@ impl CtrlGitApp {
                                 message: String::new(),
                                 staged_only: false,
                                 include_untracked: true,
+                                paths: None,
                             });
                             ui.close();
                         }
@@ -2894,6 +2947,7 @@ impl CtrlGitApp {
                     message: String::new(),
                     staged_only: false,
                     include_untracked: true,
+                    paths: None,
                 });
             }
             PaletteCommand::StashPop => {
@@ -4048,12 +4102,46 @@ impl CtrlGitApp {
         self.inspector_state.diff_content = None;
         self.diff_blame_active = false;
         self.diff_blame_result = None;
+        self.editor_edit_mode = false;
         self.editor_file_path = Some(path.clone());
         self.editor_view = CodeViewState::default();
         self.load_editor_file(&path);
         self.editor_blame_result = None;
         if self.editor_blame_active {
             self.request_blame(BlameTarget::Editor, path);
+        }
+    }
+
+    pub fn open_file_in_editor(&mut self, path: String) {
+        self.open_editor_file(path.clone());
+        self.editor_edit_mode = true;
+        self.editor_blame_active = false;
+        self.editor_history_active = false;
+        if let Some(editor) = self.editors.get_mut(&path) {
+            editor.reload_if_clean(&self.repo_root);
+        } else if let Ok(editor) = CodeEditor::open(&self.repo_root, &path) {
+            self.editors.insert(path, editor);
+        }
+    }
+
+    pub fn reveal_path_in_folder(&mut self, rel_path: &str) {
+        let candidate = if std::path::Path::new(rel_path).is_absolute() {
+            std::path::PathBuf::from(rel_path)
+        } else {
+            std::path::Path::new(&self.repo_root).join(rel_path)
+        };
+        let target_dir = if candidate.is_dir() {
+            candidate
+        } else if let Some(parent) = candidate.parent()
+            && parent.exists()
+        {
+            parent.to_path_buf()
+        } else {
+            std::path::PathBuf::from(&self.repo_root)
+        };
+        match open::that_detached(&target_dir) {
+            Ok(()) => self.set_status(format!("Opened '{}' in file manager", rel_path)),
+            Err(e) => self.set_status(format!("Could not reveal '{}' in file manager: {}", rel_path, e)),
         }
     }
 
@@ -5032,6 +5120,7 @@ impl CtrlGitApp {
         self.diff_file_snapshot = None;
         self.diff_history_active = false;
         self.editor_history_active = false;
+        self.editor_edit_mode = false;
         self.file_history = None;
         self.compare_files.clear();
         self.compare_index.clear();
@@ -6279,7 +6368,7 @@ impl eframe::App for CtrlGitApp {
                 self.close_graph_search();
             } else if self.graph_path_filter.is_some() {
                 self.set_graph_path_filter(None);
-            } else if self.diff_file_mode && ui.ctx().egui_wants_keyboard_input() {
+            } else if (self.diff_file_mode || self.editor_edit_mode) && ui.ctx().egui_wants_keyboard_input() {
                 // Typing in the file: Esc leaves the text (or closes its completion) first.
             } else if self.inspector_state.selected_file.is_some()
                 && self.inspector_state.conflict_editor.is_none()
@@ -7043,10 +7132,7 @@ impl eframe::App for CtrlGitApp {
                                 }
                             }
                             SidebarAction::RevealPath(path) => {
-                                match open::that_detached(&path) {
-                                    Ok(()) => self.set_status(format!("Opened '{}' in file manager", path)),
-                                    Err(e) => self.set_status(format!("Could not reveal '{}' in file manager: {}", path, e)),
-                                }
+                                self.reveal_path_in_folder(&path);
                             }
                             SidebarAction::TerminalPath(path) => {
                                 if let Err(e) = open_terminal(&path) {
@@ -7111,6 +7197,7 @@ impl eframe::App for CtrlGitApp {
                                     message: String::new(),
                                     staged_only: false,
                                     include_untracked: true,
+                                    paths: None,
                                 });
                             }
                             SidebarAction::OpenRepo(path) => {
@@ -7171,6 +7258,13 @@ impl eframe::App for CtrlGitApp {
                             }
                             SidebarAction::OpenFile(path) => {
                                 self.open_editor_file(path);
+                            }
+                            SidebarAction::EditFile(path) => {
+                                self.open_file_in_editor(path);
+                            }
+                            SidebarAction::FilterGraphByPath(path) => {
+                                self.set_graph_path_filter(Some(path));
+                                self.active_tab = AppTab::Graph;
                             }
                             SidebarAction::CheckoutPullRequest(number) => {
                                 let provider = self.sidebar_state.forge_provider;
@@ -7486,6 +7580,38 @@ impl eframe::App for CtrlGitApp {
                                                     .map(|_| format!("Tracked '{pattern}' with Git LFS"))
                                                     .map_err(|e| format!("Failed to track with LFS: {e}"))
                                             });
+                                        }
+                                        InspectorAction::StashFilesPrompt(paths) => {
+                                            self.prompt_modal = Some(PromptModal::StashSave {
+                                                message: String::new(),
+                                                staged_only: false,
+                                                include_untracked: true,
+                                                paths: Some(paths),
+                                            });
+                                        }
+                                        InspectorAction::QuickStashFiles(paths) => {
+                                            let count = paths.len();
+                                            self.queue_local_job(
+                                                &format!("Stashing {count} file(s)"),
+                                                None,
+                                                move |root| {
+                                                    stash_push_with_options(
+                                                        root,
+                                                        Some(&paths),
+                                                        false,
+                                                        true,
+                                                        None,
+                                                    )
+                                                    .map(|_| format!("Stashed {count} selected file(s)"))
+                                                    .map_err(|e| format!("Stash failed: {e}"))
+                                                },
+                                            );
+                                        }
+                                        InspectorAction::OpenInEditor(path) => {
+                                            self.open_file_in_editor(path);
+                                        }
+                                        InspectorAction::RevealInFolder(path) => {
+                                            self.reveal_path_in_folder(&path);
                                         }
                                         InspectorAction::GenerateAiCommitMessage => {
                                             self.trigger_ai_commit_generation();
@@ -7832,6 +7958,9 @@ impl eframe::App for CtrlGitApp {
                                         self.set_graph_path_filter(Some(file.path.clone()));
                                         self.active_tab = AppTab::Graph;
                                     }
+                                    if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Reveal in File Manager (Open in Folder)").clicked() {
+                                        self.reveal_path_in_folder(&file.path);
+                                    }
                                     let dirty = self.editors.get(&file.path).is_some_and(|e| e.is_dirty());
                                     let (mode_label, mode_color) = if is_image_path(&file.path) {
                                         ("Image Diff", accent())
@@ -8148,7 +8277,11 @@ impl eframe::App for CtrlGitApp {
                             invalid_text: self.editor_has_invalid_text,
                             history_active: self.editor_history_active,
                         };
-                        let mut text_requests = TextRequests::default();
+                        let mut text_requests = TextRequests {
+                            edit_active: self.editor_edit_mode,
+                            edit_dirty: self.editors.get(file_path).is_some_and(|e| e.is_dirty()),
+                            ..Default::default()
+                        };
                         let mut history_ui = None;
 
                         // Esc is handled with the other keys: it closes the search and drops the
@@ -8189,12 +8322,41 @@ impl eframe::App for CtrlGitApp {
                             &mut |ui| history_ui = Some(ui.available_rect_before_wrap()),
                         );
                         if let Some(rect) = history_ui {
-                            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| self.render_history_body(ui));
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                                if self.editor_history_active {
+                                    self.render_history_body(ui);
+                                } else if self.editor_edit_mode {
+                                    self.render_editor_file_body(ui, file_path);
+                                }
+                            });
+                        }
+                        if text_requests.toggle_edit {
+                            self.editor_edit_mode = !self.editor_edit_mode;
+                            if self.editor_edit_mode {
+                                self.editor_blame_active = false;
+                                self.editor_history_active = false;
+                                if let Some(editor) = self.editors.get_mut(file_path) {
+                                    editor.reload_if_clean(&self.repo_root);
+                                }
+                            } else {
+                                self.load_editor_file(file_path);
+                            }
+                        }
+                        if text_requests.save_edit {
+                            self.save_editor_file(file_path);
+                        }
+                        if text_requests.reveal_in_folder {
+                            self.reveal_path_in_folder(file_path);
+                        }
+                        if text_requests.filter_graph {
+                            self.set_graph_path_filter(Some(file_path.clone()));
+                            close_editor = true;
                         }
                         if text_requests.toggle_history {
                             self.editor_history_active = !self.editor_history_active;
                             if self.editor_history_active {
                                 self.editor_blame_active = false;
+                                self.editor_edit_mode = false;
                                 self.open_file_history(file_path);
                             }
                         }
@@ -8210,8 +8372,12 @@ impl eframe::App for CtrlGitApp {
 
                         if toggle_blame {
                             self.editor_blame_active = !self.editor_blame_active;
-                            if self.editor_blame_active && self.editor_blame_result.is_none() {
-                                self.request_blame(BlameTarget::Editor, file_path.clone());
+                            if self.editor_blame_active {
+                                self.editor_edit_mode = false;
+                                self.editor_history_active = false;
+                                if self.editor_blame_result.is_none() {
+                                    self.request_blame(BlameTarget::Editor, file_path.clone());
+                                }
                             }
                         }
 
@@ -8221,6 +8387,7 @@ impl eframe::App for CtrlGitApp {
                             self.editor_blame_result = None;
                             self.editor_blame_active = false;
                             self.editor_history_active = false;
+                            self.editor_edit_mode = false;
                         }
                     } else if let Some(ref repo) = self.repo_state {
                         let branch_colors = self.config.graph_branch_label_colors;
@@ -8305,6 +8472,7 @@ impl eframe::App for CtrlGitApp {
                                         message: String::new(),
                                         staged_only: false,
                                         include_untracked: true,
+                                        paths: None,
                                     });
                                 }
                                 GraphAction::ApplyStash(ref_name) => {
@@ -10048,8 +10216,18 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::StashSave { message, staged_only, include_untracked } => {
-                        ui.label(egui::RichText::new("Save working directory changes into Git stash").color(text_dim()));
+                    PromptModal::StashSave { message, staged_only, include_untracked, paths } => {
+                        if let Some(sel) = paths.as_ref() {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Save changes in {} selected file(s) into Git stash",
+                                    sel.len()
+                                ))
+                                .color(text_dim()),
+                            );
+                        } else {
+                            ui.label(egui::RichText::new("Save working directory changes into Git stash").color(text_dim()));
+                        }
                         ui.add_space(6.0);
                         ui.label("Stash Message (optional):");
                         let text_resp = ui.add(egui::TextEdit::singleline(message).desired_width(f32::INFINITY));
@@ -10057,12 +10235,14 @@ Commits on your local branches will not be affected."
                             text_resp.request_focus();
                         }
                         ui.add_space(6.0);
-                        ui.checkbox(staged_only, "Staged changes only (--staged)");
-                        if !*staged_only {
+                        if paths.is_none() {
+                            ui.checkbox(staged_only, "Staged changes only (--staged)");
+                        }
+                        if !*staged_only || paths.is_some() {
                             ui.checkbox(include_untracked, "Include untracked files (--include-untracked)");
                         }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            *run = DialogRun::job(stash_save_job(message, *staged_only, *include_untracked));
+                            *run = DialogRun::job(stash_save_job(message, *staged_only, *include_untracked, paths.clone()));
                             close = true;
                         }
                         ui.add_space(10.0);
@@ -10072,7 +10252,7 @@ Commits on your local branches will not be affected."
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.button("Save Stash").clicked() {
-                                    *run = DialogRun::job(stash_save_job(message, *staged_only, *include_untracked));
+                                    *run = DialogRun::job(stash_save_job(message, *staged_only, *include_untracked, paths.clone()));
                                     close = true;
                                 }
                             });

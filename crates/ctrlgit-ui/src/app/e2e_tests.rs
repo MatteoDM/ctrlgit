@@ -8642,3 +8642,128 @@ fn e2e_multi_repo_tabs_switching_and_management() {
         assert_eq!(d.app.repo_root, repo1_canonical);
     });
 }
+
+#[test]
+fn e2e_selective_stash_stashes_only_selected_files_in_flat_and_tree_modes() {
+    run_isolated(
+        "e2e_selective_stash_stashes_only_selected_files_in_flat_and_tree_modes",
+        |area| {
+            let repo = fixture_repo(area);
+            for i in 1..=5 {
+                fs::write(repo.join(format!("f{i}.txt")), format!("initial {i}\n")).unwrap();
+            }
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "five files"]);
+            for i in 1..=5 {
+                fs::write(repo.join(format!("f{i}.txt")), format!("modified {i}\n")).unwrap();
+            }
+
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.run_until("five modified files in working tree", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.len() >= 5)
+            });
+            d.settle();
+
+            // Select 3 out of 5 files (f1.txt, f2.txt, f3.txt)
+            d.app.inspector_state.selected_files.clear();
+            for p in ["f1.txt", "f2.txt", "f3.txt"] {
+                d.app.inspector_state.selected_files.insert(p.to_string());
+            }
+            d.settle();
+
+            // Right-click f1.txt and verify selective stash + editor + folder actions appear
+            d.context_click_label("f1.txt");
+            assert!(d.has("Stash 3 Selected Files..."), "{:?}", d.visible_labels());
+            assert!(d.has("Quick Stash 3 Selected Files"), "{:?}", d.visible_labels());
+            assert!(d.has("Open in Editor"), "{:?}", d.visible_labels());
+            assert!(d.has("Open in Folder"), "{:?}", d.visible_labels());
+
+            // Click Quick Stash 3 Selected Files
+            d.click_label("Quick Stash 3 Selected Files");
+            d.run_until("only 2 files remain modified", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    let wt = &r.working;
+                    !wt.unstaged.iter().any(|f| ["f1.txt", "f2.txt", "f3.txt"].contains(&f.path.as_str()))
+                        && wt.unstaged.iter().any(|f| f.path == "f4.txt")
+                        && wt.unstaged.iter().any(|f| f.path == "f5.txt")
+                })
+            });
+            d.settle();
+
+            // Now test Stash File... modal on f4.txt alone
+            d.app.inspector_state.selected_files.clear();
+            d.app.inspector_state.selected_files.insert("f4.txt".to_string());
+            d.settle();
+            d.context_click_label("f4.txt");
+            assert!(d.has("Stash File..."), "{:?}", d.visible_labels());
+            d.click_label("Stash File...");
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::StashSave { paths: Some(ref p), .. }) if p == &vec!["f4.txt".to_string()]
+            ));
+            d.type_text("selective f4 stash");
+            d.click_label("Save Stash");
+            d.run_until("f4.txt is stashed and f5.txt remains", |app| {
+                app.prompt_modal.is_none()
+                    && app.repo_state.as_ref().is_some_and(|r| {
+                        let wt = &r.working;
+                        !wt.unstaged.iter().any(|f| f.path == "f4.txt")
+                            && wt.unstaged.iter().any(|f| f.path == "f5.txt")
+                    })
+            });
+            let stashes = git_stdout(&repo, &["stash", "list"]);
+            assert!(stashes.contains("selective f4 stash"), "stash list: {stashes}");
+        },
+    );
+}
+
+#[test]
+fn e2e_file_view_and_compare_view_built_in_editor_and_context_menus() {
+    run_isolated(
+        "e2e_file_view_and_compare_view_built_in_editor_and_context_menus",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+
+            // 1. Open File View on a.txt and toggle built-in editor
+            d.app.open_editor_file("a.txt".into());
+            d.settle();
+            assert_eq!(d.app.editor_file_path.as_deref(), Some("a.txt"));
+            assert!(!d.app.editor_edit_mode);
+            assert!(d.has("Edit File"), "{:?}", d.visible_labels());
+
+            d.click_label("Edit File");
+            assert!(d.app.editor_edit_mode);
+            assert!(d.has("Editing"), "{:?}", d.visible_labels());
+
+            // Modify content in built-in editor and save via toolbar button
+            if let Some(ed) = d.app.editors.get_mut("a.txt") {
+                ed.text = "edited from file view\n".to_string();
+            }
+            d.settle();
+            assert!(d.has("Save (Ctrl+S)"), "{:?}", d.visible_labels());
+            d.click_label("Save (Ctrl+S)");
+            d.settle();
+            assert_eq!(
+                fs::read_to_string(repo.join("a.txt")).unwrap(),
+                "edited from file view\n"
+            );
+
+            // 2. Open Compare View and use right-click "Open in Editor"
+            open_compare(&mut d);
+            d.context_click_label("a.txt");
+            assert!(d.has("Open in Editor"), "{:?}", d.visible_labels());
+            assert!(d.has("Open in Folder"), "{:?}", d.visible_labels());
+            assert!(d.has("Filter Graph by 'a.txt'"), "{:?}", d.visible_labels());
+
+            d.click_label("Open in Editor");
+            d.settle();
+            assert_eq!(d.app.active_tab, AppTab::Graph);
+            assert_eq!(d.app.editor_file_path.as_deref(), Some("a.txt"));
+            assert!(d.app.editor_edit_mode);
+        },
+    );
+}

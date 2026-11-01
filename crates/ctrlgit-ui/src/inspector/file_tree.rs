@@ -100,6 +100,14 @@ impl TreeNode {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RepoTreeAction {
+    OpenFile(String),
+    EditFile(String),
+    RevealInFolder(String),
+    FilterGraph(String),
+}
+
 pub fn render_repo_tree_node(
     ui: &mut Ui,
     node: &TreeNode,
@@ -107,6 +115,19 @@ pub fn render_repo_tree_node(
     expanded_folders: &mut HashSet<String>,
     depth: usize,
 ) -> Option<String> {
+    match render_repo_tree_node_actions(ui, node, selected_file_path, expanded_folders, depth) {
+        Some(RepoTreeAction::OpenFile(p) | RepoTreeAction::EditFile(p)) => Some(p),
+        _ => None,
+    }
+}
+
+pub fn render_repo_tree_node_actions(
+    ui: &mut Ui,
+    node: &TreeNode,
+    selected_file_path: Option<&str>,
+    expanded_folders: &mut HashSet<String>,
+    depth: usize,
+) -> Option<RepoTreeAction> {
     let mut selected = None;
 
     match node {
@@ -147,6 +168,15 @@ pub fn render_repo_tree_node(
                     }
                 } else if ui.button("Expand Folder").clicked() {
                     expanded_folders.insert(p_clone.clone());
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Open in Folder").clicked() {
+                    selected = Some(RepoTreeAction::RevealInFolder(p_clone.clone()));
+                    ui.close();
+                }
+                if ui.button(format!("Filter Graph by Folder '{}'", p_clone)).clicked() {
+                    selected = Some(RepoTreeAction::FilterGraph(p_clone.clone()));
                     ui.close();
                 }
                 ui.separator();
@@ -206,14 +236,14 @@ pub fn render_repo_tree_node(
             // Render children if folder is open
             if is_open {
                 for child in children.values() {
-                    if let Some(p) = render_repo_tree_node(
+                    if let Some(act) = render_repo_tree_node_actions(
                         ui,
                         child,
                         selected_file_path,
                         expanded_folders,
                         depth + 1,
                     ) {
-                        selected = Some(p);
+                        selected = Some(act);
                     }
                 }
             }
@@ -265,13 +295,26 @@ pub fn render_repo_tree_node(
             );
 
             if resp.clicked() {
-                selected = Some(file.path.clone());
+                selected = Some(RepoTreeAction::OpenFile(file.path.clone()));
             }
 
             let f_path = file.path.clone();
             resp.context_menu(|ui| {
                 if ui.button("Open in CtrlGit").clicked() {
-                    selected = Some(f_path.clone());
+                    selected = Some(RepoTreeAction::OpenFile(f_path.clone()));
+                    ui.close();
+                }
+                if ui.button("Open in Editor").clicked() {
+                    selected = Some(RepoTreeAction::EditFile(f_path.clone()));
+                    ui.close();
+                }
+                if ui.button("Open in Folder").clicked() {
+                    selected = Some(RepoTreeAction::RevealInFolder(f_path.clone()));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button(format!("Filter Graph by '{}'", f_path)).clicked() {
+                    selected = Some(RepoTreeAction::FilterGraph(f_path.clone()));
                     ui.close();
                 }
                 ui.separator();
@@ -318,6 +361,10 @@ pub(crate) fn paint_file_icon(painter: &egui::Painter, rect: egui::Rect, filenam
 /// What a file of a commit's (or a stash's) list asks for.
 pub enum FileRowAction {
     Open(FileChange),
+    /// Open this file in the built-in CtrlGit editor.
+    OpenInEditor(String),
+    /// Reveal this file or folder in the system file manager.
+    RevealInFolder(String),
     /// Bring this file of the stash back into the working tree, the stash kept.
     ApplyFromStash(FileChange),
     /// Filter commit graph by path.
@@ -328,6 +375,14 @@ pub enum FileRowAction {
 pub(crate) fn commit_file_menu(ui: &mut Ui, file: &FileChange, stash: bool, action: &mut Option<FileRowAction>) {
     if ui.button("Open in CtrlGit").clicked() {
         *action = Some(FileRowAction::Open(file.clone()));
+        ui.close();
+    }
+    if ui.button("Open in Editor").clicked() {
+        *action = Some(FileRowAction::OpenInEditor(file.path.clone()));
+        ui.close();
+    }
+    if ui.button("Open in Folder").clicked() {
+        *action = Some(FileRowAction::RevealInFolder(file.path.clone()));
         ui.close();
     }
     if stash
@@ -377,7 +432,7 @@ pub fn render_commit_tree_node(
 
     match node {
         TreeNode::Folder {
-            path: _,
+            path,
             name,
             children,
             file_count,
@@ -422,6 +477,26 @@ pub fn render_commit_tree_node(
                     if resp.clicked() {
                         clicked = true;
                     }
+                    let p = path.clone();
+                    resp.context_menu(|ui| {
+                        if ui.button("Open in Folder").clicked() {
+                            selected = Some(FileRowAction::RevealInFolder(p.clone()));
+                            ui.close();
+                        }
+                        if ui
+                            .button(format!("Filter Graph by Folder '{}'", p))
+                            .on_hover_text("Show only commits modifying this directory in the commit graph")
+                            .clicked()
+                        {
+                            selected = Some(FileRowAction::FilterGraph(p.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Copy Folder Path").clicked() {
+                            ui.ctx().copy_text(p);
+                            ui.close();
+                        }
+                    });
                 });
 
                 if clicked {
@@ -567,17 +642,21 @@ pub fn render_working_tree_node(
                     if resp.clicked() {
                         clicked = true;
                     }
-                    if !is_staged {
-                        let p = path.clone();
-                        resp.context_menu(|ui| {
-                            if ui
-                                .button(format!("Filter Graph by Folder '{}'", p))
-                                .on_hover_text("Show only commits modifying this directory in the commit graph")
-                                .clicked()
-                            {
-                                action = Some(InspectorAction::FilterGraphByPath(p.clone()));
-                                ui.close();
-                            }
+                    let p = path.clone();
+                    resp.context_menu(|ui| {
+                        if ui.button("Open in Folder").clicked() {
+                            action = Some(InspectorAction::RevealInFolder(p.clone()));
+                            ui.close();
+                        }
+                        if ui
+                            .button(format!("Filter Graph by Folder '{}'", p))
+                            .on_hover_text("Show only commits modifying this directory in the commit graph")
+                            .clicked()
+                        {
+                            action = Some(InspectorAction::FilterGraphByPath(p.clone()));
+                            ui.close();
+                        }
+                        if !is_staged {
                             ui.separator();
                             ui.menu_button("Add to .gitignore", |ui| {
                                 let dir_pattern = format!("/{}/", p.trim_matches('/'));
@@ -586,13 +665,13 @@ pub fn render_working_tree_node(
                                     ui.close();
                                 }
                             });
-                            ui.separator();
-                            if ui.button("Copy Folder Path").clicked() {
-                                ui.ctx().copy_text(p);
-                                ui.close();
-                            }
-                        });
-                    }
+                        }
+                        ui.separator();
+                        if ui.button("Copy Folder Path").clicked() {
+                            ui.ctx().copy_text(p);
+                            ui.close();
+                        }
+                    });
                 });
 
                 if clicked {
@@ -701,17 +780,14 @@ pub fn render_working_tree_node(
                 .collect();
 
             resp.context_menu(|ui| {
-                if ui
-                    .button(format!("Filter Graph by '{}'", f_path))
-                    .on_hover_text("Show only commits modifying this file in the commit graph")
-                    .clicked()
-                {
-                    action = Some(InspectorAction::FilterGraphByPath(f_path.clone()));
-                    ui.close();
-                }
-                ui.separator();
+                let multi = relevant_selected.len() > 1 && selected_files.contains(&f_path);
+                let stash_targets = if multi {
+                    relevant_selected.clone()
+                } else {
+                    vec![f_path.clone()]
+                };
                 if is_staged {
-                    if relevant_selected.len() > 1 && selected_files.contains(&f_path) {
+                    if multi {
                         if ui
                             .button(format!(
                                 "Unstage {} Selected Files",
@@ -722,41 +798,75 @@ pub fn render_working_tree_node(
                             action = Some(InspectorAction::UnstageFiles(relevant_selected.clone()));
                             ui.close();
                         }
-                    } else {
-                        if ui.button("Unstage File").clicked() {
-                            action = Some(InspectorAction::UnstageFiles(vec![f_path.clone()]));
-                            ui.close();
-                        }
+                    } else if ui.button("Unstage File").clicked() {
+                        action = Some(InspectorAction::UnstageFiles(vec![f_path.clone()]));
+                        ui.close();
+                    }
+                } else if multi {
+                    if ui
+                        .button(format!("Stage {} Selected Files", relevant_selected.len()))
+                        .clicked()
+                    {
+                        action = Some(InspectorAction::StageFiles(relevant_selected.clone()));
+                        ui.close();
+                    }
+                    if ui
+                        .button(format!(
+                            "Discard Changes in {} Selected Files...",
+                            relevant_selected.len()
+                        ))
+                        .clicked()
+                    {
+                        action = Some(InspectorAction::DiscardFiles(relevant_selected.clone()));
+                        ui.close();
                     }
                 } else {
-                    if relevant_selected.len() > 1 && selected_files.contains(&f_path) {
-                        if ui
-                            .button(format!("Stage {} Selected Files", relevant_selected.len()))
-                            .clicked()
-                        {
-                            action = Some(InspectorAction::StageFiles(relevant_selected.clone()));
-                            ui.close();
-                        }
-                        if ui
-                            .button(format!(
-                                "Discard Changes in {} Selected Files...",
-                                relevant_selected.len()
-                            ))
-                            .clicked()
-                        {
-                            action = Some(InspectorAction::DiscardFiles(relevant_selected.clone()));
-                            ui.close();
-                        }
-                    } else {
-                        if ui.button("Stage File").clicked() {
-                            action = Some(InspectorAction::StageFiles(vec![f_path.clone()]));
-                            ui.close();
-                        }
-                        if ui.button("Discard Changes...").clicked() {
-                            action = Some(InspectorAction::DiscardFiles(vec![f_path.clone()]));
-                            ui.close();
-                        }
+                    if ui.button("Stage File").clicked() {
+                        action = Some(InspectorAction::StageFiles(vec![f_path.clone()]));
+                        ui.close();
                     }
+                    if ui.button("Discard Changes...").clicked() {
+                        action = Some(InspectorAction::DiscardFiles(vec![f_path.clone()]));
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                let stash_prompt_label = if multi {
+                    format!("Stash {} Selected Files...", stash_targets.len())
+                } else {
+                    "Stash File...".to_string()
+                };
+                if ui.button(stash_prompt_label).clicked() {
+                    action = Some(InspectorAction::StashFilesPrompt(stash_targets.clone()));
+                    ui.close();
+                }
+                let quick_stash_label = if multi {
+                    format!("Quick Stash {} Selected Files", stash_targets.len())
+                } else {
+                    "Quick Stash File".to_string()
+                };
+                if ui.button(quick_stash_label).clicked() {
+                    action = Some(InspectorAction::QuickStashFiles(stash_targets));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Open in Editor").clicked() {
+                    action = Some(InspectorAction::OpenInEditor(f_path.clone()));
+                    ui.close();
+                }
+                if ui.button("Open in Folder").clicked() {
+                    action = Some(InspectorAction::RevealInFolder(f_path.clone()));
+                    ui.close();
+                }
+                if ui
+                    .button(format!("Filter Graph by '{}'", f_path))
+                    .on_hover_text("Show only commits modifying this file in the commit graph")
+                    .clicked()
+                {
+                    action = Some(InspectorAction::FilterGraphByPath(f_path.clone()));
+                    ui.close();
+                }
+                if !is_staged {
                     ui.separator();
                     crate::inspector::render_gitignore_menu(
                         ui,

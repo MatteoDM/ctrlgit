@@ -28,6 +28,12 @@ pub struct TextRequests {
     /// Read the file again in this encoding (a name, or `encoding::GUESS`).
     pub encoding: Option<String>,
     pub toggle_history: bool,
+    pub edit_active: bool,
+    pub edit_dirty: bool,
+    pub toggle_edit: bool,
+    pub save_edit: bool,
+    pub reveal_in_folder: bool,
+    pub filter_graph: bool,
 }
 
 /// Central File Editor / Viewer supporting full code inspection and interactive Git Blame toggle
@@ -55,7 +61,7 @@ pub fn render_file_editor_view(
     ui.vertical(|ui| {
         // Top Toolbar
         let total_w = ui.available_width();
-        let right_w = 380.0;
+        let right_w = 520.0_f32.min((total_w - 100.0).max(380.0));
         let left_w = (total_w - right_w - 10.0).max(60.0);
 
         ui.horizontal(|ui| {
@@ -111,19 +117,77 @@ pub fn render_file_editor_view(
                         ui,
                         Codicon::FolderOpen,
                         14.0,
-                        "Open in External Editor / System Application",
+                        "Reveal in File Manager (Open in Folder)",
                     )
                     .clicked()
                     {
-                        if let Err(error) = open::that_detached(&full_path) {
+                        requests.reveal_in_folder = true;
+                        let dir = full_path.parent().unwrap_or(std::path::Path::new(repo_root));
+                        if let Err(error) = open::that_detached(dir) {
                             external_open_error =
-                                Some(format!("Could not open file externally: {}", error));
+                                Some(format!("Could not open folder: {}", error));
                         }
+                    }
+
+                    if codicon_icon_button(ui, Codicon::Filter, 14.0, "Filter Graph by this File").clicked() {
+                        requests.filter_graph = true;
                     }
 
                     ui.separator();
                     if codicon_icon_toggle_button(ui, Codicon::GitCommit, 14.0, text.history_active, "File History").clicked() {
                         requests.toggle_history = true;
+                    }
+
+                    ui.separator();
+                    if codicon_icon_toggle_button(
+                        ui,
+                        Codicon::Edit,
+                        14.0,
+                        requests.edit_active,
+                        "Edit File in CtrlGit (Ctrl+S saves)",
+                    )
+                    .clicked()
+                    {
+                        requests.toggle_edit = true;
+                    }
+                    let edit_btn = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new(if requests.edit_active {
+                                if requests.edit_dirty { "Editing ●" } else { "Editing" }
+                            } else {
+                                "Edit File"
+                            })
+                            .font(font_small())
+                            .color(if requests.edit_active {
+                                if requests.edit_dirty { warning() } else { info() }
+                            } else {
+                                text_muted()
+                            })
+                            .strong(),
+                        )
+                        .fill(if requests.edit_active {
+                            bg_selected()
+                        } else {
+                            Color32::TRANSPARENT
+                        }),
+                    );
+                    if edit_btn.on_hover_text("Toggle built-in Editor (Ctrl+S saves)").clicked() {
+                        requests.toggle_edit = true;
+                    }
+                    if requests.edit_active && requests.edit_dirty {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Save (Ctrl+S)")
+                                        .font(font_small())
+                                        .color(success())
+                                        .strong(),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            requests.save_edit = true;
+                        }
                     }
 
                     // Hidden when blame is turned off in Settings.
@@ -174,7 +238,7 @@ pub fn render_file_editor_view(
         ui.separator();
 
         // Editor Body
-        if text.history_active {
+        if text.history_active || requests.edit_active {
             history_body(ui);
         } else if is_blame_active {
             if let Some(blame) = blame_result {
