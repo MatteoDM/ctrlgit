@@ -7847,12 +7847,12 @@ fn e2e_hex_and_binary_diff_viewer() {
         git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
         git(&repo, &["config", "core.autocrlf", "false"]);
 
-        let bin_v1 = b"CtrlGitBinaryData ";
+        let bin_v1 = b"CtrlGitBinaryData\x00\x01\x02\x03\x04";
         fs::write(repo.join("test.bin"), bin_v1).expect("write test.bin");
         git(&repo, &["add", "test.bin"]);
         git(&repo, &["commit", "-qm", "add binary test.bin"]);
 
-        let bin_v2 = b"CtrlGitBinaryData 	";
+        let bin_v2 = b"CtrlGitBinaryData\x00\x09\x02\x03\x04";
         fs::write(repo.join("test.bin"), bin_v2).expect("modify test.bin");
 
         let mut d = Driver::open(&repo);
@@ -8571,7 +8571,7 @@ fn e2e_ai_commit_assistant_config_and_actions() {
         // Simulate incoming response on channel
         let mock_summary = "feat(ai): integrate multi-provider AI commit assistant";
         let mock_desc = "- Support Ollama, OpenAI, Claude, Gemini, BYOK\n- Add Settings menu";
-        d.app.ai_commit_tx.send(Ok((mock_summary.to_string(), mock_desc.to_string()))).unwrap();
+        d.app.ai_commit_tx.send((d.app.repo_root.clone(), Ok((mock_summary.to_string(), mock_desc.to_string())))).unwrap();
         d.settle();
 
         assert_eq!(d.app.inspector_state.commit_message, mock_summary);

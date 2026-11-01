@@ -4397,9 +4397,17 @@ pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
             cmd.arg(a);
         }
         cmd.arg(clean_path);
-        cmd.spawn()
-            .map_err(|e| format!("Failed to launch '{}': {}", resolved_bin, e))?;
-        return Ok(());
+        let mut attempts = 0;
+        loop {
+            match cmd.spawn() {
+                Ok(_) => break Ok(()),
+                Err(e) if e.raw_os_error() == Some(26) && attempts < 10 => {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => break Err(format!("Failed to launch '{}': {}", resolved_bin, e)),
+            }
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -5757,12 +5765,73 @@ pub struct RerereInfo {
     pub active_files: Vec<String>,
 }
 
-pub fn get_rerere_info(root: &str) -> RerereInfo {
-    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))
-        .map(|dirs| dirs.git_dir)
-        .unwrap_or_else(|| Path::new(root).join(".git"));
+fn parse_ini_bool_in_section(content: &str, target_section: &str, target_key: &str) -> Option<bool> {
+    let mut in_section = false;
+    let mut result = None;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            let sec = trimmed[1..trimmed.len() - 1].trim();
+            in_section = sec.eq_ignore_ascii_case(target_section);
+            continue;
+        }
+        if in_section {
+            let uncommented = trimmed.split(['#', ';']).next().unwrap_or(trimmed).trim();
+            if let Some((k, v)) = uncommented.split_once('=') {
+                if k.trim().eq_ignore_ascii_case(target_key) {
+                    let val = v.trim().trim_matches('"').to_ascii_lowercase();
+                    result = Some(matches!(val.as_str(), "true" | "yes" | "on" | "1"));
+                }
+            } else if uncommented.eq_ignore_ascii_case(target_key) {
+                result = Some(true);
+            }
+        }
+    }
+    result
+}
 
-    let rr_cache = git_dir.join("rr-cache");
+/// Checks whether `commit.gpgsign` is enabled in the repository's local or global Git config
+/// without spawning a subprocess.
+pub fn is_commit_gpgsign_enabled(root: &str) -> bool {
+    if let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) {
+        for cfg in [dirs.git_dir.join("config"), dirs.common_dir.join("config")] {
+            if let Ok(s) = std::fs::read_to_string(&cfg)
+                && let Some(val) = parse_ini_bool_in_section(&s, "commit", "gpgsign")
+            {
+                return val;
+            }
+        }
+    }
+    if let Some(base) = directories::BaseDirs::new() {
+        let global_cfg = base.home_dir().join(".gitconfig");
+        if let Ok(s) = std::fs::read_to_string(&global_cfg)
+            && let Some(val) = parse_ini_bool_in_section(&s, "commit", "gpgsign")
+        {
+            return val;
+        }
+    }
+    false
+}
+
+pub fn get_rerere_info(root: &str) -> RerereInfo {
+    let dirs = crate::git::gitdir::resolve_git_dirs(Path::new(root));
+    let git_dir = dirs
+        .as_ref()
+        .map(|d| d.git_dir.clone())
+        .unwrap_or_else(|| Path::new(root).join(".git"));
+    let common_dir = dirs
+        .as_ref()
+        .map(|d| d.common_dir.clone())
+        .unwrap_or_else(|| git_dir.clone());
+
+    let rr_cache = if common_dir.join("rr-cache").is_dir() {
+        common_dir.join("rr-cache")
+    } else {
+        git_dir.join("rr-cache")
+    };
     let cache_count = if rr_cache.is_dir() {
         std::fs::read_dir(&rr_cache)
             .map(|entries| entries.filter_map(Result::ok).filter(|e| e.path().is_dir()).count())
@@ -5771,15 +5840,44 @@ pub fn get_rerere_info(root: &str) -> RerereInfo {
         0
     };
 
-    let config_file = git_dir.join("config");
-    let enabled = std::fs::read_to_string(&config_file)
-        .map(|s| s.contains("enabled = true") || (s.contains("[rerere]") && !s.contains("enabled = false")))
-        .unwrap_or(false);
+    let mut active_files = Vec::new();
+    for merge_rr in [git_dir.join("MERGE_RR"), rr_cache.join("MERGE_RR")] {
+        if let Ok(bytes) = std::fs::read(&merge_rr) {
+            let content = String::from_utf8_lossy(&bytes);
+            for record in content.split('\0') {
+                for line in record.lines() {
+                    if let Some((_, path)) = line.split_once('\t') {
+                        let clean = path.trim().to_string();
+                        if !clean.is_empty() && !active_files.contains(&clean) {
+                            active_files.push(clean);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut enabled_opt = None;
+    for cfg in [git_dir.join("config"), common_dir.join("config")] {
+        if let Ok(s) = std::fs::read_to_string(&cfg)
+            && let Some(val) = parse_ini_bool_in_section(&s, "rerere", "enabled")
+        {
+            enabled_opt = Some(val);
+            break;
+        }
+    }
+    if enabled_opt.is_none()
+        && let Some(base) = directories::BaseDirs::new()
+        && let Ok(s) = std::fs::read_to_string(base.home_dir().join(".gitconfig"))
+    {
+        enabled_opt = parse_ini_bool_in_section(&s, "rerere", "enabled");
+    }
+    let enabled = enabled_opt.unwrap_or_else(|| rr_cache.is_dir());
 
     RerereInfo {
         enabled,
         cache_count,
-        active_files: Vec::new(),
+        active_files,
     }
 }
 
@@ -5815,43 +5913,33 @@ pub struct LfsState {
     pub locks: Vec<LfsLock>,
 }
 
-pub fn get_lfs_state(root: &str) -> LfsState {
-    let installed = which::which("git-lfs").is_ok() || git_exec(root, &["lfs", "version"]).is_ok();
+/// Checks once per process whether `git-lfs` is available in `PATH`.
+pub fn is_lfs_installed() -> bool {
+    static LFS_INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LFS_INSTALLED.get_or_init(|| which::which("git-lfs").is_ok())
+}
 
+/// Reads LFS configuration from `.gitattributes` without spawning any subprocess or network call.
+/// Safe to call from UI context menus.
+pub fn get_lfs_local_state(root: &str) -> LfsState {
+    let installed = is_lfs_installed();
     let gitattrs = std::path::Path::new(root).join(".gitattributes");
     let mut has_lfs_attributes = false;
     let mut tracked_patterns = Vec::new();
-    if gitattrs.is_file() {
-        if let Ok(content) = std::fs::read_to_string(&gitattrs) {
-            for line in content.lines() {
-                let trimmed = line.trim();
-                if trimmed.starts_with('#') || trimmed.is_empty() {
-                    continue;
-                }
-                if trimmed.contains("filter=lfs") {
-                    has_lfs_attributes = true;
-                    if let Some(pat) = trimmed.split_whitespace().next() {
-                        tracked_patterns.push(pat.to_string());
-                    }
-                }
+    if gitattrs.is_file()
+        && let Ok(content) = std::fs::read_to_string(&gitattrs)
+    {
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') || trimmed.is_empty() {
+                continue;
             }
-        }
-    }
-
-    let mut locks = Vec::new();
-    if installed {
-        if let Ok(out) = git_exec(root, &["lfs", "locks"]) {
-            for line in out.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let parts: Vec<&str> = trimmed.split('\t').collect();
-                if parts.len() >= 3 {
-                    let path = parts[0].trim().to_string();
-                    let owner = parts[1].trim().to_string();
-                    let id = parts[2].trim().trim_start_matches("ID:").to_string();
-                    locks.push(LfsLock { id, path, owner });
+            if trimmed.contains("filter=lfs") {
+                has_lfs_attributes = true;
+                if let Some(pat) = trimmed.split_whitespace().next()
+                    && !tracked_patterns.iter().any(|p| p == pat)
+                {
+                    tracked_patterns.push(pat.to_string());
                 }
             }
         }
@@ -5861,8 +5949,31 @@ pub fn get_lfs_state(root: &str) -> LfsState {
         installed,
         has_lfs_attributes,
         tracked_patterns,
-        locks,
+        locks: Vec::new(),
     }
+}
+
+pub fn get_lfs_state(root: &str) -> LfsState {
+    let mut state = get_lfs_local_state(root);
+    if state.installed
+        && state.has_lfs_attributes
+        && let Ok(out) = git_exec(root, &["lfs", "locks"])
+    {
+        for line in out.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = trimmed.split('\t').collect();
+            if parts.len() >= 3 {
+                let path = parts[0].trim().to_string();
+                let owner = parts[1].trim().to_string();
+                let id = parts[2].trim().trim_start_matches("ID:").to_string();
+                state.locks.push(LfsLock { id, path, owner });
+            }
+        }
+    }
+    state
 }
 
 pub fn lfs_track(root: &str, pattern: &str) -> AppResult<String> {

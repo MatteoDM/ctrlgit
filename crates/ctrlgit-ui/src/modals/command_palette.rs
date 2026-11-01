@@ -497,11 +497,7 @@ impl CommandPaletteModal {
 
                                     // Draw title
                                     let text_pos = pos2(row_rect.left() + 28.0, row_rect.top() + 6.0);
-                                    let title_color = if is_selected {
-                                        text_primary()
-                                    } else {
-                                        text_primary()
-                                    };
+                                    let title_color = text_primary();
                                     ui.painter().text(
                                         text_pos,
                                         egui::Align2::LEFT_TOP,

@@ -391,14 +391,21 @@ pub fn strip_autosquash_prefix(subject: &str) -> Option<(&str, RebaseAction)> {
     let mut action = None;
     loop {
         if let Some(rest) = s.strip_prefix("fixup!") {
-            action = Some(RebaseAction::Fixup);
+            if action.is_none() {
+                action = Some(RebaseAction::Fixup);
+            }
             s = rest.trim_start();
         } else if let Some(rest) = s.strip_prefix("squash!") {
-            action = Some(RebaseAction::Squash);
+            if action.is_none() {
+                action = Some(RebaseAction::Squash);
+            }
             s = rest.trim_start();
         } else {
             break;
         }
+    }
+    if s.is_empty() {
+        return None;
     }
     action.map(|act| (s, act))
 }
@@ -586,6 +593,16 @@ mod tests {
         assert_eq!(strip_autosquash_prefix("squash! add auth"), Some(("add auth", RebaseAction::Squash)));
         assert_eq!(strip_autosquash_prefix("fixup! squash! fixup! add auth"), Some(("add auth", RebaseAction::Fixup)));
         assert_eq!(strip_autosquash_prefix("regular commit"), None);
+        assert_eq!(strip_autosquash_prefix("fixup! "), None);
+        assert_eq!(strip_autosquash_prefix("squash!   "), None);
+        assert_eq!(
+            strip_autosquash_prefix("fixup! squash! feat: login"),
+            Some(("feat: login", RebaseAction::Fixup))
+        );
+        assert_eq!(
+            strip_autosquash_prefix("squash! fixup! feat: login"),
+            Some(("feat: login", RebaseAction::Squash))
+        );
 
         let commits = vec![
             PlanCommit {

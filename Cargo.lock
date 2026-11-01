@@ -1043,6 +1043,7 @@ dependencies = [
  "log",
  "notify",
  "open",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

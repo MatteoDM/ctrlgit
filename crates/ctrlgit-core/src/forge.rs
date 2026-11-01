@@ -85,11 +85,13 @@ pub struct PullRequestItem {
 }
 
 pub fn is_gh_installed() -> bool {
-    which::which("gh").is_ok()
+    static GH_INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *GH_INSTALLED.get_or_init(|| which::which("gh").is_ok())
 }
 
 pub fn is_glab_installed() -> bool {
-    which::which("glab").is_ok()
+    static GLAB_INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *GLAB_INSTALLED.get_or_init(|| which::which("glab").is_ok())
 }
 
 pub fn detect_forge_provider(remotes_v: &str) -> ForgeProvider {
@@ -126,33 +128,16 @@ pub fn detect_forge_from_remotes(remote_details: &[crate::types::RemoteDetail]) 
 }
 
 pub fn detect_repo_forge(root: &str) -> ForgeProvider {
-    let dot_git = std::path::Path::new(root).join(".git");
-    let config_path = if dot_git.is_file() {
-        if let Ok(content) = std::fs::read_to_string(&dot_git) {
-            if let Some(git_dir) = content.trim().strip_prefix("gitdir:") {
-                let p = std::path::Path::new(git_dir.trim());
-                if p.is_absolute() {
-                    p.join("config")
-                } else {
-                    std::path::Path::new(root).join(p).join("config")
+    if let Some(dirs) = crate::git::gitdir::resolve_git_dirs(std::path::Path::new(root)) {
+        for cfg in [dirs.common_dir.join("config"), dirs.git_dir.join("config")] {
+            if let Ok(config_str) = std::fs::read_to_string(&cfg) {
+                let p = detect_forge_provider(&config_str);
+                if p != ForgeProvider::None {
+                    return p;
                 }
-            } else {
-                dot_git.join("config")
             }
-        } else {
-            dot_git.join("config")
-        }
-    } else {
-        dot_git.join("config")
-    };
-
-    if let Ok(config_str) = std::fs::read_to_string(&config_path) {
-        let p = detect_forge_provider(&config_str);
-        if p != ForgeProvider::None {
-            return p;
         }
     }
-
     ForgeProvider::None
 }
 

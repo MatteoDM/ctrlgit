@@ -322,6 +322,7 @@ pub enum GraphAction {
     ForceDeleteBranchPrompt(String),
     DeleteRemoteBranchPrompt(String),
     DeleteRemoteBranch(String),
+    ViewTagDetails(String),
     DeleteTag(String),
     DeleteRemoteTagPrompt(String),
     DeleteAllBranchesPrompt {
@@ -2375,6 +2376,14 @@ pub fn render_graph_canvas(
                                 }
                                 if ui.button(format!("⬆ Push tag '{}'", t.name)).clicked() {
                                     requested_action = Some(GraphAction::PushTag(t.name.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("📋 View Tag Details...").clicked() {
+                                    requested_action = Some(GraphAction::ViewTagDetails(t.name.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("📦 Export Archive (.zip/.tar.gz)...").clicked() {
+                                    requested_action = Some(GraphAction::ExportArchive(t.name.clone()));
                                     ui.close();
                                 }
                                 if ui.button("📋 Copy tag name").clicked() {

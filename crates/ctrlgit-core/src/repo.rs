@@ -1051,6 +1051,143 @@ fn detect_bisect(root: &str) -> Option<Bisect> {
     })
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct CommitSearchQuery {
+    pub plain_terms: Vec<String>,
+    pub authors: Vec<String>,
+    pub since_ts: Option<i64>,
+    pub until_ts: Option<i64>,
+    pub regexes: Vec<regex::Regex>,
+}
+
+fn split_search_tokens(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    for ch in input.chars() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            current.push(ch);
+        } else if ch.is_whitespace() && !in_quotes {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+impl CommitSearchQuery {
+    pub fn parse(query: &str) -> Self {
+        let mut parsed = Self::default();
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return parsed;
+        }
+
+        for token in split_search_tokens(trimmed) {
+            if let Some(author) = token.strip_prefix("author:") {
+                let clean = author.trim_matches('"').to_lowercase();
+                if !clean.is_empty() {
+                    parsed.authors.push(clean);
+                }
+            } else if let Some(since) = token.strip_prefix("since:").or_else(|| token.strip_prefix("after:")) {
+                let s = since.trim_matches('"');
+                if let Ok(dt) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+                    if let Some(utc) = dt.and_hms_opt(0, 0, 0) {
+                        parsed.since_ts = Some(utc.and_utc().timestamp());
+                    }
+                } else if let Ok(ts) = s.parse::<i64>() {
+                    parsed.since_ts = Some(ts);
+                }
+            } else if let Some(until) = token.strip_prefix("until:").or_else(|| token.strip_prefix("before:")) {
+                let s = until.trim_matches('"');
+                if let Ok(dt) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+                    if let Some(utc) = dt.and_hms_opt(23, 59, 59) {
+                        parsed.until_ts = Some(utc.and_utc().timestamp());
+                    }
+                } else if let Ok(ts) = s.parse::<i64>() {
+                    parsed.until_ts = Some(ts);
+                }
+            } else if let Some(re) = token.strip_prefix("regex:") {
+                let pattern = re.trim_matches('"');
+                if let Ok(compiled) = regex::RegexBuilder::new(pattern).case_insensitive(true).build() {
+                    parsed.regexes.push(compiled);
+                }
+            } else if token.starts_with('/') && token.ends_with('/') && token.len() > 2 {
+                let pattern = &token[1..token.len() - 1];
+                if let Ok(compiled) = regex::RegexBuilder::new(pattern).case_insensitive(true).build() {
+                    parsed.regexes.push(compiled);
+                }
+            } else {
+                let clean = token.trim_matches('"').to_lowercase();
+                if !clean.is_empty() {
+                    parsed.plain_terms.push(clean);
+                }
+            }
+        }
+        parsed
+    }
+
+    pub fn has_structured_filters(&self) -> bool {
+        !self.authors.is_empty()
+            || self.since_ts.is_some()
+            || self.until_ts.is_some()
+            || !self.regexes.is_empty()
+    }
+
+    pub fn matches(&self, hash: &str, subject: &str, author: &str, email: &str, date: i64) -> bool {
+        if !self.authors.is_empty() {
+            let author_lower = author.to_lowercase();
+            let email_lower = email.to_lowercase();
+            for a in &self.authors {
+                if !author_lower.contains(a) && !email_lower.contains(a) {
+                    return false;
+                }
+            }
+        }
+
+        if let Some(since) = self.since_ts
+            && date < since
+        {
+            return false;
+        }
+        if let Some(until) = self.until_ts
+            && date > until
+        {
+            return false;
+        }
+
+        for re in &self.regexes {
+            if !re.is_match(subject) && !re.is_match(author) && !re.is_match(hash) {
+                return false;
+            }
+        }
+
+        let subj_lower = subject.to_lowercase();
+        let author_lower = author.to_lowercase();
+        let email_lower = email.to_lowercase();
+        let hash_lower = hash.to_lowercase();
+        for term in &self.plain_terms {
+            if !subj_lower.contains(term)
+                && !author_lower.contains(term)
+                && !email_lower.contains(term)
+                && !hash_lower.starts_with(term)
+                && !hash_lower.contains(term)
+            {
+                return false;
+            }
+        }
+
+        true
+    }
+}
+
 fn search_commits_universal(
     root: &str,
     query: &str,
@@ -1062,6 +1199,51 @@ fn search_commits_universal(
     let q_lower = query.trim().to_lowercase();
     if q_lower.is_empty() {
         return Vec::new();
+    }
+
+    let parsed_query = CommitSearchQuery::parse(query);
+    if parsed_query.has_structured_filters() {
+        let mut scope_args: Vec<String> = Vec::new();
+        match scope {
+            Some(Scope::Current) => scope_args.push("HEAD".to_string()),
+            Some(Scope::Local) => scope_args.push("--branches".to_string()),
+            Some(Scope::Refs { refs }) => {
+                for r in refs {
+                    scope_args.push(r.clone());
+                }
+            }
+            None => add_user_history_refs(&mut scope_args, stashes),
+        }
+        let max_fetch = limit.max(2000);
+        let mut log_args = vec![
+            "log".to_string(),
+            "-z".to_string(),
+            "-i".to_string(),
+            format!("--max-count={}", max_fetch + 50),
+            format!("--format={}", LOG_FORMAT),
+        ];
+        if !parsed_query.authors.is_empty() {
+            log_args.push("--fixed-strings".to_string());
+            for a in &parsed_query.authors {
+                log_args.push(format!("--author={a}"));
+            }
+        }
+        if let Some(since) = parsed_query.since_ts {
+            log_args.push(format!("--since=@{since}"));
+        }
+        if let Some(until) = parsed_query.until_ts {
+            log_args.push(format!("--until=@{until}"));
+        }
+        log_args.extend(scope_args);
+        let str_args: Vec<&str> = log_args.iter().map(|s| s.as_str()).collect();
+        let mut commits: Vec<Commit> = git_exec(root, &str_args)
+            .map(|out| parse_log(&out))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| parsed_query.matches(&c.hash, &c.subject, &c.author, &c.email, c.date))
+            .collect();
+        commits.sort_by_key(|a| std::cmp::Reverse(a.date));
+        return commits;
     }
 
     let mut target_hashes: HashSet<String> = HashSet::new();
@@ -1202,7 +1384,7 @@ fn search_commits_universal(
     }
 
     // 6. Sort all commits by commit date descending
-    all_commits.sort_by(|a, b| b.date.cmp(&a.date));
+    all_commits.sort_by_key(|a| std::cmp::Reverse(a.date));
     all_commits
 }
 

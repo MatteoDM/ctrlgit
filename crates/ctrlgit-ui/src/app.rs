@@ -837,116 +837,14 @@ pub struct CtrlGitApp {
     /// The outcome of **Forget Saved Credentials**, from the thread that talks to the keychain.
     credentials_forgotten_tx: crossbeam_channel::Sender<Result<(), String>>,
     credentials_forgotten_rx: crossbeam_channel::Receiver<Result<(), String>>,
-    pub pull_requests_tx: crossbeam_channel::Sender<(ctrlgit_core::ForgeProvider, Result<Vec<ctrlgit_core::PullRequestItem>, String>)>,
-    pub pull_requests_rx: crossbeam_channel::Receiver<(ctrlgit_core::ForgeProvider, Result<Vec<ctrlgit_core::PullRequestItem>, String>)>,
+    pub pull_requests_tx: crossbeam_channel::Sender<(String, ctrlgit_core::ForgeProvider, Result<Vec<ctrlgit_core::PullRequestItem>, String>)>,
+    pub pull_requests_rx: crossbeam_channel::Receiver<(String, ctrlgit_core::ForgeProvider, Result<Vec<ctrlgit_core::PullRequestItem>, String>)>,
     pub ai_generating: bool,
-    pub ai_commit_tx: crossbeam_channel::Sender<Result<(String, String), String>>,
-    pub ai_commit_rx: crossbeam_channel::Receiver<Result<(String, String), String>>,
+    pub ai_commit_tx: crossbeam_channel::Sender<(String, Result<(String, String), String>)>,
+    pub ai_commit_rx: crossbeam_channel::Receiver<(String, Result<(String, String), String>)>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct CommitSearchQuery {
-    pub plain_terms: Vec<String>,
-    pub authors: Vec<String>,
-    pub since_ts: Option<i64>,
-    pub until_ts: Option<i64>,
-    pub regexes: Vec<regex::Regex>,
-}
-
-impl CommitSearchQuery {
-    pub fn parse(query: &str) -> Self {
-        let mut parsed = Self::default();
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            return parsed;
-        }
-
-        for token in trimmed.split_whitespace() {
-            if let Some(author) = token.strip_prefix("author:") {
-                let clean = author.trim_matches('"').to_lowercase();
-                if !clean.is_empty() {
-                    parsed.authors.push(clean);
-                }
-            } else if let Some(since) = token.strip_prefix("since:") {
-                let s = since.trim_matches('"');
-                if let Ok(dt) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-                    if let Some(utc) = dt.and_hms_opt(0, 0, 0) {
-                        parsed.since_ts = Some(utc.and_utc().timestamp());
-                    }
-                } else if let Ok(ts) = s.parse::<i64>() {
-                    parsed.since_ts = Some(ts);
-                }
-            } else if let Some(until) = token.strip_prefix("until:").or_else(|| token.strip_prefix("before:")) {
-                let s = until.trim_matches('"');
-                if let Ok(dt) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-                    if let Some(utc) = dt.and_hms_opt(23, 59, 59) {
-                        parsed.until_ts = Some(utc.and_utc().timestamp());
-                    }
-                } else if let Ok(ts) = s.parse::<i64>() {
-                    parsed.until_ts = Some(ts);
-                }
-            } else if let Some(re) = token.strip_prefix("regex:") {
-                let pattern = re.trim_matches('"');
-                if let Ok(compiled) = regex::RegexBuilder::new(pattern).case_insensitive(true).build() {
-                    parsed.regexes.push(compiled);
-                }
-            } else if token.starts_with('/') && token.ends_with('/') && token.len() > 2 {
-                let pattern = &token[1..token.len() - 1];
-                if let Ok(compiled) = regex::RegexBuilder::new(pattern).case_insensitive(true).build() {
-                    parsed.regexes.push(compiled);
-                }
-            } else {
-                parsed.plain_terms.push(token.to_lowercase());
-            }
-        }
-        parsed
-    }
-
-    pub fn matches(&self, hash: &str, subject: &str, author: &str, email: &str, date: i64) -> bool {
-        if !self.authors.is_empty() {
-            let author_lower = author.to_lowercase();
-            let email_lower = email.to_lowercase();
-            for a in &self.authors {
-                if !author_lower.contains(a) && !email_lower.contains(a) {
-                    return false;
-                }
-            }
-        }
-
-        if let Some(since) = self.since_ts {
-            if date < since {
-                return false;
-            }
-        }
-        if let Some(until) = self.until_ts {
-            if date > until {
-                return false;
-            }
-        }
-
-        for re in &self.regexes {
-            if !re.is_match(subject) && !re.is_match(author) && !re.is_match(hash) {
-                return false;
-            }
-        }
-
-        let subj_lower = subject.to_lowercase();
-        let author_lower = author.to_lowercase();
-        let email_lower = email.to_lowercase();
-        for term in &self.plain_terms {
-            if !subj_lower.contains(term)
-                && !author_lower.contains(term)
-                && !email_lower.contains(term)
-                && !hash.starts_with(term)
-            {
-                return false;
-            }
-        }
-
-        true
-    }
-}
-
+pub use ctrlgit_core::CommitSearchQuery;
 
 impl CtrlGitApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_repo: Option<PathBuf>) -> Self {
@@ -1268,14 +1166,13 @@ impl CtrlGitApp {
         };
 
         if !root_str.is_empty() {
+            app.inspector_state.gpg_sign = ctrlgit_core::ops::is_commit_gpgsign_enabled(&root_str);
+            app.inspector_state.gpg_sign_toggled = false;
             app.refresh_state();
         }
 
         app
     }
-
-    /// File > Open Repository (Ctrl+O): the system's folder dialog, from the folder that holds
-    /// the open repository, where its neighbours are. The pick arrives on `folder_pick_rx`.
 
     pub fn trigger_ai_commit_generation(&mut self) {
         if self.repo_root.is_empty() {
@@ -1301,11 +1198,13 @@ impl CtrlGitApp {
         let repaint = self.repaint.clone();
         std::thread::spawn(move || {
             let res = ctrlgit_core::ai::generate_ai_commit_message_from_repo(&root, &ai_config);
-            let _ = tx.send(res);
+            let _ = tx.send((root, res));
             repaint.request_repaint();
         });
     }
 
+    /// File > Open Repository (Ctrl+O): the system's folder dialog, from the folder that holds
+    /// the open repository, where its neighbours are. The pick arrives on `folder_pick_rx`.
     pub fn open_repository_dialog(&mut self) {
         let start = std::path::Path::new(&self.repo_root)
             .parent()
@@ -1663,7 +1562,7 @@ impl CtrlGitApp {
             .name("ctrlgit-pull-requests".into())
             .spawn(move || {
                 let res = ctrlgit_core::list_pull_requests(&root, provider, "all");
-                let _ = tx.send((provider, res));
+                let _ = tx.send((root, provider, res));
                 ctx.request_repaint();
             })
             .ok();
@@ -3033,10 +2932,11 @@ impl CtrlGitApp {
             }
             PaletteCommand::ToggleCommitGpgSign => {
                 self.inspector_state.gpg_sign = !self.inspector_state.gpg_sign;
+                self.inspector_state.gpg_sign_toggled = true;
                 self.set_status(format!("Commit GPG signing {}", if self.inspector_state.gpg_sign { "enabled" } else { "disabled" }));
             }
             PaletteCommand::ToggleHexDiff => {
-                let current = self.inspector_state.diff_content.as_ref().zip(self.inspector_state.selected_file.as_ref()).map_or(false, |(d, f)| self.is_hex_diff_active(d, &f.path));
+                let current = self.inspector_state.diff_content.as_ref().zip(self.inspector_state.selected_file.as_ref()).is_some_and(|(d, f)| self.is_hex_diff_active(d, &f.path));
                 self.hex_diff_override = Some(!current);
                 self.hex_diff_state.reset_cache();
                 self.set_status(format!("Hex diff viewer {}", if !current { "enabled" } else { "disabled" }));
@@ -4669,9 +4569,6 @@ impl CtrlGitApp {
         self.refresh_state();
     }
 
-    /// Opens the repository at `path`, asking first when leaving the current one would lose work
-    /// not saved yet (picks in the merge tool, an interactive rebase plan being edited).
-
     pub fn close_repo_tab(&mut self, index: usize) {
         if index >= self.open_repo_tabs.len() {
             return;
@@ -4872,6 +4769,8 @@ impl CtrlGitApp {
         }
     }
 
+    /// Opens the repository at `path`, asking first when leaving the current one would lose work
+    /// not saved yet (picks in the merge tool, an interactive rebase plan being edited).
     pub fn open_repository(&mut self, path: String) {
         let target = canonical_path(std::path::Path::new(&path))
             .map(|p| p.to_string_lossy().to_string())
@@ -5099,6 +4998,16 @@ impl CtrlGitApp {
         self.rebase_editor = None;
         self.last_periodic_refresh = Instant::now();
         self.solo_ref = None; // a branch filter from another repository would hide everything
+        self.muted_branches.clear();
+        self.graph_path_filter = None;
+        self.reflog_state = reflog_view::ReflogState::default();
+        self.active_diff_source = None;
+        self.image_diff_state.reset_cache();
+        self.hex_diff_state.reset_cache();
+        self.hex_diff_override = None;
+        self.ai_generating = false;
+        self.inspector_state.gpg_sign = ctrlgit_core::ops::is_commit_gpgsign_enabled(&self.repo_root);
+        self.inspector_state.gpg_sign_toggled = false;
         self.redo_available = false;
         self.selected_hashes.clear();
         self.commit_detail = None;
@@ -5606,7 +5515,10 @@ impl eframe::App for CtrlGitApp {
         }
 
         self.maybe_start_auto_fetch(ctx);
-        while let Ok(result) = self.ai_commit_rx.try_recv() {
+        while let Ok((root, result)) = self.ai_commit_rx.try_recv() {
+            if root != self.repo_root {
+                continue;
+            }
             self.ai_generating = false;
             match result {
                 Ok((summary, description)) => {
@@ -5799,7 +5711,10 @@ impl eframe::App for CtrlGitApp {
             ctx.request_repaint();
         }
 
-        while let Ok((provider, res)) = self.pull_requests_rx.try_recv() {
+        while let Ok((root, provider, res)) = self.pull_requests_rx.try_recv() {
+            if root != self.repo_root {
+                continue;
+            }
             self.sidebar_state.pull_requests_loading = false;
             self.sidebar_state.forge_provider = provider;
             match res {
@@ -7581,6 +7496,17 @@ impl eframe::App for CtrlGitApp {
                                                     .map_err(|e| format!("Failed to track with LFS: {e}"))
                                             });
                                         }
+                                        InspectorAction::LfsUntrackPattern(pattern) => {
+                                            self.queue_local_job(&format!("Untracking '{pattern}' from Git LFS"), None, move |root| {
+                                                ctrlgit_core::ops::lfs_untrack(root, &pattern)
+                                                    .map(|_| format!("Untracked '{pattern}' from Git LFS"))
+                                                    .map_err(|e| format!("Failed to untrack from LFS: {e}"))
+                                            });
+                                        }
+                                        InspectorAction::OpenLfsLocksModal => {
+                                            let locks = ctrlgit_core::ops::get_lfs_state(&self.repo_root).locks;
+                                            self.prompt_modal = Some(PromptModal::LfsLocks { locks });
+                                        }
                                         InspectorAction::StashFilesPrompt(paths) => {
                                             self.prompt_modal = Some(PromptModal::StashSave {
                                                 message: String::new(),
@@ -7630,13 +7556,20 @@ impl eframe::App for CtrlGitApp {
                                                 let (summary, description) =
                                                     crate::inspector::panel_kit::split_message(&message);
                                                 let follow_up = JobFollowUp::Commit { summary, description };
+                                                let gpg_sign_opt = if gpg_sign {
+                                                    Some(true)
+                                                } else if self.inspector_state.gpg_sign_toggled {
+                                                    Some(false)
+                                                } else {
+                                                    None
+                                                };
                                                 self.queue_local_job("Committing", Some(follow_up), move |root| {
                                                     ctrlgit_core::ops::commit_changes_ext(
                                                         root,
                                                         &message,
                                                         amend,
                                                         signoff,
-                                                        if gpg_sign { Some(true) } else { None },
+                                                        gpg_sign_opt,
                                                     )
                                                     .map(|_| "Changes committed".to_string())
                                                     .map_err(|e| format!("Commit failed: {}", e))
@@ -8576,6 +8509,16 @@ impl eframe::App for CtrlGitApp {
                                 }
                                 GraphAction::ExportWorkingPatch(staged) => {
                                     self.open_export_working_patch_prompt(staged);
+                                }
+                                GraphAction::ViewTagDetails(name) => {
+                                    match ctrlgit_core::ops::read_tag_detail(&self.repo_root, &name) {
+                                        Ok(detail) => self.prompt_modal = Some(PromptModal::TagDetail(detail)),
+                                        Err(e) => {
+                                            self.queue_local_job(&format!("Reading tag '{name}'"), None, move |_| {
+                                                Err(format!("Failed to read tag details: {e}"))
+                                            });
+                                        }
+                                    }
                                 }
                                 GraphAction::ExportArchive(tree_ish) => {
                                     self.open_export_archive_prompt(&tree_ish);

@@ -2518,6 +2518,42 @@ const SHORTCUTS: &[ShortcutDef] = &[
         description: "Clone a remote repository from its URL, with progress and cancel",
     },
     ShortcutDef {
+        keys: "Ctrl + P",
+        action: "Quick File Open",
+        context: "Global",
+        description: "Fuzzy-find and open any tracked repository file in the built-in viewer/editor",
+    },
+    ShortcutDef {
+        keys: "Ctrl + Shift + P",
+        action: "Command Palette",
+        context: "Global",
+        description: "Search and execute Git operations, view toggles, and repository commands",
+    },
+    ShortcutDef {
+        keys: "Ctrl + T  ·  Ctrl + W",
+        action: "New / Close Repository Tab",
+        context: "Global",
+        description: "Open another repository in a new top-bar tab, or close the active tab",
+    },
+    ShortcutDef {
+        keys: "Ctrl + Tab  /  Ctrl + Shift + Tab",
+        action: "Switch Repository Tab",
+        context: "Global",
+        description: "Cycle forward or backward through open repository tabs",
+    },
+    ShortcutDef {
+        keys: "Ctrl + H",
+        action: "Toggle Reflog Timeline",
+        context: "Global",
+        description: "Open or close the Git Reflog recovery timeline to inspect and restore previous HEAD states",
+    },
+    ShortcutDef {
+        keys: "Ctrl + B  ·  Ctrl + Shift + B",
+        action: "Toggle Inspector / Sidebar",
+        context: "Global",
+        description: "Show or hide the right-hand Inspector panel (Ctrl+B) or left-hand Sidebar (Ctrl+Shift+B)",
+    },
+    ShortcutDef {
         keys: "F5",
         action: "Refresh Repository",
         context: "Global",

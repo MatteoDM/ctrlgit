@@ -134,14 +134,32 @@ pub fn render_operation_panel(
         });
     });
     ui.add_space(4.0);
-    let rerere = ctrlgit_core::ops::get_rerere_info(&repo.root);
+    let rerere_cache_id = egui::Id::unique("ctrlgit_rerere_info_cache");
+    let rerere_key = (
+        repo.root.clone(),
+        state.operation_message_key.clone().unwrap_or_default(),
+        conflicts.len(),
+        repo.working.staged.len(),
+    );
+    let rerere = ui.ctx().data_mut(|d| {
+        if let Some((cached_key, info)) =
+            d.get_temp::<((String, String, usize, usize), ctrlgit_core::ops::RerereInfo)>(rerere_cache_id)
+            && cached_key == rerere_key
+        {
+            return info;
+        }
+        let fresh = ctrlgit_core::ops::get_rerere_info(&repo.root);
+        d.insert_temp(rerere_cache_id, (rerere_key, fresh.clone()));
+        fresh
+    });
     if rerere.enabled || rerere.cache_count > 0 || !rerere.active_files.is_empty() {
         ui.horizontal(|ui| {
             let (ic, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
             paint_codicon(ui.painter(), ic, Codicon::GitMerge, accent());
             ui.label(egui::RichText::new(format!("rerere: active ({} cached)", rerere.cache_count)).font(font_small()).color(accent()));
             if !rerere.active_files.is_empty() {
-                ui.label(egui::RichText::new(format!("• {} files recorded", rerere.active_files.len())).font(font_small()).color(success()));
+                ui.label(egui::RichText::new(format!("• {} files recorded", rerere.active_files.len())).font(font_small()).color(success()))
+                    .on_hover_text(rerere.active_files.join("\n"));
             }
         });
         ui.add_space(2.0);

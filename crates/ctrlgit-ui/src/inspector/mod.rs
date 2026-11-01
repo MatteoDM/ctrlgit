@@ -66,6 +66,8 @@ pub enum InspectorAction {
     LfsLockFile(String),
     LfsUnlockFile(String),
     LfsTrackPattern(String),
+    LfsUntrackPattern(String),
+    OpenLfsLocksModal,
     StashFilesPrompt(Vec<String>),
     QuickStashFiles(Vec<String>),
     OpenInEditor(String),
@@ -89,6 +91,7 @@ pub struct InspectorState {
     pub amend: bool,
     pub signoff: bool,
     pub gpg_sign: bool,
+    pub gpg_sign_toggled: bool,
     /// The last commit's message as Amend filled it in, to take it back when Amend is unticked
     /// and it was not edited.
     pub amend_prefill: Option<(String, String)>,
@@ -143,6 +146,7 @@ impl Default for InspectorState {
             amend: false,
             signoff: false,
             gpg_sign: false,
+            gpg_sign_toggled: false,
             amend_prefill: None,
             amend_published: false,
             is_working_tree: false,
@@ -209,6 +213,9 @@ pub fn render_inspector(
     detail: Option<&CommitDetail>,
     multi_detail: Option<&MultiCommitDetail>,
 ) -> Option<InspectorAction> {
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(egui::Id::unique("ctrlgit_active_repo_root"), repo.root.clone());
+    });
     let mut requested_action = None;
 
     if let Some(md) = multi_detail {
@@ -1876,8 +1883,12 @@ pub fn render_inspector(
                     ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
                     ui.checkbox(&mut state.signoff, "Sign-off")
                         .on_hover_text("Append 'Signed-off-by: Author <email>' trailer to commit message (--signoff)");
-                    ui.checkbox(&mut state.gpg_sign, "GPG Sign")
-                        .on_hover_text("Cryptographically sign this commit using your configured GPG or SSH key (-S)");
+                    if ui.checkbox(&mut state.gpg_sign, "GPG Sign")
+                        .on_hover_text("Cryptographically sign this commit using your configured GPG or SSH key (-S)")
+                        .changed()
+                    {
+                        state.gpg_sign_toggled = true;
+                    }
                 });
 
                 commit_ui.add_space(6.0);
@@ -1974,41 +1985,64 @@ fn untracked_files_heading(ui: &mut Ui, d: &CommitDetail) {
     ui.add_space(2.0);
 }
 
-/// Context submenu to add file, extension, or directory patterns to `.gitignore`.
-
-/// Context submenu to assume-unchanged or skip-worktree on files.
+/// Context submenu for Git LFS file locking and pattern tracking.
 pub fn render_lfs_menu(
     ui: &mut Ui,
     root: &str,
     file_path: &str,
     requested_action: &mut Option<InspectorAction>,
 ) {
-    let lfs = ctrlgit_core::ops::get_lfs_state(root);
+    if root.is_empty() {
+        return;
+    }
+    let cache_id = egui::Id::unique("ctrlgit_lfs_local_cache");
+    let now = std::time::Instant::now();
+    let lfs = ui.ctx().data_mut(|d| {
+        if let Some((cached_root, ts, state)) =
+            d.get_temp::<(String, std::time::Instant, ctrlgit_core::ops::LfsState)>(cache_id)
+            && cached_root == root
+            && now.duration_since(ts) < std::time::Duration::from_secs(2)
+        {
+            return state;
+        }
+        let fresh = ctrlgit_core::ops::get_lfs_local_state(root);
+        d.insert_temp(cache_id, (root.to_string(), now, fresh.clone()));
+        fresh
+    });
     if lfs.installed || lfs.has_lfs_attributes {
         ui.menu_button("Git LFS...", |ui| {
-            let is_locked = lfs.locks.iter().any(|l| l.path == file_path);
-            if is_locked {
-                if ui.button("🔓 Unlock LFS File").clicked() {
-                    *requested_action = Some(InspectorAction::LfsUnlockFile(file_path.to_string()));
-                    ui.close();
-                }
-            } else {
-                if ui.button("🔒 Lock LFS File").clicked() {
-                    *requested_action = Some(InspectorAction::LfsLockFile(file_path.to_string()));
-                    ui.close();
-                }
+            if ui.button("🔒 Lock LFS File").clicked() {
+                *requested_action = Some(InspectorAction::LfsLockFile(file_path.to_string()));
+                ui.close();
+            }
+            if ui.button("🔓 Unlock LFS File").clicked() {
+                *requested_action = Some(InspectorAction::LfsUnlockFile(file_path.to_string()));
+                ui.close();
             }
             if let Some(ext) = std::path::Path::new(file_path).extension().and_then(|e| e.to_str()) {
                 let pat = format!("*.{ext}");
-                if ui.button(format!("Track '{pat}' with Git LFS")).clicked() {
+                if lfs.tracked_patterns.iter().any(|p| p == &pat) {
+                    if ui.button(format!("Untrack '{pat}' from Git LFS")).clicked() {
+                        ui.ctx().data_mut(|d| d.remove::<(String, std::time::Instant, ctrlgit_core::ops::LfsState)>(cache_id));
+                        *requested_action = Some(InspectorAction::LfsUntrackPattern(pat));
+                        ui.close();
+                    }
+                } else if ui.button(format!("Track '{pat}' with Git LFS")).clicked() {
+                    ui.ctx().data_mut(|d| d.remove::<(String, std::time::Instant, ctrlgit_core::ops::LfsState)>(cache_id));
                     *requested_action = Some(InspectorAction::LfsTrackPattern(pat));
                     ui.close();
                 }
+            }
+            ui.separator();
+            if ui.button("📋 Manage LFS Locks...").clicked() {
+                *requested_action = Some(InspectorAction::OpenLfsLocksModal);
+                ui.close();
             }
         });
     }
 }
 
+/// Context submenu to assume-unchanged or skip-worktree on files.
 pub fn render_local_ignore_menu(
     ui: &mut Ui,
     file_path: &str,
@@ -2058,6 +2092,7 @@ pub fn render_local_ignore_menu(
     });
 }
 
+/// Context submenu to add file, extension, or directory patterns to `.gitignore`.
 pub fn render_gitignore_menu(
     ui: &mut Ui,
     file_path: &str,

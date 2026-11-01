@@ -792,3 +792,77 @@ fn test_patch_and_archive_ops() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn test_commit_search_query_quoted_and_rerere_and_gpgsign_config() {
+    let q = ctrlgit_core::CommitSearchQuery::parse(
+        r#"author:"John Doe" after:2026-01-01 before:2026-12-31 regex:"^feat\(auth\):" "exact phrase""#,
+    );
+    assert_eq!(q.authors, vec!["john doe"]);
+    assert!(q.since_ts.is_some());
+    assert!(q.until_ts.is_some());
+    assert_eq!(q.regexes.len(), 1);
+    assert_eq!(q.plain_terms, vec!["exact phrase"]);
+    assert!(q.matches(
+        "abcdef123456",
+        "feat(auth): support exact phrase login",
+        "John Doe",
+        "john@example.com",
+        1775000000, // 2026-04-01
+    ));
+    assert!(!q.matches(
+        "abcdef123456",
+        "feat(auth): support exact phrase login",
+        "Jane Roe",
+        "jane@example.com",
+        1775000000,
+    ));
+
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("ctrlgit_test_cfg_rerere_{unique}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.to_str().unwrap();
+
+    std::process::Command::new("git")
+        .current_dir(&dir)
+        .args(["init", "-b", "main"])
+        .output()
+        .unwrap();
+
+    // Verify unrelated section `enabled = true` does not falsely trigger rerere.enabled
+    let git_cfg = dir.join(".git").join("config");
+    std::fs::write(
+        &git_cfg,
+        "[core]\n\trepositoryformatversion = 0\n[fsmonitor]\n\tenabled = true\n",
+    )
+    .unwrap();
+    let info0 = ctrlgit_core::ops::get_rerere_info(root);
+    assert!(!info0.enabled, "fsmonitor.enabled must not enable rerere");
+    assert!(!ctrlgit_core::ops::is_commit_gpgsign_enabled(root));
+
+    // Enable commit.gpgsign and rerere.enabled in .git/config and write MERGE_RR
+    std::fs::write(
+        &git_cfg,
+        "[core]\n\trepositoryformatversion = 0\n[commit]\n\tgpgsign = true\n[rerere]\n\tenabled = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join(".git").join("MERGE_RR"),
+        "deadbeef1234567890\tsrc/conflict_a.rs\0feedface1234567890\tsrc/conflict_b.rs\0",
+    )
+    .unwrap();
+
+    assert!(ctrlgit_core::ops::is_commit_gpgsign_enabled(root));
+    let info1 = ctrlgit_core::ops::get_rerere_info(root);
+    assert!(info1.enabled);
+    assert_eq!(
+        info1.active_files,
+        vec!["src/conflict_a.rs".to_string(), "src/conflict_b.rs".to_string()]
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

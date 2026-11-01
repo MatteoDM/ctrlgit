@@ -866,26 +866,43 @@ pub fn render_working_tree_node(
                     action = Some(InspectorAction::FilterGraphByPath(f_path.clone()));
                     ui.close();
                 }
+                let active_root = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<String>(egui::Id::unique("ctrlgit_active_repo_root")))
+                    .unwrap_or_default();
+                ui.separator();
                 if !is_staged {
-                    ui.separator();
                     crate::inspector::render_gitignore_menu(
                         ui,
                         &f_path,
                         &relevant_selected,
                         &mut action,
                     );
-                    ui.separator();
-                    crate::inspector::render_local_ignore_menu(
-                        ui,
-                        &f_path,
-                        assume_unchanged,
-                        skip_worktree,
-                        &mut action,
-                    );
                 }
+                crate::inspector::render_local_ignore_menu(
+                    ui,
+                    &f_path,
+                    assume_unchanged,
+                    skip_worktree,
+                    &mut action,
+                );
+                crate::inspector::render_lfs_menu(
+                    ui,
+                    &active_root,
+                    &f_path,
+                    &mut action,
+                );
                 ui.separator();
-                if ui.button("Copy File Path").clicked() {
+                if ui.button("Copy Relative Path").clicked() {
                     ui.ctx().copy_text(f_path.clone());
+                    ui.close();
+                }
+                if !active_root.is_empty() && ui.button("Copy Full Path").clicked() {
+                    let full = std::path::Path::new(&active_root)
+                        .join(&f_path)
+                        .to_string_lossy()
+                        .to_string();
+                    ui.ctx().copy_text(full);
                     ui.close();
                 }
             });
