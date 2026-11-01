@@ -62,6 +62,9 @@ pub enum InspectorAction {
     MarkResolved(Vec<String>),
     /// Restart conflict resolution (`None` = all conflicts of the current commit, `Some` = specific files).
     RestartConflicts(Option<Vec<String>>),
+    LfsLockFile(String),
+    LfsUnlockFile(String),
+    LfsTrackPattern(String),
 }
 
 pub struct InspectorState {
@@ -1201,6 +1204,7 @@ pub fn render_inspector(
                                     &repo.working.skip_worktree,
                                     &mut requested_action,
                                 );
+                                render_lfs_menu(ui, &repo.root, &f_path, &mut requested_action);
                                 ui.separator();
                                 ui.separator();
                                 if ui
@@ -1549,6 +1553,7 @@ pub fn render_inspector(
                                     &repo.working.skip_worktree,
                                     &mut requested_action,
                                 );
+                                render_lfs_menu(ui, &repo.root, &f_path, &mut requested_action);
                                 if ui.button("Copy File Path").clicked() {
                                     ui.ctx().copy_text(f_path.clone());
                                     ui.close();
@@ -1862,6 +1867,38 @@ fn untracked_files_heading(ui: &mut Ui, d: &CommitDetail) {
 /// Context submenu to add file, extension, or directory patterns to `.gitignore`.
 
 /// Context submenu to assume-unchanged or skip-worktree on files.
+pub fn render_lfs_menu(
+    ui: &mut Ui,
+    root: &str,
+    file_path: &str,
+    requested_action: &mut Option<InspectorAction>,
+) {
+    let lfs = ctrlgit_core::ops::get_lfs_state(root);
+    if lfs.installed || lfs.has_lfs_attributes {
+        ui.menu_button("Git LFS...", |ui| {
+            let is_locked = lfs.locks.iter().any(|l| l.path == file_path);
+            if is_locked {
+                if ui.button("🔓 Unlock LFS File").clicked() {
+                    *requested_action = Some(InspectorAction::LfsUnlockFile(file_path.to_string()));
+                    ui.close();
+                }
+            } else {
+                if ui.button("🔒 Lock LFS File").clicked() {
+                    *requested_action = Some(InspectorAction::LfsLockFile(file_path.to_string()));
+                    ui.close();
+                }
+            }
+            if let Some(ext) = std::path::Path::new(file_path).extension().and_then(|e| e.to_str()) {
+                let pat = format!("*.{ext}");
+                if ui.button(format!("Track '{pat}' with Git LFS")).clicked() {
+                    *requested_action = Some(InspectorAction::LfsTrackPattern(pat));
+                    ui.close();
+                }
+            }
+        });
+    }
+}
+
 pub fn render_local_ignore_menu(
     ui: &mut Ui,
     file_path: &str,

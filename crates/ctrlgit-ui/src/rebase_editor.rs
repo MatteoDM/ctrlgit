@@ -136,6 +136,27 @@ impl RebaseEditorState {
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
     }
 
+    /// Rearranges rows applying git autosquash rules (`fixup!`, `squash!`).
+    pub fn apply_autosquash(&mut self) {
+        let commits_oldest_first: Vec<ctrlgit_core::PlanCommit> =
+            self.rows.iter().rev().map(|r| r.commit.clone()).collect();
+        let steps = ctrlgit_core::interactive_rebase::apply_autosquash(&commits_oldest_first);
+        let mut new_rows = Vec::with_capacity(steps.len());
+        for step in steps {
+            if let Some(existing) = self.rows.iter().find(|r| r.commit.hash == step.hash).cloned() {
+                new_rows.push(RebaseEditorRow {
+                    action: step.action,
+                    message: existing.message,
+                    exec: existing.exec,
+                    exec_open: existing.exec_open,
+                    commit: existing.commit,
+                });
+            }
+        }
+        new_rows.reverse();
+        self.rows = new_rows;
+    }
+
     /// Shows or hides the command run after row `index`; hiding it drops the command.
     pub fn toggle_exec(&mut self, index: usize) {
         if let Some(row) = self.rows.get_mut(index) {
@@ -359,6 +380,12 @@ pub fn render_rebase_editor(
             }
             if outlined_button(ui, "Reset", accent(), true).clicked() {
                 state.reset();
+            }
+            if outlined_button(ui, "⚡ Autosquash", accent(), true)
+                .on_hover_text("Automatically arrange and mark fixup! and squash! commits")
+                .clicked()
+            {
+                state.apply_autosquash();
             }
         });
     });

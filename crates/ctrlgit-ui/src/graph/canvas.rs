@@ -1,4 +1,44 @@
 use crate::branch_menu::{BranchAction, branch_drag_and_drop, local_branch_menu};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitDragPayload {
+    pub hash: String,
+    pub summary: String,
+}
+
+pub fn paint_commit_drag_ghost(ctx: &egui::Context) {
+    let Some(payload) = egui::DragAndDrop::payload::<CommitDragPayload>(ctx) else {
+        return;
+    };
+    let Some(pointer) = ctx.pointer_latest_pos() else {
+        return;
+    };
+    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("commit_drag_ghost"),
+    ));
+    let label = format!("Commit {}: {}", &payload.hash[..7.min(payload.hash.len())], payload.summary);
+    let galley = painter.layout_no_wrap(label, font_small(), text_bright());
+    let rect = egui::Rect::from_min_size(
+        pointer + vec2(14.0, 6.0),
+        vec2(galley.size().x + 30.0, 20.0),
+    );
+    painter.rect_filled(rect, CornerRadius::same(3), bg_selected());
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(3),
+        Stroke::new(1.0, accent()),
+        egui::epaint::StrokeKind::Inside,
+    );
+    let icon = egui::Rect::from_min_size(pos2(rect.left() + 5.0, rect.center().y - 6.0), vec2(12.0, 12.0));
+    paint_codicon(&painter, icon, Codicon::GitCommit, accent());
+    painter.galley(
+        pos2(icon.right() + 6.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        text_bright(),
+    );
+}
 use crate::graph::lanes::{GraphLanes, GraphRowLayout, max_lane_count};
 use crate::icons::*;
 use crate::theme::*;
@@ -303,6 +343,13 @@ pub enum GraphAction {
     ExportArchive(String),
     ApplyPatch,
     LoadMore,
+    CommitDropped {
+        source: String,
+        target: String,
+    },
+    CreateFixupCommit(String),
+    CreateSquashCommit(String),
+    AutosquashRebase(String),
     /// An action on one local branch, from its label's menu or a drag and drop.
     Branch(BranchAction),
 }
@@ -1279,6 +1326,8 @@ pub fn render_graph_canvas(
                     Sense::click(),
                 );
 
+
+
                 // Row background highlight
                 let bg_color = if is_selected {
                     bg_selected()
@@ -1557,6 +1606,34 @@ pub fn render_graph_canvas(
                     {
                         requested_action = Some(GraphAction::InteractiveRebase(row.hash.clone()));
                         ui.close();
+                    }
+                    if on_branch {
+                        if repo.changes > 0 {
+                            if ui
+                                .button("🔨 Create fixup! commit for this")
+                                .on_hover_text("Commit changes targeting this commit with git commit --fixup")
+                                .clicked()
+                            {
+                                requested_action = Some(GraphAction::CreateFixupCommit(row.hash.clone()));
+                                ui.close();
+                            }
+                            if ui
+                                .button("🔨 Create squash! commit for this...")
+                                .on_hover_text("Commit changes targeting this commit with git commit --squash")
+                                .clicked()
+                            {
+                                requested_action = Some(GraphAction::CreateSquashCommit(row.hash.clone()));
+                                ui.close();
+                            }
+                        }
+                        if ui
+                            .button("⚡ Autosquash rebase from here...")
+                            .on_hover_text("Rebase onto parent with automatic fixup! and squash! melding")
+                            .clicked()
+                        {
+                            requested_action = Some(GraphAction::AutosquashRebase(row.hash.clone()));
+                            ui.close();
+                        }
                     }
                     if ui.button("+ Create Branch Here...").clicked() {
                         requested_action = Some(GraphAction::CreateBranchPrompt(row.hash.clone()));
@@ -1845,6 +1922,45 @@ pub fn render_graph_canvas(
                 let dot_x = lane_x(layout.col);
                 let dot_center = pos2(dot_x, y_mid);
                 let dot_color = if is_stash { purple() } else { lane_color(layout.color) };
+
+                let dot_rect = Rect::from_center_size(dot_center, vec2(ROW_HEIGHT, ROW_HEIGHT));
+                let dot_resp = ui.interact(dot_rect, ui.make_persistent_id((row.hash.as_str(), "dot_dnd")), Sense::click_and_drag());
+                if row.hash != "WORKTREE" {
+                    dot_resp.dnd_set_drag_payload(CommitDragPayload {
+                        hash: row.hash.clone(),
+                        summary: row.subject.clone(),
+                    });
+                    if let Some(payload) = dot_resp.dnd_hover_payload::<CommitDragPayload>() {
+                        if payload.hash != row.hash {
+                            ui.painter().circle_stroke(
+                                dot_center,
+                                (ROW_HEIGHT / 2.0).max(12.0),
+                                Stroke::new(2.0, accent()),
+                            );
+                        }
+                    }
+                    if let Some(payload) = dot_resp.dnd_release_payload::<CommitDragPayload>() {
+                        if payload.hash != row.hash {
+                            requested_action = Some(GraphAction::CommitDropped {
+                                source: payload.hash.clone(),
+                                target: row.hash.clone(),
+                            });
+                        }
+                    }
+                }
+                if dot_resp.clicked() {
+                    let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                    let is_shift = ui.input(|i| i.modifiers.shift);
+                    if is_ctrl {
+                        requested_action = Some(GraphAction::ToggleSelectCommit(row.hash.clone()));
+                        state.last_clicked_index = Some(row_idx);
+                    } else if is_shift && state.last_clicked_index.is_some() {
+                        requested_action = Some(GraphAction::SelectRange(row.hash.clone()));
+                    } else {
+                        requested_action = Some(GraphAction::SelectCommit(row.hash.clone()));
+                        state.last_clicked_index = Some(row_idx);
+                    }
+                }
 
                 if is_selected {
                     // Halo on selected node

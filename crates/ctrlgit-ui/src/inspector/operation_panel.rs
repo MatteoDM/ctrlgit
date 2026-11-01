@@ -134,6 +134,18 @@ pub fn render_operation_panel(
         });
     });
     ui.add_space(4.0);
+    let rerere = ctrlgit_core::ops::get_rerere_info(&repo.root);
+    if rerere.enabled || rerere.cache_count > 0 || !rerere.active_files.is_empty() {
+        ui.horizontal(|ui| {
+            let (ic, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+            paint_codicon(ui.painter(), ic, Codicon::GitMerge, accent());
+            ui.label(egui::RichText::new(format!("rerere: active ({} cached)", rerere.cache_count)).font(font_small()).color(accent()));
+            if !rerere.active_files.is_empty() {
+                ui.label(egui::RichText::new(format!("• {} files recorded", rerere.active_files.len())).font(font_small()).color(success()));
+            }
+        });
+        ui.add_space(2.0);
+    }
     ui.separator();
 
     // The finishing area sits in its own bottom panel, so it always gets its height and the

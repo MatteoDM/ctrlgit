@@ -8439,3 +8439,82 @@ fn e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly() {
         assert!(!repo.join(".git/rebase-apply").exists(), ".git/rebase-apply must be removed");
     });
 }
+
+
+#[test]
+fn e2e_instant_squash_and_autosquash() {
+    run_isolated("e2e_instant_squash_and_autosquash", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Squash E2E"]);
+        git(&repo, &["config", "user.email", "squash-e2e@example.invalid"]);
+        git(&repo, &["config", "commit.gpgsign", "false"]);
+
+        fs::write(repo.join("file1.txt"), "line 1\n").unwrap();
+        git(&repo, &["add", "file1.txt"]);
+        git(&repo, &["commit", "-m", "feat: initial commit"]);
+
+        fs::write(repo.join("file2.txt"), "line 2\n").unwrap();
+        git(&repo, &["add", "file2.txt"]);
+        git(&repo, &["commit", "-m", "feat: base feature"]);
+
+        fs::write(repo.join("file3.txt"), "line 3\n").unwrap();
+        git(&repo, &["add", "file3.txt"]);
+        git(&repo, &["commit", "-m", "feat: added secondary part"]);
+
+        let log = Command::new("git").args(["log", "--format=%H %s"]).current_dir(&repo).output().unwrap();
+        let log_str = String::from_utf8_lossy(&log.stdout);
+        let lines: Vec<&str> = log_str.lines().collect();
+        assert_eq!(lines.len(), 3);
+
+        let hash_top = lines[0].split_whitespace().next().unwrap();
+        let hash_mid = lines[1].split_whitespace().next().unwrap();
+
+        // 1. Instant squash top into mid
+        let repo_str = repo.to_str().unwrap();
+        let outcome = ctrlgit_core::interactive_rebase::instant_squash_or_fixup(repo_str, hash_top, hash_mid, false).unwrap();
+        assert_eq!(outcome, ctrlgit_core::interactive_rebase::RebaseOutcome::Finished);
+
+        let log_after = Command::new("git").args(["log", "--format=%s"]).current_dir(&repo).output().unwrap();
+        let log_after_str = String::from_utf8_lossy(&log_after.stdout);
+        let subjects: Vec<&str> = log_after_str.lines().collect();
+        assert_eq!(subjects.len(), 2);
+        assert!(subjects[0].contains("base feature"));
+
+        // 2. Create fixup commit
+        fs::write(repo.join("file2.txt"), "line 2 modified\n").unwrap();
+        git(&repo, &["add", "file2.txt"]);
+        let new_head = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&repo).output().unwrap();
+        let new_head_str = String::from_utf8_lossy(&new_head.stdout).trim().to_string();
+
+        let fixup_res = ctrlgit_core::ops::create_fixup_commit(repo_str, &new_head_str).unwrap();
+        assert!(!fixup_res.contains("error"));
+
+        let log_fixup = Command::new("git").args(["log", "-n", "1", "--format=%s"]).current_dir(&repo).output().unwrap();
+        let log_fixup_str = String::from_utf8_lossy(&log_fixup.stdout);
+        assert!(log_fixup_str.starts_with("fixup!"));
+    });
+}
+
+#[test]
+fn e2e_muted_branches_and_rerere_info() {
+    run_isolated("e2e_muted_branches_and_rerere_info", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Rerere E2E"]);
+        git(&repo, &["config", "user.email", "rerere-e2e@example.invalid"]);
+
+        let repo_str = repo.to_str().unwrap();
+        let rerere = ctrlgit_core::ops::get_rerere_info(repo_str);
+        assert_eq!(rerere.cache_count, 0);
+
+        ctrlgit_core::ops::rerere_set_enabled(repo_str, true).unwrap();
+        let rerere_after = ctrlgit_core::ops::get_rerere_info(repo_str);
+        assert!(rerere_after.enabled);
+
+        let lfs = ctrlgit_core::ops::get_lfs_state(repo_str);
+        assert!(!lfs.has_lfs_attributes);
+    });
+}

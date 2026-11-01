@@ -15,6 +15,7 @@ pub enum SidebarAction {
     /// Solo mode on a remote branch (`origin/topic`).
     SoloRemoteBranch(String),
     ExitSolo,
+    ToggleMuteBranch(String),
     MergeBranch(String),
     /// An action on one local branch, from its menu or a drag and drop.
     Branch(BranchAction),
@@ -1575,6 +1576,10 @@ Push:  {push}"));
                                             }
                                         } else if ui.button("🎯 Solo this Branch in Graph").clicked() {
                                             requested_action = Some(SidebarAction::SoloRemoteBranch(rb_name.clone()));
+                                            ui.close();
+                                        }
+                                        if ui.button("👁 Toggle Mute / Hide Branch in Graph").clicked() {
+                                            requested_action = Some(SidebarAction::ToggleMuteBranch(rb_name.clone()));
                                             ui.close();
                                         }
                                         ui.separator();

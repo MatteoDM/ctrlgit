@@ -125,6 +125,19 @@ pub enum PromptModal {
         index: bool,
         check_result: Option<Result<(), String>>,
     },
+    CommitDropAction {
+        source_hash: String,
+        source_summary: String,
+        target_hash: String,
+        target_summary: String,
+    },
+    CreateSquashCommit {
+        target: String,
+        message: String,
+    },
+    LfsLocks {
+        locks: Vec<ctrlgit_core::ops::LfsLock>,
+    },
     ExportArchive {
         tree_ish: String,
         output_path: String,
@@ -552,6 +565,7 @@ pub struct CtrlGitApp {
     /// The branch the graph is in solo mode on, as a full ref (`refs/heads/topic`,
     /// `refs/remotes/origin/topic`).
     pub solo_ref: Option<String>,
+    pub muted_branches: HashSet<String>,
     pub prompt_modal: Option<PromptModal>,
     /// The menu opened where a branch was dropped on another one.
     pub branch_drop_menu: Option<BranchDropMenu>,
@@ -807,6 +821,110 @@ pub struct CtrlGitApp {
     pub pull_requests_rx: crossbeam_channel::Receiver<(ctrlgit_core::ForgeProvider, Result<Vec<ctrlgit_core::PullRequestItem>, String>)>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct CommitSearchQuery {
+    pub plain_terms: Vec<String>,
+    pub authors: Vec<String>,
+    pub since_ts: Option<i64>,
+    pub until_ts: Option<i64>,
+    pub regexes: Vec<regex::Regex>,
+}
+
+impl CommitSearchQuery {
+    pub fn parse(query: &str) -> Self {
+        let mut parsed = Self::default();
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return parsed;
+        }
+
+        for token in trimmed.split_whitespace() {
+            if let Some(author) = token.strip_prefix("author:") {
+                let clean = author.trim_matches('"').to_lowercase();
+                if !clean.is_empty() {
+                    parsed.authors.push(clean);
+                }
+            } else if let Some(since) = token.strip_prefix("since:") {
+                let s = since.trim_matches('"');
+                if let Ok(dt) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+                    if let Some(utc) = dt.and_hms_opt(0, 0, 0) {
+                        parsed.since_ts = Some(utc.and_utc().timestamp());
+                    }
+                } else if let Ok(ts) = s.parse::<i64>() {
+                    parsed.since_ts = Some(ts);
+                }
+            } else if let Some(until) = token.strip_prefix("until:").or_else(|| token.strip_prefix("before:")) {
+                let s = until.trim_matches('"');
+                if let Ok(dt) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+                    if let Some(utc) = dt.and_hms_opt(23, 59, 59) {
+                        parsed.until_ts = Some(utc.and_utc().timestamp());
+                    }
+                } else if let Ok(ts) = s.parse::<i64>() {
+                    parsed.until_ts = Some(ts);
+                }
+            } else if let Some(re) = token.strip_prefix("regex:") {
+                let pattern = re.trim_matches('"');
+                if let Ok(compiled) = regex::RegexBuilder::new(pattern).case_insensitive(true).build() {
+                    parsed.regexes.push(compiled);
+                }
+            } else if token.starts_with('/') && token.ends_with('/') && token.len() > 2 {
+                let pattern = &token[1..token.len() - 1];
+                if let Ok(compiled) = regex::RegexBuilder::new(pattern).case_insensitive(true).build() {
+                    parsed.regexes.push(compiled);
+                }
+            } else {
+                parsed.plain_terms.push(token.to_lowercase());
+            }
+        }
+        parsed
+    }
+
+    pub fn matches(&self, hash: &str, subject: &str, author: &str, email: &str, date: i64) -> bool {
+        if !self.authors.is_empty() {
+            let author_lower = author.to_lowercase();
+            let email_lower = email.to_lowercase();
+            for a in &self.authors {
+                if !author_lower.contains(a) && !email_lower.contains(a) {
+                    return false;
+                }
+            }
+        }
+
+        if let Some(since) = self.since_ts {
+            if date < since {
+                return false;
+            }
+        }
+        if let Some(until) = self.until_ts {
+            if date > until {
+                return false;
+            }
+        }
+
+        for re in &self.regexes {
+            if !re.is_match(subject) && !re.is_match(author) && !re.is_match(hash) {
+                return false;
+            }
+        }
+
+        let subj_lower = subject.to_lowercase();
+        let author_lower = author.to_lowercase();
+        let email_lower = email.to_lowercase();
+        for term in &self.plain_terms {
+            if !subj_lower.contains(term)
+                && !author_lower.contains(term)
+                && !email_lower.contains(term)
+                && !hash.starts_with(term)
+            {
+                return false;
+            }
+        }
+
+        true
+    }
+}
+
+
 impl CtrlGitApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_repo: Option<PathBuf>) -> Self {
         let config = load_config();
@@ -949,6 +1067,7 @@ impl CtrlGitApp {
             graph_search_focus: false,
             graph_path_filter: None,
             solo_ref: None,
+            muted_branches: HashSet::new(),
             prompt_modal: None,
             branch_drop_menu: None,
             askpass,
@@ -2887,6 +3006,31 @@ impl CtrlGitApp {
             PaletteCommand::RefreshPullRequests => {
                 self.load_pull_requests_async();
             }
+            PaletteCommand::UnmuteAllBranches => {
+                self.muted_branches.clear();
+                self.set_status("Unmuted all branches in graph");
+                self.refresh_state();
+            }
+            PaletteCommand::ViewLfsLocks => {
+                let locks = ctrlgit_core::ops::get_lfs_state(&self.repo_root).locks;
+                self.prompt_modal = Some(PromptModal::LfsLocks { locks });
+            }
+            PaletteCommand::RerereRun => {
+                self.run_git_action_async("Applying rerere recorded resolutions", |root| {
+                    ctrlgit_core::ops::rerere_run(&root)
+                        .map(|_| ())
+                        .map_err(|e| format!("Rerere failed: {e}"))
+                });
+            }
+            PaletteCommand::RerereToggle => {
+                let curr = ctrlgit_core::ops::get_rerere_info(&self.repo_root).enabled;
+                let next = !curr;
+                if let Err(e) = ctrlgit_core::ops::rerere_set_enabled(&self.repo_root, next) {
+                    self.set_status(format!("Failed to toggle rerere: {e}"));
+                } else {
+                    self.set_status(format!("Git rerere {}", if next { "enabled" } else { "disabled" }));
+                }
+            }
         }
     }
 
@@ -3114,7 +3258,7 @@ impl CtrlGitApp {
 
     /// Opens the interactive rebase editor for the current branch, from the oldest of `hashes`
     /// to HEAD; with `reword` those commits start as Reword.
-    fn open_branch_rebase_editor(&mut self, hashes: &[String], reword: bool) {
+    fn open_branch_rebase_editor_ext(&mut self, hashes: &[String], reword: bool, autosquash: bool) {
         let (base, commits) = match branch_rebase_plan(&self.repo_root, hashes) {
             Ok(plan) => plan,
             Err(error) => {
@@ -3149,11 +3293,19 @@ impl CtrlGitApp {
             HashSet::new()
         };
         self.active_tab = AppTab::Graph;
-        self.rebase_editor = Some(RebaseEditorState::new(
+        let mut editor = RebaseEditorState::new(
             RebaseEditorKind::Branch { branch, base, base_label, published },
             commits,
             &reworded,
-        ));
+        );
+        if autosquash {
+            editor.apply_autosquash();
+        }
+        self.rebase_editor = Some(editor);
+    }
+
+    fn open_branch_rebase_editor(&mut self, hashes: &[String], reword: bool) {
+        self.open_branch_rebase_editor_ext(hashes, reword, false);
     }
 
     /// Runs the plan of the open rebase editor in the background and closes the editor.
@@ -3304,14 +3456,12 @@ impl CtrlGitApp {
             return;
         }
         let query_changed = self.graph_search_key.as_ref().is_none_or(|old| old.0 != key.0);
+        let parsed_query = CommitSearchQuery::parse(&query);
         self.graph_search_hits = rows
             .iter()
             .filter(|row| row.hash != "WORKTREE")
             .filter(|row| {
-                row.subject.to_lowercase().contains(&query)
-                    || row.author.to_lowercase().contains(&query)
-                    || row.email.to_lowercase().contains(&query)
-                    || row.hash.starts_with(&query)
+                parsed_query.matches(&row.hash, &row.subject, &row.author, &row.email, row.date)
             })
             .map(|row| row.hash.clone())
             .collect();
@@ -4230,12 +4380,33 @@ impl CtrlGitApp {
     /// What the graph walks for the solo setting: the soloed branch and its counterpart, as
     /// known from the loaded refs.
     fn solo_scope(&self) -> Option<Scope> {
-        let solo = self.solo_ref.as_deref()?;
-        let refs = match &self.repo_state {
-            Some(repo) => crate::branch_menu::solo_refs(repo, solo),
-            None => vec![solo.to_string()],
-        };
-        Some(Scope::Refs { refs })
+        if let Some(solo) = self.solo_ref.as_deref() {
+            let refs = match &self.repo_state {
+                Some(repo) => crate::branch_menu::solo_refs(repo, solo),
+                None => vec![solo.to_string()],
+            };
+            return Some(Scope::Refs { refs });
+        }
+        if !self.muted_branches.is_empty() {
+            if let Some(repo) = &self.repo_state {
+                let mut refs = Vec::new();
+                for b in &repo.branches {
+                    if !self.muted_branches.contains(&b.name) {
+                        refs.push(format!("refs/heads/{}", b.name));
+                    }
+                }
+                for rb in &repo.remote_branches {
+                    if !self.muted_branches.contains(&rb.name) {
+                        refs.push(format!("refs/remotes/{}", rb.name));
+                    }
+                }
+                if refs.is_empty() {
+                    refs.push("HEAD".to_string());
+                }
+                return Some(Scope::Refs { refs });
+            }
+        }
+        None
     }
 
     /// Shows only `full_ref`'s history in the graph, or every branch with `None`.
@@ -4740,6 +4911,16 @@ impl CtrlGitApp {
                 self.set_solo(Some(crate::branch_menu::local_solo_ref(&branch)));
             }
             BranchAction::ExitSolo => self.set_solo(None),
+            BranchAction::ToggleMute(branch) => {
+                if self.muted_branches.contains(&branch) {
+                    self.muted_branches.remove(&branch);
+                    self.set_status(format!("Unmuted branch '{branch}' in graph"));
+                } else {
+                    self.muted_branches.insert(branch.clone());
+                    self.set_status(format!("Muted branch '{branch}' in graph"));
+                }
+                self.refresh_state();
+            }
             BranchAction::RenamePrompt(old) => {
                 self.prompt_modal = Some(PromptModal::RenameBranch { old, new: String::new() });
             }
@@ -6433,6 +6614,16 @@ impl eframe::App for CtrlGitApp {
                                 self.set_solo(Some(crate::branch_menu::remote_solo_ref(&branch)));
                             }
                             SidebarAction::ExitSolo => self.set_solo(None),
+                            SidebarAction::ToggleMuteBranch(branch) => {
+                                if self.muted_branches.contains(&branch) {
+                                    self.muted_branches.remove(&branch);
+                                    self.set_status(format!("Unmuted branch '{branch}' in graph"));
+                                } else {
+                                    self.muted_branches.insert(branch.clone());
+                                    self.set_status(format!("Muted branch '{branch}' in graph"));
+                                }
+                                self.refresh_state();
+                            }
                             SidebarAction::DeleteRemoteBranch(name) => {
                                 self.queue_local_job(&format!("Deleting remote branch '{name}'"), None, move |root| {
                                     delete_remote_branch(root, &name)
@@ -6944,6 +7135,27 @@ impl eframe::App for CtrlGitApp {
                                             self.prompt_modal = Some(PromptModal::LocallyIgnoredFiles {
                                                 filter: String::new(),
                                                 files,
+                                            });
+                                        }
+                                        InspectorAction::LfsLockFile(path) => {
+                                            self.queue_local_job(&format!("Locking LFS file '{path}'"), None, move |root| {
+                                                ctrlgit_core::ops::lfs_lock(root, &path)
+                                                    .map(|_| format!("Locked LFS file '{path}'"))
+                                                    .map_err(|e| format!("Failed to lock file: {e}"))
+                                            });
+                                        }
+                                        InspectorAction::LfsUnlockFile(path) => {
+                                            self.queue_local_job(&format!("Unlocking LFS file '{path}'"), None, move |root| {
+                                                ctrlgit_core::ops::lfs_unlock(root, &path, false)
+                                                    .map(|_| format!("Unlocked LFS file '{path}'"))
+                                                    .map_err(|e| format!("Failed to unlock file: {e}"))
+                                            });
+                                        }
+                                        InspectorAction::LfsTrackPattern(pattern) => {
+                                            self.queue_local_job(&format!("Tracking '{pattern}' with Git LFS"), None, move |root| {
+                                                ctrlgit_core::ops::lfs_track(root, &pattern)
+                                                    .map(|_| format!("Tracked '{pattern}' with Git LFS"))
+                                                    .map_err(|e| format!("Failed to track with LFS: {e}"))
                                             });
                                         }
                                         InspectorAction::Commit {
@@ -7882,6 +8094,36 @@ impl eframe::App for CtrlGitApp {
                                 GraphAction::InteractiveRebase(hash) => {
                                     self.open_branch_rebase_editor(&[hash], false);
                                 }
+                                GraphAction::AutosquashRebase(hash) => {
+                                    self.open_branch_rebase_editor_ext(&[hash], false, true);
+                                }
+                                GraphAction::CreateFixupCommit(target) => {
+                                    self.run_git_action_async("Creating fixup commit", move |root| {
+                                        ctrlgit_core::ops::create_fixup_commit(&root, &target)
+                                            .map(|_| ())
+                                            .map_err(|e| format!("Failed to create fixup commit: {e}"))
+                                    });
+                                }
+                                GraphAction::CreateSquashCommit(target) => {
+                                    self.prompt_modal = Some(PromptModal::CreateSquashCommit {
+                                        target,
+                                        message: String::new(),
+                                    });
+                                }
+                                GraphAction::CommitDropped { source, target } => {
+                                    let source_summary = self.repo_state.as_ref()
+                                        .and_then(|r| r.rows.iter().find(|row| row.hash == source).map(|row| row.subject.clone()))
+                                        .unwrap_or_default();
+                                    let target_summary = self.repo_state.as_ref()
+                                        .and_then(|r| r.rows.iter().find(|row| row.hash == target).map(|row| row.subject.clone()))
+                                        .unwrap_or_default();
+                                    self.prompt_modal = Some(PromptModal::CommitDropAction {
+                                        source_hash: source,
+                                        source_summary,
+                                        target_hash: target,
+                                        target_summary,
+                                    });
+                                }
                                 GraphAction::Revert(hashes) => {
                                     if !self.ask_merge_parent(true, &hashes) {
                                         self.queue_local_job("Reverting", None, move |root| {
@@ -8060,6 +8302,7 @@ impl eframe::App for CtrlGitApp {
             }
         }
         paint_drag_ghost(&ctx);
+        crate::graph::canvas::paint_commit_drag_ghost(&ctx);
 
         render_preferences_modal(&ctx, &mut self.preferences_modal, &mut self.config);
 
@@ -8414,6 +8657,9 @@ fn render_prompt_modal(
                 DestructiveAction::ClearStashes => "Clear All Stashes",
             },
             PromptModal::LocallyIgnoredFiles { .. } => "Locally Ignored Files (update-index)",
+            PromptModal::CommitDropAction { .. } => "Combine Commits (Squash / Fixup)",
+            PromptModal::CreateSquashCommit { .. } => "Create Squash Commit",
+            PromptModal::LfsLocks { .. } => "Git LFS Locks",
             PromptModal::ExportPatch { .. } => "Export Patch",
             PromptModal::ApplyPatch { .. } => "Apply Patch from File",
             PromptModal::ExportArchive { .. } => "Export Archive",
@@ -9898,6 +10144,115 @@ Commits on your local branches will not be affected."
                                 }
                             });
                         });
+                    }
+                    PromptModal::CommitDropAction {
+                        source_hash,
+                        source_summary,
+                        target_hash,
+                        target_summary,
+                    } => {
+                        ui.label(egui::RichText::new("Drag & Drop Commit Melding").font(font_heading()));
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Choose how to combine the dropped commit into the target commit:").color(text_dim()));
+                        ui.add_space(8.0);
+
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Source:").strong());
+                                ui.label(format!("{} - {}", &source_hash[..7.min(source_hash.len())], source_summary));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Target:").strong());
+                                ui.label(format!("{} - {}", &target_hash[..7.min(target_hash.len())], target_summary));
+                            });
+                        });
+                        ui.add_space(12.0);
+
+                        let s = source_hash.clone();
+                        let t = target_hash.clone();
+                        ui.horizontal(|ui| {
+                            if ui.button("🔨 Squash (Combine Messages)").on_hover_text("Combines both commits and keeps their messages").clicked() {
+                                let s_cl = s.clone();
+                                let t_cl = t.clone();
+                                *run = DialogRun::job(queue("Squashing commit", None, move |root| {
+                                    ctrlgit_core::interactive_rebase::instant_squash_or_fixup(root, &s_cl, &t_cl, false)
+                                        .map(|_| format!("Squashed commit {} into {}", &s_cl[..7.min(s_cl.len())], &t_cl[..7.min(t_cl.len())]))
+                                        .map_err(|e| format!("Squash failed: {e}"))
+                                }));
+                                close = true;
+                            }
+
+                            if ui.button("⚡ Fixup (Keep Target Message)").on_hover_text("Melds source into target and discards source message").clicked() {
+                                let s_cl = s.clone();
+                                let t_cl = t.clone();
+                                *run = DialogRun::job(queue("Fixing up commit", None, move |root| {
+                                    ctrlgit_core::interactive_rebase::instant_squash_or_fixup(root, &s_cl, &t_cl, true)
+                                        .map(|_| format!("Fixed up commit {} into {}", &s_cl[..7.min(s_cl.len())], &t_cl[..7.min(t_cl.len())]))
+                                        .map_err(|e| format!("Fixup failed: {e}"))
+                                }));
+                                close = true;
+                            }
+
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                        });
+                    }
+                    PromptModal::CreateSquashCommit { target, message } => {
+                        ui.label(egui::RichText::new(format!("Create squash! commit targeting {}", &target[..7.min(target.len())])).color(text_dim()));
+                        ui.add_space(6.0);
+                        ui.label("Optional commit message / details:");
+                        let text_resp = ui.add(egui::TextEdit::multiline(message).desired_width(f32::INFINITY).desired_rows(4));
+                        if focus_now {
+                            text_resp.request_focus();
+                        }
+                        ui.add_space(10.0);
+                        let t = target.clone();
+                        let m = message.clone();
+                        ui.horizontal(|ui| {
+                            if ui.button("Commit Squash").clicked() {
+                                let opt_m = if m.trim().is_empty() { None } else { Some(m.as_str()) };
+                                let opt_owned = opt_m.map(str::to_string);
+                                *run = DialogRun::job(queue("Creating squash commit", None, move |root| {
+                                    ctrlgit_core::ops::create_squash_commit(root, &t, opt_owned.as_deref())
+                                        .map(|_| format!("Created squash commit targeting {}", &t[..7.min(t.len())]))
+                                        .map_err(|e| format!("Squash commit failed: {e}"))
+                                }));
+                                close = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                        });
+                    }
+                    PromptModal::LfsLocks { locks } => {
+                        ui.label(egui::RichText::new(format!("Active Git LFS file locks ({})", locks.len())).color(text_dim()));
+                        ui.add_space(6.0);
+                        if locks.is_empty() {
+                            ui.label(egui::RichText::new("No files currently locked.").color(text_muted()));
+                        } else {
+                            egui::ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
+                                for lock in locks.clone() {
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new(&lock.path).strong());
+                                        ui.label(format!("(owner: {}, ID: {})", lock.owner, lock.id));
+                                        let path = lock.path.clone();
+                                        if ui.button("🔓 Unlock").clicked() {
+                                            *run = DialogRun::job(queue("Unlocking LFS file", None, move |root| {
+                                                ctrlgit_core::ops::lfs_unlock(root, &path, false)
+                                                    .map(|_| format!("Unlocked LFS file '{path}'"))
+                                                    .map_err(|e| format!("Unlock failed: {e}"))
+                                            }));
+                                            close = true;
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                        ui.add_space(10.0);
+                        if ui.button("Close").clicked() {
+                            close = true;
+                        }
                     }
                     PromptModal::ExportPatch { rev, description, output_path } => {
                         ui.label(egui::RichText::new("Export Git changeset formatted as a unified patch file.").color(text_dim()));
@@ -11944,6 +12299,32 @@ mod tests {
         app.refresh_state();
         assert!(app.is_refreshing);
         assert_eq!(app.refresh_epoch, previous_epoch + 1);
+    }
+
+    #[test]
+    fn test_advanced_commit_search_query() {
+        let q = CommitSearchQuery::parse("author:alice since:2026-01-01 until:2026-12-31 regex:^feat\\(.*\\): my_feature");
+        assert_eq!(q.authors, vec!["alice"]);
+        assert!(q.since_ts.is_some());
+        assert!(q.until_ts.is_some());
+        assert_eq!(q.regexes.len(), 1);
+        assert_eq!(q.plain_terms, vec!["my_feature"]);
+
+        let dt = chrono::NaiveDate::from_ymd_opt(2026, 5, 10).unwrap().and_hms_opt(12, 0, 0).unwrap().and_utc().timestamp();
+        assert!(q.matches("abc1234", "feat(auth): my_feature implemented", "Alice Walker", "alice@example.com", dt));
+
+        assert!(!q.matches("abc1234", "feat(auth): my_feature implemented", "Bob Smith", "bob@example.com", dt));
+
+        let old_dt = chrono::NaiveDate::from_ymd_opt(2025, 5, 10).unwrap().and_hms_opt(12, 0, 0).unwrap().and_utc().timestamp();
+        assert!(!q.matches("abc1234", "feat(auth): my_feature implemented", "Alice Walker", "alice@example.com", old_dt));
+
+        assert!(!q.matches("abc1234", "fix: my_feature implemented", "Alice Walker", "alice@example.com", dt));
+
+        let q_slash = CommitSearchQuery::parse("/(fix|feat):/");
+        assert_eq!(q_slash.regexes.len(), 1);
+        assert!(q_slash.matches("111", "fix: broken parser", "Dev", "dev@test.com", 0));
+        assert!(q_slash.matches("222", "feat: new parser", "Dev", "dev@test.com", 0));
+        assert!(!q_slash.matches("333", "docs: update readme", "Dev", "dev@test.com", 0));
     }
 }
 

@@ -384,6 +384,135 @@ pub fn run_interactive_rebase(
     }
 }
 
+/// Strips repeated `fixup!` or `squash!` prefixes from a commit subject, returning the target
+/// subject and the meld action (Fixup or Squash).
+pub fn strip_autosquash_prefix(subject: &str) -> Option<(&str, RebaseAction)> {
+    let mut s = subject.trim();
+    let mut action = None;
+    loop {
+        if let Some(rest) = s.strip_prefix("fixup!") {
+            action = Some(RebaseAction::Fixup);
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("squash!") {
+            action = Some(RebaseAction::Squash);
+            s = rest.trim_start();
+        } else {
+            break;
+        }
+    }
+    action.map(|act| (s, act))
+}
+
+/// Rearranges `commits` (oldest first) applying Git autosquash rules:
+/// commits with subjects starting with `fixup! <subject>` or `squash! <subject>`
+/// are moved directly after the target commit whose subject matches `<subject>`,
+/// with their action set to `Fixup` or `Squash`.
+pub fn apply_autosquash(commits: &[PlanCommit]) -> Vec<PlanStep> {
+    let mut steps: Vec<PlanStep> = Vec::with_capacity(commits.len());
+    let mut fixups: Vec<(usize, PlanStep)> = Vec::new();
+
+    for commit in commits {
+        let subject = commit.subject();
+        if let Some((target_subject, action)) = strip_autosquash_prefix(subject) {
+            let target_pos = steps.iter().position(|s| {
+                commits
+                    .iter()
+                    .find(|c| c.hash == s.hash)
+                    .is_some_and(|c| {
+                        let c_subj = c.subject();
+                        c_subj == target_subject
+                            || c_subj.starts_with(target_subject)
+                            || strip_autosquash_prefix(c_subj)
+                                .is_some_and(|(base, _)| base == target_subject)
+                    })
+            });
+
+            if let Some(target_idx) = target_pos {
+                fixups.push((
+                    target_idx,
+                    PlanStep {
+                        hash: commit.hash.clone(),
+                        action,
+                        message: None,
+                        exec: None,
+                    },
+                ));
+                continue;
+            }
+        }
+
+        steps.push(PlanStep {
+            hash: commit.hash.clone(),
+            action: RebaseAction::Pick,
+            message: None,
+            exec: None,
+        });
+    }
+
+    if !fixups.is_empty() {
+        let mut final_steps = Vec::with_capacity(steps.len() + fixups.len());
+        for (i, step) in steps.into_iter().enumerate() {
+            final_steps.push(step);
+            for (t_idx, f_step) in &fixups {
+                if *t_idx == i {
+                    final_steps.push(f_step.clone());
+                }
+            }
+        }
+        steps = final_steps;
+    }
+
+    steps
+}
+
+/// Combines `source_hash` into `target_hash` using an interactive rebase.
+/// If `is_fixup` is true, keeps target message and discards source message (fixup).
+/// If false, combines both commit messages (squash).
+pub fn instant_squash_or_fixup(
+    root: &str,
+    source_hash: &str,
+    target_hash: &str,
+    is_fixup: bool,
+) -> AppResult<RebaseOutcome> {
+    if source_hash == target_hash {
+        return Err(AppError::General("Cannot squash a commit into itself.".to_string()));
+    }
+
+    let (base, commits) = branch_rebase_plan(root, &[source_hash.to_string(), target_hash.to_string()])?;
+
+    let source_idx = commits
+        .iter()
+        .position(|c| c.hash.starts_with(source_hash))
+        .ok_or_else(|| AppError::General(format!("Source commit {source_hash} not found in rebase plan.")))?;
+    let target_idx = commits
+        .iter()
+        .position(|c| c.hash.starts_with(target_hash))
+        .ok_or_else(|| AppError::General(format!("Target commit {target_hash} not found in rebase plan.")))?;
+
+    let mut steps = Vec::with_capacity(commits.len());
+    for (idx, c) in commits.iter().enumerate() {
+        if idx == source_idx {
+            continue;
+        }
+        steps.push(PlanStep {
+            hash: c.hash.clone(),
+            action: RebaseAction::Pick,
+            message: None,
+            exec: None,
+        });
+        if idx == target_idx {
+            steps.push(PlanStep {
+                hash: commits[source_idx].hash.clone(),
+                action: if is_fixup { RebaseAction::Fixup } else { RebaseAction::Squash },
+                message: None,
+                exec: None,
+            });
+        }
+    }
+
+    run_interactive_rebase(root, &RebaseTarget::Branch { base }, &steps)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,5 +578,55 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(shell_quote(Path::new("/a/it's")), r"'/a/it'\''s'");
+    }
+
+    #[test]
+    fn autosquash_prefix_and_plan_reordering() {
+        assert_eq!(strip_autosquash_prefix("fixup! add auth"), Some(("add auth", RebaseAction::Fixup)));
+        assert_eq!(strip_autosquash_prefix("squash! add auth"), Some(("add auth", RebaseAction::Squash)));
+        assert_eq!(strip_autosquash_prefix("fixup! squash! fixup! add auth"), Some(("add auth", RebaseAction::Fixup)));
+        assert_eq!(strip_autosquash_prefix("regular commit"), None);
+
+        let commits = vec![
+            PlanCommit {
+                hash: "111".into(),
+                author: "Test".into(),
+                email: "test@example.com".into(),
+                date: 100,
+                message: "feat: add user login".into(),
+            },
+            PlanCommit {
+                hash: "222".into(),
+                author: "Test".into(),
+                email: "test@example.com".into(),
+                date: 200,
+                message: "fix: resolve db crash".into(),
+            },
+            PlanCommit {
+                hash: "333".into(),
+                author: "Test".into(),
+                email: "test@example.com".into(),
+                date: 300,
+                message: "fixup! feat: add user login".into(),
+            },
+            PlanCommit {
+                hash: "444".into(),
+                author: "Test".into(),
+                email: "test@example.com".into(),
+                date: 400,
+                message: "squash! fix: resolve db crash".into(),
+            },
+        ];
+
+        let steps = apply_autosquash(&commits);
+        assert_eq!(steps.len(), 4);
+        assert_eq!(steps[0].hash, "111");
+        assert_eq!(steps[0].action, RebaseAction::Pick);
+        assert_eq!(steps[1].hash, "333");
+        assert_eq!(steps[1].action, RebaseAction::Fixup);
+        assert_eq!(steps[2].hash, "222");
+        assert_eq!(steps[2].action, RebaseAction::Pick);
+        assert_eq!(steps[3].hash, "444");
+        assert_eq!(steps[3].action, RebaseAction::Squash);
     }
 }

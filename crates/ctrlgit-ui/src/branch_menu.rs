@@ -34,6 +34,8 @@ pub enum BranchAction {
     Solo(String),
     /// Leave solo mode and show every branch again.
     ExitSolo,
+    /// Toggle muting/hiding this branch from graph visualization.
+    ToggleMute(String),
     RenamePrompt(String),
     CopyName(String),
     ExportArchive(String),
@@ -458,6 +460,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
     } else {
         item(ui, "🎯 Solo this Branch in Graph".into(), BranchAction::Solo(name.clone()));
     }
+    item(ui, "👁 Toggle Mute / Hide Branch in Graph".into(), BranchAction::ToggleMute(name.clone()));
     ui.separator();
     item(ui, "✏ Rename Branch...".into(), BranchAction::RenamePrompt(name.clone()));
     item(ui, "📋 Copy Branch Name".into(), BranchAction::CopyName(name.clone()));

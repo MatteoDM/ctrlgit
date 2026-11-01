@@ -2318,6 +2318,41 @@ pub fn commit_changes(root: &str, message: &str, amend: bool) -> AppResult<()> {
     commit_changes_ext(root, message, amend, false, None)
 }
 
+/// Creates a `fixup!` commit targeting `target_hash` (`git commit --fixup <target_hash>`).
+/// Automatically stages tracked modified changes (`-a`) if nothing is staged in the index.
+pub fn create_fixup_commit(root: &str, target_hash: &str) -> AppResult<String> {
+    let has_staged = git_exec(root, &["diff", "--cached", "--quiet"]).is_err();
+    let has_unstaged = git_exec(root, &["diff", "--quiet"]).is_err();
+
+    let mut args = vec!["commit", "--no-verify"];
+    if !has_staged && has_unstaged {
+        args.push("-a");
+    } else if !has_staged && !has_unstaged {
+        return Err(AppError::General("No changes in working tree to create a fixup commit.".to_string()));
+    }
+    args.extend(["--fixup", target_hash]);
+    git_exec(root, &args)
+}
+
+/// Creates a `squash!` commit targeting `target_hash` (`git commit --squash <target_hash>`).
+/// Automatically stages tracked modified changes (`-a`) if nothing is staged in the index.
+pub fn create_squash_commit(root: &str, target_hash: &str, custom_message: Option<&str>) -> AppResult<String> {
+    let has_staged = git_exec(root, &["diff", "--cached", "--quiet"]).is_err();
+    let has_unstaged = git_exec(root, &["diff", "--quiet"]).is_err();
+
+    let mut args = vec!["commit", "--no-verify"];
+    if !has_staged && has_unstaged {
+        args.push("-a");
+    } else if !has_staged && !has_unstaged {
+        return Err(AppError::General("No changes in working tree to create a squash commit.".to_string()));
+    }
+    args.extend(["--squash", target_hash]);
+    if let Some(msg) = custom_message {
+        args.extend(["-m", msg]);
+    }
+    git_exec(root, &args)
+}
+
 /// After a checkout, moves the submodules the user initialised to the commits the new HEAD
 /// records: `git submodule update` without `--init`, so a submodule left out on purpose (a large
 /// optional one) is not cloned.
@@ -5708,4 +5743,166 @@ pub fn export_archive(
 
     git_exec(root, &args)?;
     Ok(output_path.to_path_buf())
+}
+
+// -----------------------------------------------------------------------------
+// Git Rerere (Reuse Recorded Resolution)
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default, PartialEq, Eq)]
+pub struct RerereInfo {
+    pub enabled: bool,
+    pub cache_count: usize,
+    pub active_files: Vec<String>,
+}
+
+pub fn get_rerere_info(root: &str) -> RerereInfo {
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+        .map(|dirs| dirs.git_dir)
+        .unwrap_or_else(|| Path::new(root).join(".git"));
+
+    let rr_cache = git_dir.join("rr-cache");
+    let cache_count = if rr_cache.is_dir() {
+        std::fs::read_dir(&rr_cache)
+            .map(|entries| entries.filter_map(Result::ok).filter(|e| e.path().is_dir()).count())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
+    let config_file = git_dir.join("config");
+    let enabled = std::fs::read_to_string(&config_file)
+        .map(|s| s.contains("enabled = true") || (s.contains("[rerere]") && !s.contains("enabled = false")))
+        .unwrap_or(false);
+
+    RerereInfo {
+        enabled,
+        cache_count,
+        active_files: Vec::new(),
+    }
+}
+
+pub fn rerere_set_enabled(root: &str, enabled: bool) -> AppResult<()> {
+    git_exec(root, &["config", "rerere.enabled", if enabled { "true" } else { "false" }])?;
+    Ok(())
+}
+
+pub fn rerere_run(root: &str) -> AppResult<String> {
+    git_exec(root, &["rerere"])
+}
+
+pub fn rerere_forget(root: &str, path: &str) -> AppResult<String> {
+    git_exec(root, &["rerere", "forget", path])
+}
+
+// -----------------------------------------------------------------------------
+// Git LFS (Large File Storage) & File Locking
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct LfsLock {
+    pub id: String,
+    pub path: String,
+    pub owner: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default, PartialEq, Eq)]
+pub struct LfsState {
+    pub installed: bool,
+    pub has_lfs_attributes: bool,
+    pub tracked_patterns: Vec<String>,
+    pub locks: Vec<LfsLock>,
+}
+
+pub fn get_lfs_state(root: &str) -> LfsState {
+    let installed = which::which("git-lfs").is_ok() || git_exec(root, &["lfs", "version"]).is_ok();
+
+    let gitattrs = std::path::Path::new(root).join(".gitattributes");
+    let mut has_lfs_attributes = false;
+    let mut tracked_patterns = Vec::new();
+    if gitattrs.is_file() {
+        if let Ok(content) = std::fs::read_to_string(&gitattrs) {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with('#') || trimmed.is_empty() {
+                    continue;
+                }
+                if trimmed.contains("filter=lfs") {
+                    has_lfs_attributes = true;
+                    if let Some(pat) = trimmed.split_whitespace().next() {
+                        tracked_patterns.push(pat.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut locks = Vec::new();
+    if installed {
+        if let Ok(out) = git_exec(root, &["lfs", "locks"]) {
+            for line in out.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let parts: Vec<&str> = trimmed.split('\t').collect();
+                if parts.len() >= 3 {
+                    let path = parts[0].trim().to_string();
+                    let owner = parts[1].trim().to_string();
+                    let id = parts[2].trim().trim_start_matches("ID:").to_string();
+                    locks.push(LfsLock { id, path, owner });
+                }
+            }
+        }
+    }
+
+    LfsState {
+        installed,
+        has_lfs_attributes,
+        tracked_patterns,
+        locks,
+    }
+}
+
+pub fn lfs_track(root: &str, pattern: &str) -> AppResult<String> {
+    git_exec(root, &["lfs", "track", pattern])
+}
+
+pub fn lfs_untrack(root: &str, pattern: &str) -> AppResult<String> {
+    git_exec(root, &["lfs", "untrack", pattern])
+}
+
+pub fn lfs_lock(root: &str, path: &str) -> AppResult<String> {
+    git_exec(root, &["lfs", "lock", path])
+}
+
+pub fn lfs_unlock(root: &str, path: &str, force: bool) -> AppResult<String> {
+    let mut args = vec!["lfs", "unlock"];
+    if force {
+        args.push("--force");
+    }
+    args.push(path);
+    git_exec(root, &args)
+}
+
+#[cfg(test)]
+mod rerere_and_lfs_tests {
+    use super::*;
+
+    #[test]
+    fn test_rerere_and_lfs_queries() {
+        let dir = std::env::temp_dir().join(format!("ctrlgit_rerere_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_str().unwrap();
+
+        let _ = git_exec(root, &["init"]);
+        let info = get_rerere_info(root);
+        assert_eq!(info.cache_count, 0);
+
+        let lfs = get_lfs_state(root);
+        assert!(!lfs.has_lfs_attributes);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -50,6 +50,10 @@ pub enum PaletteCommand {
     ExportArchive,
     CheckoutPullRequest,
     RefreshPullRequests,
+    UnmuteAllBranches,
+    ViewLfsLocks,
+    RerereRun,
+    RerereToggle,
 }
 
 impl PaletteCommand {
@@ -93,6 +97,10 @@ impl PaletteCommand {
         PaletteCommand::ExportArchive,
         PaletteCommand::CheckoutPullRequest,
         PaletteCommand::RefreshPullRequests,
+        PaletteCommand::UnmuteAllBranches,
+        PaletteCommand::ViewLfsLocks,
+        PaletteCommand::RerereRun,
+        PaletteCommand::RerereToggle,
     ];
 
     pub fn title(&self) -> &'static str {
@@ -136,6 +144,10 @@ impl PaletteCommand {
             PaletteCommand::ExportArchive => "Git: Export Repository / Commit as Archive (.zip / .tar.gz)...",
             PaletteCommand::CheckoutPullRequest => "Git: Browse & Checkout Pull Requests (gh / glab)...",
             PaletteCommand::RefreshPullRequests => "Git: Refresh Pull Requests (gh / glab)",
+            PaletteCommand::UnmuteAllBranches => "Git: Unmute All Branches in Graph",
+            PaletteCommand::ViewLfsLocks => "Git LFS: View Locked Files...",
+            PaletteCommand::RerereRun => "Git rerere: Apply Recorded Resolutions (git rerere)",
+            PaletteCommand::RerereToggle => "Git rerere: Toggle Enable Auto-resolution (rerere.enabled)", 
         }
     }
 
@@ -199,6 +211,10 @@ impl PaletteCommand {
             PaletteCommand::ExportArchive => Codicon::Folder,
             PaletteCommand::CheckoutPullRequest => Codicon::GitFork,
             PaletteCommand::RefreshPullRequests => Codicon::Refresh,
+            PaletteCommand::UnmuteAllBranches => Codicon::Eye,
+            PaletteCommand::ViewLfsLocks => Codicon::Lock,
+            PaletteCommand::RerereRun => Codicon::GitMerge,
+            PaletteCommand::RerereToggle => Codicon::Settings,
         }
     }
 }
