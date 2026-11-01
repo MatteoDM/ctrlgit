@@ -61,6 +61,7 @@ pub enum AppTab {
     Graph,
     Changes,
     Compare,
+    Reflog,
     Settings,
 }
 
@@ -507,6 +508,7 @@ pub struct CtrlGitApp {
 
     // Tab Navigation & Filtering
     pub active_tab: AppTab,
+    pub reflog_state: reflog_view::ReflogState,
     pub search_query: String,
     pub graph_search_open: bool,
     /// The graph search shows only the matching commits, searched by git over the whole
@@ -906,6 +908,7 @@ impl CtrlGitApp {
             multi_commit_detail: None,
 
             active_tab: AppTab::Graph,
+            reflog_state: reflog_view::ReflogState::default(),
             search_query: String::new(),
             graph_search_open: false,
             graph_search_filter: false,
@@ -1528,6 +1531,7 @@ impl CtrlGitApp {
         let mut widths = vec![
             tab_item_width(ui, "Graph", false),
             tab_item_width(ui, "Compare", false),
+            tab_item_width(ui, "Reflog", false),
         ];
         if self.active_tab != AppTab::Settings {
             if self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some()) {
@@ -1557,6 +1561,10 @@ impl CtrlGitApp {
             if render_compare_tab(ui, false) {
                 self.active_tab = AppTab::Compare;
             }
+            if render_primary_tab(ui, false, Codicon::History, "Reflog", None) {
+                self.active_tab = AppTab::Reflog;
+                self.load_reflog_if_needed();
+            }
             return;
         }
 
@@ -1572,6 +1580,12 @@ impl CtrlGitApp {
         }
         if render_compare_tab(ui, self.active_tab == AppTab::Compare) {
             self.active_tab = AppTab::Compare;
+        }
+        if render_primary_tab(ui, self.active_tab == AppTab::Reflog, Codicon::History, "Reflog", None) {
+            self.active_tab = AppTab::Reflog;
+            self.bisect_open = false;
+            self.editor_file_path = None;
+            self.load_reflog_if_needed();
         }
         if bisecting && render_primary_tab(ui, bisect_shown, Codicon::Search, "Bisect", None) {
             self.active_tab = AppTab::Graph;
@@ -2704,6 +2718,12 @@ impl CtrlGitApp {
                         .map_err(|e| format!("Submodule update failed: {e}"))
                 });
             }
+            PaletteCommand::OpenReflog => {
+                self.active_tab = AppTab::Reflog;
+                self.bisect_open = false;
+                self.editor_file_path = None;
+                self.load_reflog_if_needed();
+            }
         }
     }
 
@@ -3076,6 +3096,7 @@ impl CtrlGitApp {
     fn code_view_open(&self) -> bool {
         match self.active_tab {
             AppTab::Compare => true,
+            AppTab::Reflog => false,
             AppTab::Graph => {
                 self.rebase_editor.is_none()
                     && (self.inspector_state.selected_file.is_some() || self.editor_file_path.is_some())
@@ -5369,6 +5390,17 @@ impl eframe::App for CtrlGitApp {
             && (self.code_view_settled || !egui::Popup::is_any_open(&ctx));
 
         // Keyboard Shortcuts
+        let typing = ui.ctx().text_edit_focused();
+        if !typing && ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && !i.modifiers.shift && i.key_pressed(egui::Key::H)) {
+            if self.active_tab == AppTab::Reflog {
+                self.active_tab = AppTab::Graph;
+            } else {
+                self.active_tab = AppTab::Reflog;
+                self.bisect_open = false;
+                self.editor_file_path = None;
+                self.load_reflog_if_needed();
+            }
+        }
         if ui.input(|i| {
             (i.modifiers.command || i.modifiers.ctrl)
                 && i.modifiers.shift
@@ -5420,7 +5452,6 @@ impl eframe::App for CtrlGitApp {
         self.update_graph_search();
         // In a text field (commit message, conflict output, find bar) Ctrl+Z / Ctrl+Y undo and
         // redo the typing: they must never also rewrite the repository's history.
-        let typing = ui.ctx().text_edit_focused();
         let redo_keys = ui.input(|i| {
             (i.modifiers.command || i.modifiers.ctrl)
                 && ((i.modifiers.shift && i.key_pressed(egui::Key::Z)) || i.key_pressed(egui::Key::Y))
@@ -7697,6 +7728,9 @@ impl eframe::App for CtrlGitApp {
             }
             AppTab::Compare => {
                 egui::CentralPanel::default().show(ui, |ui| self.render_compare_view(ui));
+            }
+            AppTab::Reflog => {
+                egui::CentralPanel::default().show(ui, |ui| self.render_reflog_view(ui));
             }
         }
 
@@ -10881,6 +10915,7 @@ mod tests {
             (AppTab::Graph, 1440.0),
             (AppTab::Changes, 800.0),
             (AppTab::Compare, 1440.0),
+            (AppTab::Reflog, 1440.0),
             (AppTab::Settings, 800.0),
         ] {
             app.active_tab = tab;
@@ -11193,5 +11228,7 @@ mod tests {
 }
 
 mod compare_view;
+pub mod reflog_view;
+pub use reflog_view::ReflogState;
 #[cfg(test)]
 mod e2e_tests;

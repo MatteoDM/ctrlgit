@@ -1,0 +1,383 @@
+use crate::app::{AppTab, CtrlGitApp};
+use crate::icons::*;
+use crate::theme::*;
+use ctrlgit_core::types::ReflogEntry;
+use egui::{
+    Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, TextEdit,
+    pos2, vec2,
+};
+
+#[derive(Debug, Clone)]
+pub struct ReflogState {
+    pub entries: Vec<ReflogEntry>,
+    pub selected_ref: String,
+    pub filter: String,
+    pub selected_hash: Option<String>,
+    pub dirty: bool,
+}
+
+impl Default for ReflogState {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            selected_ref: "HEAD".to_string(),
+            filter: String::new(),
+            selected_hash: None,
+            dirty: true,
+        }
+    }
+}
+
+pub enum ReflogAction {
+    SelectCommit(String),
+    ViewInGraph(String),
+    Checkout(String),
+    CreateBranch { hash: String, name: String },
+    Reset { hash: String, mode: &'static str },
+    CopyHash(String),
+    CopySelector(String),
+    Refresh,
+}
+
+impl CtrlGitApp {
+    pub fn load_reflog_if_needed(&mut self) {
+        if self.reflog_state.dirty || self.reflog_state.entries.is_empty() {
+            let root = self.repo_root.clone();
+            let target = self.reflog_state.selected_ref.trim();
+            let target_ref = if target.is_empty() { "HEAD" } else { target };
+            match ctrlgit_core::ops::read_reflog(&root, Some(target_ref), 1000) {
+                Ok(entries) => {
+                    self.reflog_state.entries = entries;
+                    self.reflog_state.dirty = false;
+                }
+                Err(e) => {
+                    self.set_status(format!("Failed to load reflog: {e}"));
+                }
+            }
+        }
+    }
+
+    pub(super) fn render_reflog_view(&mut self, ui: &mut egui::Ui) {
+        self.load_reflog_if_needed();
+
+        let mut requested_action: Option<ReflogAction> = None;
+
+        ui.vertical(|ui| {
+            // Reflog Control Bar
+            chrome_band(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), crate::theme::ui_px(28.0)),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                            paint_codicon(ui.painter(), icon_rect, Codicon::History, accent());
+                            ui.label(
+                                egui::RichText::new("Reflog Explorer")
+                                    .font(font_body())
+                                    .strong()
+                                    .color(text_bright()),
+                            );
+                            ui.separator();
+
+                            ui.label(
+                                egui::RichText::new("Ref:")
+                                    .font(font_small())
+                                    .color(text_muted()),
+                            );
+
+                            let mut ref_changed = false;
+                            egui::ComboBox::from_id_salt("reflog_ref_combo")
+                                .selected_text(&self.reflog_state.selected_ref)
+                                .width(160.0)
+                                .show_ui(ui, |ui| {
+                                    if ui.selectable_value(&mut self.reflog_state.selected_ref, "HEAD".to_string(), "HEAD (Global)").clicked() {
+                                        ref_changed = true;
+                                    }
+                                    ui.separator();
+                                    if let Some(repo) = &self.repo_state {
+                                        for b in &repo.branches {
+                                            if ui.selectable_value(&mut self.reflog_state.selected_ref, b.name.clone(), &b.name).clicked() {
+                                                ref_changed = true;
+                                            }
+                                        }
+                                    }
+                                });
+                            if ref_changed {
+                                self.reflog_state.dirty = true;
+                                self.load_reflog_if_needed();
+                            }
+
+                            ui.separator();
+
+                            ui.label(
+                                egui::RichText::new("Filter:")
+                                    .font(font_small())
+                                    .color(text_muted()),
+                            );
+                            ui.add(
+                                TextEdit::singleline(&mut self.reflog_state.filter)
+                                    .desired_width(220.0)
+                                    .hint_text("Filter reflog..."),
+                            );
+
+                            if !self.reflog_state.filter.is_empty() {
+                                if ui.small_button("✕").on_hover_text("Clear filter").clicked() {
+                                    self.reflog_state.filter.clear();
+                                }
+                            }
+
+                            let total_count = self.reflog_state.entries.len();
+                            ui.label(
+                                egui::RichText::new(format!("{total_count} entries"))
+                                    .font(font_small())
+                                    .color(text_muted()),
+                            );
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let (ref_rect, ref_resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                                if ref_resp.hovered() {
+                                    ui.painter().rect_filled(ref_rect, CornerRadius::same(3), bg_hover());
+                                }
+                                paint_codicon(ui.painter(), ref_rect, Codicon::Refresh, text_muted());
+                                if ref_resp.on_hover_text("Reload Reflog").clicked() {
+                                    requested_action = Some(ReflogAction::Refresh);
+                                }
+                            });
+                        },
+                    );
+                });
+            });
+
+            // Column Header Band
+            let header_bg = bg_secondary();
+            let (h_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::hover());
+            ui.painter().rect_filled(h_rect, CornerRadius::ZERO, header_bg);
+
+            ui.painter().text(pos2(h_rect.left() + 10.0, h_rect.center().y), Align2::LEFT_CENTER, "SELECTOR", font_small(), text_muted());
+            ui.painter().text(pos2(h_rect.left() + 94.0, h_rect.center().y), Align2::LEFT_CENTER, "ACTION", font_small(), text_muted());
+            ui.painter().text(pos2(h_rect.left() + 174.0, h_rect.center().y), Align2::LEFT_CENTER, "COMMIT", font_small(), text_muted());
+            ui.painter().text(pos2(h_rect.left() + 244.0, h_rect.center().y), Align2::LEFT_CENTER, "MESSAGE", font_small(), text_muted());
+
+            let author_header_x = (h_rect.right() - 110.0).max(h_rect.left() + 350.0);
+            let time_header_x = (author_header_x - 110.0).max(h_rect.left() + 250.0);
+
+            ui.painter().text(pos2(time_header_x, h_rect.center().y), Align2::LEFT_CENTER, "TIME", font_small(), text_muted());
+            ui.painter().text(pos2(author_header_x, h_rect.center().y), Align2::LEFT_CENTER, "AUTHOR", font_small(), text_muted());
+
+            ui.separator();
+
+            // List of reflog entries
+            let filter_lower = self.reflog_state.filter.to_lowercase();
+            let filtered_entries: Vec<&ReflogEntry> = self.reflog_state.entries
+                .iter()
+                .filter(|e| {
+                    if filter_lower.is_empty() {
+                        return true;
+                    }
+                    e.selector.to_lowercase().contains(&filter_lower)
+                        || e.action.to_lowercase().contains(&filter_lower)
+                        || e.message.to_lowercase().contains(&filter_lower)
+                        || e.short_hash.to_lowercase().contains(&filter_lower)
+                        || e.author_name.to_lowercase().contains(&filter_lower)
+                })
+                .collect();
+
+            if filtered_entries.is_empty() {
+                ui.add_space(30.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new(if self.reflog_state.entries.is_empty() {
+                            "No reflog entries found for this reference."
+                        } else {
+                            "No reflog entries match the current filter."
+                        })
+                        .font(font_body())
+                        .color(text_muted()),
+                    );
+                });
+            } else {
+                let row_height = ui_px(26.0);
+                let total_rows = filtered_entries.len();
+
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show_rows(ui, row_height, total_rows, |ui, row_range| {
+                        for idx in row_range {
+                            let entry = filtered_entries[idx];
+                            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
+                            let is_selected = self.reflog_state.selected_hash.as_deref() == Some(&entry.full_hash);
+                            let is_hovered = resp.hovered();
+
+                            if is_selected {
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_active());
+                            } else if is_hovered {
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                            }
+
+                            // 1. Selector chip (e.g. HEAD@{0})
+                            let sel_rect = Rect::from_min_size(pos2(row_rect.left() + 6.0, row_rect.center().y - 8.0), vec2(78.0, 16.0));
+                            ui.painter().rect_filled(sel_rect, CornerRadius::same(3), Color32::from_rgba_unmultiplied(120, 100, 200, 30));
+                            ui.painter().text(sel_rect.center(), Align2::CENTER_CENTER, &entry.selector, font_small(), purple());
+
+                            // 2. Action badge
+                            let act_rect = Rect::from_min_size(pos2(row_rect.left() + 90.0, row_rect.center().y - 8.0), vec2(74.0, 16.0));
+                            let (bg_color, fg_color) = match entry.action.as_str() {
+                                "commit" => (Color32::from_rgba_unmultiplied(60, 160, 80, 35), success()),
+                                "checkout" => (Color32::from_rgba_unmultiplied(60, 130, 240, 35), Color32::from_rgb(100, 170, 255)),
+                                "merge" => (Color32::from_rgba_unmultiplied(160, 100, 240, 35), purple()),
+                                "rebase" => (Color32::from_rgba_unmultiplied(240, 140, 40, 35), warning()),
+                                "reset" => (Color32::from_rgba_unmultiplied(240, 60, 60, 35), danger()),
+                                "cherry-pick" => (Color32::from_rgba_unmultiplied(220, 180, 40, 35), warning()),
+                                "pull" | "fetch" => (Color32::from_rgba_unmultiplied(40, 200, 200, 35), Color32::from_rgb(80, 220, 220)),
+                                _ => (Color32::from_rgba_unmultiplied(120, 120, 120, 35), text_muted()),
+                            };
+                            ui.painter().rect_filled(act_rect, CornerRadius::same(3), bg_color);
+                            ui.painter().text(act_rect.center(), Align2::CENTER_CENTER, &entry.action, font_small(), fg_color);
+
+                            // 3. Short hash
+                            ui.painter().text(
+                                pos2(row_rect.left() + 172.0, row_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                &entry.short_hash,
+                                font_small(),
+                                text_muted(),
+                            );
+
+                            // Columns on right: Author and Time
+                            let author_x = (row_rect.right() - 110.0).max(row_rect.left() + 350.0);
+                            let time_x = (author_x - 110.0).max(row_rect.left() + 250.0);
+
+                            ui.painter().text(
+                                pos2(author_x, row_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                &entry.author_name,
+                                font_small(),
+                                text_muted(),
+                            );
+
+                            ui.painter().text(
+                                pos2(time_x, row_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                &entry.relative_date,
+                                font_small(),
+                                text_dim(),
+                            );
+
+                            // 4. Message
+                            let msg_start = row_rect.left() + 244.0;
+                            let msg_clip = ui.painter().with_clip_rect(Rect::from_min_max(
+                                pos2(msg_start, row_rect.top()),
+                                pos2(time_x - 8.0, row_rect.bottom()),
+                            ));
+                            crate::fit::paint_elided_clipped(
+                                &msg_clip,
+                                pos2(msg_start, row_rect.center().y),
+                                &entry.message,
+                                font_small(),
+                                if is_selected { text_bright() } else { text_primary() },
+                            );
+
+                            if resp.clicked() {
+                                requested_action = Some(ReflogAction::SelectCommit(entry.full_hash.clone()));
+                            }
+                            if resp.double_clicked() {
+                                requested_action = Some(ReflogAction::ViewInGraph(entry.full_hash.clone()));
+                            }
+
+                            let full_h = entry.full_hash.clone();
+                            let short_h = entry.short_hash.clone();
+                            let sel_text = entry.selector.clone();
+
+                            resp.context_menu(|ui| {
+                                ui.set_min_width(220.0);
+                                if ui.button("View in Commit Graph").clicked() {
+                                    requested_action = Some(ReflogAction::ViewInGraph(full_h.clone()));
+                                    ui.close();
+                                }
+                                if ui.button(format!("Checkout Commit ({short_h})")).clicked() {
+                                    requested_action = Some(ReflogAction::Checkout(full_h.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Create Branch at this Entry...").clicked() {
+                                    requested_action = Some(ReflogAction::CreateBranch {
+                                        hash: full_h.clone(),
+                                        name: String::new(),
+                                    });
+                                    ui.close();
+                                }
+                                ui.separator();
+                                ui.menu_button("Reset to this Entry...", |ui| {
+                                    if ui.button("Soft Reset (--soft - keep changes staged)").clicked() {
+                                        requested_action = Some(ReflogAction::Reset { hash: full_h.clone(), mode: "soft" });
+                                        ui.close();
+                                    }
+                                    if ui.button("Mixed Reset (--mixed - keep changes unstaged)").clicked() {
+                                        requested_action = Some(ReflogAction::Reset { hash: full_h.clone(), mode: "mixed" });
+                                        ui.close();
+                                    }
+                                    if ui.button(egui::RichText::new("Hard Reset (--hard - discard changes)...").color(danger())).clicked() {
+                                        requested_action = Some(ReflogAction::Reset { hash: full_h.clone(), mode: "hard" });
+                                        ui.close();
+                                    }
+                                });
+                                ui.separator();
+                                if ui.button("Copy Commit Hash").clicked() {
+                                    requested_action = Some(ReflogAction::CopyHash(full_h.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Copy Reflog Selector").clicked() {
+                                    requested_action = Some(ReflogAction::CopySelector(sel_text.clone()));
+                                    ui.close();
+                                }
+                            });
+                        }
+                    });
+            }
+        });
+
+        if let Some(act) = requested_action {
+            match act {
+                ReflogAction::SelectCommit(hash) => {
+                    self.reflog_state.selected_hash = Some(hash.clone());
+                    self.select_commit(hash);
+                }
+                ReflogAction::ViewInGraph(hash) => {
+                    self.reflog_state.selected_hash = Some(hash.clone());
+                    self.select_commit(hash.clone());
+                    self.active_tab = AppTab::Graph;
+                    self.graph_state.scroll_to_hash = Some(hash);
+                }
+                ReflogAction::Checkout(hash) => {
+                    self.checkout_branch(&hash);
+                }
+                ReflogAction::CreateBranch { hash, name } => {
+                    self.prompt_modal = Some(crate::app::PromptModal::CreateBranch { at: hash, name });
+                }
+                ReflogAction::Reset { hash, mode } if mode == "hard" => {
+                    self.request_destructive(crate::app::DestructiveAction::HardReset { hash });
+                }
+                ReflogAction::Reset { hash, mode } => {
+                    self.queue_local_job("Resetting", None, move |root| {
+                        ctrlgit_core::ops::reset(root, &hash, mode)
+                            .map(|_| format!("Reset ({mode}) to {}", &hash[..7.min(hash.len())]))
+                            .map_err(|e| format!("Reset failed: {e}"))
+                    });
+                }
+                ReflogAction::CopyHash(hash) => {
+                    ui.ctx().copy_text(hash.clone());
+                    self.set_status(format!("Copied commit hash: {hash}"));
+                }
+                ReflogAction::CopySelector(sel) => {
+                    ui.ctx().copy_text(sel.clone());
+                    self.set_status(format!("Copied reflog selector: {sel}"));
+                }
+                ReflogAction::Refresh => {
+                    self.reflog_state.dirty = true;
+                    self.load_reflog_if_needed();
+                }
+            }
+        }
+    }
+}

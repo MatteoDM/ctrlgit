@@ -62,6 +62,7 @@ pub enum Codicon {
     Whitespace,
     Filter,
     Selection,
+    History,
 }
 
 /// The icons are glyphs of the Phosphor icon font (regular weight, MIT), bundled with the app:
@@ -144,6 +145,7 @@ impl Codicon {
             Codicon::Whitespace => '\u{E960}',
             Codicon::Filter => '\u{E266}',
             Codicon::Selection => '\u{E69A}',
+            Codicon::History => '\u{E038}',
         }
     }
 }
@@ -502,6 +504,7 @@ mod tests {
         Codicon::LayoutSidebarLeft,
         Codicon::LayoutSidebarRight,
         Codicon::Info,
+        Codicon::History,
     ];
 
     #[test]
@@ -514,7 +517,7 @@ mod tests {
         });
         output.textures_delta.clear();
 
-        assert_eq!(ALL_CODICONS.len(), 53);
+        assert_eq!(ALL_CODICONS.len(), 54);
         assert!(output.shapes.len() >= ALL_CODICONS.len());
     }
 

@@ -8082,3 +8082,85 @@ fn e2e_submodule_add_deinit_and_sync() {
         d.settle();
     });
 }
+
+#[test]
+fn e2e_reflog_explorer() {
+    run_isolated("e2e_reflog_explorer", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit Reflog E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+
+        // Commit 1
+        fs::write(repo.join("file1.txt"), "first line\n").unwrap();
+        git(&repo, &["add", "file1.txt"]);
+        git(&repo, &["commit", "-qm", "initial commit"]);
+
+        // Commit 2
+        fs::write(repo.join("file2.txt"), "second line\n").unwrap();
+        git(&repo, &["add", "file2.txt"]);
+        git(&repo, &["commit", "-qm", "second commit"]);
+
+        // Checkout a new branch
+        git(&repo, &["checkout", "-q", "-b", "feature"]);
+        fs::write(repo.join("feature.txt"), "feature data\n").unwrap();
+        git(&repo, &["add", "feature.txt"]);
+        git(&repo, &["commit", "-qm", "feature commit"]);
+
+        // Working change so Driver::open succeeds
+        fs::write(repo.join("working.txt"), "uncommitted\n").unwrap();
+
+        let mut d = Driver::open(&repo);
+        d.settle();
+
+        // 1. Verify Reflog tab exists in primary tabs
+        assert!(d.has("Reflog"), "expected Reflog primary tab");
+
+        // 2. Click Reflog tab
+        d.click_label("Reflog");
+        d.settle();
+        assert_eq!(d.app.active_tab, AppTab::Reflog);
+
+        // Verify Reflog Explorer UI elements
+        assert!(d.has("Reflog Explorer"), "expected Reflog Explorer header");
+        assert!(d.has("Ref:"), "expected Ref: label");
+        assert!(d.has("Filter:"), "expected Filter: label");
+        assert!(d.has("HEAD@{0}"), "expected HEAD selector");
+        assert!(d.has("feature commit"), "expected feature commit message");
+        assert!(d.has("commit"), "expected commit action badge");
+
+        // 3. Open Command Palette and switch to Graph
+        d.app.execute_palette_command(crate::modals::command_palette::PaletteCommand::FindInGraph);
+        d.settle();
+        assert_eq!(d.app.active_tab, AppTab::Graph);
+
+        // 4. Open Reflog via Command Palette
+        d.app.execute_palette_command(crate::modals::command_palette::PaletteCommand::OpenReflog);
+        d.settle();
+        assert_eq!(d.app.active_tab, AppTab::Reflog);
+
+        // 5. Test filter box
+        d.app.reflog_state.filter = "initial".to_string();
+        d.settle();
+        assert!(d.has("initial commit"), "expected initial commit under filter");
+        assert!(!d.has("feature commit"), "feature commit should be filtered out");
+
+        // Clear filter
+        d.click_label("✕");
+        d.settle();
+        assert!(d.has("feature commit"), "feature commit should be visible again");
+
+        // 6. Test row selection loading commit into Inspector
+        d.click_label("feature commit");
+        d.settle();
+        assert!(d.app.commit_detail.is_some(), "commit details should load in inspector");
+        assert_eq!(d.app.selected_hashes.len(), 1);
+
+        // 7. View in Graph
+        d.app.execute_palette_command(crate::modals::command_palette::PaletteCommand::FindInGraph);
+        d.settle();
+        assert_eq!(d.app.active_tab, AppTab::Graph);
+    });
+}

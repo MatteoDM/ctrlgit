@@ -44,6 +44,7 @@ pub enum PaletteCommand {
     AddSubmodule,
     SyncAllSubmodules,
     UpdateAllSubmodules,
+    OpenReflog,
 }
 
 impl PaletteCommand {
@@ -81,6 +82,7 @@ impl PaletteCommand {
         PaletteCommand::AddSubmodule,
         PaletteCommand::SyncAllSubmodules,
         PaletteCommand::UpdateAllSubmodules,
+        PaletteCommand::OpenReflog,
     ];
 
     pub fn title(&self) -> &'static str {
@@ -118,6 +120,7 @@ impl PaletteCommand {
             PaletteCommand::AddSubmodule => "Git: Add Submodule...",
             PaletteCommand::SyncAllSubmodules => "Git: Sync All Submodules (git submodule sync)",
             PaletteCommand::UpdateAllSubmodules => "Git: Update All Submodules (git submodule update --init --recursive)",
+            PaletteCommand::OpenReflog => "View: Open Reflog Explorer",
         }
     }
 
@@ -135,6 +138,7 @@ impl PaletteCommand {
             PaletteCommand::OpenRepo => Some("Ctrl+O"),
             PaletteCommand::CloneRepo => Some("Ctrl+Shift+O"),
             PaletteCommand::OpenSettings => Some("Ctrl+,"),
+            PaletteCommand::OpenReflog => Some("Ctrl+H"),
             _ => None,
         }
     }
@@ -174,6 +178,7 @@ impl PaletteCommand {
             PaletteCommand::AddSubmodule => Codicon::Folder,
             PaletteCommand::SyncAllSubmodules => Codicon::Refresh,
             PaletteCommand::UpdateAllSubmodules => Codicon::Refresh,
+            PaletteCommand::OpenReflog => Codicon::History,
         }
     }
 }

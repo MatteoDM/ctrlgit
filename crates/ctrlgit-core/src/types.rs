@@ -594,3 +594,15 @@ mod tests {
         assert_eq!(file.display_path(), "old.txt → new.txt");
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReflogEntry {
+    pub selector: String,
+    pub short_hash: String,
+    pub full_hash: String,
+    pub action: String,
+    pub message: String,
+    pub relative_date: String,
+    pub iso_date: String,
+    pub author_name: String,
+}

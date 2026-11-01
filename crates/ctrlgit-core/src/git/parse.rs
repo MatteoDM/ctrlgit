@@ -990,3 +990,40 @@ mod tests {
         assert_eq!(detail.subject, "Commit subject");
     }
 }
+
+/// Parses reflog output formatted with `%gD%x00%h%x00%H%x00%gs%x00%cr%x00%ci%x00%an%x00`.
+pub fn parse_reflog(stdout: &str) -> Vec<crate::types::ReflogEntry> {
+    let mut entries = Vec::new();
+    for line in stdout.lines() {
+        let parts: Vec<&str> = line.split(' ').collect();
+        if parts.len() >= 7 {
+            let selector = parts[0].trim().to_string();
+            let short_hash = parts[1].trim().to_string();
+            let full_hash = parts[2].trim().to_string();
+            let raw_msg = parts[3].trim();
+            let relative_date = parts[4].trim().to_string();
+            let iso_date = parts[5].trim().to_string();
+            let author_name = parts[6].trim().to_string();
+
+            let (action, message) = if let Some((act, msg)) = raw_msg.split_once(": ") {
+                (act.trim().to_string(), msg.trim().to_string())
+            } else if let Some((act, msg)) = raw_msg.split_once(':') {
+                (act.trim().to_string(), msg.trim().to_string())
+            } else {
+                ("reflog".to_string(), raw_msg.to_string())
+            };
+
+            entries.push(crate::types::ReflogEntry {
+                selector,
+                short_hash,
+                full_hash,
+                action,
+                message,
+                relative_date,
+                iso_date,
+                author_name,
+            });
+        }
+    }
+    entries
+}

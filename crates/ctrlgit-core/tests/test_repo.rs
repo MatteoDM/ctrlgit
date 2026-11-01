@@ -661,3 +661,52 @@ fn test_submodule_crud_ops() {
 
     let _ = std::fs::remove_dir_all(&base_dir);
 }
+
+#[test]
+fn test_read_reflog_parsing_and_execution() {
+    let dir = std::env::temp_dir().join(format!("ctrlgit_test_reflog_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let root = dir.to_str().unwrap();
+    let run_git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {:?} failed", args);
+    };
+
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.name", "Reflog Tester"]);
+    run_git(&["config", "user.email", "reflog@tester.org"]);
+
+    std::fs::write(dir.join("f1.txt"), "hello\n").unwrap();
+    run_git(&["add", "f1.txt"]);
+    run_git(&["commit", "-m", "first commit"]);
+
+    std::fs::write(dir.join("f2.txt"), "world\n").unwrap();
+    run_git(&["add", "f2.txt"]);
+    run_git(&["commit", "-m", "second commit"]);
+
+    run_git(&["checkout", "-b", "feature"]);
+    std::fs::write(dir.join("f3.txt"), "feature\n").unwrap();
+    run_git(&["add", "f3.txt"]);
+    run_git(&["commit", "-m", "feature commit"]);
+
+    let entries = ctrlgit_core::ops::read_reflog(root, None, 50).unwrap();
+    assert!(!entries.is_empty(), "expected reflog entries for HEAD");
+    assert_eq!(entries[0].selector, "HEAD@{0}");
+    assert_eq!(entries[0].action, "commit");
+    assert_eq!(entries[0].message, "feature commit");
+    assert_eq!(entries[0].author_name, "Reflog Tester");
+
+    let branch_entries = ctrlgit_core::ops::read_reflog(root, Some("main"), 50).unwrap();
+    assert!(!branch_entries.is_empty(), "expected reflog entries for main");
+    assert_eq!(branch_entries[0].selector, "main@{0}");
+    assert_eq!(branch_entries[0].action, "commit");
+    assert_eq!(branch_entries[0].message, "second commit");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -5479,3 +5479,20 @@ pub fn split_remote_branch(remotes: &[String], name: &str) -> Option<(String, St
         .max_by_key(|remote| remote.len())
         .map(|remote| (remote.clone(), name[remote.len() + 1..].to_string()))
 }
+
+/// Reads reflog entries for the given target reference (defaults to "HEAD").
+pub fn read_reflog(root: &str, target_ref: Option<&str>, max_count: usize) -> AppResult<Vec<ReflogEntry>> {
+    let target = target_ref.unwrap_or("HEAD");
+    let count_str = max_count.to_string();
+    let format = "%gD%x00%h%x00%H%x00%gs%x00%cr%x00%ci%x00%an%x00";
+    let args = [
+        "reflog",
+        "show",
+        target,
+        "-n",
+        &count_str,
+        &format!("--format={format}"),
+    ];
+    let out = git_exec(root, &args)?;
+    Ok(crate::git::parse::parse_reflog(&out))
+}
