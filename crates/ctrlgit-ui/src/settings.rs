@@ -2821,12 +2821,12 @@ fn render_ai_assistant_section(
         "Configure your AI assistant provider (local or cloud) to auto-generate Conventional Commit messages from staged changes",
         |ui| {
             // Provider selector
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new("Provider").strong().color(text_primary()));
-                ui.add_space(16.0);
+                ui.add_space(12.0);
                 for p in ctrlgit_core::AiProvider::all() {
                     let selected = config.ai.provider == *p;
-                    if ui.selectable_label(selected, p.display_name()).clicked() && !selected {
+                    if ui.selectable_label(selected, p.display_name()).clicked() {
                         config.ai.provider = *p;
                         config.ai.model = p.default_model().to_string();
                         config.ai.endpoint = p.default_endpoint().to_string();
@@ -2835,16 +2835,35 @@ fn render_ai_assistant_section(
                     }
                 }
             });
+            if let Some(bridge_msg) = config.ai.provider.cli_bridge_description() {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(bridge_msg).font(font_small()).color(success()));
+            }
             ui.add_space(8.0);
 
             // Model name
             changed |= setting_text_row(
                 ui,
                 "Model Identifier",
-                "Model name passed in API requests (e.g. llama3, codellama, gpt-4o-mini, claude-3-5-haiku-20241022, gemini-1.5-flash)",
+                "Model name passed to CLI or API (e.g. gemini-3.8-flash-medium, gemini-4-argon-medium, sonnet, haiku, gpt-4o-mini, llama3)",
                 &mut config.ai.model,
-                "llama3",
+                config.ai.provider.default_model(),
             );
+            let presets = config.ai.provider.preset_models();
+            if presets.len() > 1 {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("Quick Presets:").font(font_small()).color(text_dim()));
+                    for &preset in presets {
+                        let is_curr = config.ai.model.trim() == preset;
+                        if ui.selectable_label(is_curr, egui::RichText::new(preset).font(font_small()).monospace()).clicked() && !is_curr {
+                            config.ai.model = preset.to_string();
+                            state.ai_test_status = None;
+                            changed = true;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+            }
 
             // Endpoint URL
             changed |= setting_text_row(
@@ -2876,10 +2895,11 @@ fn render_ai_assistant_section(
                         changed = true;
                     }
                 });
-                if !config.ai.effective_api_key().is_empty() && config.ai.api_key.is_empty() {
-                    if let Some(var) = config.ai.provider.env_var_key() {
-                        ui.label(egui::RichText::new(format!("✓ Using detected {var} from environment")).font(font_small()).color(success()));
-                    }
+                if !config.ai.effective_api_key().is_empty()
+                    && config.ai.api_key.is_empty()
+                    && let Some(var) = config.ai.provider.env_var_key()
+                {
+                    ui.label(egui::RichText::new(format!("✓ Using detected {var} from environment")).font(font_small()).color(success()));
                 }
                 ui.add_space(6.0);
             }

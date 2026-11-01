@@ -1662,18 +1662,40 @@ Push:  {push}"));
             }
             let (_, _, body_opt) = prs_header.body(|ui| {
                 if state.pull_requests_loading {
-                    ui.label(egui::RichText::new("  (Loading...)").font(font_small()).color(text_dim()));
-                } else if !ctrlgit_core::forge::is_gh_installed() && !ctrlgit_core::forge::is_glab_installed() {
-                    ui.label(egui::RichText::new("  (Install 'gh' or 'glab' CLI)").font(font_small()).color(text_dim()))
-                        .on_hover_text("CtrlGit uses the official GitHub ('gh') or GitLab ('glab') CLI to list and checkout PRs.\nInstall 'gh' or 'glab' on your system.");
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        ui.spinner();
+                        ui.label(egui::RichText::new("Loading...").font(font_small()).color(text_dim()));
+                    });
                 } else if let Some(err) = &state.pull_requests_error {
-                    let err_short = if err.len() > 30 { &err[..30] } else { err.as_str() };
-                    ui.label(egui::RichText::new(format!("  ({err_short})")).font(font_small()).color(danger()))
-                        .on_hover_text(format!("Error loading pull requests:\n{err}\nTip: Run 'gh auth login' or 'glab auth login' in terminal"));
+                    let clean_line = err.lines().next().unwrap_or(err.as_str());
+                    let err_short: String = if clean_line.chars().count() > 36 {
+                        let mut s: String = clean_line.chars().take(36).collect();
+                        s.push('…');
+                        s
+                    } else {
+                        clean_line.to_string()
+                    };
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new(format!("⚠ {err_short}")).font(font_small()).color(danger()))
+                            .on_hover_text(format!("Error loading pull requests:
+{err}
+
+Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos."));
+                        if ui.small_button("↻ Retry").clicked() {
+                            requested_action = Some(SidebarAction::RefreshPullRequests);
+                        }
+                    });
                 } else if state.pull_requests.is_empty() {
-                    ui.label(egui::RichText::new("  (No open pull requests)").font(font_small()).color(text_dim()));
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("  (No pull requests)").font(font_small()).color(text_dim()));
+                        if ui.small_button("↻").on_hover_text("Refresh pull requests").clicked() {
+                            requested_action = Some(SidebarAction::RefreshPullRequests);
+                        }
+                    });
                 } else {
-                    for pr in &state.pull_requests {
+                    for pr in state.pull_requests.iter().take(25) {
                         let filter_matches = filter_lower.is_empty()
                             || pr.title.to_lowercase().contains(&filter_lower)
                             || pr.author.to_lowercase().contains(&filter_lower)
@@ -1694,6 +1716,8 @@ Push:  {push}"));
 
                         if resp.double_clicked() {
                             requested_action = Some(SidebarAction::CheckoutPullRequest(pr.number));
+                        } else if resp.clicked() {
+                            requested_action = Some(SidebarAction::OpenPullRequestsModal);
                         }
 
                         let tooltip = format!(
@@ -1744,6 +1768,14 @@ Push:  {push}"));
                             ui.set_min_width(200.0);
                             if ui.button(format!("✓ Checkout Pull Request (#{pr_num})")).clicked() {
                                 requested_action = Some(SidebarAction::CheckoutPullRequest(pr_num));
+                                ui.close();
+                            }
+                            if ui.button("🔍 Browse All Pull Requests...").clicked() {
+                                requested_action = Some(SidebarAction::OpenPullRequestsModal);
+                                ui.close();
+                            }
+                            if ui.button("↻ Refresh Pull Requests").clicked() {
+                                requested_action = Some(SidebarAction::RefreshPullRequests);
                                 ui.close();
                             }
                             if !pr_url.is_empty() {

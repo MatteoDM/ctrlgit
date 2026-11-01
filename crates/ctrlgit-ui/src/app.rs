@@ -1524,6 +1524,9 @@ impl CtrlGitApp {
     }
 
     pub fn open_pull_requests_modal(&mut self) {
+        if self.sidebar_state.forge_provider == ctrlgit_core::ForgeProvider::None && !self.repo_root.is_empty() {
+            self.sidebar_state.forge_provider = ctrlgit_core::detect_repo_forge(&self.repo_root);
+        }
         let provider = self.sidebar_state.forge_provider;
         let prs = self.sidebar_state.pull_requests.clone();
         self.prompt_modal = Some(PromptModal::PullRequests {
@@ -1532,7 +1535,9 @@ impl CtrlGitApp {
             prs,
             provider,
         });
-        if self.sidebar_state.pull_requests.is_empty() && !self.sidebar_state.pull_requests_loading {
+        if (self.sidebar_state.pull_requests.is_empty() || self.sidebar_state.pull_requests_error.is_some())
+            && !self.sidebar_state.pull_requests_loading
+        {
             self.load_pull_requests_async();
         }
     }
@@ -1543,7 +1548,12 @@ impl CtrlGitApp {
         }
         let root = self.repo_root.clone();
         let provider = if let Some(state) = &self.repo_state {
-            ctrlgit_core::detect_forge_from_remotes(&state.remote_details)
+            let p = ctrlgit_core::detect_forge_from_remotes(&state.remote_details);
+            if p != ctrlgit_core::ForgeProvider::None {
+                p
+            } else {
+                ctrlgit_core::detect_repo_forge(&root)
+            }
         } else {
             ctrlgit_core::detect_repo_forge(&root)
         };
@@ -5073,9 +5083,14 @@ impl CtrlGitApp {
             // Show the last known state at once, then revalidate it: the cursor's fingerprints
             // rebuild history if refs moved while the repository was not shown, and re-read the
             // working tree and submodules otherwise.
+            let detected_forge = ctrlgit_core::detect_forge_from_remotes(&cached.state.remote_details);
             self.repo_state = Some(cached.state);
             self.refresh_cursor = Some(cached.cursor);
             self.is_refreshing = false;
+            self.sidebar_state.forge_provider = detected_forge;
+            if detected_forge != ctrlgit_core::ForgeProvider::None {
+                self.load_pull_requests_async();
+            }
             self.maybe_auto_open_conflict_view();
             self.refresh_incremental();
         } else {
@@ -5811,15 +5826,18 @@ impl eframe::App for CtrlGitApp {
                 self.follow_vanished_selection(&new_state);
                 let selected_diff_error = self.refresh_selected_working_diff(&new_state);
                 let detected_forge = ctrlgit_core::detect_forge_from_remotes(&new_state.remote_details);
-                if self.sidebar_state.forge_provider != detected_forge {
-                    self.sidebar_state.forge_provider = detected_forge;
-                    if detected_forge != ctrlgit_core::ForgeProvider::None {
-                        self.load_pull_requests_async();
-                    } else {
-                        self.sidebar_state.pull_requests.clear();
-                    }
-                }
+                let prev_forge = self.sidebar_state.forge_provider;
+                self.sidebar_state.forge_provider = detected_forge;
                 self.repo_state = Some(new_state);
+                if detected_forge == ctrlgit_core::ForgeProvider::None {
+                    self.sidebar_state.pull_requests.clear();
+                } else if prev_forge != detected_forge
+                    || (self.sidebar_state.pull_requests.is_empty()
+                        && !self.sidebar_state.pull_requests_loading
+                        && self.sidebar_state.pull_requests_error.is_none())
+                {
+                    self.load_pull_requests_async();
+                }
                 self.maybe_auto_open_conflict_view();
                 if let Some(status) = self.status_after_refresh.take() {
                     self.set_status(status);
@@ -8736,6 +8754,9 @@ impl eframe::App for CtrlGitApp {
                 }
             }
         }
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("ctrlgit_trigger_pr_refresh"))).unwrap_or(false) {
+            self.load_pull_requests_async();
+        }
 
         if let Some(menu) = self.branch_drop_menu.as_ref() {
             match render_drop_menu(&ctx, menu) {
@@ -9111,7 +9132,8 @@ fn render_prompt_modal(
             PromptModal::ExportArchive { .. } => "Export Archive",
             PromptModal::PullRequests { provider, .. } => match provider {
                 ctrlgit_core::ForgeProvider::GitLab => "GitLab Merge Requests",
-                _ => "GitHub Pull Requests",
+                ctrlgit_core::ForgeProvider::GitHub => "GitHub Pull Requests",
+                ctrlgit_core::ForgeProvider::None => "Pull Requests",
             },
             PromptModal::AddSubmodule { .. } => "Add Submodule",
             PromptModal::DeinitSubmoduleConfirm { .. } => "Deinitialize Submodule",
@@ -11008,6 +11030,11 @@ Commits on your local branches will not be affected."
                                     *state_filter = state_opt.to_string();
                                 }
                             }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("↻ Refresh").on_hover_text(format!("Reload {item_title}s from remote")).clicked() {
+                                    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("ctrlgit_trigger_pr_refresh"), true));
+                                }
+                            });
                         });
 
                         ui.separator();
@@ -11039,11 +11066,14 @@ Commits on your local branches will not be affected."
                         if filtered_prs.is_empty() {
                             ui.add_space(20.0);
                             ui.vertical_centered(|ui| {
-                                if prs.is_empty() {
-                                    ui.label(egui::RichText::new(format!("No {item_title}s loaded.")).color(text_dim()));
-                                    ui.label(egui::RichText::new(format!("Ensure `{cli_tool}` is installed and authenticated, and remotes are configured.")).font(font_small()).color(text_dim()));
+                                if *provider == ctrlgit_core::ForgeProvider::None {
+                                    ui.label(egui::RichText::new("No GitHub or GitLab remote detected for this repository.").color(text_dim()));
+                                    ui.label(egui::RichText::new("Configure a GitHub or GitLab remote URL to browse and checkout Pull / Merge Requests.").font(font_small()).color(text_dim()));
+                                } else if prs.is_empty() {
+                                    ui.label(egui::RichText::new(format!("No {item_title}s found for this repository.")).color(text_dim()));
+                                    ui.label(egui::RichText::new(format!("Fetched via `{cli_tool}` CLI or REST API.")).font(font_small()).color(text_dim()));
                                 } else {
-                                    ui.label(egui::RichText::new(format!("No {item_title}s match the active filter.")).color(text_dim()));
+                                    ui.label(egui::RichText::new(format!("No {item_title}s match the active filter ({state_filter}).")).color(text_dim()));
                                 }
                             });
                             ui.add_space(20.0);

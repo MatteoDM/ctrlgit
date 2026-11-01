@@ -1,8 +1,9 @@
-//! Bridge to GitHub (`gh`) and GitLab (`glab`) CLIs for Pull Request / Merge Request management
-//! without requiring proprietary cloud SaaS SDKs or embedded web tokens.
+//! Bridge to GitHub (`gh` + REST API) and GitLab (`glab` + REST API) for Pull Request / Merge Request
+//! management without requiring proprietary cloud SaaS SDKs.
 
 use serde::{Deserialize, Serialize};
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ForgeProvider {
@@ -84,17 +85,113 @@ pub struct PullRequestItem {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgeRemoteInfo {
+    pub provider: ForgeProvider,
+    pub host: String,
+    pub project_path: String,
+    pub remote_name: String,
+}
+
+/// Resolves a CLI binary across PATH and common user installation directories
+/// (such as `~/.local/bin` and `~/.local/share/mise/shims`, which may be absent from GUI AppImage PATH).
+pub fn find_cli_binary(name: &str) -> Option<PathBuf> {
+    if let Ok(p) = which::which(name) {
+        return Some(p);
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let home_path = Path::new(&home);
+        let candidates = [
+            home_path.join(".local/bin").join(name),
+            home_path.join(".local/share/mise/shims").join(name),
+            home_path.join(".gemini/antigravity/bin").join(name),
+            home_path.join(".cargo/bin").join(name),
+            PathBuf::from("/usr/local/bin").join(name),
+            PathBuf::from("/opt/homebrew/bin").join(name),
+            PathBuf::from("/usr/bin").join(name),
+        ];
+        for c in candidates {
+            if c.is_file() {
+                return Some(c);
+            }
+        }
+    }
+    None
+}
+
 pub fn is_gh_installed() -> bool {
     static GH_INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *GH_INSTALLED.get_or_init(|| which::which("gh").is_ok())
+    *GH_INSTALLED.get_or_init(|| find_cli_binary("gh").is_some())
 }
 
 pub fn is_glab_installed() -> bool {
     static GLAB_INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *GLAB_INSTALLED.get_or_init(|| which::which("glab").is_ok())
+    *GLAB_INSTALLED.get_or_init(|| find_cli_binary("glab").is_some())
+}
+
+/// Parses a Git remote URL (HTTPS, SSH, or git://) into `(ForgeProvider, host, project_path)`.
+pub fn parse_forge_url(raw_url: &str) -> Option<(ForgeProvider, String, String)> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let (host, path) = if let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .or_else(|| trimmed.strip_prefix("ssh://"))
+        .or_else(|| trimmed.strip_prefix("git://"))
+    {
+        let (host_part, path_part) = rest.split_once('/')?;
+        let clean_host = host_part
+            .rsplit_once('@')
+            .map(|(_, h)| h)
+            .unwrap_or(host_part)
+            .split(':')
+            .next()
+            .unwrap_or(host_part);
+        (clean_host.to_string(), path_part.to_string())
+    } else if let Some((left, right)) = trimmed.split_once(':') {
+        if left.contains('/') || right.starts_with("//") {
+            return None;
+        }
+        let clean_host = left.rsplit_once('@').map(|(_, h)| h).unwrap_or(left);
+        (clean_host.to_string(), right.to_string())
+    } else {
+        return None;
+    };
+
+    let clean_path = path
+        .trim_matches('/')
+        .strip_suffix(".git")
+        .unwrap_or(path.trim_matches('/'))
+        .trim_matches('/')
+        .to_string();
+
+    if clean_path.is_empty() || !clean_path.contains('/') {
+        return None;
+    }
+
+    let host_lower = host.to_lowercase();
+    let provider = if host_lower.contains("gitlab") {
+        ForgeProvider::GitLab
+    } else if host_lower.contains("github") {
+        ForgeProvider::GitHub
+    } else {
+        return None;
+    };
+
+    Some((provider, host, clean_path))
 }
 
 pub fn detect_forge_provider(remotes_v: &str) -> ForgeProvider {
+    for line in remotes_v.lines() {
+        for token in line.split_whitespace() {
+            if let Some((prov, _, _)) = parse_forge_url(token) {
+                return prov;
+            }
+        }
+    }
     let lower = remotes_v.to_lowercase();
     if lower.contains("gitlab") {
         ForgeProvider::GitLab
@@ -106,16 +203,21 @@ pub fn detect_forge_provider(remotes_v: &str) -> ForgeProvider {
 }
 
 pub fn detect_forge_from_remotes(remote_details: &[crate::types::RemoteDetail]) -> ForgeProvider {
-    for r in remote_details {
-        if let Some(url) = &r.fetch_url {
-            let lower = url.to_lowercase();
-            if lower.contains("gitlab") {
-                return ForgeProvider::GitLab;
-            } else if lower.contains("github") {
-                return ForgeProvider::GitHub;
+    // Prefer `origin` or `upstream` first if present
+    for preferred in ["origin", "upstream"] {
+        for r in remote_details.iter().filter(|r| r.name == preferred) {
+            for url in [&r.fetch_url, &r.push_url].into_iter().flatten() {
+                if let Some((prov, _, _)) = parse_forge_url(url) {
+                    return prov;
+                }
             }
         }
-        if let Some(url) = &r.push_url {
+    }
+    for r in remote_details {
+        for url in [&r.fetch_url, &r.push_url].into_iter().flatten() {
+            if let Some((prov, _, _)) = parse_forge_url(url) {
+                return prov;
+            }
             let lower = url.to_lowercase();
             if lower.contains("gitlab") {
                 return ForgeProvider::GitLab;
@@ -127,8 +229,58 @@ pub fn detect_forge_from_remotes(remote_details: &[crate::types::RemoteDetail]) 
     ForgeProvider::None
 }
 
+pub fn detect_repo_forge_info(root: &str) -> Option<ForgeRemoteInfo> {
+    if let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) {
+        for cfg in [dirs.common_dir.join("config"), dirs.git_dir.join("config")] {
+            if let Ok(config_str) = std::fs::read_to_string(&cfg) {
+                let mut current_remote: Option<String> = None;
+                let mut candidates: Vec<ForgeRemoteInfo> = Vec::new();
+                for line in config_str.lines() {
+                    let t = line.trim();
+                    if t.starts_with('[') && t.ends_with(']') {
+                        let inner = &t[1..t.len() - 1];
+                        if let Some(rest) = inner.strip_prefix("remote ") {
+                            current_remote = Some(rest.trim().trim_matches('"').to_string());
+                        } else {
+                            current_remote = None;
+                        }
+                        continue;
+                    }
+                    if let Some(ref rem_name) = current_remote
+                        && let Some((k, v)) = t.split_once('=')
+                        && k.trim().eq_ignore_ascii_case("url")
+                    {
+                        let url_val = v.trim().trim_matches('"');
+                        if let Some((provider, host, project_path)) = parse_forge_url(url_val) {
+                            candidates.push(ForgeRemoteInfo {
+                                provider,
+                                host,
+                                project_path,
+                                remote_name: rem_name.clone(),
+                            });
+                        }
+                    }
+                }
+                if let Some(orig) = candidates.iter().find(|c| c.remote_name == "origin") {
+                    return Some(orig.clone());
+                }
+                if let Some(up) = candidates.iter().find(|c| c.remote_name == "upstream") {
+                    return Some(up.clone());
+                }
+                if let Some(first) = candidates.into_iter().next() {
+                    return Some(first);
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn detect_repo_forge(root: &str) -> ForgeProvider {
-    if let Some(dirs) = crate::git::gitdir::resolve_git_dirs(std::path::Path::new(root)) {
+    if let Some(info) = detect_repo_forge_info(root) {
+        return info.provider;
+    }
+    if let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) {
         for cfg in [dirs.common_dir.join("config"), dirs.git_dir.join("config")] {
             if let Ok(config_str) = std::fs::read_to_string(&cfg) {
                 let p = detect_forge_provider(&config_str);
@@ -141,117 +293,372 @@ pub fn detect_repo_forge(root: &str) -> ForgeProvider {
     ForgeProvider::None
 }
 
-/// Lists pull requests / merge requests for the repository using the appropriate CLI (`gh` or `glab`).
+/// Retrieves a saved token/password for `host` from CtrlGit's SystemKeychain or active session CredentialCache.
+fn get_saved_forge_token(host: &str) -> Option<String> {
+    let query = format!("protocol=https\nhost={host}\n\n");
+    let mut cache = crate::credential_cache::CredentialCache::default();
+    if let Some(ans) = cache.handle("get", &query, Some(&crate::credential_cache::SystemKeychain)) {
+        for line in ans.lines() {
+            if let Some(pw) = line.strip_prefix("password=") {
+                let trimmed = pw.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    let mut cmd = Command::new(crate::git::exec::find_git().unwrap_or_else(|_| PathBuf::from("git")));
+    crate::askpass::forbid_prompts(&mut cmd);
+    cmd.args(["-c", "credential.helper=", "credential", "fill"]);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if let Ok(mut child) = cmd.spawn() {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = std::io::Write::write_all(&mut stdin, query.as_bytes());
+        }
+        if let Ok(output) = child.wait_with_output()
+            && output.status.success()
+        {
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                if let Some(pw) = line.strip_prefix("password=") {
+                    let trimmed = pw.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn url_encode_project_path(project_path: &str) -> String {
+    let mut out = String::with_capacity(project_path.len() + 8);
+    for b in project_path.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    out
+}
+
+fn fetch_github_prs_via_rest(
+    host: &str,
+    project_path: &str,
+    state_filter: &str,
+) -> Result<Vec<PullRequestItem>, String> {
+    let rest_state = match state_filter.to_lowercase().as_str() {
+        "all" => "all",
+        "closed" | "merged" => "closed",
+        _ => "open",
+    };
+    let api_base = if host.eq_ignore_ascii_case("github.com") {
+        "https://api.github.com".to_string()
+    } else {
+        format!("https://{host}/api/v3")
+    };
+    let url = format!("{api_base}/repos/{project_path}/pulls?state={rest_state}&per_page=50");
+
+    let env_token = std::env::var("GITHUB_TOKEN")
+        .ok()
+        .or_else(|| std::env::var("GH_TOKEN").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| get_saved_forge_token(host));
+
+    let run_curl = |token: Option<&str>| -> Result<Vec<u8>, String> {
+        let curl_bin = find_cli_binary("curl").unwrap_or_else(|| PathBuf::from("curl"));
+        let mut cmd = Command::new(curl_bin);
+        crate::git::exec::hide_console_window(&mut cmd);
+        cmd.stdin(Stdio::null());
+        cmd.args([
+            "-sS",
+            "-L",
+            "--max-time",
+            "15",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "User-Agent: CtrlGit",
+        ]);
+        if let Some(t) = token {
+            cmd.args(["-H", &format!("Authorization: Bearer {t}")]);
+        }
+        cmd.arg(&url);
+        let output = cmd.output().map_err(|e| format!("Failed to execute curl: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(format!("HTTP request failed: {stderr}"));
+        }
+        Ok(output.stdout)
+    };
+
+    let body = if let Some(ref tok) = env_token {
+        let res = run_curl(Some(tok))?;
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&res)
+            && v.get("message").and_then(|m| m.as_str()).is_some()
+        {
+            // Token might be expired/invalid; retry unauthenticated for public repos
+            run_curl(None)?
+        } else {
+            res
+        }
+    } else {
+        run_curl(None)?
+    };
+
+    parse_github_rest_pr_list(&body, state_filter)
+}
+
+fn fetch_gitlab_mrs_via_rest(
+    host: &str,
+    project_path: &str,
+    state_filter: &str,
+) -> Result<Vec<PullRequestItem>, String> {
+    let glab_state = match state_filter.to_lowercase().as_str() {
+        "all" => "all",
+        "closed" => "closed",
+        "merged" => "merged",
+        _ => "opened",
+    };
+    let encoded_proj = url_encode_project_path(project_path);
+    let url = format!(
+        "https://{host}/api/v4/projects/{encoded_proj}/merge_requests?state={glab_state}&per_page=50"
+    );
+
+    let env_token = std::env::var("GITLAB_TOKEN")
+        .ok()
+        .or_else(|| std::env::var("GLAB_TOKEN").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| get_saved_forge_token(host));
+
+    let curl_bin = find_cli_binary("curl").unwrap_or_else(|| PathBuf::from("curl"));
+    let mut cmd = Command::new(curl_bin);
+    crate::git::exec::hide_console_window(&mut cmd);
+    cmd.stdin(Stdio::null());
+    cmd.args(["-sS", "-L", "--max-time", "15", "-H", "User-Agent: CtrlGit"]);
+    if let Some(ref tok) = env_token {
+        cmd.args(["-H", &format!("PRIVATE-TOKEN: {tok}")]);
+    }
+    cmd.arg(&url);
+
+    let output = cmd.output().map_err(|e| format!("Failed to execute curl: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!("GitLab API request failed: {stderr}"));
+    }
+
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        && let Some(msg) = v.get("message").or_else(|| v.get("error")).and_then(|m| m.as_str())
+    {
+        return Err(format!("GitLab ({host}): {msg}"));
+    }
+
+    parse_glab_mr_list(&output.stdout)
+}
+
+/// Lists pull requests / merge requests for the repository using `gh`/`glab` CLI with automatic
+/// fallback to the GitHub REST API v3 / GitLab REST API v4 via `curl`.
 pub fn list_pull_requests(
     root: &str,
     provider: ForgeProvider,
     state_filter: &str,
 ) -> Result<Vec<PullRequestItem>, String> {
+    let remote_info = detect_repo_forge_info(root);
+
     match provider {
         ForgeProvider::GitHub => {
-            if !is_gh_installed() {
-                return Err("GitHub CLI ('gh') is not installed. Install 'gh' or ensure it is in PATH.".to_string());
-            }
-            let mut cmd = Command::new("gh");
-            cmd.current_dir(root);
-            cmd.args([
-                "pr",
-                "list",
-                "--json",
-                "number,title,headRefName,baseRefName,author,state,url,updatedAt,isDraft",
-                "--limit",
-                "50",
-            ]);
-            let state_arg = match state_filter.to_lowercase().as_str() {
-                "all" => "all",
-                "closed" => "closed",
-                "merged" => "merged",
-                _ => "open",
-            };
-            cmd.args(["--state", state_arg]);
+            let mut cli_err: Option<String> = None;
+            if let Some(gh_bin) = find_cli_binary("gh") {
+                let mut cmd = Command::new(gh_bin);
+                cmd.current_dir(root);
+                cmd.stdin(Stdio::null());
+                cmd.env("GH_PROMPT_DISABLED", "1");
+                cmd.env("GIT_TERMINAL_PROMPT", "0");
+                cmd.args([
+                    "pr",
+                    "list",
+                    "--json",
+                    "number,title,headRefName,baseRefName,author,state,url,updatedAt,isDraft",
+                    "--limit",
+                    "50",
+                ]);
+                let state_arg = match state_filter.to_lowercase().as_str() {
+                    "all" => "all",
+                    "closed" => "closed",
+                    "merged" => "merged",
+                    _ => "open",
+                };
+                cmd.args(["--state", state_arg]);
 
-            crate::git::exec::hide_console_window(&mut cmd);
-            let output = cmd.output().map_err(|e| format!("Failed to spawn 'gh': {e}"))?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                return Err(if stderr.is_empty() {
-                    "gh pr list exited with failure".to_string()
-                } else {
-                    stderr
-                });
+                crate::git::exec::hide_console_window(&mut cmd);
+                match cmd.output() {
+                    Ok(output) if output.status.success() => {
+                        if let Ok(items) = parse_gh_pr_list(&output.stdout) {
+                            return Ok(items);
+                        }
+                    }
+                    Ok(output) => {
+                        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                        cli_err = Some(if stderr.is_empty() {
+                            "gh pr list exited with failure".to_string()
+                        } else {
+                            stderr
+                        });
+                    }
+                    Err(e) => {
+                        cli_err = Some(format!("Failed to spawn 'gh': {e}"));
+                    }
+                }
             }
-            parse_gh_pr_list(&output.stdout)
+
+            if let Some(info) = remote_info.filter(|i| i.provider == ForgeProvider::GitHub) {
+                match fetch_github_prs_via_rest(&info.host, &info.project_path, state_filter) {
+                    Ok(items) => return Ok(items),
+                    Err(rest_err) => {
+                        if let Some(gh_e) = cli_err {
+                            let first_line = gh_e.lines().next().unwrap_or(&gh_e);
+                            return Err(format!("{first_line} ({rest_err})"));
+                        }
+                        return Err(rest_err);
+                    }
+                }
+            }
+
+            Err(cli_err.unwrap_or_else(|| {
+                "GitHub CLI ('gh') is not installed and no GitHub remote URL could be parsed.".to_string()
+            }))
         }
         ForgeProvider::GitLab => {
-            if !is_glab_installed() {
-                return Err("GitLab CLI ('glab') is not installed. Install 'glab' or ensure it is in PATH.".to_string());
-            }
-            let mut cmd = Command::new("glab");
-            cmd.current_dir(root);
-            cmd.args(["mr", "list", "-F", "json", "--per-page", "50"]);
-            let state_arg = match state_filter.to_lowercase().as_str() {
-                "all" => "all",
-                "closed" => "closed",
-                "merged" => "merged",
-                _ => "opened",
-            };
-            cmd.args(["--state", state_arg]);
+            let mut cli_err: Option<String> = None;
+            if let Some(glab_bin) = find_cli_binary("glab") {
+                let mut cmd = Command::new(glab_bin);
+                cmd.current_dir(root);
+                cmd.stdin(Stdio::null());
+                cmd.env("GIT_TERMINAL_PROMPT", "0");
+                cmd.args(["mr", "list", "-F", "json", "--per-page", "50"]);
+                let state_arg = match state_filter.to_lowercase().as_str() {
+                    "all" => "all",
+                    "closed" => "closed",
+                    "merged" => "merged",
+                    _ => "opened",
+                };
+                cmd.args(["--state", state_arg]);
 
-            crate::git::exec::hide_console_window(&mut cmd);
-            let output = cmd.output().map_err(|e| format!("Failed to spawn 'glab': {e}"))?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                return Err(if stderr.is_empty() {
-                    "glab mr list exited with failure".to_string()
-                } else {
-                    stderr
-                });
+                crate::git::exec::hide_console_window(&mut cmd);
+                match cmd.output() {
+                    Ok(output) if output.status.success() => {
+                        if let Ok(items) = parse_glab_mr_list(&output.stdout) {
+                            return Ok(items);
+                        }
+                    }
+                    Ok(output) => {
+                        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                        cli_err = Some(if stderr.is_empty() {
+                            "glab mr list exited with failure".to_string()
+                        } else {
+                            stderr
+                        });
+                    }
+                    Err(e) => {
+                        cli_err = Some(format!("Failed to spawn 'glab': {e}"));
+                    }
+                }
             }
-            parse_glab_mr_list(&output.stdout)
+
+            if let Some(info) = remote_info.filter(|i| i.provider == ForgeProvider::GitLab) {
+                match fetch_gitlab_mrs_via_rest(&info.host, &info.project_path, state_filter) {
+                    Ok(items) => return Ok(items),
+                    Err(rest_err) => {
+                        if let Some(gl_e) = cli_err {
+                            let first_line = gl_e.lines().next().unwrap_or(&gl_e);
+                            return Err(format!("{first_line} ({rest_err})"));
+                        }
+                        return Err(rest_err);
+                    }
+                }
+            }
+
+            Err(cli_err.unwrap_or_else(|| {
+                "GitLab CLI ('glab') is not installed and no GitLab remote URL could be parsed.".to_string()
+            }))
         }
         ForgeProvider::None => Err("No GitHub or GitLab remote detected for this repository.".to_string()),
     }
 }
 
-/// Checks out a pull request / merge request branch locally via `gh pr checkout` or `glab mr checkout`.
+/// Checks out a pull request / merge request branch locally via `gh`/`glab` CLI,
+/// falling back to native `git fetch <remote> pull/<id>/head` or `merge-requests/<id>/head`.
 pub fn checkout_pull_request(
     root: &str,
     provider: ForgeProvider,
     number_or_id: u64,
 ) -> Result<String, String> {
     let id_str = number_or_id.to_string();
-    let mut cmd = match provider {
-        ForgeProvider::GitHub => {
-            let mut c = Command::new("gh");
-            c.current_dir(root);
-            c.args(["pr", "checkout", &id_str]);
-            c
-        }
-        ForgeProvider::GitLab => {
-            let mut c = Command::new("glab");
-            c.current_dir(root);
-            c.args(["mr", "checkout", &id_str]);
-            c
-        }
+    let cli_bin = match provider {
+        ForgeProvider::GitHub => find_cli_binary("gh"),
+        ForgeProvider::GitLab => find_cli_binary("glab"),
         ForgeProvider::None => return Err("No supported forge provider".to_string()),
     };
 
-    crate::git::exec::hide_console_window(&mut cmd);
-    let output = cmd.output().map_err(|e| format!("Failed to run checkout command: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            "Checkout command failed".to_string()
-        } else {
-            stderr
-        });
+    if let Some(bin) = cli_bin {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(root);
+        cmd.stdin(Stdio::null());
+        cmd.env("GH_PROMPT_DISABLED", "1");
+        cmd.env("GIT_TERMINAL_PROMPT", "0");
+        match provider {
+            ForgeProvider::GitHub => {
+                cmd.args(["pr", "checkout", &id_str]);
+            }
+            ForgeProvider::GitLab => {
+                cmd.args(["mr", "checkout", &id_str]);
+            }
+            ForgeProvider::None => unreachable!(),
+        }
+        crate::git::exec::hide_console_window(&mut cmd);
+        if let Ok(output) = cmd.output()
+            && output.status.success()
+        {
+            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Ok(if !stdout.is_empty() {
+                stdout
+            } else if !stderr.is_empty() {
+                stderr
+            } else {
+                format!("Checked out {} #{number_or_id}", provider.item_name())
+            });
+        }
     }
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok(if stdout.is_empty() {
-        format!("Checked out Pull Request #{number_or_id}")
-    } else {
-        stdout
-    })
+
+    // Native Git refspec fallback (`refs/pull/<id>/head` for GitHub, `refs/merge-requests/<id>/head` for GitLab)
+    let remote_name = detect_repo_forge_info(root)
+        .map(|i| i.remote_name)
+        .unwrap_or_else(|| "origin".to_string());
+    let (refspec, local_branch) = match provider {
+        ForgeProvider::GitHub => (
+            format!("refs/pull/{number_or_id}/head"),
+            format!("pr-{number_or_id}"),
+        ),
+        ForgeProvider::GitLab => (
+            format!("refs/merge-requests/{number_or_id}/head"),
+            format!("mr-{number_or_id}"),
+        ),
+        ForgeProvider::None => return Err("No supported forge provider".to_string()),
+    };
+
+    crate::git::exec::git_exec(root, &["fetch", &remote_name, &refspec])
+        .map_err(|e| format!("Failed to fetch {refspec} from '{remote_name}': {e}"))?;
+    crate::git::exec::git_exec(root, &["checkout", "-B", &local_branch, "FETCH_HEAD"])
+        .map_err(|e| format!("Failed to checkout branch '{local_branch}': {e}"))?;
+
+    Ok(format!("Checked out '{local_branch}' from {remote_name}"))
 }
 
 // JSON deserialization helpers
@@ -304,6 +711,79 @@ pub fn parse_gh_pr_list(json_bytes: &[u8]) -> Result<Vec<PullRequestItem>, Strin
                 url: item.url,
                 updated_at: item.updated_at,
             }
+        })
+        .collect())
+}
+
+#[derive(Deserialize)]
+struct GhRestPrJson {
+    number: u64,
+    title: String,
+    #[serde(default)]
+    user: Option<GhAuthorJson>,
+    #[serde(default)]
+    head: Option<GhRestRefJson>,
+    #[serde(default)]
+    base: Option<GhRestRefJson>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    merged_at: Option<String>,
+    #[serde(default)]
+    html_url: String,
+    #[serde(default)]
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct GhRestRefJson {
+    #[serde(rename = "ref", default)]
+    ref_name: String,
+}
+
+pub fn parse_github_rest_pr_list(
+    json_bytes: &[u8],
+    state_filter: &str,
+) -> Result<Vec<PullRequestItem>, String> {
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(json_bytes)
+        && let Some(msg) = v.get("message").and_then(|m| m.as_str())
+    {
+        return Err(format!("GitHub API: {msg}"));
+    }
+    let raw: Vec<GhRestPrJson> = serde_json::from_slice(json_bytes)
+        .map_err(|e| format!("Failed to parse GitHub REST PR JSON: {e}"))?;
+    let filter_lower = state_filter.to_lowercase();
+    Ok(raw
+        .into_iter()
+        .filter_map(|item| {
+            let state = if item.merged_at.is_some() {
+                PullRequestState::Merged
+            } else {
+                PullRequestState::from_str(&item.state)
+            };
+            if filter_lower == "merged" && state != PullRequestState::Merged {
+                return None;
+            }
+            if filter_lower == "closed" && state != PullRequestState::Closed {
+                return None;
+            }
+            let author = item
+                .user
+                .and_then(|u| u.login.or(u.name))
+                .unwrap_or_else(|| "unknown".to_string());
+            Some(PullRequestItem {
+                number: item.number,
+                title: item.title,
+                author,
+                head_ref: item.head.map(|h| h.ref_name).unwrap_or_default(),
+                base_ref: item.base.map(|b| b.ref_name).unwrap_or_default(),
+                state,
+                is_draft: item.draft,
+                url: item.html_url,
+                updated_at: item.updated_at,
+            })
         })
         .collect())
 }
@@ -366,7 +846,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_detect_forge_provider() {
+    fn test_detect_forge_provider_and_parse_url() {
         assert_eq!(
             detect_forge_provider("origin https://github.com/owner/repo.git (fetch)"),
             ForgeProvider::GitHub
@@ -376,9 +856,23 @@ mod tests {
             ForgeProvider::GitLab
         );
         assert_eq!(
+            detect_forge_provider("origin https://gitlab.gnome.org/GNOME/gimp.git (fetch)"),
+            ForgeProvider::GitLab
+        );
+        assert_eq!(
             detect_forge_provider("origin https://customgit.internal/repo.git (fetch)"),
             ForgeProvider::None
         );
+
+        let parsed = parse_forge_url("https://gitlab.gnome.org/GNOME/gimp.git").unwrap();
+        assert_eq!(parsed.0, ForgeProvider::GitLab);
+        assert_eq!(parsed.1, "gitlab.gnome.org");
+        assert_eq!(parsed.2, "GNOME/gimp");
+
+        let parsed_ssh = parse_forge_url("git@github.com:morluto/rea.git").unwrap();
+        assert_eq!(parsed_ssh.0, ForgeProvider::GitHub);
+        assert_eq!(parsed_ssh.1, "github.com");
+        assert_eq!(parsed_ssh.2, "morluto/rea");
     }
 
     #[test]
@@ -422,6 +916,31 @@ mod tests {
         assert_eq!(items[1].number, 102);
         assert_eq!(items[1].author, "unknown");
         assert!(items[1].is_draft);
+    }
+
+    #[test]
+    fn test_parse_github_rest_pr_list() {
+        let json = br#"[
+            {
+                "number": 8604,
+                "title": "docs(mcp): list every tool",
+                "user": { "login": "Plast" },
+                "head": { "ref": "docs/mcp" },
+                "base": { "ref": "main" },
+                "draft": false,
+                "state": "open",
+                "merged_at": null,
+                "html_url": "https://github.com/morluto/rea/pull/8604",
+                "updated_at": "2026-11-01T10:00:00Z"
+            }
+        ]"#;
+        let items = parse_github_rest_pr_list(json, "all").unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].number, 8604);
+        assert_eq!(items[0].author, "Plast");
+        assert_eq!(items[0].head_ref, "docs/mcp");
+        assert_eq!(items[0].base_ref, "main");
+        assert_eq!(items[0].state, PullRequestState::Open);
     }
 
     #[test]
