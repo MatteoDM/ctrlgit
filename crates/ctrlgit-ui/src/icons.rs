@@ -53,6 +53,7 @@ pub enum Codicon {
     ArrowLeft,
     Account,
     Eye,
+    EyeClosed,
     Keyboard,
     Code,
     LayoutSidebarLeft,
@@ -135,7 +136,7 @@ impl Codicon {
             Codicon::Repo => '\u{E0E4}',
             Codicon::Ellipsis => '\u{E1FE}',
             Codicon::Account => '\u{E4C2}',
-            Codicon::Eye => '\u{E220}',
+            Codicon::Eye | Codicon::EyeClosed => '\u{E220}',
             Codicon::Keyboard => '\u{E2D8}',
             Codicon::Code => '\u{E1BC}',
             // Drawn by paint_sidebar_icon (Phosphor has the left one only).
@@ -155,6 +156,24 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
     let size = rect.width().min(rect.height());
     if let Codicon::LayoutSidebarLeft | Codicon::LayoutSidebarRight = icon {
         paint_sidebar_icon(painter, rect, icon == Codicon::LayoutSidebarLeft, size, color);
+        return;
+    }
+    if icon == Codicon::EyeClosed {
+        let galley = painter.layout_no_wrap(
+            Codicon::Eye.glyph().to_string(),
+            egui::FontId::proportional(size),
+            color,
+        );
+        let center = rect.center();
+        let pos = pos2(
+            center.x - galley.size().x / 2.0,
+            center.y - galley.size().y / 2.0,
+        );
+        painter.galley(pos, galley, color);
+        painter.line_segment(
+            [pos2(rect.left() + 2.0, rect.top() + 2.0), pos2(rect.right() - 2.0, rect.bottom() - 2.0)],
+            Stroke::new(1.5, color),
+        );
         return;
     }
     let galley = painter.layout_no_wrap(

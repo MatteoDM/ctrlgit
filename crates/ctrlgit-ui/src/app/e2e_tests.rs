@@ -8505,8 +8505,20 @@ fn e2e_muted_branches_and_rerere_info() {
         let repo = area.join("repo");
         fs::create_dir_all(&repo).expect("create repo");
         git(&repo, &["init", "-q", "-b", "main"]);
-        git(&repo, &["config", "user.name", "Rerere E2E"]);
-        git(&repo, &["config", "user.email", "rerere-e2e@example.invalid"]);
+        git(&repo, &["config", "user.name", "Mute Rerere E2E"]);
+        git(&repo, &["config", "user.email", "mute-rerere-e2e@example.invalid"]);
+
+        fs::write(repo.join("base.txt"), "base content\n").unwrap();
+        git(&repo, &["add", "base.txt"]);
+        git(&repo, &["commit", "-qm", "Base commit on main"]);
+
+        git(&repo, &["checkout", "-qb", "feature-xyz"]);
+        fs::write(repo.join("feat.txt"), "feat content\n").unwrap();
+        git(&repo, &["add", "feat.txt"]);
+        git(&repo, &["commit", "-qm", "Exclusive feature commit"]);
+
+        git(&repo, &["checkout", "-q", "main"]);
+        fs::write(repo.join("wip.txt"), "uncommitted work\n").unwrap();
 
         let repo_str = repo.to_str().unwrap();
         let rerere = ctrlgit_core::ops::get_rerere_info(repo_str);
@@ -8516,8 +8528,33 @@ fn e2e_muted_branches_and_rerere_info() {
         let rerere_after = ctrlgit_core::ops::get_rerere_info(repo_str);
         assert!(rerere_after.enabled);
 
-        let lfs = ctrlgit_core::ops::get_lfs_state(repo_str);
-        assert!(!lfs.has_lfs_attributes);
+        let mut d = Driver::open(&repo);
+        assert!(d.app.repo_state.as_ref().unwrap().rows.iter().any(|r| r.subject == "Exclusive feature commit"));
+
+        // 1. Mute the feature branch
+        let ctx = d.ctx.clone();
+        d.app.handle_branch_action(&ctx, BranchAction::ToggleMute("feature-xyz".to_string()));
+        d.run_until("feature branch to be muted and state refreshed", |app| {
+            !app.is_refreshing && app.muted_branches.contains("feature-xyz")
+        });
+
+        // Verify that the exclusive feature commit is no longer present in rows
+        let rows = &d.app.repo_state.as_ref().unwrap().rows;
+        assert!(!rows.iter().any(|r| r.subject == "Exclusive feature commit"), "muted branch commit must be hidden from graph rows");
+        assert!(rows.iter().any(|r| r.subject == "Base commit on main"), "main base commit must remain visible");
+
+        // Verify that muted branch chip is not in branches_by_hash
+        assert!(!d.app.graph_state.branches_by_hash.values().any(|branches| branches.iter().any(|b| b.name == "feature-xyz")));
+
+        // 2. Unmute all
+        d.click_label("👁 Show All Branches (Unmute All)");
+        d.run_until("branches to be unmuted", |app| {
+            !app.is_refreshing && app.muted_branches.is_empty()
+        });
+
+        // Verify exclusive feature commit is back
+        let rows_back = &d.app.repo_state.as_ref().unwrap().rows;
+        assert!(rows_back.iter().any(|r| r.subject == "Exclusive feature commit"), "unmuted branch commit must reappear in graph");
     });
 }
 

@@ -601,17 +601,22 @@ impl GraphCanvasState {
         }
         let solo_refs = crate::branch_menu::solo_scope_refs(repo);
         solo_refs.hash(&mut hasher);
+        let muted = crate::branch_menu::muted_scope_branches(repo);
+        muted.hash(&mut hasher);
         let refs_hash = hasher.finish();
 
         if refs_hash != self.last_refs_hash || self.branches_by_hash.is_empty() {
             self.last_refs_hash = refs_hash;
+            let is_muted = |name: &str| {
+                muted.is_some_and(|list| list.iter().any(|m| m == name))
+            };
             // In solo mode only the soloed branch and its counterpart are labelled: another
             // branch pointing into that history is not part of what was asked to be shown.
             let shown = |full_ref: String| solo_refs.is_none_or(|refs| refs.contains(&full_ref));
 
             self.branches_by_hash.clear();
             for b in &repo.branches {
-                if !shown(crate::branch_menu::local_solo_ref(&b.name)) {
+                if is_muted(&b.name) || !shown(crate::branch_menu::local_solo_ref(&b.name)) {
                     continue;
                 }
                 self.branches_by_hash
@@ -624,7 +629,7 @@ impl GraphCanvasState {
             for rb in repo
                 .remote_branches
                 .iter()
-                .filter(|rb| shown(crate::branch_menu::remote_solo_ref(&rb.name)))
+                .filter(|rb| !is_muted(&rb.name) && shown(crate::branch_menu::remote_solo_ref(&rb.name)))
             {
                 self.remote_branches_by_hash
                     .entry(rb.hash.clone())

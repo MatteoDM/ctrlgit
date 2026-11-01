@@ -97,6 +97,7 @@ struct RepoDragPayload {
 pub struct SidebarState {
     pub tab: SidebarTab,
     pub filter: String,
+    pub muted_branches: HashSet<String>,
     pub branches_open: bool,
     pub remotes_open: bool,
     pub tags_open: bool,
@@ -137,6 +138,7 @@ impl Default for SidebarState {
         Self {
             tab: SidebarTab::Refs,
             filter: String::new(),
+            muted_branches: HashSet::new(),
             branches_open: true,
             remotes_open: true,
             tags_open: false,
@@ -1230,7 +1232,14 @@ pub fn render_sidebar(
                 }
 
                 let is_current = b.current;
-                let text_color = if is_current { success() } else { text_primary() };
+                let is_muted = state.muted_branches.contains(&b.name);
+                let text_color = if is_muted {
+                    text_muted()
+                } else if is_current {
+                    success()
+                } else {
+                    text_primary()
+                };
                 let branch_name = b.name.clone();
 
                 let (row_rect, resp) =
@@ -1326,6 +1335,32 @@ pub fn render_sidebar(
                     text_color,
                     &[RowBadge::new(tracking_label, tracking_compact, tracking_color)],
                 );
+
+                let eye_rect = Rect::from_min_size(
+                    pos2(row_rect.right() - 20.0, row_rect.center().y - 7.0),
+                    vec2(14.0, 14.0),
+                );
+                if is_muted {
+                    paint_codicon(painter, eye_rect, Codicon::EyeClosed, warning());
+                    let eye_resp = ui.interact(
+                        eye_rect,
+                        ui.make_persistent_id((b.name.as_str(), "mute_toggle")),
+                        Sense::click(),
+                    ).on_hover_text(format!("Branch '{}' is hidden in graph. Click to unhide.", b.name));
+                    if eye_resp.clicked() {
+                        requested_action = Some(SidebarAction::ToggleMuteBranch(b.name.clone()));
+                    }
+                } else if resp.hovered() {
+                    paint_codicon(painter, eye_rect, Codicon::Eye, text_muted());
+                    let eye_resp = ui.interact(
+                        eye_rect,
+                        ui.make_persistent_id((b.name.as_str(), "mute_toggle")),
+                        Sense::click(),
+                    ).on_hover_text(format!("Click to hide branch '{}' from graph", b.name));
+                    if eye_resp.clicked() {
+                        requested_action = Some(SidebarAction::ToggleMuteBranch(b.name.clone()));
+                    }
+                }
 
                 // Context Menu on ENTIRE row
                 branch_row.context_menu(|ui| {
@@ -1560,6 +1595,33 @@ Push:  {push}"));
                                         row_rect.right() - 8.0 - (row_rect.left() + 34.0),
                                     );
 
+                                    let is_muted = state.muted_branches.contains(&rb_name);
+                                    let eye_rect = Rect::from_min_size(
+                                        pos2(row_rect.right() - 20.0, row_rect.center().y - 7.0),
+                                        vec2(14.0, 14.0),
+                                    );
+                                    if is_muted {
+                                        paint_codicon(painter, eye_rect, Codicon::EyeClosed, warning());
+                                        let eye_resp = ui.interact(
+                                            eye_rect,
+                                            ui.make_persistent_id((rb_name.as_str(), "remote_mute_toggle")),
+                                            Sense::click(),
+                                        ).on_hover_text(format!("Remote branch '{rb_name}' is hidden in graph. Click to unhide."));
+                                        if eye_resp.clicked() {
+                                            requested_action = Some(SidebarAction::ToggleMuteBranch(rb_name.clone()));
+                                        }
+                                    } else if resp.hovered() {
+                                        paint_codicon(painter, eye_rect, Codicon::Eye, text_muted());
+                                        let eye_resp = ui.interact(
+                                            eye_rect,
+                                            ui.make_persistent_id((rb_name.as_str(), "remote_mute_toggle")),
+                                            Sense::click(),
+                                        ).on_hover_text(format!("Click to hide remote branch '{rb_name}' from graph"));
+                                        if eye_resp.clicked() {
+                                            requested_action = Some(SidebarAction::ToggleMuteBranch(rb_name.clone()));
+                                        }
+                                    }
+
                                     resp.on_hover_text(&rb_name).context_menu(|ui| {
                                         ui.set_min_width(220.0);
                                         if ui.button("✓ Checkout as Local Branch").clicked() {
@@ -1596,7 +1658,12 @@ Push:  {push}"));
                                             requested_action = Some(SidebarAction::SoloRemoteBranch(rb_name.clone()));
                                             ui.close();
                                         }
-                                        if ui.button("👁 Toggle Mute / Hide Branch in Graph").clicked() {
+                                        if state.muted_branches.contains(&rb_name) {
+                                            if ui.button("👁 Show Branch in Graph (Unhide)").clicked() {
+                                                requested_action = Some(SidebarAction::ToggleMuteBranch(rb_name.clone()));
+                                                ui.close();
+                                            }
+                                        } else if ui.button("👁 Hide Branch in Graph (Mute)").clicked() {
                                             requested_action = Some(SidebarAction::ToggleMuteBranch(rb_name.clone()));
                                             ui.close();
                                         }

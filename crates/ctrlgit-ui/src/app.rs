@@ -3024,6 +3024,7 @@ impl CtrlGitApp {
             }
             PaletteCommand::UnmuteAllBranches => {
                 self.muted_branches.clear();
+                self.sidebar_state.muted_branches.clear();
                 self.set_status("Unmuted all branches in graph");
                 self.refresh_state();
             }
@@ -4490,21 +4491,25 @@ impl CtrlGitApp {
         }
         if !self.muted_branches.is_empty() {
             if let Some(repo) = &self.repo_state {
-                let mut refs = Vec::new();
+                let mut visible_refs = Vec::new();
                 for b in &repo.branches {
                     if !self.muted_branches.contains(&b.name) {
-                        refs.push(format!("refs/heads/{}", b.name));
+                        visible_refs.push(format!("refs/heads/{}", b.name));
                     }
                 }
                 for rb in &repo.remote_branches {
                     if !self.muted_branches.contains(&rb.name) {
-                        refs.push(format!("refs/remotes/{}", rb.name));
+                        visible_refs.push(format!("refs/remotes/{}", rb.name));
                     }
                 }
-                if refs.is_empty() {
-                    refs.push("HEAD".to_string());
+                if visible_refs.is_empty() {
+                    visible_refs.push("HEAD".to_string());
                 }
-                return Some(Scope::Refs { refs });
+                let muted_branches = self.muted_branches.iter().cloned().collect();
+                return Some(Scope::Muted {
+                    visible_refs,
+                    muted_branches,
+                });
             }
         }
         None
@@ -5049,6 +5054,7 @@ impl CtrlGitApp {
         self.last_periodic_refresh = Instant::now();
         self.solo_ref = None; // a branch filter from another repository would hide everything
         self.muted_branches.clear();
+        self.sidebar_state.muted_branches.clear();
         self.graph_path_filter = None;
         self.reflog_state = reflog_view::ReflogState::default();
         self.active_diff_source = None;
@@ -5241,6 +5247,7 @@ impl CtrlGitApp {
                     self.muted_branches.insert(branch.clone());
                     self.set_status(format!("Muted branch '{branch}' in graph"));
                 }
+                self.sidebar_state.muted_branches = self.muted_branches.clone();
                 self.refresh_state();
             }
             BranchAction::RenamePrompt(old) => {
@@ -6743,6 +6750,41 @@ impl eframe::App for CtrlGitApp {
                         });
                     });
             }
+
+            if self.solo_ref.is_none() && !self.muted_branches.is_empty() {
+                let count = self.muted_branches.len();
+                egui::Panel::top("muted_banner")
+                    .frame(
+                        egui::Frame::new()
+                            .fill(warning().linear_multiply(0.12))
+                            .stroke(Stroke::new(1.0, warning().linear_multiply(0.5)))
+                            .inner_margin(egui::Margin::symmetric(10, 6)),
+                    )
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                            paint_codicon(ui.painter(), icon_rect, Codicon::EyeClosed, warning());
+                            ui.label(
+                                egui::RichText::new(format!("{count} branch(es) hidden in graph"))
+                                    .strong()
+                                    .color(warning()),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let exit = ui
+                                    .add(
+                                        solid_button("👁 Show All Branches (Unmute All)", Tone::Accent)
+                                            .min_size(vec2(0.0, 24.0)),
+                                    )
+                                    .on_hover_text("Unmute all hidden branches and show them in the graph");
+                                if exit.clicked() {
+                                    self.muted_branches.clear();
+                                    self.sidebar_state.muted_branches.clear();
+                                    self.refresh_state();
+                                }
+                            });
+                        });
+                    });
+            }
         }
 
         // Bottom Status Bar (3 distinct non-overlapping zones: Left Repo info, Center Notification badge, Right Tools)
@@ -7015,6 +7057,7 @@ impl eframe::App for CtrlGitApp {
                                     self.muted_branches.insert(branch.clone());
                                     self.set_status(format!("Muted branch '{branch}' in graph"));
                                 }
+                                self.sidebar_state.muted_branches = self.muted_branches.clone();
                                 self.refresh_state();
                             }
                             SidebarAction::DeleteRemoteBranch(name) => {

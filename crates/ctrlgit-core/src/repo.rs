@@ -424,6 +424,16 @@ fn assemble_repo_state_with_status(
                             log_args.push(r.clone());
                         }
                     }
+                    Some(Scope::Muted { visible_refs, .. }) => {
+                        for r in visible_refs {
+                            log_args.push(r.clone());
+                        }
+                        log_args.push("--tags".to_string());
+                        log_args.push("HEAD".to_string());
+                        for s in stashes.iter().take(25) {
+                            log_args.push(s.hash.clone());
+                        }
+                    }
                     None => {
                         add_user_history_refs(&mut log_args, &stashes[..stashes.len().min(25)]);
                     }
@@ -821,6 +831,12 @@ fn graph_walk_inproc(
             .chain(stashes.map(LogTip::Required))
             .collect(),
         (None, Some(Scope::Refs { refs })) => refs.iter().map(|r| LogTip::Required(r)).collect(),
+        (None, Some(Scope::Muted { visible_refs, .. })) => {
+            visible_refs.iter().map(|r| LogTip::Required(r.as_str()))
+                .chain([LogTip::Prefix("refs/tags/"), LogTip::Rev("HEAD")])
+                .chain(stashes.map(LogTip::Rev))
+                .collect()
+        }
     };
     match LogWalk::start(root, &tips) {
         Ok(walk) => Some(walk),
@@ -1212,6 +1228,13 @@ fn search_commits_universal(
                     scope_args.push(r.clone());
                 }
             }
+            Some(Scope::Muted { visible_refs, .. }) => {
+                for r in visible_refs {
+                    scope_args.push(r.clone());
+                }
+                scope_args.push("--tags".to_string());
+                scope_args.push("HEAD".to_string());
+            }
             None => add_user_history_refs(&mut scope_args, stashes),
         }
         let max_fetch = limit.max(2000);
@@ -1334,6 +1357,13 @@ fn search_commits_universal(
             for r in refs {
                 scope_args.push(r.clone());
             }
+        }
+        Some(Scope::Muted { visible_refs, .. }) => {
+            for r in visible_refs {
+                scope_args.push(r.clone());
+            }
+            scope_args.push("--tags".to_string());
+            scope_args.push("HEAD".to_string());
         }
         None => add_user_history_refs(&mut scope_args, stashes),
     }

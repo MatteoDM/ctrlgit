@@ -386,6 +386,19 @@ pub fn is_solo(repo: &RepoState, name: &str) -> bool {
     is_solo_ref(repo, &local_solo_ref(name))
 }
 
+/// The branches currently muted in the loaded graph; `None` when no branches are muted.
+pub fn muted_scope_branches(repo: &RepoState) -> Option<&[String]> {
+    match &repo.scope {
+        Some(Scope::Muted { muted_branches, .. }) => Some(muted_branches),
+        _ => None,
+    }
+}
+
+/// Whether the branch is muted in the graph.
+pub fn is_muted(repo: &RepoState, name: &str) -> bool {
+    muted_scope_branches(repo).is_some_and(|branches| branches.iter().any(|b| b == name))
+}
+
 /// The right-click menu of local branch `branch`, with the actions that apply to it now.
 pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Option<BranchAction> {
     let mut action = None;
@@ -460,7 +473,11 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
     } else {
         item(ui, "🎯 Solo this Branch in Graph".into(), BranchAction::Solo(name.clone()));
     }
-    item(ui, "👁 Toggle Mute / Hide Branch in Graph".into(), BranchAction::ToggleMute(name.clone()));
+    if is_muted(repo, name) {
+        item(ui, "👁 Show Branch in Graph (Unmute)".into(), BranchAction::ToggleMute(name.clone()));
+    } else {
+        item(ui, "👁 Hide Branch in Graph (Mute)".into(), BranchAction::ToggleMute(name.clone()));
+    }
     ui.separator();
     item(ui, "✏ Rename Branch...".into(), BranchAction::RenamePrompt(name.clone()));
     item(ui, "📋 Copy Branch Name".into(), BranchAction::CopyName(name.clone()));

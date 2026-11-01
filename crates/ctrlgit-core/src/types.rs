@@ -298,6 +298,11 @@ pub enum Scope {
     Local,
     #[serde(rename = "refs")]
     Refs { refs: Vec<String> },
+    #[serde(rename = "muted")]
+    Muted {
+        visible_refs: Vec<String>,
+        muted_branches: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
