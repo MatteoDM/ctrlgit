@@ -274,6 +274,9 @@ pub struct CommandPaletteModal {
     pub focus_input: bool,
     pub cached_files: Vec<String>,
     pub last_repo_root: String,
+    pub matching_commands: Vec<PaletteCommand>,
+    pub matching_files: Vec<String>,
+    pub filter_dirty: bool,
     last_query: String,
 }
 
@@ -293,18 +296,20 @@ impl CommandPaletteModal {
             focus_input: false,
             cached_files: Vec::new(),
             last_repo_root: String::new(),
+            matching_commands: Vec::new(),
+            matching_files: Vec::new(),
+            filter_dirty: true,
             last_query: String::new(),
         }
     }
 
     pub fn open(&mut self, mode: PaletteMode, repo_root: &str) {
-        if self.last_repo_root != repo_root || self.cached_files.is_empty() {
-            if !repo_root.is_empty() {
-                if let Ok(files) = ctrlgit_core::ops::get_repo_files(repo_root) {
-                    self.cached_files = files;
-                    self.last_repo_root = repo_root.to_string();
-                }
-            }
+        if (self.last_repo_root != repo_root || self.cached_files.is_empty())
+            && !repo_root.is_empty()
+            && let Ok(files) = ctrlgit_core::ops::get_repo_files(repo_root)
+        {
+            self.cached_files = files;
+            self.last_repo_root = repo_root.to_string();
         }
         self.mode = mode;
         match mode {
@@ -312,6 +317,7 @@ impl CommandPaletteModal {
             PaletteMode::Commands => self.query = "> ".to_string(),
         }
         self.last_query = self.query.clone();
+        self.filter_dirty = true;
         self.selected_index = 0;
         self.focus_input = true;
         self.is_open = true;
@@ -321,6 +327,9 @@ impl CommandPaletteModal {
         self.is_open = false;
         self.query.clear();
         self.last_query.clear();
+        self.matching_commands.clear();
+        self.matching_files.clear();
+        self.filter_dirty = true;
         self.selected_index = 0;
     }
 
@@ -338,36 +347,31 @@ impl CommandPaletteModal {
             self.query.trim()
         };
 
-        // When query changes, reset selection to top result
-        if self.query != self.last_query {
+        // Recompute fuzzy search only when query changes or filter is dirty (avoids per-frame CPU burn)
+        if self.query != self.last_query || self.filter_dirty {
             self.selected_index = 0;
             self.last_query = self.query.clone();
+            if is_commands_mode {
+                self.matching_commands = ctrlgit_core::fuzzy_search(PaletteCommand::ALL, effective_pattern, |cmd| cmd.title())
+                    .into_iter()
+                    .map(|(_, &cmd)| cmd)
+                    .collect();
+                self.matching_files.clear();
+            } else {
+                self.matching_files = ctrlgit_core::fuzzy_search(&self.cached_files, effective_pattern, |s| s.as_str())
+                    .into_iter()
+                    .take(150)
+                    .map(|(_, s)| s.clone())
+                    .collect();
+                self.matching_commands.clear();
+            }
+            self.filter_dirty = false;
         }
 
-        // Gather and rank filtered items
-        let matching_commands: Vec<PaletteCommand> = if is_commands_mode {
-            ctrlgit_core::fuzzy_search(PaletteCommand::ALL, effective_pattern, |cmd| cmd.title())
-                .into_iter()
-                .map(|(_, &cmd)| cmd)
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        let matching_files: Vec<String> = if !is_commands_mode {
-            ctrlgit_core::fuzzy_search(&self.cached_files, effective_pattern, |s| s.as_str())
-                .into_iter()
-                .take(150)
-                .map(|(_, s)| s.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
-
         let total_items = if is_commands_mode {
-            matching_commands.len()
+            self.matching_commands.len()
         } else {
-            matching_files.len()
+            self.matching_files.len()
         };
 
         if total_items > 0 {
@@ -404,9 +408,9 @@ impl CommandPaletteModal {
 
         if key_enter && total_items > 0 && self.selected_index < total_items {
             let action = if is_commands_mode {
-                PaletteAction::ExecuteCommand(matching_commands[self.selected_index])
+                PaletteAction::ExecuteCommand(self.matching_commands[self.selected_index])
             } else {
-                PaletteAction::OpenFile(matching_files[self.selected_index].clone())
+                PaletteAction::OpenFile(self.matching_files[self.selected_index].clone())
             };
             self.close();
             return Some(action);
@@ -468,12 +472,13 @@ impl CommandPaletteModal {
                     egui::ScrollArea::vertical()
                         .max_height(320.0)
                         .auto_shrink([false, false])
-                        .show(ui, |ui| {
+                        .show_rows(ui, 28.0, total_items, |ui, row_range| {
                             let available_w = ui.available_width();
                             let row_h = 28.0;
 
                             if is_commands_mode {
-                                for (idx, cmd) in matching_commands.iter().enumerate() {
+                                for idx in row_range {
+                                    let cmd = self.matching_commands[idx];
                                     let is_selected = idx == self.selected_index;
                                     let (row_rect, row_resp) = ui.allocate_exact_size(
                                         vec2(available_w, row_h),
@@ -496,7 +501,7 @@ impl CommandPaletteModal {
                                     }
 
                                     if row_resp.clicked() {
-                                        chosen_action = Some(PaletteAction::ExecuteCommand(*cmd));
+                                        chosen_action = Some(PaletteAction::ExecuteCommand(cmd));
                                     }
 
                                     // Draw command icon
@@ -535,7 +540,8 @@ impl CommandPaletteModal {
                                     }
                                 }
                             } else {
-                                for (idx, file_path) in matching_files.iter().enumerate() {
+                                for idx in row_range {
+                                    let file_path = &self.matching_files[idx];
                                     let is_selected = idx == self.selected_index;
                                     let (row_rect, row_resp) = ui.allocate_exact_size(
                                         vec2(available_w, row_h),

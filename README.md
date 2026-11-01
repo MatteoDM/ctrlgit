@@ -172,6 +172,11 @@ ctrlgit-app/
 
 | Action | Shortcut / Gesture | Context |
 | :--- | :--- | :--- |
+| **Quick File Open** | `Ctrl + P` | Global: fuzzy find and open repository file |
+| **Command Palette** | `Ctrl + Shift + P` | Global: Git actions, view toggles, commands |
+| **New / Close Repo Tab** | `Ctrl + T` / `Ctrl + W` | Global: multi-repository workspace tabs |
+| **Switch Repo Tab** | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Global: cycle active repository tab |
+| **Toggle Reflog Timeline** | `Ctrl + H` | Global: inspect reflog history and restore |
 | **Find / Search Commits** | `Ctrl + F` | Diff and file view: find bar; elsewhere: commit search |
 | **Commit Staged Changes** | `Ctrl + Enter` | Commit message box |
 | **Refresh Repository** | `F5` | Global |

@@ -426,8 +426,10 @@ fn submodule_sidebar_badges_show_conflicts_and_commit_direction() {
             ..Default::default()
         };
         let mut config = CtrlGitConfig::default();
-        let mut sidebar = SidebarState::default();
-        sidebar.submodules_open = true;
+        let mut sidebar = SidebarState {
+            submodules_open: true,
+            ..Default::default()
+        };
         let mut output = ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 800.0))),

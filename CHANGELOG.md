@@ -13,6 +13,35 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- Multi-repository workspace tabs: top horizontal tab bar for switching between multiple open
+  repositories, with branch indicators, dirty state indicators, close buttons, and keyboard
+  navigation (`Ctrl+T` to open/new tab, `Ctrl+W` to close tab, `Ctrl+Tab` / `Ctrl+Shift+Tab` to cycle tabs).
+- Multi-provider AI commit assistant: auto-generates Conventional Commit messages with summary
+  and bullet points from staged changes (or working tree changes). Supports zero-config
+  Antigravity (`agy`) CLI bridge, Claude Code (`claude`) CLI bridge, Gemini, OpenAI / Copilot, local
+  Ollama, and custom BYOK HTTP endpoints. Includes asynchronous test connection with live feedback in Settings.
+- Git LFS complete management: dedicated Settings category (*Settings → Git LFS*), system binary detection,
+  repository initialization, auto-prune on background fetch or pull (`ctrlgit.lfs.autoPrune`),
+  retention threshold (`ctrlgit.lfs.pruneOlderThanDays`), tracked pattern manager (`.gitattributes`),
+  and active file lock inspection and remote unlocking.
+- Command Palette & Quick File Open: `Ctrl+Shift+P` opens the Command Palette with fuzzy search across
+  all Git actions and UI toggles; `Ctrl+P` opens Quick File Open to instantly search and view any
+  tracked repository file.
+- Git Reflog recovery explorer: `Ctrl+H` opens the full Reflog recovery timeline with branch/HEAD selector,
+  dynamic column alignment, and 1-click checkout, branch creation, reset (soft/mixed/hard), and patch export.
+- Visual image diffing: GPU-accelerated side-by-side (2-up), interactive draggable swipe comparison,
+  and opacity-controlled onion skin modes for PNG, JPG, SVG, and WEBP.
+- Hex and binary diff viewer: side-by-side 16-byte hex chunk diffing with byte-level modifications highlighted
+  and ASCII preview column for non-image binary files.
+- Commit signature verification badges: parse and display cryptographic GPG and SSH verification badges on graph canvas commits.
+- GitHub and GitLab pull/merge requests bridge: automatically inspects, filters, and checks out PRs/MRs
+  via `gh` and `glab` CLI with REST API and keychain credentials fallback.
+- Drag-and-drop commit squashing, fixup creation, autosquash rebase, and interactive rebase editor.
+- Format-patch, apply/am patch, and git archive export dialogs.
+- Remote management in sidebar: add remote, edit URL, rename, remove, and prune branches.
+- Submodule management in sidebar: add submodule, deinit, and sync.
+- Index flags: inspect and toggle `assume-unchanged` and `skip-worktree` on working tree files.
+- In-place file editor with target line and cursor preservation when transitioning from diffs or blame.
 - Author avatars on the graph, as in GitKraken: each commit is a round avatar in a ring of its
   lane's colour (merge commits stay small dots), with the picture the author set on Gravatar,
   their GitHub account's for GitHub's private addresses, or their initials. The commit details
@@ -20,6 +49,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   through git's proxy, and kept for a week; offline the initials stay. *Settings → Graph View →
   Author Avatars* turns the avatars (`ctrlgit.graph.avatars`) or the downloads
   (`ctrlgit.avatars.download`) off.
+
+### Changed
+- Settings categories expanded with dedicated *Git LFS* and *AI Assistant* sections, with cached state and zero OS calls per frame.
+- Reflog and Command Palette results lists now use `show_rows` virtualization and cached filter indices for smooth 60 FPS scrolling and instantaneous response.
+
+### Fixed
+- Removed CLI conflicts between model names and effort flags in Antigravity CLI (`agy`).
+- Prevented header and column text overlap in Reflog explorer, Diff viewer, and Blame view across variable window widths.
+- Centered main navigation tabs on the window regardless of repository path length.
 
 ## [0.11.0] - 2026-10-30
 

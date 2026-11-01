@@ -16,6 +16,12 @@ This guide provides an exhaustive walkthrough of all features, interactions, and
 9. [Submodule Intelligence](#9-submodule-intelligence)
 10. [Diagnostic Console Drawer](#10-diagnostic-console-drawer)
 11. [Preferences & Settings](#11-preferences--settings)
+12. [Multi-Repository Tabs](#12-multi-repository-tabs)
+13. [AI Commit Assistant & CLI Bridges](#13-ai-commit-assistant--cli-bridges)
+14. [Git LFS Management & Auto-Prune](#14-git-lfs-management--auto-prune)
+15. [Command Palette & Quick File Open](#15-command-palette--quick-file-open)
+16. [Git Reflog Recovery Timeline](#16-git-reflog-recovery-timeline)
+17. [Visual Image & Hex Diffs](#17-visual-image--hex-diffs)
 
 ---
 
@@ -327,3 +333,66 @@ Press **`Ctrl + ,`** or use *File → Settings* to open **Settings**. A search b
 **Terminal** in the status bar, left of *Git Console*, slides an integrated terminal up over the bottom of the graph (it takes the console's place; the sidebar and inspector stay as they are). Its shell (`$SHELL`, `cmd.exe` on Windows) starts in the root of the open repository, or of the submodule you opened, and a new one starts when you open another. While it has the keyboard every key goes to the shell, Escape and Ctrl+Z included; click outside it to use CtrlGit's shortcuts again. Drag over text to select it and press Ctrl+C to copy (Ctrl+C with nothing selected interrupts the command), Ctrl+V pastes, the wheel scrolls back, and dragging its top edge resizes it. The ✕ slides it away; the shell keeps running, until CtrlGit closes or the terminal is opened again in another repository. When the shell exits, Enter starts a new one.
 
 The external terminal opened by the toolbar's terminal button is detected automatically (on Linux `xdg-terminal-exec` first, then common emulators). Panel widths you drag are saved when you let go. Settings are saved to `~/.config/ctrlgit/config.json` (macOS: `~/Library/Application Support/ctrlgit/`, Windows: `%APPDATA%\ctrlgit\`).
+
+
+---
+
+## 12. Multi-Repository Tabs
+
+CtrlGit supports working across multiple repositories simultaneously via horizontal tabs:
+- **Open New Tab**: `Ctrl+T` or the `+` button on the top tab bar opens an additional repository tab.
+- **Close Tab**: `Ctrl+W` or clicking the `✕` icon on any inactive or active tab closes it.
+- **Switch Tabs**: `Ctrl+Tab` cycles forward through tabs, and `Ctrl+Shift+Tab` cycles backward.
+- **Status Indicators**: Each tab shows the repository name, current branch chip, and a dirty indicator badge (`*`) when uncommitted changes exist.
+
+---
+
+## 13. AI Commit Assistant & CLI Bridges
+
+Generate Conventional Commit messages automatically from staged (or working tree) changes:
+- **One-Click Generation**: Click the `✨ AI Commit` button above the commit box or run the Command Palette command.
+- **Zero-Config CLI Bridges**:
+  - **Antigravity CLI (`agy`)**: Automatically connects to your local authenticated `agy` session when available.
+  - **Claude Code CLI (`claude`)**: Integrates with Claude Code CLI using your active subscription without needing API keys.
+- **Cloud & Local Providers**: Supports Gemini, OpenAI, Copilot, Ollama (local LLM), and custom BYOK HTTP endpoints.
+- **Settings & Async Test**: Configure models, token limits, temperature, and conventions under *Settings → AI Assistant*, with live asynchronous connection testing.
+
+---
+
+## 14. Git LFS Management & Auto-Prune
+
+Git Large File Storage (LFS) integration provides GitKraken parity:
+- **Dedicated Settings**: Access *Settings → Git LFS* to view system binary status and repository configuration.
+- **Auto-Prune**: Enable `ctrlgit.lfs.autoPrune` to automatically run `git lfs prune --recent` after background fetches or pulls.
+- **Retention Threshold**: Set `ctrlgit.lfs.pruneOlderThanDays` (default 30 days) to keep recent binaries while reclaiming disk space.
+- **Track & Untrack**: Add or remove glob patterns (`*.psd`, `*.onnx`, `*.zip`) directly modifying `.gitattributes`.
+- **Lock Management**: Inspect active file locks across team members and release/unlock locks.
+
+---
+
+## 15. Command Palette & Quick File Open
+
+Keyboard-driven productivity shortcuts:
+- **Command Palette (`Ctrl+Shift+P`)**: Search and execute all Git actions, view toggles, stash commands, and modal dialogs with fuzzy matching.
+- **Quick File Open (`Ctrl+P`)**: Instantly search and jump to any tracked file in the repository tree.
+- **Virtualized Results**: Results lists render with row virtualization for 60 FPS performance even on repositories with 50,000+ files.
+
+---
+
+## 16. Git Reflog Recovery Timeline
+
+Recover lost commits, detached states, or accidental branch resets:
+- **Toggle Reflog (`Ctrl+H`)**: Opens the dedicated Reflog Explorer above the workbench.
+- **Branch/Ref Picker**: Switch between `HEAD`, local branches, and remote refs.
+- **One-Click Actions**: Checkout commit, create branch at reflog state, soft/mixed/hard reset, copy hash, or export commit patch.
+
+---
+
+## 17. Visual Image & Hex Diffs
+
+Inspect binary assets and image modifications with precision:
+- **Image Diff Viewer**: Supports PNG, JPG, SVG, and WEBP with three GPU-accelerated modes:
+  - **2-Up**: Side-by-side comparison of old and new images with dimensions and byte size.
+  - **Swipe**: Interactive draggable divider bar to inspect pixel transitions.
+  - **Onion Skin**: Opacity slider to overlay new image directly on top of old image.
+- **Hex Diff Viewer**: Inspect non-image binary files with side-by-side 16-byte hex chunk diffing, byte modification highlights, and ASCII preview.

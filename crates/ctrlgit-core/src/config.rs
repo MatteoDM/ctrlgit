@@ -505,6 +505,11 @@ impl AppConfig {
             repaired = true;
         }
 
+        if self.lfs_prune_older_than_days == 0 || self.lfs_prune_older_than_days > 3650 {
+            self.lfs_prune_older_than_days = self.lfs_prune_older_than_days.clamp(1, 3650);
+            repaired = true;
+        }
+
         let mut clamp_f32 = |val: &mut f32, min: f32, max: f32, fallback: f32| {
             if !val.is_finite() {
                 *val = fallback;
@@ -1325,6 +1330,19 @@ mod tests {
         assert!(repaired);
         assert_eq!(config.graph_date_format, "yyyy-mm-dd");
         assert_eq!(config.graph_time_format, "none");
+    }
+
+    #[test]
+    fn older_config_files_get_the_default_ai_and_lfs_settings() {
+        let (config, repaired) = parse_config(
+            r#"{"ctrlgit.theme": "dark", "ctrlgit.graph.dateFormat": "yyyy-mm-dd"}"#,
+        );
+        assert!(!repaired);
+        assert_eq!(config.ai.provider, crate::ai::detect_best_default_provider());
+        assert_eq!(config.ai.prompt_style, crate::ai::AiPromptStyle::ConventionalCommits);
+        assert!(config.lfs_enabled);
+        assert!(!config.lfs_auto_prune);
+        assert_eq!(config.lfs_prune_older_than_days, 30);
     }
 
     #[test]

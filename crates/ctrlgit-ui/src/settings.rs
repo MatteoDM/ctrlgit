@@ -150,6 +150,7 @@ pub struct SettingsState {
     pub ai_test_loading: bool,
     pub ai_test_rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
     pub lfs_pattern_input: String,
+    pub cached_lfs_state: Option<(String, ctrlgit_core::ops::LfsState)>,
     pub initialized: bool,
 }
 
@@ -180,6 +181,7 @@ impl Default for SettingsState {
             ai_test_loading: false,
             ai_test_rx: None,
             lfs_pattern_input: String::new(),
+            cached_lfs_state: None,
             initialized: false,
         }
     }
@@ -2390,6 +2392,11 @@ fn render_git_lfs_section(
 ) -> bool {
     let mut changed = false;
 
+    if !repo_root.is_empty() && state.cached_lfs_state.as_ref().map(|(r, _)| r.as_str()) != Some(repo_root) {
+        state.cached_lfs_state = Some((repo_root.to_string(), ctrlgit_core::ops::get_lfs_state(repo_root)));
+    }
+    let local_lfs = state.cached_lfs_state.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
+
     if matches_filter(filter, &["lfs", "large file", "git-lfs", "storage", "binary"]) {
         card_frame(
             ui,
@@ -2407,7 +2414,7 @@ fn render_git_lfs_section(
                 ui.add_space(4.0);
 
                 if !repo_root.is_empty() {
-                    let local_lfs = ctrlgit_core::ops::get_lfs_local_state(repo_root);
+                    // local_lfs is read from cached_lfs_state
                     ui.horizontal(|ui| {
                         if local_lfs.has_lfs_attributes {
                             ui.label(egui::RichText::new("✓ Git LFS is configured in this repository (.gitattributes)").color(info()));
@@ -2417,6 +2424,7 @@ fn render_git_lfs_section(
                                 match ctrlgit_core::ops::lfs_install(repo_root) {
                                     Ok(_) => {
                                         state.feedback_message = Some(("Initialized Git LFS in repository".to_string(), Instant::now()));
+                                        state.cached_lfs_state = Some((repo_root.to_string(), ctrlgit_core::ops::get_lfs_state(repo_root)));
                                     }
                                     Err(err) => {
                                         state.feedback_message = Some((format!("LFS init failed: {err}"), Instant::now()));
@@ -2516,7 +2524,7 @@ fn render_git_lfs_section(
                 if repo_root.is_empty() {
                     ui.label(egui::RichText::new("Open a repository to view and manage tracked file patterns.").color(text_muted()));
                 } else {
-                    let local_lfs = ctrlgit_core::ops::get_lfs_local_state(repo_root);
+                    // local_lfs is read from cached_lfs_state
                     if local_lfs.tracked_patterns.is_empty() {
                         ui.label(egui::RichText::new("No file patterns currently tracked by Git LFS in this repo.").color(text_muted()));
                     } else {
@@ -2535,6 +2543,7 @@ fn render_git_lfs_section(
                             match ctrlgit_core::ops::lfs_untrack(repo_root, &pat) {
                                 Ok(_) => {
                                     state.feedback_message = Some((format!("Untracked '{pat}' from Git LFS"), Instant::now()));
+                                    state.cached_lfs_state = Some((repo_root.to_string(), ctrlgit_core::ops::get_lfs_state(repo_root)));
                                 }
                                 Err(err) => {
                                     state.feedback_message = Some((format!("Untrack failed: {err}"), Instant::now()));
@@ -2555,6 +2564,7 @@ fn render_git_lfs_section(
                             match ctrlgit_core::ops::lfs_track(repo_root, &pat) {
                                 Ok(_) => {
                                     state.feedback_message = Some((format!("Tracking '{pat}' in Git LFS (.gitattributes)"), Instant::now()));
+                                    state.cached_lfs_state = Some((repo_root.to_string(), ctrlgit_core::ops::get_lfs_state(repo_root)));
                                     state.lfs_pattern_input.clear();
                                 }
                                 Err(err) => {
@@ -2577,7 +2587,7 @@ fn render_git_lfs_section(
                 if repo_root.is_empty() {
                     ui.label(egui::RichText::new("Open a repository to view active LFS locks.").color(text_muted()));
                 } else {
-                    let lfs_state = ctrlgit_core::ops::get_lfs_state(repo_root);
+                    let lfs_state = local_lfs;
                     if lfs_state.locks.is_empty() {
                         ui.label(egui::RichText::new("No active file locks in this repository.").color(text_muted()));
                     } else {
@@ -2595,6 +2605,7 @@ fn render_git_lfs_section(
                             match ctrlgit_core::ops::lfs_unlock(repo_root, &path, false) {
                                 Ok(_) => {
                                     state.feedback_message = Some((format!("Unlocked '{path}'"), Instant::now()));
+                                    state.cached_lfs_state = Some((repo_root.to_string(), ctrlgit_core::ops::get_lfs_state(repo_root)));
                                 }
                                 Err(err) => {
                                     state.feedback_message = Some((format!("Unlock failed: {err}"), Instant::now()));
@@ -3191,12 +3202,12 @@ fn render_ai_assistant_section(
             ui.separator();
             ui.add_space(6.0);
 
-            if let Some(ref rx) = state.ai_test_rx {
-                if let Ok(res) = rx.try_recv() {
-                    state.ai_test_status = Some(res);
-                    state.ai_test_loading = false;
-                    state.ai_test_rx = None;
-                }
+            if let Some(ref rx) = state.ai_test_rx
+                && let Ok(res) = rx.try_recv()
+            {
+                state.ai_test_status = Some(res);
+                state.ai_test_loading = false;
+                state.ai_test_rx = None;
             }
 
             ui.horizontal(|ui| {

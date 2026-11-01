@@ -2626,10 +2626,12 @@ mod tests {
         let defaults = SidebarState::with_saved_sections(&config);
         assert!(defaults.branches_open && !defaults.tags_open && !defaults.stashes_open);
 
-        let mut state = SidebarState::default();
-        state.branches_open = false;
-        state.submodules_open = false;
-        state.stashes_open = true;
+        let state = SidebarState {
+            branches_open: false,
+            submodules_open: false,
+            stashes_open: true,
+            ..Default::default()
+        };
         assert!(remember_sections(&state, &mut config));
         assert!(!remember_sections(&state, &mut config), "nothing to save the second time");
         assert_eq!(config.sidebar_open_sections.get("local"), Some(&false));

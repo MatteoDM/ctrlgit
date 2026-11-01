@@ -798,47 +798,24 @@ pub fn test_ai_connection(config: &AiConfig) -> Result<String, String> {
 
 /// Generates a commit message from staged changes (or working tree changes if nothing is staged yet) in `repo_root`.
 pub fn generate_ai_commit_message_from_repo(repo_root: &str, config: &AiConfig) -> Result<(String, String), String> {
-    // 1. Get staged stat & patch first
-    let stat_out = Command::new("git")
-        .args(["diff", "--cached", "--stat"])
-        .current_dir(repo_root)
-        .output()
-        .map_err(|e| format!("git diff --cached --stat failed: {e}"))?;
-    let mut stat_str = String::from_utf8_lossy(&stat_out.stdout).to_string();
-
-    let diff_out = Command::new("git")
-        .args(["diff", "--cached", "-U2"])
-        .current_dir(repo_root)
-        .output()
-        .map_err(|e| format!("git diff --cached failed: {e}"))?;
-    let mut diff_str = String::from_utf8_lossy(&diff_out.stdout).to_string();
+    let repo_path = std::path::Path::new(repo_root);
+    // 1. Get staged stat & patch first (using git_exec to ensure english messages and configured git binary)
+    let mut stat_str = crate::git::exec::git_exec(repo_path, &["diff", "--cached", "--stat"]).unwrap_or_default();
+    let mut diff_str = crate::git::exec::git_exec(repo_path, &["diff", "--cached", "-U2"]).unwrap_or_default();
 
     // 2. If nothing is staged yet, fall back to unstaged working tree changes so the button works immediately
     if stat_str.trim().is_empty() && diff_str.trim().is_empty() {
-        if let Ok(wt_stat) = Command::new("git")
-            .args(["diff", "--stat"])
-            .current_dir(repo_root)
-            .output()
-        {
-            stat_str = String::from_utf8_lossy(&wt_stat.stdout).to_string();
+        if let Ok(wt_stat) = crate::git::exec::git_exec(repo_path, &["diff", "--stat"]) {
+            stat_str = wt_stat;
         }
-        if let Ok(wt_diff) = Command::new("git")
-            .args(["diff", "-U2"])
-            .current_dir(repo_root)
-            .output()
-        {
-            diff_str = String::from_utf8_lossy(&wt_diff.stdout).to_string();
+        if let Ok(wt_diff) = crate::git::exec::git_exec(repo_path, &["diff", "-U2"]) {
+            diff_str = wt_diff;
         }
-        if let Ok(untracked) = Command::new("git")
-            .args(["ls-files", "--others", "--exclude-standard"])
-            .current_dir(repo_root)
-            .output()
+        if let Ok(untracked_str) = crate::git::exec::git_exec(repo_path, &["ls-files", "--others", "--exclude-standard"])
+            && !untracked_str.trim().is_empty()
         {
-            let untracked_str = String::from_utf8_lossy(&untracked.stdout);
-            if !untracked_str.trim().is_empty() {
-                let list: Vec<&str> = untracked_str.lines().take(25).collect();
-                stat_str.push_str(&format!("\nNew untracked files:\n{}\n", list.join("\n")));
-            }
+            let list: Vec<&str> = untracked_str.lines().take(25).collect();
+            stat_str.push_str(&format!("\nNew untracked files:\n{}\n", list.join("\n")));
         }
     }
 

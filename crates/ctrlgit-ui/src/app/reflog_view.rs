@@ -12,6 +12,8 @@ pub struct ReflogState {
     pub entries: Vec<ReflogEntry>,
     pub selected_ref: String,
     pub filter: String,
+    pub last_filter: String,
+    pub filtered_indices: Vec<usize>,
     pub selected_hash: Option<String>,
     pub dirty: bool,
 }
@@ -22,6 +24,8 @@ impl Default for ReflogState {
             entries: Vec::new(),
             selected_ref: "HEAD".to_string(),
             filter: String::new(),
+            last_filter: String::new(),
+            filtered_indices: Vec::new(),
             selected_hash: None,
             dirty: true,
         }
@@ -124,10 +128,10 @@ impl CtrlGitApp {
                                     .hint_text("Filter reflog..."),
                             );
 
-                            if !self.reflog_state.filter.is_empty() {
-                                if ui.small_button("✕").on_hover_text("Clear filter").clicked() {
-                                    self.reflog_state.filter.clear();
-                                }
+                            if !self.reflog_state.filter.is_empty()
+                                && ui.small_button("✕").on_hover_text("Clear filter").clicked()
+                            {
+                                self.reflog_state.filter.clear();
                             }
 
                             let total_count = self.reflog_state.entries.len();
@@ -182,23 +186,35 @@ impl CtrlGitApp {
 
             ui.separator();
 
-            // List of reflog entries
-            let filter_lower = self.reflog_state.filter.to_lowercase();
-            let filtered_entries: Vec<&ReflogEntry> = self.reflog_state.entries
-                .iter()
-                .filter(|e| {
-                    if filter_lower.is_empty() {
-                        return true;
-                    }
-                    e.selector.to_lowercase().contains(&filter_lower)
-                        || e.action.to_lowercase().contains(&filter_lower)
-                        || e.message.to_lowercase().contains(&filter_lower)
-                        || e.short_hash.to_lowercase().contains(&filter_lower)
-                        || e.author_name.to_lowercase().contains(&filter_lower)
-                })
-                .collect();
+            // List of reflog entries (cached indices to eliminate per-frame allocations)
+            let is_filter_empty = self.reflog_state.filter.is_empty();
+            if !is_filter_empty && (self.reflog_state.filter != self.reflog_state.last_filter || self.reflog_state.filtered_indices.is_empty()) {
+                let filter_lower = self.reflog_state.filter.to_lowercase();
+                self.reflog_state.filtered_indices = self.reflog_state.entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| {
+                        e.selector.to_lowercase().contains(&filter_lower)
+                            || e.action.to_lowercase().contains(&filter_lower)
+                            || e.message.to_lowercase().contains(&filter_lower)
+                            || e.short_hash.to_lowercase().contains(&filter_lower)
+                            || e.author_name.to_lowercase().contains(&filter_lower)
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                self.reflog_state.last_filter = self.reflog_state.filter.clone();
+            } else if is_filter_empty && !self.reflog_state.last_filter.is_empty() {
+                self.reflog_state.filtered_indices.clear();
+                self.reflog_state.last_filter.clear();
+            }
 
-            if filtered_entries.is_empty() {
+            let total_rows = if is_filter_empty {
+                self.reflog_state.entries.len()
+            } else {
+                self.reflog_state.filtered_indices.len()
+            };
+
+            if total_rows == 0 {
                 ui.add_space(30.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
@@ -213,13 +229,16 @@ impl CtrlGitApp {
                 });
             } else {
                 let row_height = ui_px(26.0);
-                let total_rows = filtered_entries.len();
 
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show_rows(ui, row_height, total_rows, |ui, row_range| {
                         for idx in row_range {
-                            let entry = filtered_entries[idx];
+                            let entry = if is_filter_empty {
+                                &self.reflog_state.entries[idx]
+                            } else {
+                                &self.reflog_state.entries[self.reflog_state.filtered_indices[idx]]
+                            };
                             let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
                             let is_selected = self.reflog_state.selected_hash.as_deref() == Some(&entry.full_hash);
                             let is_hovered = resp.hovered();
@@ -422,7 +441,7 @@ impl CtrlGitApp {
                 ReflogAction::CreateBranch { hash, name } => {
                     self.prompt_modal = Some(crate::app::PromptModal::CreateBranch { at: hash, name });
                 }
-                ReflogAction::Reset { hash, mode } if mode == "hard" => {
+                ReflogAction::Reset { hash, mode: "hard" } => {
                     self.request_destructive(crate::app::DestructiveAction::HardReset { hash });
                 }
                 ReflogAction::Reset { hash, mode } => {
