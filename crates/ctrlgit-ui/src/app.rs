@@ -1266,7 +1266,11 @@ impl CtrlGitApp {
     fn render_editor_file_body(&mut self, ui: &mut egui::Ui, file_path: &str) {
         if !self.editors.contains_key(file_path) {
             match CodeEditor::open(&self.repo_root, file_path) {
-                Ok(editor) => {
+                Ok(mut editor) => {
+                    let target_line = self.editor_view.selection.map(|s| s.caret.line as usize + 1);
+                    if let Some(line) = target_line {
+                        editor.pending_scroll_line = Some(line);
+                    }
                     self.editors.insert(file_path.to_string(), editor);
                 }
                 Err(error) => {
@@ -1307,7 +1311,12 @@ impl CtrlGitApp {
         if self.inspector_state.is_working_tree {
             if !self.editors.contains_key(&file.path) {
                 match CodeEditor::open(&self.repo_root, &file.path) {
-                    Ok(editor) => {
+                    Ok(mut editor) => {
+                        let target_line = self.inspector_state.diff_selection.target_file_line()
+                            .or_else(|| self.diff_file_view.selection.map(|s| s.caret.line as usize + 1));
+                        if let Some(line) = target_line {
+                            editor.pending_scroll_line = Some(line);
+                        }
                         self.editors.insert(file.path.clone(), editor);
                     }
                     Err(_) if file.status.contains('D') => return message(ui, "The file is deleted in the working tree."),
@@ -3022,6 +3031,32 @@ impl CtrlGitApp {
                 let locks = ctrlgit_core::ops::get_lfs_state(&self.repo_root).locks;
                 self.prompt_modal = Some(PromptModal::LfsLocks { locks });
             }
+            PaletteCommand::LfsPrune => {
+                self.queue_local_job("Pruning local Git LFS objects", None, move |root| {
+                    ctrlgit_core::ops::lfs_prune(root, true)
+                        .map(|out| if out.trim().is_empty() { "LFS cache pruned (no unreferenced objects)".to_string() } else { format!("LFS prune complete: {out}") })
+                        .map_err(|e| format!("LFS prune error: {e}"))
+                });
+            }
+            PaletteCommand::LfsPull => {
+                self.queue_local_job("Pulling Git LFS files", None, move |root| {
+                    ctrlgit_core::ops::lfs_pull(root)
+                        .map(|out| if out.trim().is_empty() { "LFS pull completed".to_string() } else { format!("LFS pull: {out}") })
+                        .map_err(|e| format!("LFS pull error: {e}"))
+                });
+            }
+            PaletteCommand::LfsFetchAll => {
+                self.queue_local_job("Fetching all Git LFS objects", None, move |root| {
+                    ctrlgit_core::ops::lfs_fetch_all(root)
+                        .map(|out| if out.trim().is_empty() { "LFS fetch all completed".to_string() } else { format!("LFS fetch: {out}") })
+                        .map_err(|e| format!("LFS fetch error: {e}"))
+                });
+            }
+            PaletteCommand::LfsOpenSettings => {
+                self.settings_state.active_category = crate::settings::SettingsCategory::GitLfs;
+                self.settings_state.search_query.clear();
+                self.active_tab = AppTab::Settings;
+            }
             PaletteCommand::RerereRun => {
                 self.run_git_action_async("Applying rerere recorded resolutions", |root| {
                     ctrlgit_core::ops::rerere_run(&root)
@@ -4024,9 +4059,17 @@ impl CtrlGitApp {
         self.editor_edit_mode = true;
         self.editor_blame_active = false;
         self.editor_history_active = false;
+        let target_line = self.inspector_state.diff_selection.target_file_line()
+            .or_else(|| self.editor_view.selection.map(|s| s.caret.line as usize + 1));
         if let Some(editor) = self.editors.get_mut(&path) {
             editor.reload_if_clean(&self.repo_root);
-        } else if let Ok(editor) = CodeEditor::open(&self.repo_root, &path) {
+            if let Some(line) = target_line {
+                editor.pending_scroll_line = Some(line);
+            }
+        } else if let Ok(mut editor) = CodeEditor::open(&self.repo_root, &path) {
+            if let Some(line) = target_line {
+                editor.pending_scroll_line = Some(line);
+            }
             self.editors.insert(path, editor);
         }
     }
@@ -5559,6 +5602,15 @@ impl eframe::App for CtrlGitApp {
                         self.set_status("Background fetch is working again");
                     }
                     self.auto_fetch_failing = false;
+                    if self.config.lfs_auto_prune && ctrlgit_core::ops::is_lfs_installed() {
+                        let prune_root = root.clone();
+                        std::thread::Builder::new()
+                            .name("ctrlgit-lfs-auto-prune".into())
+                            .spawn(move || {
+                                let _ = ctrlgit_core::ops::lfs_prune(&prune_root, true);
+                            })
+                            .ok();
+                    }
                 }
                 Err(error) => {
                     if !self.auto_fetch_failing {
@@ -7899,10 +7951,15 @@ impl eframe::App for CtrlGitApp {
                                             self.diff_file_mode = !self.diff_file_mode;
                                             self.diff_blame_active = false;
                                             self.diff_history_active = false;
-                                            if self.diff_file_mode && is_working_tree
-                                                && let Some(editor) = self.editors.get_mut(&file.path)
-                                            {
-                                                editor.reload_if_clean(&self.repo_root);
+                                            if self.diff_file_mode && is_working_tree {
+                                                let target_line = self.inspector_state.diff_selection.target_file_line()
+                                                    .or_else(|| self.diff_file_view.selection.map(|s| s.caret.line as usize + 1));
+                                                if let Some(editor) = self.editors.get_mut(&file.path) {
+                                                    editor.reload_if_clean(&self.repo_root);
+                                                    if let Some(line) = target_line {
+                                                        editor.pending_scroll_line = Some(line);
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -8294,8 +8351,12 @@ impl eframe::App for CtrlGitApp {
                             if self.editor_edit_mode {
                                 self.editor_blame_active = false;
                                 self.editor_history_active = false;
+                                let target_line = self.editor_view.selection.map(|s| s.caret.line as usize + 1);
                                 if let Some(editor) = self.editors.get_mut(file_path) {
                                     editor.reload_if_clean(&self.repo_root);
+                                    if let Some(line) = target_line {
+                                        editor.pending_scroll_line = Some(line);
+                                    }
                                 }
                             } else {
                                 self.load_editor_file(file_path);

@@ -5997,6 +5997,26 @@ pub fn lfs_unlock(root: &str, path: &str, force: bool) -> AppResult<String> {
     git_exec(root, &args)
 }
 
+pub fn lfs_install(root: &str) -> AppResult<String> {
+    git_exec(root, &["lfs", "install", "--local"])
+}
+
+pub fn lfs_prune(root: &str, recent: bool) -> AppResult<String> {
+    let mut args = vec!["lfs", "prune"];
+    if recent {
+        args.push("--recent");
+    }
+    git_exec(root, &args)
+}
+
+pub fn lfs_pull(root: &str) -> AppResult<String> {
+    git_exec(root, &["lfs", "pull"])
+}
+
+pub fn lfs_fetch_all(root: &str) -> AppResult<String> {
+    git_exec(root, &["lfs", "fetch", "--all"])
+}
+
 #[cfg(test)]
 mod rerere_and_lfs_tests {
     use super::*;
@@ -6014,6 +6034,15 @@ mod rerere_and_lfs_tests {
 
         let lfs = get_lfs_state(root);
         assert!(!lfs.has_lfs_attributes);
+
+        // Test LFS tracking writes to .gitattributes
+        if is_lfs_installed() {
+            let _ = lfs_track(root, "*.psd");
+            let lfs_after = get_lfs_state(root);
+            assert!(lfs_after.has_lfs_attributes);
+            assert!(lfs_after.tracked_patterns.contains(&"*.psd".to_string()));
+            let _ = lfs_untrack(root, "*.psd");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

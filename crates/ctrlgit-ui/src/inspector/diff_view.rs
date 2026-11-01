@@ -46,6 +46,8 @@ pub struct DiffSelectionState {
     /// The line at the top of the view, kept so that a new layout (another width with word
     /// wrap, wrap toggled, the other mode, the whole file, whitespace shown) opens on it.
     anchor: Option<ScrollAnchor>,
+    /// The line in the new file corresponding to the active selection/caret or top visible line.
+    pub active_file_line: Option<usize>,
 }
 
 /// Side by side, where the ends of a selection are when the pointer left them on a row with no
@@ -106,6 +108,11 @@ impl DiffSelectionState {
     /// removed line).
     pub fn top_line(&self) -> Option<u32> {
         self.anchor.map(|a| if a.kind == LineKind::Del { a.old_num } else { a.new_num })
+    }
+
+    /// Returns the target line in the new/working file for seamless edit mode transition.
+    pub fn target_file_line(&self) -> Option<usize> {
+        self.active_file_line.or_else(|| self.top_line().map(|l| l as usize))
     }
 
     /// Steps to the next (`forward = true`) or previous (`forward = false`) change block,
@@ -1650,6 +1657,12 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                         };
                         state.view.press(doc, hit.side, hit.at, hit.in_gutter, shift);
                         state.gaps = state.view.selection.map(|selection| SelectionGaps { selection, anchor, caret: hit.gap });
+                        let span = layout.span(hit.at.line);
+                        if span.kind != LineKind::Del && span.new_num > 0 {
+                            state.active_file_line = Some(span.new_num as usize);
+                        } else if span.old_num > 0 {
+                            state.active_file_line = Some(span.old_num as usize);
+                        }
                     }
                     let block = layout.block_of.get(hit.at.line as usize).copied().unwrap_or(NO_LINE);
                     state.active_change = (block != NO_LINE).then_some(block as usize);

@@ -420,6 +420,15 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.lastOpenedRepo", default)]
     pub last_opened_repo: Option<String>,
 
+    #[serde(rename = "ctrlgit.lfs.enabled", default = "default_true")]
+    pub lfs_enabled: bool,
+
+    #[serde(rename = "ctrlgit.lfs.autoPrune", default = "default_false")]
+    pub lfs_auto_prune: bool,
+
+    #[serde(rename = "ctrlgit.lfs.pruneOlderThanDays", default = "default_lfs_prune_days")]
+    pub lfs_prune_older_than_days: u32,
+
     /// Unknown settings written by newer versions of CtrlGit, preserved across saves so
     /// downgrading or sharing config files never strips future keys.
     #[serde(
@@ -828,6 +837,10 @@ fn default_worktrees_folder() -> String {
     "${repo}.worktrees".to_string()
 }
 
+fn default_lfs_prune_days() -> u32 {
+    30
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -920,6 +933,9 @@ impl Default for AppConfig {
             recent_repos: Vec::new(),
             repo_groups: Vec::new(),
             last_opened_repo: None,
+            lfs_enabled: default_true(),
+            lfs_auto_prune: default_false(),
+            lfs_prune_older_than_days: default_lfs_prune_days(),
             unknown_settings: BTreeMap::new(),
         }
     }

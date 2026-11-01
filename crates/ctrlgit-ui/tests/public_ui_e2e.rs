@@ -365,7 +365,7 @@ fn app_panels_settings_and_modals_render_headlessly() {
         &["1234567890abcdef".to_string()].into_iter().collect(),
     );
 
-    assert_eq!(SettingsCategory::all().len(), 10);
+    assert_eq!(SettingsCategory::all().len(), 11);
     for category in SettingsCategory::all() {
         assert!(!category.title().is_empty());
         assert!(!category.description().is_empty());

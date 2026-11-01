@@ -109,28 +109,30 @@ impl AiProvider {
         match self {
             AiProvider::Antigravity => &[
                 "gemini-3.8-flash-medium",
-                "gemini-3.8-flash-low",
                 "gemini-4-argon-medium",
-                "gemini-4-argon-high",
                 "claude-sonnet-5-5-medium",
                 "claude-opus-5-5-medium",
+                "gpt-oss-120b-medium",
             ],
             AiProvider::Claude => &[
-                "haiku",
                 "sonnet",
+                "haiku",
                 "opus",
                 "claude-3-5-haiku-20241022",
+                "claude-3-7-sonnet-20250219",
             ],
             AiProvider::Gemini => &[
                 "gemini-2.5-flash",
                 "gemini-2.5-pro",
-                "gemini-3.8-flash-medium",
-                "gemini-4-argon-medium",
+                "gemini-2.0-flash",
+                "gemini-1.5-pro",
+                "gemini-1.5-flash",
             ],
             AiProvider::OpenAi => &[
                 "gpt-4o-mini",
                 "gpt-4o",
                 "o3-mini",
+                "gpt-4.5-preview",
             ],
             AiProvider::Ollama => &[
                 "llama3",
@@ -353,6 +355,49 @@ pub fn split_commit_message(raw: &str) -> (String, String) {
     (summary, description)
 }
 
+pub fn normalize_agy_model(model: Option<&str>) -> &'static str {
+    let Some(m) = model.map(str::trim).filter(|m| !m.is_empty() && *m != "default") else {
+        return "gemini-3.8-flash-medium";
+    };
+    let lower = m.to_lowercase();
+    match lower.as_str() {
+        "gemini-4-argon-medium" => "gemini-4-argon-medium",
+        "gemini-4-argon-high" => "gemini-4-argon-high",
+        "gemini-4-argon-low" => "gemini-4-argon-low",
+        "gemini-3.8-flash-medium" => "gemini-3.8-flash-medium",
+        "gemini-3.8-flash-high" => "gemini-3.8-flash-high",
+        "gemini-3.8-flash-low" => "gemini-3.8-flash-low",
+        "claude-sonnet-5-5-medium" => "claude-sonnet-5-5-medium",
+        "claude-sonnet-5-5-high" => "claude-sonnet-5-5-high",
+        "claude-sonnet-5-5-low" => "claude-sonnet-5-5-low",
+        "claude-opus-5-5-medium" => "claude-opus-5-5-medium",
+        "claude-opus-5-5-high" => "claude-opus-5-5-high",
+        "claude-opus-5-5-low" => "claude-opus-5-5-low",
+        "gpt-oss-120b-medium" => "gpt-oss-120b-medium",
+        _ => {
+            if lower.contains("opus") {
+                if lower.contains("high") { "claude-opus-5-5-high" }
+                else if lower.contains("low") { "claude-opus-5-5-low" }
+                else { "claude-opus-5-5-medium" }
+            } else if lower.contains("sonnet") || lower.contains("claude") || lower.contains("haiku") {
+                if lower.contains("high") { "claude-sonnet-5-5-high" }
+                else if lower.contains("low") { "claude-sonnet-5-5-low" }
+                else { "claude-sonnet-5-5-medium" }
+            } else if lower.contains("argon") || lower.contains("pro") {
+                if lower.contains("high") { "gemini-4-argon-high" }
+                else if lower.contains("low") { "gemini-4-argon-low" }
+                else { "gemini-4-argon-medium" }
+            } else if lower.contains("gpt") || lower.contains("openai") || lower.contains("oss") {
+                "gpt-oss-120b-medium"
+            } else {
+                if lower.contains("high") { "gemini-3.8-flash-high" }
+                else if lower.contains("low") { "gemini-3.8-flash-low" }
+                else { "gemini-3.8-flash-medium" }
+            }
+        }
+    }
+}
+
 fn run_agy_cli(model: Option<&str>, combined_prompt: &str) -> Result<String, String> {
     let agy_bin = find_cli_binary("agy").ok_or_else(|| {
         "Antigravity CLI ('agy') was not found in PATH or ~/.local/bin.".to_string()
@@ -361,10 +406,8 @@ fn run_agy_cli(model: Option<&str>, combined_prompt: &str) -> Result<String, Str
     crate::git::exec::hide_console_window(&mut cmd);
     cmd.stdin(Stdio::null());
     cmd.arg("--disable-slash-commands");
-    cmd.args(["--effort", "low"]);
-    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty() && *m != "default") {
-        cmd.args(["--model", m]);
-    }
+    let chosen_model = normalize_agy_model(model);
+    cmd.args(["--model", chosen_model]);
     cmd.args(["-p", combined_prompt]);
 
     let output = cmd
@@ -527,21 +570,8 @@ pub fn query_ai(config: &AiConfig, system_prompt: &str, user_prompt: &str) -> Re
             }
         }
         AiProvider::Gemini if key.is_empty() => {
-            if is_gemini_installed()
-                && !config.model.contains("argon")
-                && !config.model.contains("3.8")
-                && let Ok(resp) = run_gemini_cli(Some(&config.model), &combined_prompt)
-            {
-                return Ok(resp);
-            }
             if is_agy_installed() {
-                let agy_model = if config.model.contains("argon") || config.model.contains("3.8") {
-                    config.model.as_str()
-                } else if config.model.contains("pro") {
-                    "gemini-4-argon-medium"
-                } else {
-                    "gemini-3.8-flash-medium"
-                };
+                let agy_model = normalize_agy_model(Some(&config.model));
                 return run_agy_cli(Some(agy_model), &combined_prompt);
             }
             if is_gemini_installed() {
@@ -675,7 +705,9 @@ pub fn query_ai(config: &AiConfig, system_prompt: &str, user_prompt: &str) -> Re
                 .ok_or_else(|| format!("Could not extract text from Claude response: {resp_str}"))
         }
         AiProvider::Gemini => {
-            let api_model = if config.model.contains("argon") || config.model.contains("3.8") {
+            let api_model = if config.model.contains("argon") || (config.model.contains("pro") && !config.model.starts_with("gemini-")) {
+                "gemini-2.5-pro"
+            } else if config.model.contains("3.8") || config.model.contains("medium") || (config.model.contains("flash") && !config.model.starts_with("gemini-")) {
                 "gemini-2.5-flash"
             } else {
                 config.model.as_str()
@@ -880,6 +912,20 @@ mod tests {
         assert_eq!(summary2, "fix(parser): resolve buffer overflow");
         assert_eq!(summary2, "fix(parser): resolve buffer overflow");
         assert_eq!(desc2, "Clamp buffer index");
+    }
+
+    #[test]
+    fn test_normalize_agy_model() {
+        assert_eq!(normalize_agy_model(None), "gemini-3.8-flash-medium");
+        assert_eq!(normalize_agy_model(Some("")), "gemini-3.8-flash-medium");
+        assert_eq!(normalize_agy_model(Some("gemini-3.8-flash-medium")), "gemini-3.8-flash-medium");
+        assert_eq!(normalize_agy_model(Some("gemini-4-argon-medium")), "gemini-4-argon-medium");
+        assert_eq!(normalize_agy_model(Some("gemini-2.5-flash")), "gemini-3.8-flash-medium");
+        assert_eq!(normalize_agy_model(Some("gemini-2.5-pro")), "gemini-4-argon-medium");
+        assert_eq!(normalize_agy_model(Some("pro")), "gemini-4-argon-medium");
+        assert_eq!(normalize_agy_model(Some("sonnet")), "claude-sonnet-5-5-medium");
+        assert_eq!(normalize_agy_model(Some("opus")), "claude-opus-5-5-medium");
+        assert_eq!(normalize_agy_model(Some("gpt-4o")), "gpt-oss-120b-medium");
     }
 
     #[test]

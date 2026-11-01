@@ -20,6 +20,7 @@ pub enum SettingsCategory {
     GitIdentity,
     GraphView,
     SubmodulesWorktrees,
+    GitLfs,
     DiffBlame,
     Editor,
     Confirmations,
@@ -35,6 +36,7 @@ impl SettingsCategory {
             SettingsCategory::GitIdentity,
             SettingsCategory::GraphView,
             SettingsCategory::SubmodulesWorktrees,
+            SettingsCategory::GitLfs,
             SettingsCategory::DiffBlame,
             SettingsCategory::Editor,
             SettingsCategory::Confirmations,
@@ -50,6 +52,7 @@ impl SettingsCategory {
             SettingsCategory::GitIdentity => "Git & Identity",
             SettingsCategory::GraphView => "Graph View",
             SettingsCategory::SubmodulesWorktrees => "Submodules & Worktrees",
+            SettingsCategory::GitLfs => "Git LFS",
             SettingsCategory::DiffBlame => "Diff & Blame",
             SettingsCategory::Editor => "Editor & Line Endings",
             SettingsCategory::Confirmations => "Confirmations",
@@ -74,6 +77,9 @@ impl SettingsCategory {
             }
             SettingsCategory::SubmodulesWorktrees => {
                 "Submodule update automation and worktree storage templates"
+            }
+            SettingsCategory::GitLfs => {
+                "Large File Storage (LFS) tracking, auto-prune, and file locks"
             }
             SettingsCategory::DiffBlame => {
                 "Comparison diff presentation style and inline git blame behavior"
@@ -100,6 +106,7 @@ impl SettingsCategory {
             SettingsCategory::GitIdentity => Codicon::Account,
             SettingsCategory::GraphView => Codicon::GitCommit,
             SettingsCategory::SubmodulesWorktrees => Codicon::GitBranch,
+            SettingsCategory::GitLfs => Codicon::Cloud,
             SettingsCategory::DiffBlame => Codicon::DiffUnified,
             SettingsCategory::Editor => Codicon::Code,
             SettingsCategory::Confirmations => Codicon::Warning,
@@ -142,6 +149,7 @@ pub struct SettingsState {
     pub ai_test_status: Option<Result<String, String>>,
     pub ai_test_loading: bool,
     pub ai_test_rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
+    pub lfs_pattern_input: String,
     pub initialized: bool,
 }
 
@@ -171,6 +179,7 @@ impl Default for SettingsState {
             ai_test_status: None,
             ai_test_loading: false,
             ai_test_rx: None,
+            lfs_pattern_input: String::new(),
             initialized: false,
         }
     }
@@ -597,6 +606,7 @@ pub fn render_settings_content(
                     );
                     changed |= render_graph_view_section(ui, config, Some(&filter_str));
                     changed |= render_submodules_worktrees_section(ui, config, Some(&filter_str));
+                    changed |= render_git_lfs_section(ui, config, state, repo_root, Some(&filter_str));
                     changed |= render_diff_blame_section(ui, config, Some(&filter_str));
                     changed |= render_editor_section(ui, config, state, repo_root, Some(&filter_str));
                     changed |= render_confirmations_section(ui, config, Some(&filter_str));
@@ -620,6 +630,9 @@ pub fn render_settings_content(
                         }
                         SettingsCategory::SubmodulesWorktrees => {
                             changed |= render_submodules_worktrees_section(ui, config, None);
+                        }
+                        SettingsCategory::GitLfs => {
+                            changed |= render_git_lfs_section(ui, config, state, repo_root, None);
                         }
                         SettingsCategory::DiffBlame => {
                             changed |= render_diff_blame_section(ui, config, None);
@@ -2368,6 +2381,235 @@ fn render_submodules_worktrees_section(
     changed
 }
 
+fn render_git_lfs_section(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+    repo_root: &str,
+    filter: Option<&str>,
+) -> bool {
+    let mut changed = false;
+
+    if matches_filter(filter, &["lfs", "large file", "git-lfs", "storage", "binary"]) {
+        card_frame(
+            ui,
+            "Git LFS System Status & Repository Setup",
+            "Git Large File Storage (LFS) manages audio, video, datasets and large binaries without repo bloat",
+            |ui| {
+                let lfs_installed = ctrlgit_core::ops::is_lfs_installed();
+                ui.horizontal(|ui| {
+                    if lfs_installed {
+                        ui.label(egui::RichText::new("✓ git-lfs binary is installed on system PATH").color(success()).strong());
+                    } else {
+                        ui.label(egui::RichText::new("⚠ git-lfs binary was not found on PATH. Install Git LFS (https://git-lfs.com) to track files.").color(warning()).strong());
+                    }
+                });
+                ui.add_space(4.0);
+
+                if !repo_root.is_empty() {
+                    let local_lfs = ctrlgit_core::ops::get_lfs_local_state(repo_root);
+                    ui.horizontal(|ui| {
+                        if local_lfs.has_lfs_attributes {
+                            ui.label(egui::RichText::new("✓ Git LFS is configured in this repository (.gitattributes)").color(info()));
+                        } else {
+                            ui.label(egui::RichText::new("Git LFS is not yet active in this repository.").color(text_muted()));
+                            if lfs_installed && ui.button("Initialize Git LFS in Repository").on_hover_text("Runs git lfs install --local to configure repository hooks").clicked() {
+                                match ctrlgit_core::ops::lfs_install(repo_root) {
+                                    Ok(_) => {
+                                        state.feedback_message = Some(("Initialized Git LFS in repository".to_string(), Instant::now()));
+                                    }
+                                    Err(err) => {
+                                        state.feedback_message = Some((format!("LFS init failed: {err}"), Instant::now()));
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            },
+        );
+    }
+
+    if matches_filter(filter, &["lfs", "prune", "cache", "auto-prune", "pull", "fetch", "clean"]) {
+        card_frame(
+            ui,
+            "LFS Cache Management & Auto-Prune (GitKraken Parity)",
+            "Control automatic cleanup of unreferenced local LFS binaries and manual cache maintenance",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Auto-prune old LFS objects",
+                    "Automatically run git lfs prune --recent after background fetch or pull operations",
+                    &mut config.lfs_auto_prune,
+                );
+                changed |= setting_u32_slider_row(
+                    ui,
+                    "Prune retention period (days)",
+                    "Retain local LFS media and objects referenced within this number of days",
+                    &mut config.lfs_prune_older_than_days,
+                    1..=180,
+                    "days",
+                );
+
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("Manual Cache Maintenance:").font(font_small()).color(text_muted()));
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("🧹 Prune LFS Cache Now").on_hover_text("Deletes local LFS objects that are no longer referenced in recent commits").clicked() {
+                        if repo_root.is_empty() {
+                            state.feedback_message = Some(("No repository open".to_string(), Instant::now()));
+                        } else {
+                            match ctrlgit_core::ops::lfs_prune(repo_root, true) {
+                                Ok(out) => {
+                                    let msg = if out.trim().is_empty() { "LFS cache pruned (no unreferenced objects)".to_string() } else { format!("Pruned: {}", out.trim()) };
+                                    state.feedback_message = Some((msg, Instant::now()));
+                                }
+                                Err(err) => {
+                                    state.feedback_message = Some((format!("Prune failed: {err}"), Instant::now()));
+                                }
+                            }
+                        }
+                    }
+
+                    if ui.button("⬇ Pull LFS Files").on_hover_text("Downloads Git LFS objects for the currently checked-out commit").clicked() {
+                        if repo_root.is_empty() {
+                            state.feedback_message = Some(("No repository open".to_string(), Instant::now()));
+                        } else {
+                            match ctrlgit_core::ops::lfs_pull(repo_root) {
+                                Ok(out) => {
+                                    let msg = if out.trim().is_empty() { "LFS pull completed".to_string() } else { format!("LFS pulled: {}", out.trim()) };
+                                    state.feedback_message = Some((msg, Instant::now()));
+                                }
+                                Err(err) => {
+                                    state.feedback_message = Some((format!("LFS pull failed: {err}"), Instant::now()));
+                                }
+                            }
+                        }
+                    }
+
+                    if ui.button("📦 Fetch All LFS Objects").on_hover_text("Downloads all Git LFS objects for all branches and references").clicked() {
+                        if repo_root.is_empty() {
+                            state.feedback_message = Some(("No repository open".to_string(), Instant::now()));
+                        } else {
+                            match ctrlgit_core::ops::lfs_fetch_all(repo_root) {
+                                Ok(out) => {
+                                    let msg = if out.trim().is_empty() { "LFS fetch all completed".to_string() } else { format!("LFS fetched: {}", out.trim()) };
+                                    state.feedback_message = Some((msg, Instant::now()));
+                                }
+                                Err(err) => {
+                                    state.feedback_message = Some((format!("LFS fetch failed: {err}"), Instant::now()));
+                                }
+                            }
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    if matches_filter(filter, &["lfs", "track", "pattern", "filter", "attributes"]) {
+        card_frame(
+            ui,
+            "Tracked File Patterns (.gitattributes)",
+            "Manage file extensions and glob patterns automatically stored in Git LFS",
+            |ui| {
+                if repo_root.is_empty() {
+                    ui.label(egui::RichText::new("Open a repository to view and manage tracked file patterns.").color(text_muted()));
+                } else {
+                    let local_lfs = ctrlgit_core::ops::get_lfs_local_state(repo_root);
+                    if local_lfs.tracked_patterns.is_empty() {
+                        ui.label(egui::RichText::new("No file patterns currently tracked by Git LFS in this repo.").color(text_muted()));
+                    } else {
+                        ui.label(egui::RichText::new(format!("Currently tracking {} pattern(s):", local_lfs.tracked_patterns.len())).font(font_small()).color(text_dim()));
+                        ui.add_space(4.0);
+                        let mut to_untrack = None;
+                        for pattern in &local_lfs.tracked_patterns {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(pattern).strong().color(accent()));
+                                if ui.small_button("Untrack").on_hover_text(format!("Stop tracking '{pattern}' in Git LFS")).clicked() {
+                                    to_untrack = Some(pattern.clone());
+                                }
+                            });
+                        }
+                        if let Some(pat) = to_untrack {
+                            match ctrlgit_core::ops::lfs_untrack(repo_root, &pat) {
+                                Ok(_) => {
+                                    state.feedback_message = Some((format!("Untracked '{pat}' from Git LFS"), Instant::now()));
+                                }
+                                Err(err) => {
+                                    state.feedback_message = Some((format!("Untrack failed: {err}"), Instant::now()));
+                                }
+                            }
+                        }
+                    }
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Track pattern:").font(font_body()).color(text_primary()));
+                        let resp = ui.add(egui::TextEdit::singleline(&mut state.lfs_pattern_input).hint_text("e.g. *.psd, *.zip, models/*.onnx").desired_width(200.0));
+                        let add_clicked = ui.button("+ Track Pattern").clicked() || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                        if add_clicked && !state.lfs_pattern_input.trim().is_empty() {
+                            let pat = state.lfs_pattern_input.trim().to_string();
+                            match ctrlgit_core::ops::lfs_track(repo_root, &pat) {
+                                Ok(_) => {
+                                    state.feedback_message = Some((format!("Tracking '{pat}' in Git LFS (.gitattributes)"), Instant::now()));
+                                    state.lfs_pattern_input.clear();
+                                }
+                                Err(err) => {
+                                    state.feedback_message = Some((format!("Failed to track '{pat}': {err}"), Instant::now()));
+                                }
+                            }
+                        }
+                    });
+                }
+            },
+        );
+    }
+
+    if matches_filter(filter, &["lfs", "lock", "locks", "unlock", "concurrency"]) {
+        card_frame(
+            ui,
+            "Git LFS File Locks",
+            "Lock binary files to prevent merge conflicts in multi-user teams",
+            |ui| {
+                if repo_root.is_empty() {
+                    ui.label(egui::RichText::new("Open a repository to view active LFS locks.").color(text_muted()));
+                } else {
+                    let lfs_state = ctrlgit_core::ops::get_lfs_state(repo_root);
+                    if lfs_state.locks.is_empty() {
+                        ui.label(egui::RichText::new("No active file locks in this repository.").color(text_muted()));
+                    } else {
+                        let mut to_unlock = None;
+                        for lock in &lfs_state.locks {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(&lock.path).strong().color(text_primary()));
+                                ui.label(egui::RichText::new(format!("(owner: {}, ID: {})'", lock.owner, lock.id)).font(font_small()).color(text_muted()));
+                                if ui.small_button("Unlock").on_hover_text("Unlock file on remote server").clicked() {
+                                    to_unlock = Some(lock.path.clone());
+                                }
+                            });
+                        }
+                        if let Some(path) = to_unlock {
+                            match ctrlgit_core::ops::lfs_unlock(repo_root, &path, false) {
+                                Ok(_) => {
+                                    state.feedback_message = Some((format!("Unlocked '{path}'"), Instant::now()));
+                                }
+                                Err(err) => {
+                                    state.feedback_message = Some((format!("Unlock failed: {err}"), Instant::now()));
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        );
+    }
+
+    changed
+}
+
 fn render_diff_blame_section(
     ui: &mut Ui,
     config: &mut CtrlGitConfig,
@@ -3035,7 +3277,7 @@ mod tests {
     #[test]
     fn test_settings_categories_coverage() {
         let all = SettingsCategory::all();
-        assert_eq!(all.len(), 10);
+        assert_eq!(all.len(), 11);
         for cat in all {
             assert!(!cat.title().is_empty());
             assert!(!cat.description().is_empty());

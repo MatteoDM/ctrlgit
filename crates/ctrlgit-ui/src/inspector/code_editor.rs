@@ -50,6 +50,26 @@ pub struct CodeEditor {
     snapshot: Arc<str>,
     colours: Option<(Arc<str>, Arc<Highlights>)>,
     id: Id,
+    pub pending_scroll_line: Option<usize>,
+}
+
+/// Computes the zero-based character index for the beginning of a 1-based line.
+pub fn char_offset_of_line(text: &str, line_1based: usize) -> usize {
+    if line_1based <= 1 {
+        return 0;
+    }
+    let mut current_line = 1;
+    let mut char_count = 0;
+    for ch in text.chars() {
+        if current_line >= line_1based {
+            break;
+        }
+        if ch == '\n' {
+            current_line += 1;
+        }
+        char_count += 1;
+    }
+    char_count
 }
 
 impl CodeEditor {
@@ -83,6 +103,7 @@ impl CodeEditor {
             completion: None,
             colours: None,
             id: Id::unique(("code_editor", path.to_string())),
+            pending_scroll_line: None,
         }
     }
 
@@ -407,6 +428,19 @@ pub fn render_code_editor(ui: &mut Ui, editor: &mut CodeEditor, wrap: bool) -> O
     let mut area = egui::ScrollArea::both().id_salt(editor.id.with("scroll")).auto_shrink([false, false]);
     if wrap {
         area = egui::ScrollArea::vertical().id_salt(editor.id.with("scroll")).auto_shrink([false, false]);
+    }
+    if let Some(target_line) = editor.pending_scroll_line.take() {
+        let scroll_y = ((target_line.saturating_sub(1)) as f32 * row_h - available.height() * 0.3).max(0.0);
+        area = area.vertical_scroll_offset(scroll_y);
+
+        let at = char_offset_of_line(&editor.text, target_line);
+        let mut state = egui::text_edit::TextEditState::default();
+        if let Some(existing) = egui::text_edit::TextEditState::load(ui.ctx(), edit_id) {
+            state = existing;
+        }
+        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(at))));
+        state.store(ui.ctx(), edit_id);
+        ui.memory_mut(|m| m.request_focus(edit_id));
     }
     ui.scope_builder(egui::UiBuilder::new().max_rect(available), |ui| {
         ui.painter().rect_filled(available, 0.0, diff_code_bg());
