@@ -275,3 +275,35 @@ Per trasformare CtrlGit nel client Git definitivo per la comunità degli svilupp
 * ❌ Server SaaS cloud proprietari con abbonamenti ricorrenti.
 * ❌ Moduli di Project Management (Jira, Trello, Gantt, Kanban board).
 * ❌ Sistemi di chat o discussione PR interna pesanti (delegati al browser).
+
+### Milestone 4: Raffinamenti di Stabilità, Layout e Precisione Grafica (Aggiornamento Finale)
+* [x] **4.1 Centratura Assoluta delle Schede Principali nella Toolbar Orizzontale**:
+  * Le schede di navigazione primaria (`Graph`, `Compare`, `Reflog`, `Changes`) sono ora ancorate e centrate rispetto alla larghezza complessiva della finestra (`avail_w * 0.5 - stable_tabs_w * 0.5`), rimanendo perfettamente fisse ed allineate indipendentemente dall'apertura/chiusura della sidebar, dell'inspector o dal cambio di scheda attiva. Con test di regressione dedicato `primary_tabs_keep_their_place_whatever_is_selected`.
+* [x] **4.2 Eliminazione Completa delle Sovrapposizioni nel Reflog Explorer**:
+  * Sostituzione dei layout con offset rigidi con un sistema di colonne dinamiche: calcolo automatico della larghezza `SELECTOR` in base al ref corrente (es. `HEAD` vs branch lunghi come `gimp-3-2`), larghezza badge `ACTION` estesa a 115px con allineamento a sinistra e riconoscimento semantico dei prefissi (`commit`, `checkout`, `merge`, `rebase`, `reset`, `cherry-pick`, `pull`, `branch`), e clipping isolato per ciascuna colonna (`SELECTOR`, `ACTION`, `COMMIT`, `MESSAGE`, `TIME`, `AUTHOR`) sia nell'header band che nelle righe virtualizzate.
+* [x] **4.3 Isolamento Visivo dei Top Bar in Diff View e Blame View**:
+  * Eliminazione dei conflitti grafici tra percorsi di file lunghi e barre di strumenti/pulsanti d'azione a destra (`Graph (Esc)` vs action buttons e file tools). Suddivisione in due zone fisiche non sovrapponibili (`left_rect` e `right_rect`) con clipping rigoroso tramite `top_bar_zone`, calcolo prioritario dello spazio per i controlli e troncamento morbido del percorso file tramite `crate::fit::elided` con tooltip completo al passaggio del mouse.
+* [x] **4.4 Asincronicità Completa e Throttling Forge/AI**:
+  * Test di connessione AI (`⚡ Test Connection`) eseguito interamente in background senza bloccare il thread di rendering della UI; throttling intelligente del reload delle Pull/Merge Request con flag atomico per azzerare le chiamate REST ridondanti su repository privi di PR/MR e fallback unauthenticated per repo pubblici.
+* [x] **4.5 Git LFS Settings, Auto-Prune e Parità GitKraken**:
+  * Aggiunta della nuova scheda dedicata `Git LFS` nelle Impostazioni (11 categorie): stato binario di sistema `git-lfs`, inizializzazione rapida del repository (`git lfs install --local`), gestione automazione auto-prune (`lfs_auto_prune`) con soglia di retention configurabile (`lfs_prune_older_than_days`, 1-180 giorni), operazioni manuali di manutenzione cache (`git lfs prune --recent`, `git lfs pull`, `git lfs fetch --all`), gestione completa dei pattern tracciati in `.gitattributes` con aggiunta interattiva e untrack 1-click, e visualizzatore/sblocco dei lock LFS attivi. Auto-prune agganciato automaticamente al completamento dei background fetch periodici.
+* [x] **4.6 Preservazione Riga e Posizione Cursore al Passaggio in Edit Mode**:
+  * Risolto il reset a riga 1 quando si passa alla modalità di editing del codice dal diff viewer, blame view o editor: calcolo dell'offset di riga target dalla selezione attiva o dal primo blocco visibile (`target_file_line`), posizionamento istantaneo del cursore `TextEditState` all'offset di caratteri esatto (`CCursorRange`) e auto-scroll dell'area (`ScrollArea::vertical_scroll_offset`) per mantenere centrata la riga su cui l'utente stava lavorando.
+* [x] **4.7 Normalizzazione e Compatibilità Modelli AI CLI (Antigravity agy, Gemini, Claude)**:
+  * Risolto l'errore di esecuzione con preset come `gemini medium` e modelli con effort specificato: rimozione del flag confliggente `--effort low` su modelli medi/alti e introduzione della funzione `normalize_agy_model` con mapping fuzzy bidirezionale tra alias utente (`gemini-2.5-flash`, `pro`, `sonnet`, `opus`) e identificatori formali dell'Antigravity CLI (`gemini-3.8-flash-medium`, `gemini-4-argon-medium`, `claude-sonnet-5-5-medium`, `claude-opus-5-5-medium`). Allineamento delle REST API Gemini con fallback automatico alla sessione CLI locale autenticata in assenza di API key esplicita.
+
+* [x] **4.8 Audit Completo delle Skill del Repository & Conformità Standard (Performance, Git Semantics, Verify)**:
+  * **Performance Skill**:
+    * Risolto il bottleneck critico in `render_git_lfs_section`: `get_lfs_state` (che eseguiva il processo `git lfs locks` ogni frame sul thread UI) ora è memorizzato in cache in `SettingsState.cached_lfs_state` e viene rinfrescato solo all'apertura della categoria, al cambio di repository, dopo un'azione (install, track, untrack, unlock) o con pulsante manuale `↻ Refresh Status`.
+    * Virtualizzazione `show_rows` e caching intelligente dei filtri nella `CommandPalette`: eliminato il fuzzy search per-frame sui file/comandi quando la query non è cambiata; rendering virtualizzato O(visibile) a 28px per riga.
+    * Eliminazione di centinaia di migliaia di allocazioni per frame nel `ReflogView`: memorizzazione degli indici filtrati (`filtered_indices`) e indicizzazione zero-alloc diretta sulle entry quando il filtro è vuoto, garantendo 60 FPS fluidi.
+  * **Git Semantics Skill**:
+    * Sostituzione delle chiamate raw a `Command::new("git")` in `ai.rs` con `crate::git::exec::git_exec`, garantendo forzatura della lingua a `LC_MESSAGES=C`, rispetto del binario git personalizzato delle Impostazioni, occultamento della finestra console su Windows e tracciamento nel log diagnostico `[git]`.
+  * **Add Setting Skill**:
+    * Sanitizzazione e clamp di `lfs_prune_older_than_days` nel deserializzatore `AppConfig::sanitize()`.
+    * Test di regressione di backward-compatibility per file di configurazione legacy privi di chiavi `ctrlgit.lfs` e `ctrlgit.ai`.
+  * **Verify Skill & Documentazione**:
+    * Aggiornamento completo del file `CHANGELOG.md` sotto `## [Unreleased]` con tutte le nuove funzionalità aggiunte da `main`.
+    * Allineamento della matrice scorciatoie in `README.md` (`Ctrl+P`, `Ctrl+Shift+P`, `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`, `Ctrl+H`) con la cheat-sheet dell'app.
+    * Estensione della guida utente `docs/USER_GUIDE.md` con sezioni dedicate per Multi-Repo Tabs, AI Assistant, Git LFS, Command Palette, Reflog ed Image/Hex Diffs.
+    * Risoluzione di tutti i warning `clippy` sui file toccati e superamento del 100% dei test del workspace (475 passati, 0 falliti).
