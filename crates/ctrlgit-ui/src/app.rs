@@ -2195,6 +2195,7 @@ impl CtrlGitApp {
         let title = match operation.as_deref() {
             Some("merge") => "Merge in progress",
             Some("rebase") => "Rebase in progress",
+            Some("am") => "Patch in progress (am)",
             Some("revert") => "Revert in progress",
             Some(_) => "Cherry-pick in progress",
             None => "Conflicts in the working tree",
@@ -2585,6 +2586,7 @@ impl CtrlGitApp {
         let label = match kind.as_str() {
             "merge" => "Commit merge",
             "rebase" => "Continue rebase",
+            "am" => "Continue patch",
             "revert" => "Continue revert",
             _ => "Continue cherry-pick",
         };
@@ -6196,7 +6198,7 @@ impl eframe::App for CtrlGitApp {
                     .repo_state
                     .as_ref()
                     .and_then(|repo| repo.operation.as_deref())
-                    .filter(|operation| matches!(*operation, "merge" | "rebase"))
+                    .filter(|operation| matches!(*operation, "merge" | "rebase" | "am"))
                     .map(str::to_string);
                 let editor_name = if self.config.editor_command.trim().is_empty() {
                     "code".to_string()
@@ -8441,6 +8443,7 @@ fn render_prompt_modal(
                 "rebase" => "Abort Rebase",
                 "cherry-pick" => "Abort Cherry-pick",
                 "revert" => "Abort Revert",
+                "am" => "Abort Patch",
                 _ => "Abort Merge",
             },
             PromptModal::SkipCommitConfirm { .. } => "Skip Commit",
@@ -8522,9 +8525,17 @@ fn render_prompt_modal(
                         });
                     }
                     PromptModal::AbortOperationConfirm { operation } => {
+                        let name = match operation.as_str() {
+                            "am" => "patch",
+                            _ => operation.as_str(),
+                        };
+                        let btn_label = match operation.as_str() {
+                            "am" => "Abort patch".to_string(),
+                            _ => format!("Abort {operation}"),
+                        };
                         ui.label(
                             egui::RichText::new(format!(
-                                "Abort the in-progress {operation}? This will discard its conflict-resolution progress."
+                                "Abort the in-progress {name}? This will discard its conflict-resolution progress."
                             ))
                             .color(text_dim()),
                         );
@@ -8537,14 +8548,15 @@ fn render_prompt_modal(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let abort = ui.add(
-                                        solid_button(format!("Abort {operation}"), Tone::Danger),
+                                        solid_button(btn_label, Tone::Danger),
                                     );
                                     if abort.clicked() {
                                         let operation = operation.clone();
-                                        *run = DialogRun::job(queue(format!("Aborting {operation}"), None, move |root| {
+                                        let op_name = name.to_string();
+                                        *run = DialogRun::job(queue(format!("Aborting {op_name}"), None, move |root| {
                                             abort_operation(root, &operation)
-                                                .map(|()| format!("{operation} aborted"))
-                                                .map_err(|error| format!("Could not abort {operation}: {error}"))
+                                                .map(|()| format!("{op_name} aborted"))
+                                                .map_err(|error| format!("Could not abort {op_name}: {error}"))
                                         }));
                                         close = true;
                                     }

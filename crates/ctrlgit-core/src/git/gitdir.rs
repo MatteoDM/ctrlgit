@@ -196,8 +196,14 @@ pub fn read_head_branch(root: &Path) -> Option<String> {
 /// files Git leaves in the worktree's Git directory.
 pub fn detect_operation(root: &Path) -> Option<String> {
     let git_dir = resolve_git_dirs(root)?.git_dir;
-    if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
+    if git_dir.join("rebase-merge").exists() {
         return Some("rebase".to_string());
+    }
+    if git_dir.join("rebase-apply").exists() {
+        if git_dir.join("rebase-apply/rebasing").exists() || git_dir.join("rebase-apply/onto").exists() {
+            return Some("rebase".to_string());
+        }
+        return Some("am".to_string());
     }
     if git_dir.join("MERGE_HEAD").exists() {
         return Some("merge".to_string());

@@ -8250,6 +8250,9 @@ fn e2e_export_import_patch_and_archive() {
 
         // Click Apply Patch
         d.click_label("Apply Patch");
+        d.run_until("patch to be applied", |app| {
+            !app.git_action_running && !app.is_refreshing && repo.join("file2.txt").exists()
+        });
         d.settle();
 
         // Verify git am restored file2.txt
@@ -8343,5 +8346,96 @@ fn e2e_forge_pull_requests_listing_and_checkout() {
         d.click_label("Close");
         d.settle();
         assert!(d.app.prompt_modal.is_none(), "modal should be closed");
+    });
+}
+
+
+#[test]
+fn e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly() {
+    run_isolated("e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit Patch E2E"]);
+        git(&repo, &["config", "user.email", "patch-e2e@example.invalid"]);
+        git(&repo, &["config", "commit.gpgsign", "false"]);
+
+        fs::write(repo.join("file1.txt"), "original line
+").unwrap();
+        git(&repo, &["add", "file1.txt"]);
+        git(&repo, &["commit", "-qm", "initial commit"]);
+
+        fs::write(repo.join("file1.txt"), "feature line
+").unwrap();
+        git(&repo, &["commit", "-qam", "feature patch"]);
+
+        let patch_text = Command::new("git")
+            .args(["format-patch", "-1", "HEAD", "--stdout"])
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+            .stdout;
+        let patch_path_str = area.join("test.patch").to_string_lossy().to_string();
+        fs::write(&patch_path_str, patch_text).unwrap();
+
+        // Reset to initial commit and introduce conflict
+        git(&repo, &["reset", "--hard", "HEAD~1"]);
+        fs::write(repo.join("file1.txt"), "conflicting line
+").unwrap();
+        git(&repo, &["commit", "-qam", "conflict on main"]);
+
+        // Apply patch via git am --3way to produce conflict state
+        let am = Command::new("git")
+            .args(["am", "--3way", &patch_path_str])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(!am.status.success(), "git am stops at conflict");
+        let repo = canonical_path(&repo).expect("canonicalize");
+
+        // Open UI
+        let mut d = Driver::open(&repo);
+        d.run_until("the am patch operation to be detected", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.operation.as_deref() == Some("am") && r.operation_detail.is_some()
+            })
+        });
+        d.settle();
+
+        // Verify operation is am
+        assert_eq!(
+            d.app.repo_state.as_ref().and_then(|r| r.operation.clone()),
+            Some("am".to_string()),
+            "repository operation should be am"
+        );
+
+        // Verify UI texts
+        assert!(d.has("Patch Conflicts (am)"), "expected Patch Conflicts heading in inspector: {:?}", d.visible_labels());
+        assert!(d.has("Abort Patch"), "expected Abort Patch button");
+
+        // Click Abort Patch button
+        d.click_label("Abort Patch");
+        d.settle();
+
+        // Confirm modal opens
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::AbortOperationConfirm { ref operation }) if operation == "am"
+        ));
+        d.click_label("Abort patch");
+        d.run_until("the am patch operation to abort", |app| {
+            !app.git_action_running
+                && !app.is_refreshing
+                && app.repo_state.as_ref().is_some_and(|r| r.operation.is_none())
+        });
+        d.settle();
+
+        // Verify am is aborted and repository is clean
+        assert_eq!(
+            d.app.repo_state.as_ref().and_then(|r| r.operation.clone()),
+            None,
+            "operation must be None after aborting patch"
+        );
+        assert!(!repo.join(".git/rebase-apply").exists(), ".git/rebase-apply must be removed");
     });
 }

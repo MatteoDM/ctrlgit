@@ -962,9 +962,15 @@ fn current_branch_name(root: &str) -> Option<String> {
 pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
     let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
     let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
-    // A rebase commits the replayed commit with `rebase-merge/message`; the others use MERGE_MSG.
+    // A rebase commits the replayed commit with `rebase-merge/message`; am uses `rebase-apply/final-commit` or `rebase-apply/msg`; the others use MERGE_MSG.
     let message_file = if kind == "rebase" && git_dir.join("rebase-merge/message").is_file() {
         "rebase-merge/message"
+    } else if kind == "am" || git_dir.join("rebase-apply/final-commit").is_file() || git_dir.join("rebase-apply/msg").is_file() {
+        if git_dir.join("rebase-apply/final-commit").is_file() {
+            "rebase-apply/final-commit"
+        } else {
+            "rebase-apply/msg"
+        }
     } else {
         "MERGE_MSG"
     };
@@ -1000,6 +1006,13 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
                     .unwrap_or_else(|| "a commit".to_string()),
                 current(),
             )
+        }
+        "am" => {
+            let msg = read("rebase-apply/final-commit")
+                .or_else(|| read("rebase-apply/msg"))
+                .map(|s| s.lines().next().unwrap_or("").trim().to_string())
+                .unwrap_or_else(|| "patch".to_string());
+            (msg, current())
         }
         _ => return None,
     };
@@ -1163,34 +1176,53 @@ fn merge_side_labels(root: &str) -> (String, String) {
 /// `message` replaces the message of the commit being replayed: git reads it from
 /// `rebase-merge/message` (rebase) or `MERGE_MSG` (cherry-pick, revert) when continuing.
 pub fn continue_operation(root: &str, kind: &str, message: Option<&str>) -> AppResult<()> {
-    continue_operation_with(root, kind, message, false)
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root)).map(|d| d.git_dir);
+    let is_am = kind == "am"
+        || (kind == "rebase"
+            && git_dir.as_ref().is_some_and(|d| {
+                d.join("rebase-apply/applying").exists()
+                    || (!d.join("rebase-apply/rebasing").exists() && d.join("rebase-apply").exists())
+            }));
+    let actual_kind = if is_am { "am" } else { kind };
+    continue_operation_with(root, actual_kind, message, false)
 }
 
 /// Continues a rebase, cherry-pick or revert that a repository hook stopped (`prepare-commit-msg`
 /// on a rebase's detached HEAD, `commit-msg` on another branch's issue id), this once without
 /// the hooks.
 pub fn continue_operation_without_hooks(root: &str, kind: &str, message: Option<&str>) -> AppResult<()> {
-    if !matches!(kind, "rebase" | "cherry-pick" | "revert") {
-        return Err(AppError::GitError(format!("A {kind} is not continued without hooks.")));
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root)).map(|d| d.git_dir);
+    let is_am = kind == "am"
+        || (kind == "rebase"
+            && git_dir.as_ref().is_some_and(|d| {
+                d.join("rebase-apply/applying").exists()
+                    || (!d.join("rebase-apply/rebasing").exists() && d.join("rebase-apply").exists())
+            }));
+    let actual_kind = if is_am { "am" } else { kind };
+    if !matches!(actual_kind, "rebase" | "cherry-pick" | "revert" | "am") {
+        return Err(AppError::GitError(format!("A {actual_kind} is not continued without hooks.")));
     }
-    continue_operation_with(root, kind, message, true)
+    continue_operation_with(root, actual_kind, message, true)
 }
 
 fn continue_operation_with(root: &str, kind: &str, message: Option<&str>, skip_hooks: bool) -> AppResult<()> {
     let no_editor = [("GIT_EDITOR", "true")];
     if let (Some(message), true) = (
         message.map(str::trim).filter(|message| !message.is_empty()),
-        matches!(kind, "rebase" | "cherry-pick" | "revert"),
+        matches!(kind, "rebase" | "cherry-pick" | "revert" | "am"),
     ) {
         let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))
             .ok_or_else(|| AppError::GitError("Could not find the .git directory".to_string()))?
             .git_dir;
         let file = if kind == "rebase" {
             git_dir.join("rebase-merge/message")
+        } else if kind == "am" {
+            let _ = std::fs::write(git_dir.join("rebase-apply/final-commit"), format!("{message}\n"));
+            git_dir.join("rebase-apply/msg")
         } else {
             git_dir.join("MERGE_MSG")
         };
-        if kind != "rebase" || file.is_file() {
+        if (kind != "rebase" && kind != "am") || file.is_file() {
             std::fs::write(&file, format!("{message}\n"))?;
         }
     }
@@ -1204,6 +1236,21 @@ fn continue_operation_with(root: &str, kind: &str, message: Option<&str>, skip_h
                 git_exec_env(root, &["commit", "--no-edit"], &no_editor)?;
             }
         },
+        "am" => {
+            let hooks_path = if skip_hooks {
+                let dir = crate::git::exec::no_hooks_dir()
+                    .ok_or_else(|| AppError::GitError("Could not create an empty hooks folder.".to_string()))?;
+                Some(format!("core.hooksPath={}", dir.display()))
+            } else {
+                None
+            };
+            let mut args: Vec<&str> = match &hooks_path {
+                Some(hooks_path) => vec!["-c", hooks_path.as_str()],
+                None => Vec::new(),
+            };
+            args.extend(["am", "--continue"]);
+            git_exec_env(root, &args, &no_editor)?;
+        }
         "rebase" | "cherry-pick" | "revert" => {
             let hooks_path = if skip_hooks {
                 let dir = crate::git::exec::no_hooks_dir()
@@ -1242,6 +1289,12 @@ fn continue_operation_with(root: &str, kind: &str, message: Option<&str>, skip_h
                 args.extend([kind, "--continue"]);
                 git_exec_env(root, &args, &no_editor)
             };
+            if let Err(ref e) = result {
+                if e.to_string().contains("'git am' is in progress") {
+                    git_exec_env(root, &["am", "--continue"], &no_editor)?;
+                    return Ok(());
+                }
+            }
             if kind == "rebase" {
                 crate::interactive_rebase::clean_rebase_work_dir(root);
             }
@@ -1256,13 +1309,27 @@ fn continue_operation_with(root: &str, kind: &str, message: Option<&str>, skip_h
 
 /// Aborts the in-progress operation, restoring the state from before it started.
 pub fn abort_operation(root: &str, kind: &str) -> AppResult<()> {
-    match kind {
-        "merge" | "rebase" | "cherry-pick" | "revert" => {
-            let result = git_exec(root, &[kind, "--abort"]);
-            if kind == "rebase" {
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root)).map(|d| d.git_dir);
+    let is_am = kind == "am"
+        || (kind == "rebase"
+            && git_dir.as_ref().is_some_and(|d| {
+                d.join("rebase-apply/applying").exists()
+                    || (!d.join("rebase-apply/rebasing").exists() && d.join("rebase-apply").exists())
+            }));
+    let actual_kind = if is_am { "am" } else { kind };
+
+    match actual_kind {
+        "merge" | "rebase" | "cherry-pick" | "revert" | "am" => {
+            let res = git_exec(root, &[actual_kind, "--abort"]);
+            if let Err(ref e) = res {
+                if e.to_string().contains("'git am' is in progress") && actual_kind != "am" {
+                    return git_exec(root, &["am", "--abort"]).map(|_| ());
+                }
+            }
+            if actual_kind == "rebase" {
                 crate::interactive_rebase::clean_rebase_work_dir(root);
             }
-            result?;
+            res?;
             Ok(())
         }
         other => Err(AppError::GitError(format!("No {other} in progress to abort."))),
@@ -1305,13 +1372,27 @@ pub fn is_lock_file_error(error: &str) -> bool {
 /// resolution of them) and going on with the next one. The way past a commit that became empty
 /// once its conflicts were resolved, which a cherry-pick or revert cannot continue with.
 pub fn skip_operation(root: &str, kind: &str) -> AppResult<()> {
-    match kind {
-        "rebase" | "cherry-pick" | "revert" => {
-            let result = git_exec_env(root, &[kind, "--skip"], &[("GIT_EDITOR", "true")]);
-            if kind == "rebase" {
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root)).map(|d| d.git_dir);
+    let is_am = kind == "am"
+        || (kind == "rebase"
+            && git_dir.as_ref().is_some_and(|d| {
+                d.join("rebase-apply/applying").exists()
+                    || (!d.join("rebase-apply/rebasing").exists() && d.join("rebase-apply").exists())
+            }));
+    let actual_kind = if is_am { "am" } else { kind };
+
+    match actual_kind {
+        "rebase" | "cherry-pick" | "revert" | "am" => {
+            let res = git_exec_env(root, &[actual_kind, "--skip"], &[("GIT_EDITOR", "true")]);
+            if let Err(ref e) = res {
+                if e.to_string().contains("'git am' is in progress") && actual_kind != "am" {
+                    return git_exec_env(root, &["am", "--skip"], &[("GIT_EDITOR", "true")]).map(|_| ());
+                }
+            }
+            if actual_kind == "rebase" {
                 crate::interactive_rebase::clean_rebase_work_dir(root);
             }
-            result?;
+            res?;
             Ok(())
         }
         other => Err(AppError::GitError(format!("A {other} has no commit to skip."))),

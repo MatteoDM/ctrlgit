@@ -25,6 +25,11 @@ pub fn operation_texts(repo: &RepoState, kind: &str) -> (String, String, String)
             format!("Rebasing {source} onto {target}"),
             "Continue Rebase".to_string(),
         ),
+        "am" => (
+            "Patch Conflicts (am)".to_string(),
+            format!("Applying patch: {source}"),
+            "Continue Patch".to_string(),
+        ),
         "revert" => (
             "Revert Conflicts".to_string(),
             format!("Reverting {source} on {target}"),
@@ -45,7 +50,11 @@ pub fn operation_step_label(repo: &RepoState) -> Option<String> {
     if total == 0 {
         return None;
     }
-    Some(format!("Commit {current} of {total}"))
+    if detail.kind == "am" {
+        Some(format!("Patch {current} of {total}"))
+    } else {
+        Some(format!("Commit {current} of {total}"))
+    }
 }
 
 /// Names the operation in progress and the commit it stopped at: the commit message edited in
@@ -174,8 +183,10 @@ pub fn render_operation_panel(
             // message can be edited here before continuing.
             let replayed = repo.operation_detail.as_ref().and_then(|d| d.commit.clone());
             let heading = match (kind, &replayed) {
-                ("merge", _) | (_, None) => "Commit Message".to_string(),
+                ("merge", _) => "Commit Message".to_string(),
+                ("am", _) => "Patch Commit Message".to_string(),
                 (_, Some(commit)) => format!("Message of commit {commit}"),
+                _ => "Commit Message".to_string(),
             };
             ui.label(egui::RichText::new(heading).font(font_body()).strong().color(text_primary()))
                 .on_hover_text(if kind == "merge" {
@@ -194,9 +205,10 @@ pub fn render_operation_panel(
             ui.add_space(6.0);
             // A replayed commit can be dropped: the only way on when resolving left it empty.
             if kind != "merge" {
-                let label = match &replayed {
-                    Some(commit) => format!("Skip commit {commit}"),
-                    None => "Skip this commit".to_string(),
+                let label = match (kind, &replayed) {
+                    ("am", _) => "Skip this patch".to_string(),
+                    (_, Some(commit)) => format!("Skip commit {commit}"),
+                    _ => "Skip this commit".to_string(),
                 };
                 let skip = ui
                     .add(egui::Button::new(egui::RichText::new(label).font(font_small()).color(text_dim())).frame(false))
@@ -233,7 +245,11 @@ pub fn render_operation_panel(
                 ui.add_space(4.0);
             }
             let spacing = ui.spacing().item_spacing.x;
-            let abort_label = format!("Abort {}", title.split(' ').next().unwrap_or("Operation"));
+            let abort_label = if kind == "am" {
+                "Abort Patch".to_string()
+            } else {
+                format!("Abort {}", title.split(' ').next().unwrap_or("Operation"))
+            };
             // Side by side when both labels fit in half the panel, else one above the other.
             let widest = crate::fit::text_width(ui, &finish_label, font_body())
                 .max(crate::fit::text_width(ui, &abort_label, font_body()))

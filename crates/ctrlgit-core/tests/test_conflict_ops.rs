@@ -785,3 +785,89 @@ fn lines_starting_with_hash_stay_in_the_messages_written_in_the_app() {
     assert_eq!(git(path, &["log", "-2", "--format=%B"]).trim(), "second of two\n\nfirst of two\n\n#7");
     assert_eq!(ctrlgit_core::git::gitdir::detect_operation(path), None, "the sequence is over");
 }
+
+
+#[test]
+fn test_am_conflict_detection_abort_and_continue() {
+    let repo = TestRepo::new();
+    let path = repo.path();
+    let root = path.to_str().unwrap();
+
+    git(path, &["init", "-q", "-b", "main"]);
+    git(path, &["config", "user.name", "Test User"]);
+    git(path, &["config", "user.email", "test@example.com"]);
+    git(path, &["config", "commit.gpgsign", "false"]);
+
+    std::fs::write(path.join("file.txt"), "line 1\n").unwrap();
+    git(path, &["add", "file.txt"]);
+    git(path, &["commit", "-qm", "initial commit"]);
+
+    std::fs::write(path.join("file.txt"), "feature line\n").unwrap();
+    git(path, &["commit", "-qam", "add feature"]);
+
+    let patch = Command::new("git")
+        .args(["format-patch", "-1", "HEAD", "--stdout"])
+        .current_dir(path)
+        .output()
+        .unwrap()
+        .stdout;
+    let patch_path = path.join("test.patch");
+    std::fs::write(&patch_path, patch).unwrap();
+
+    // Reset to initial and create conflicting change
+    git(path, &["reset", "--hard", "HEAD~1"]);
+    std::fs::write(path.join("file.txt"), "conflicting change\n").unwrap();
+    git(path, &["commit", "-qam", "main conflicting commit"]);
+
+    // 1. Run git am which fails with conflict
+    let am_res = Command::new("git")
+        .args(["am", patch_path.to_str().unwrap()])
+        .current_dir(path)
+        .output()
+        .unwrap();
+    assert!(!am_res.status.success(), "am should conflict");
+
+    // 2. Detection
+    assert_eq!(
+        ctrlgit_core::git::gitdir::detect_operation(path),
+        Some("am".to_string()),
+        "detect_operation should identify in-progress am"
+    );
+
+    let detail = ctrlgit_core::ops::operation_detail(root, "am").expect("am detail");
+    assert_eq!(detail.kind, "am");
+    assert!(detail.source.contains("add feature"));
+
+    // 3. Test aborting (test both passing 'am' and fallback when 'rebase' was passed from stale UI)
+    ctrlgit_core::ops::abort_operation(root, "rebase").expect("fallback abort rebase->am must succeed");
+    assert_eq!(
+        ctrlgit_core::git::gitdir::detect_operation(path),
+        None,
+        "operation must be cleared after abort"
+    );
+
+    // 4. Re-run git am to test conflict resolution and continue
+    let am_res2 = Command::new("git")
+        .args(["am", patch_path.to_str().unwrap()])
+        .current_dir(path)
+        .output()
+        .unwrap();
+    assert!(!am_res2.status.success());
+    assert_eq!(ctrlgit_core::git::gitdir::detect_operation(path), Some("am".to_string()));
+
+    // Resolve conflict
+    std::fs::write(path.join("file.txt"), "resolved content\n").unwrap();
+    git(path, &["add", "file.txt"]);
+
+    // Continue operation
+    ctrlgit_core::ops::continue_operation(root, "am", Some("add feature (resolved)")).expect("continue am must succeed");
+    assert_eq!(
+        ctrlgit_core::git::gitdir::detect_operation(path),
+        None,
+        "am must be finished after continue"
+    );
+
+    let last_msg = git(path, &["log", "-1", "--format=%B"]);
+    assert!(last_msg.contains("add feature (resolved)"));
+    assert_eq!(std::fs::read_to_string(path.join("file.txt")).unwrap(), "resolved content\n");
+}
