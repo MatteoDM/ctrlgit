@@ -48,6 +48,8 @@ pub enum PaletteCommand {
     ApplyPatch,
     ExportWorkingPatch,
     ExportArchive,
+    CheckoutPullRequest,
+    RefreshPullRequests,
 }
 
 impl PaletteCommand {
@@ -89,6 +91,8 @@ impl PaletteCommand {
         PaletteCommand::ApplyPatch,
         PaletteCommand::ExportWorkingPatch,
         PaletteCommand::ExportArchive,
+        PaletteCommand::CheckoutPullRequest,
+        PaletteCommand::RefreshPullRequests,
     ];
 
     pub fn title(&self) -> &'static str {
@@ -130,6 +134,8 @@ impl PaletteCommand {
             PaletteCommand::ApplyPatch => "Git: Apply Patch from File... (git apply / git am)",
             PaletteCommand::ExportWorkingPatch => "Git: Export Working Changes as Patch...",
             PaletteCommand::ExportArchive => "Git: Export Repository / Commit as Archive (.zip / .tar.gz)...",
+            PaletteCommand::CheckoutPullRequest => "Git: Browse & Checkout Pull Requests (gh / glab)...",
+            PaletteCommand::RefreshPullRequests => "Git: Refresh Pull Requests (gh / glab)",
         }
     }
 
@@ -191,6 +197,8 @@ impl PaletteCommand {
             PaletteCommand::ApplyPatch => Codicon::DiffUnified,
             PaletteCommand::ExportWorkingPatch => Codicon::DiffSplit,
             PaletteCommand::ExportArchive => Codicon::Folder,
+            PaletteCommand::CheckoutPullRequest => Codicon::GitFork,
+            PaletteCommand::RefreshPullRequests => Codicon::Refresh,
         }
     }
 }

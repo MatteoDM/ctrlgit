@@ -70,6 +70,12 @@ pub enum SidebarAction {
     LockWorktreePrompt(String),
     UnlockWorktree(String),
     PruneWorktrees,
+    // Forge / Pull Request Actions
+    CheckoutPullRequest(u64),
+    RefreshPullRequests,
+    OpenPullRequestsModal,
+    ViewPullRequestWeb(String),
+    CopyPullRequestUrl(String),
     // File Explorer Actions
     OpenFile(String),
 }
@@ -94,6 +100,11 @@ pub struct SidebarState {
     pub worktrees_open: bool,
     pub submodules_open: bool,
     pub stashes_open: bool,
+    pub pull_requests_open: bool,
+    pub pull_requests: Vec<ctrlgit_core::forge::PullRequestItem>,
+    pub pull_requests_loading: bool,
+    pub pull_requests_error: Option<String>,
+    pub forge_provider: ctrlgit_core::forge::ForgeProvider,
     pub show_repo_manager: bool,
     pub collapsed_repo_groups: HashSet<String>,
     pub editing_group: Option<String>,
@@ -128,6 +139,11 @@ impl Default for SidebarState {
             worktrees_open: true,
             submodules_open: true,
             stashes_open: false,
+            pull_requests_open: true,
+            pull_requests: Vec::new(),
+            pull_requests_loading: false,
+            pull_requests_error: None,
+            forge_provider: ctrlgit_core::forge::ForgeProvider::None,
             show_repo_manager: false,
             collapsed_repo_groups: HashSet::new(),
             editing_group: None,
@@ -151,7 +167,7 @@ impl Default for SidebarState {
 }
 
 /// Config keys of the collapsible sections, in display order.
-const SECTION_KEYS: [&str; 6] = ["local", "remote", "submodules", "tags", "worktrees", "stashes"];
+const SECTION_KEYS: [&str; 7] = ["local", "remote", "pull_requests", "submodules", "tags", "worktrees", "stashes"];
 
 impl SidebarState {
     /// The default state with the sections expanded or collapsed as saved in the config.
@@ -169,10 +185,11 @@ impl SidebarState {
         }
     }
 
-    fn sections_mut(&mut self) -> [&mut bool; 6] {
+    fn sections_mut(&mut self) -> [&mut bool; 7] {
         [
             &mut self.branches_open,
             &mut self.remotes_open,
+            &mut self.pull_requests_open,
             &mut self.submodules_open,
             &mut self.tags_open,
             &mut self.worktrees_open,
@@ -180,10 +197,11 @@ impl SidebarState {
         ]
     }
 
-    fn sections(&self) -> [bool; 6] {
+    fn sections(&self) -> [bool; 7] {
         [
             self.branches_open,
             self.remotes_open,
+            self.pull_requests_open,
             self.submodules_open,
             self.tags_open,
             self.worktrees_open,
@@ -1124,6 +1142,7 @@ pub fn render_sidebar(
 
         let any_open = state.branches_open
             || state.remotes_open
+            || state.pull_requests_open
             || state.tags_open
             || state.worktrees_open
             || state.submodules_open
@@ -1137,6 +1156,7 @@ pub fn render_sidebar(
             let new_state = !any_open;
             state.branches_open = new_state;
             state.remotes_open = new_state;
+            state.pull_requests_open = new_state;
             state.tags_open = new_state;
             state.worktrees_open = new_state;
             state.submodules_open = new_state;
@@ -1404,7 +1424,7 @@ Push:  {push}"));
                                 pos2(row_rect.right() - 36.0, row_rect.bottom()),
                             );
                             crate::fit::paint_elided(
-                                &painter.with_clip_rect(label_rect),
+                                &ui.painter().with_clip_rect(label_rect),
                                 pos2(row_rect.left() + 18.0, row_rect.center().y),
                                 egui::Align::Min,
                                 &r_name_clone,
@@ -1582,6 +1602,153 @@ Push:  {push}"));
             if add_remote_clicked {
                 requested_action = Some(SidebarAction::AddRemotePrompt);
             }
+            ui.add_space(6.0);
+        }
+
+        // Pull Requests / Merge Requests (PULL REQUESTS / MERGE REQUESTS)
+        if state.forge_provider != ctrlgit_core::forge::ForgeProvider::None || !state.pull_requests.is_empty() {
+            let mut refresh_prs_clicked = false;
+            let prs_id = ui.make_persistent_id("sidebar_pull_requests_section");
+            let mut prs_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(
+                ui.ctx(),
+                prs_id,
+                state.pull_requests_open,
+            );
+            if let Some(open) = toggle_all {
+                prs_collapsing.set_open(open);
+            }
+            let mut prs_title_clicked = false;
+            let section_title = match state.forge_provider {
+                ctrlgit_core::forge::ForgeProvider::GitLab => "MERGE REQUESTS",
+                _ => "PULL REQUESTS",
+            };
+            let mut prs_header = prs_collapsing.show_header(ui, |ui| {
+                let header = render_collapsing_section_header(
+                    ui,
+                    Codicon::GitFork,
+                    section_title,
+                    state.pull_requests.len(),
+                    Some("Refresh pull requests"),
+                );
+                refresh_prs_clicked |= header.add_clicked;
+                prs_title_clicked = header.title_clicked;
+            });
+            if refresh_prs_clicked {
+                requested_action = Some(SidebarAction::RefreshPullRequests);
+            }
+            if prs_title_clicked {
+                prs_header.toggle();
+            }
+            let (_, _, body_opt) = prs_header.body(|ui| {
+                if state.pull_requests_loading {
+                    ui.label(egui::RichText::new("  (Loading...)").font(font_small()).color(text_dim()));
+                } else if !ctrlgit_core::forge::is_gh_installed() && !ctrlgit_core::forge::is_glab_installed() {
+                    ui.label(egui::RichText::new("  (Install 'gh' or 'glab' CLI)").font(font_small()).color(text_dim()))
+                        .on_hover_text("CtrlGit uses the official GitHub ('gh') or GitLab ('glab') CLI to list and checkout PRs.\nInstall 'gh' or 'glab' on your system.");
+                } else if let Some(err) = &state.pull_requests_error {
+                    let err_short = if err.len() > 30 { &err[..30] } else { err.as_str() };
+                    ui.label(egui::RichText::new(format!("  ({err_short})")).font(font_small()).color(danger()))
+                        .on_hover_text(format!("Error loading pull requests:\n{err}\nTip: Run 'gh auth login' or 'glab auth login' in terminal"));
+                } else if state.pull_requests.is_empty() {
+                    ui.label(egui::RichText::new("  (No open pull requests)").font(font_small()).color(text_dim()));
+                } else {
+                    for pr in &state.pull_requests {
+                        let filter_matches = filter_lower.is_empty()
+                            || pr.title.to_lowercase().contains(&filter_lower)
+                            || pr.author.to_lowercase().contains(&filter_lower)
+                            || pr.number.to_string().contains(&filter_lower)
+                            || pr.head_ref.to_lowercase().contains(&filter_lower);
+                        if !filter_matches {
+                            continue;
+                        }
+
+                        let (row_rect, resp) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), ui_px(22.0)),
+                            Sense::click(),
+                        );
+                        if resp.hovered() {
+                            ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+
+                        if resp.double_clicked() {
+                            requested_action = Some(SidebarAction::CheckoutPullRequest(pr.number));
+                        }
+
+                        let tooltip = format!(
+                            "#{}: {}\nAuthor: {}\nBranch: {} → {}\nState: {}\n\nDouble-click to checkout\nRight-click for options",
+                            pr.number, pr.title, pr.author, pr.head_ref, pr.base_ref, pr.state.label()
+                        );
+                        let resp = resp.on_hover_text(tooltip);
+
+                        let icon_rect = Rect::from_min_size(
+                            pos2(row_rect.left() + 6.0, row_rect.center().y - 6.0),
+                            vec2(12.0, 12.0),
+                        );
+                        let icon_color = if pr.is_draft {
+                            text_muted()
+                        } else {
+                            match pr.state {
+                                ctrlgit_core::forge::PullRequestState::Open => success(),
+                                ctrlgit_core::forge::PullRequestState::Merged => purple(),
+                                ctrlgit_core::forge::PullRequestState::Closed => danger(),
+                            }
+                        };
+                        paint_codicon(ui.painter(), icon_rect, Codicon::GitFork, icon_color);
+
+                        let label_rect = Rect::from_min_max(
+                            pos2(row_rect.left() + 22.0, row_rect.top()),
+                            pos2(row_rect.right() - 4.0, row_rect.bottom()),
+                        );
+                        let pr_text = if pr.is_draft {
+                            format!("#{}: {} (draft)", pr.number, pr.title)
+                        } else {
+                            format!("#{}: {}", pr.number, pr.title)
+                        };
+                        crate::fit::paint_elided(
+                            &ui.painter().with_clip_rect(label_rect),
+                            pos2(row_rect.left() + 22.0, row_rect.center().y),
+                            egui::Align::Min,
+                            &pr_text,
+                            font_small(),
+                            text_primary(),
+                            label_rect.width(),
+                        );
+
+                        let pr_num = pr.number;
+                        let pr_url = pr.url.clone();
+                        let pr_head = pr.head_ref.clone();
+                        let pr_title = pr.title.clone();
+                        resp.context_menu(|ui| {
+                            ui.set_min_width(200.0);
+                            if ui.button(format!("✓ Checkout Pull Request (#{pr_num})")).clicked() {
+                                requested_action = Some(SidebarAction::CheckoutPullRequest(pr_num));
+                                ui.close();
+                            }
+                            if !pr_url.is_empty() {
+                                if ui.button("🌐 Open in Browser").clicked() {
+                                    requested_action = Some(SidebarAction::ViewPullRequestWeb(pr_url.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("📋 Copy Pull Request URL").clicked() {
+                                    requested_action = Some(SidebarAction::CopyPullRequestUrl(pr_url.clone()));
+                                    ui.close();
+                                }
+                            }
+                            if ui.button(format!("📋 Copy Branch Name ({pr_head})")).clicked() {
+                                ui.ctx().copy_text(pr_head);
+                                ui.close();
+                            }
+                            if ui.button("📋 Copy Title").clicked() {
+                                ui.ctx().copy_text(pr_title);
+                                ui.close();
+                            }
+                        });
+                    }
+                }
+            });
+            state.pull_requests_open = body_opt.is_some();
             ui.add_space(6.0);
         }
 

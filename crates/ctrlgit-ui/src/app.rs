@@ -131,6 +131,12 @@ pub enum PromptModal {
         prefix: String,
         format_is_tar_gz: bool,
     },
+    PullRequests {
+        filter: String,
+        state_filter: String,
+        prs: Vec<ctrlgit_core::PullRequestItem>,
+        provider: ctrlgit_core::ForgeProvider,
+    },
     AddSubmodule {
         url: String,
         path: String,
@@ -797,6 +803,8 @@ pub struct CtrlGitApp {
     /// The outcome of **Forget Saved Credentials**, from the thread that talks to the keychain.
     credentials_forgotten_tx: crossbeam_channel::Sender<Result<(), String>>,
     credentials_forgotten_rx: crossbeam_channel::Receiver<Result<(), String>>,
+    pub pull_requests_tx: crossbeam_channel::Sender<(ctrlgit_core::ForgeProvider, Result<Vec<ctrlgit_core::PullRequestItem>, String>)>,
+    pub pull_requests_rx: crossbeam_channel::Receiver<(ctrlgit_core::ForgeProvider, Result<Vec<ctrlgit_core::PullRequestItem>, String>)>,
 }
 
 impl CtrlGitApp {
@@ -887,6 +895,7 @@ impl CtrlGitApp {
         let (import_settings_pick_tx, import_settings_pick_rx) = unbounded();
         let (git_executable_pick_tx, git_executable_pick_rx) = unbounded();
         let (credentials_forgotten_tx, credentials_forgotten_rx) = unbounded();
+        let (pull_requests_tx, pull_requests_rx) = unbounded();
 
         let clone_dir = if !config.clone_default_folder.trim().is_empty() {
             Some(PathBuf::from(config.clone_default_folder.trim()))
@@ -1101,6 +1110,8 @@ impl CtrlGitApp {
             git_executable_pick_rx,
             credentials_forgotten_tx,
             credentials_forgotten_rx,
+            pull_requests_tx,
+            pull_requests_rx,
         };
 
         if !root_str.is_empty() {
@@ -1394,6 +1405,51 @@ impl CtrlGitApp {
             index: false,
             check_result: None,
         });
+    }
+
+    pub fn open_pull_requests_modal(&mut self) {
+        let provider = self.sidebar_state.forge_provider;
+        let prs = self.sidebar_state.pull_requests.clone();
+        self.prompt_modal = Some(PromptModal::PullRequests {
+            filter: String::new(),
+            state_filter: "OPEN".to_string(),
+            prs,
+            provider,
+        });
+        if self.sidebar_state.pull_requests.is_empty() && !self.sidebar_state.pull_requests_loading {
+            self.load_pull_requests_async();
+        }
+    }
+
+    pub fn load_pull_requests_async(&mut self) {
+        if self.repo_root.is_empty() {
+            return;
+        }
+        let root = self.repo_root.clone();
+        let provider = if let Some(state) = &self.repo_state {
+            ctrlgit_core::detect_forge_from_remotes(&state.remote_details)
+        } else {
+            ctrlgit_core::detect_repo_forge(&root)
+        };
+        self.sidebar_state.forge_provider = provider;
+        if provider == ctrlgit_core::ForgeProvider::None {
+            self.sidebar_state.pull_requests.clear();
+            self.sidebar_state.pull_requests_loading = false;
+            self.sidebar_state.pull_requests_error = None;
+            return;
+        }
+        self.sidebar_state.pull_requests_loading = true;
+        self.sidebar_state.pull_requests_error = None;
+        let tx = self.pull_requests_tx.clone();
+        let ctx = self.repaint.clone();
+        std::thread::Builder::new()
+            .name("ctrlgit-pull-requests".into())
+            .spawn(move || {
+                let res = ctrlgit_core::list_pull_requests(&root, provider, "all");
+                let _ = tx.send((provider, res));
+                ctx.request_repaint();
+            })
+            .ok();
     }
 
     pub fn open_add_remote(&mut self) {
@@ -2823,6 +2879,12 @@ impl CtrlGitApp {
                 let tree_ish = self.repo_state.as_ref().and_then(|r| r.branch.clone()).unwrap_or_else(|| "HEAD".to_string());
                 self.open_export_archive_prompt(&tree_ish);
             }
+            PaletteCommand::CheckoutPullRequest => {
+                self.open_pull_requests_modal();
+            }
+            PaletteCommand::RefreshPullRequests => {
+                self.load_pull_requests_async();
+            }
         }
     }
 
@@ -4030,6 +4092,9 @@ impl CtrlGitApp {
 
     fn refresh_state_with_status(&mut self, announce: bool) {
         self.start_refresh(announce, true);
+        if self.sidebar_state.forge_provider != ctrlgit_core::ForgeProvider::None {
+            self.load_pull_requests_async();
+        }
     }
 
     /// Cheap refresh for timers, the file watcher and focus changes: rebuilds history only
@@ -4543,6 +4608,10 @@ impl CtrlGitApp {
         self.sidebar_state.cached_tree = None;
         self.sidebar_state.repo_files.clear();
         self.sidebar_state.expanded_folders.clear();
+        self.sidebar_state.pull_requests.clear();
+        self.sidebar_state.pull_requests_loading = false;
+        self.sidebar_state.pull_requests_error = None;
+        self.sidebar_state.forge_provider = ctrlgit_core::ForgeProvider::None;
         self.graph_state.invalidate_cache();
         self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
         self.commit_limit = self.config.initial_load_commits as usize;
@@ -5177,6 +5246,25 @@ impl eframe::App for CtrlGitApp {
             ctx.request_repaint();
         }
 
+        while let Ok((provider, res)) = self.pull_requests_rx.try_recv() {
+            self.sidebar_state.pull_requests_loading = false;
+            self.sidebar_state.forge_provider = provider;
+            match res {
+                Ok(prs) => {
+                    self.sidebar_state.pull_requests = prs.clone();
+                    self.sidebar_state.pull_requests_error = None;
+                    if let Some(PromptModal::PullRequests { prs: modal_prs, provider: modal_prov, .. }) = &mut self.prompt_modal {
+                        *modal_prs = prs;
+                        *modal_prov = provider;
+                    }
+                }
+                Err(e) => {
+                    self.sidebar_state.pull_requests_error = Some(e);
+                }
+            }
+            ctx.request_repaint();
+        }
+
         while let Ok((epoch, root, result, announce)) = self.refresh_rx.try_recv() {
             if epoch != self.refresh_epoch || root != self.repo_root {
                 continue;
@@ -5254,6 +5342,15 @@ impl eframe::App for CtrlGitApp {
                 };
                 self.follow_vanished_selection(&new_state);
                 let selected_diff_error = self.refresh_selected_working_diff(&new_state);
+                let detected_forge = ctrlgit_core::detect_forge_from_remotes(&new_state.remote_details);
+                if self.sidebar_state.forge_provider != detected_forge {
+                    self.sidebar_state.forge_provider = detected_forge;
+                    if detected_forge != ctrlgit_core::ForgeProvider::None {
+                        self.load_pull_requests_async();
+                    } else {
+                        self.sidebar_state.pull_requests.clear();
+                    }
+                }
                 self.repo_state = Some(new_state);
                 self.maybe_auto_open_conflict_view();
                 if let Some(status) = self.status_after_refresh.take() {
@@ -6555,6 +6652,31 @@ impl eframe::App for CtrlGitApp {
                             }
                             SidebarAction::OpenFile(path) => {
                                 self.open_editor_file(path);
+                            }
+                            SidebarAction::CheckoutPullRequest(number) => {
+                                let provider = self.sidebar_state.forge_provider;
+                                self.queue_local_job(
+                                    &format!("Checking out PR #{}", number),
+                                    None,
+                                    move |root| {
+                                        ctrlgit_core::checkout_pull_request(root, provider, number)
+                                            .map(|msg| format!("Checked out PR #{}: {}", number, msg))
+                                            .map_err(|e| format!("Failed to checkout PR #{}: {}", number, e))
+                                    },
+                                );
+                            }
+                            SidebarAction::RefreshPullRequests => {
+                                self.load_pull_requests_async();
+                            }
+                            SidebarAction::OpenPullRequestsModal => {
+                                self.open_pull_requests_modal();
+                            }
+                            SidebarAction::ViewPullRequestWeb(url) => {
+                                let _ = open::that_detached(&url);
+                            }
+                            SidebarAction::CopyPullRequestUrl(url) => {
+                                ctx.copy_text(url);
+                                self.set_status("PR URL copied to clipboard");
                             }
                         }
                     }
@@ -8293,6 +8415,10 @@ fn render_prompt_modal(
             PromptModal::ExportPatch { .. } => "Export Patch",
             PromptModal::ApplyPatch { .. } => "Apply Patch from File",
             PromptModal::ExportArchive { .. } => "Export Archive",
+            PromptModal::PullRequests { provider, .. } => match provider {
+                ctrlgit_core::ForgeProvider::GitLab => "GitLab Merge Requests",
+                _ => "GitHub Pull Requests",
+            },
             PromptModal::AddSubmodule { .. } => "Add Submodule",
             PromptModal::DeinitSubmoduleConfirm { .. } => "Deinitialize Submodule",
             PromptModal::CreateBranch { .. } => "Create Branch",
@@ -8346,12 +8472,15 @@ fn render_prompt_modal(
 
         let is_resolver = matches!(m, PromptModal::ConflictResolver { .. });
         let is_locally_ignored = matches!(m, PromptModal::LocallyIgnoredFiles { .. });
-        let prompt_w = if is_locally_ignored { 560.0 } else { 440.0 };
+        let is_pr_modal = matches!(m, PromptModal::PullRequests { .. });
+        let prompt_w = if is_pr_modal { 640.0 } else if is_locally_ignored { 560.0 } else { 440.0 };
         egui::Window::new(title)
             .collapsible(false)
-            .resizable(is_resolver || is_locally_ignored)
+            .resizable(is_resolver || is_locally_ignored || is_pr_modal)
             .default_size(if is_resolver {
                 vec2(1000.0, 760.0)
+            } else if is_pr_modal {
+                vec2(640.0, 440.0)
             } else if is_locally_ignored {
                 vec2(580.0, 380.0)
             } else {
@@ -8360,7 +8489,7 @@ fn render_prompt_modal(
             .min_width(if is_resolver { 820.0 } else { prompt_w })
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
             // Long branch or path names wrap instead of widening the dialog past its buttons.
-            .max_width(if is_resolver { f32::INFINITY } else { prompt_w })
+            .max_width(if is_resolver || is_pr_modal { f32::INFINITY } else { prompt_w })
             .show(ctx, |ui| {
                 if is_resolver {
                     ui.set_min_width(820.0);
@@ -10019,6 +10148,172 @@ Commits on your local branches will not be affected."
                                             .map(|p| format!("Exported archive to {}", p.display()))
                                             .map_err(|e| format!("Failed to export archive: {e}"))
                                     }));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::PullRequests { filter, state_filter, prs, provider } => {
+                        let is_gitlab = *provider == ctrlgit_core::ForgeProvider::GitLab;
+                        let item_title = if is_gitlab { "Merge Request" } else { "Pull Request" };
+                        let cli_tool = provider.cli_name();
+
+                        ui.horizontal(|ui| {
+                            ui.label("Filter:");
+                            let filter_resp = ui.add(
+                                egui::TextEdit::singleline(filter)
+                                    .hint_text("Search by #number, title, author, branch...")
+                                    .desired_width(ui.available_width() - 80.0)
+                            );
+                            if focus_now {
+                                filter_resp.request_focus();
+                            }
+                            if ui.button("Clear").clicked() {
+                                filter.clear();
+                            }
+                        });
+
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("State:").color(text_dim()).font(font_small()));
+                            for state_opt in ["OPEN", "MERGED", "CLOSED", "ALL"] {
+                                let is_active = state_filter == state_opt;
+                                if ui.selectable_label(is_active, state_opt).clicked() {
+                                    *state_filter = state_opt.to_string();
+                                }
+                            }
+                        });
+
+                        ui.separator();
+
+                        let filter_lower = filter.trim().to_lowercase();
+                        let filtered_prs: Vec<_> = prs.iter().filter(|pr| {
+                            let matches_state = match state_filter.as_str() {
+                                "OPEN" => matches!(pr.state, ctrlgit_core::PullRequestState::Open),
+                                "MERGED" => matches!(pr.state, ctrlgit_core::PullRequestState::Merged),
+                                "CLOSED" => matches!(pr.state, ctrlgit_core::PullRequestState::Closed),
+                                _ => true,
+                            };
+                            if !matches_state {
+                                return false;
+                            }
+                            if filter_lower.is_empty() {
+                                return true;
+                            }
+                            let num_str = format!("#{}", pr.number);
+                            let bare_num = pr.number.to_string();
+                            pr.title.to_lowercase().contains(&filter_lower)
+                                || pr.author.to_lowercase().contains(&filter_lower)
+                                || pr.head_ref.to_lowercase().contains(&filter_lower)
+                                || pr.base_ref.to_lowercase().contains(&filter_lower)
+                                || num_str.contains(&filter_lower)
+                                || bare_num == filter_lower
+                        }).collect();
+
+                        if filtered_prs.is_empty() {
+                            ui.add_space(20.0);
+                            ui.vertical_centered(|ui| {
+                                if prs.is_empty() {
+                                    ui.label(egui::RichText::new(format!("No {item_title}s loaded.")).color(text_dim()));
+                                    ui.label(egui::RichText::new(format!("Ensure `{cli_tool}` is installed and authenticated, and remotes are configured.")).font(font_small()).color(text_dim()));
+                                } else {
+                                    ui.label(egui::RichText::new(format!("No {item_title}s match the active filter.")).color(text_dim()));
+                                }
+                            });
+                            ui.add_space(20.0);
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .max_height(340.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    for pr in &filtered_prs {
+                                        ui.horizontal(|ui| {
+                                            let (badge_txt, badge_color) = match pr.state {
+                                                ctrlgit_core::PullRequestState::Open => {
+                                                    if pr.is_draft {
+                                                        ("DRAFT", text_dim())
+                                                    } else {
+                                                        ("OPEN", success())
+                                                    }
+                                                }
+                                                ctrlgit_core::PullRequestState::Merged => ("MERGED", purple()),
+                                                ctrlgit_core::PullRequestState::Closed => ("CLOSED", danger()),
+                                            };
+
+                                            ui.label(
+                                                egui::RichText::new(format!("[{badge_txt}]"))
+                                                    .font(font_small())
+                                                    .color(badge_color)
+                                                    .strong()
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(format!("#{}", pr.number))
+                                                    .font(font_small())
+                                                    .color(accent())
+                                                    .strong()
+                                            );
+                                            ui.label(egui::RichText::new(&pr.title).color(text_primary()).strong());
+
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if !pr.url.is_empty() {
+                                                    if ui.small_button("Web").on_hover_text("Open in Web Browser").clicked() {
+                                                        let _ = open::that_detached(&pr.url);
+                                                    }
+                                                    if ui.small_button("Copy").on_hover_text("Copy URL").clicked() {
+                                                        ctx.copy_text(pr.url.clone());
+                                                        status_update = Some("URL copied to clipboard".to_string());
+                                                    }
+                                                }
+                                                if ui.small_button("Checkout").on_hover_text(format!("Checkout branch '{}'", pr.head_ref)).clicked() {
+                                                    let num = pr.number;
+                                                    let prov = *provider;
+                                                    *run = DialogRun::job(queue(format!("Checking out {item_title} #{num}"), None, move |root| {
+                                                        ctrlgit_core::checkout_pull_request(root, prov, num)
+                                                            .map(|msg| format!("Checked out #{num}: {msg}"))
+                                                            .map_err(|e| format!("Failed to checkout #{num}: {e}"))
+                                                    }));
+                                                    close = true;
+                                                }
+                                            });
+                                        });
+
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(20.0);
+                                            ui.label(
+                                                egui::RichText::new(format!("{} -> {}", pr.head_ref, pr.base_ref))
+                                                    .font(font_small())
+                                                    .monospace()
+                                                    .color(text_dim())
+                                            );
+                                            if !pr.author.is_empty() {
+                                                ui.label(
+                                                    egui::RichText::new(format!("by {}", pr.author))
+                                                        .font(font_small())
+                                                        .color(text_dim())
+                                                );
+                                            }
+                                            if !pr.updated_at.is_empty() {
+                                                ui.label(
+                                                    egui::RichText::new(format!("updated {}", pr.updated_at))
+                                                        .font(font_small())
+                                                        .color(text_dim())
+                                                );
+                                            }
+                                        });
+                                        ui.separator();
+                                    }
+                                });
+                        }
+
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("Showing {} of {} {item_title}(s)", filtered_prs.len(), prs.len()))
+                                    .font(font_small())
+                                    .color(text_dim())
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("Close").clicked() {
                                     close = true;
                                 }
                             });

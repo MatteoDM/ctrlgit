@@ -8257,3 +8257,91 @@ fn e2e_export_import_patch_and_archive() {
         assert_eq!(fs::read_to_string(repo.join("file2.txt")).unwrap(), "awesome feature\n");
     });
 }
+
+
+#[test]
+fn e2e_forge_pull_requests_listing_and_checkout() {
+    run_isolated("e2e_forge_pull_requests_listing_and_checkout", |area| {
+        let repo = area.join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Tester"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+
+        fs::write(repo.join("file1.txt"), "hello world\n").unwrap();
+        git(&repo, &["add", "file1.txt"]);
+        git(&repo, &["commit", "-qm", "initial commit"]);
+
+        fs::write(repo.join("uncommitted.txt"), "work in progress\n").unwrap();
+
+        let mut d = Driver::open(&repo);
+        d.settle();
+
+        // Populate mock pull requests and forge provider
+        d.app.sidebar_state.forge_provider = ctrlgit_core::ForgeProvider::GitHub;
+        d.app.sidebar_state.pull_requests_loading = false;
+        d.app.sidebar_state.pull_requests_error = None;
+        d.app.sidebar_state.pull_requests = vec![
+            ctrlgit_core::PullRequestItem {
+                number: 42,
+                title: "Add awesome feature".to_string(),
+                head_ref: "feature/awesome".to_string(),
+                base_ref: "main".to_string(),
+                author: "alice".to_string(),
+                state: ctrlgit_core::PullRequestState::Open,
+                url: "https://github.com/example/repo/pull/42".to_string(),
+                updated_at: "2 hours ago".to_string(),
+                is_draft: false,
+            },
+            ctrlgit_core::PullRequestItem {
+                number: 101,
+                title: "Fix nasty bug".to_string(),
+                head_ref: "fix/bug-101".to_string(),
+                base_ref: "main".to_string(),
+                author: "bob".to_string(),
+                state: ctrlgit_core::PullRequestState::Merged,
+                url: "https://github.com/example/repo/pull/101".to_string(),
+                updated_at: "yesterday".to_string(),
+                is_draft: false,
+            },
+        ];
+
+        // 1. Sidebar section rendering
+        d.app.sidebar_state.pull_requests_open = true;
+        d.settle();
+        assert!(d.has("PULL REQUESTS"), "expected PULL REQUESTS sidebar section header");
+        assert!(d.has("#42: Add awesome feature"), "expected PR #42 in sidebar");
+        assert!(d.has("#101: Fix nasty bug"), "expected PR #101 in sidebar");
+
+        // 2. Open Pull Requests modal via command palette
+        d.app.execute_palette_command(crate::modals::command_palette::PaletteCommand::CheckoutPullRequest);
+        d.settle();
+        assert!(d.has("GitHub Pull Requests"), "expected GitHub Pull Requests modal title");
+        assert!(d.has("#42"), "expected #42 badge in modal");
+        assert!(d.has("Add awesome feature"), "expected PR title in modal");
+        assert!(d.has("by alice"), "expected author alice in modal");
+        assert!(d.has("feature/awesome -> main"), "expected ref flow in modal");
+
+        // 3. Test filtering inside modal
+        if let Some(crate::app::PromptModal::PullRequests { ref mut filter, .. }) = d.app.prompt_modal {
+            *filter = "awesome".to_string();
+        }
+        d.settle();
+        assert!(d.has("Add awesome feature"), "matching PR should remain visible");
+        assert!(!d.has("Fix nasty bug"), "non-matching PR should be filtered out");
+
+        // 4. Test state filter chips
+        if let Some(crate::app::PromptModal::PullRequests { ref mut filter, ref mut state_filter, .. }) = d.app.prompt_modal {
+            filter.clear();
+            *state_filter = "MERGED".to_string();
+        }
+        d.settle();
+        assert!(d.has("Fix nasty bug"), "merged PR should be visible");
+        assert!(!d.has("Add awesome feature"), "open PR should be hidden under MERGED filter");
+
+        // 5. Click Close button
+        d.click_label("Close");
+        d.settle();
+        assert!(d.app.prompt_modal.is_none(), "modal should be closed");
+    });
+}

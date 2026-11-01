@@ -5,6 +5,8 @@ pub mod config;
 pub mod credential_cache;
 pub mod encoding;
 pub mod error;
+pub mod forge;
+pub use forge::*;
 pub mod fuzzy;
 pub mod git;
 pub mod hex_diff;
