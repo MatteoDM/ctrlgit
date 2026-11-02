@@ -81,6 +81,29 @@ pub struct ImageEntry {
     pub texture: TextureHandle,
 }
 
+/// One side of an image diff decoded on a worker thread, with its file's size in bytes;
+/// `None` when that side has no file (added or deleted).
+type Decoded = Option<Result<(ColorImage, usize), String>>;
+
+fn decode_side(bytes: Option<&[u8]>, is_svg: bool) -> Decoded {
+    bytes.map(|bytes| decode_image(bytes, is_svg).map(|image| (image, bytes.len())))
+}
+
+/// Uploads a decoded side as a texture.
+fn upload(ctx: &egui::Context, name: &str, decoded: Decoded) -> Option<Result<ImageEntry, String>> {
+    decoded.map(|side| {
+        side.map(|(color_img, byte_size)| {
+            let size = color_img.size;
+            ImageEntry {
+                width: size[0],
+                height: size[1],
+                byte_size,
+                texture: ctx.load_texture(name, color_img, TextureOptions::LINEAR),
+            }
+        })
+    })
+}
+
 /// Modes of visual image diffing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ImageDiffMode {
@@ -121,6 +144,8 @@ pub struct ImageDiffState {
     pub current_key: Option<String>,
     pub old_image: Option<Result<ImageEntry, String>>,
     pub new_image: Option<Result<ImageEntry, String>>,
+    /// The images being read and decoded on a thread ([`Self::load`]), with their key.
+    pending: Option<(String, crossbeam_channel::Receiver<(Decoded, Decoded)>)>,
 }
 
 impl Default for ImageDiffState {
@@ -133,6 +158,7 @@ impl Default for ImageDiffState {
             current_key: None,
             old_image: None,
             new_image: None,
+            pending: None,
         }
     }
 }
@@ -143,6 +169,51 @@ impl ImageDiffState {
         self.current_key = None;
         self.old_image = None;
         self.new_image = None;
+        self.pending = None;
+    }
+
+    /// Whether the images shown, or being read, are those of `key`.
+    pub fn is_for(&self, key: &str) -> bool {
+        self.current_key.as_deref() == Some(key) || self.pending.as_ref().is_some_and(|(k, _)| k == key)
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Reads (`read`: git, the disk) and decodes the images of `key` on a thread, never on the
+    /// UI thread: a large PNG takes long to decode, and each version is a `git show`. The
+    /// viewer shows a spinner until [`Self::poll`] receives them; a newer key drops the answer.
+    pub fn load<F>(&mut self, ctx: &egui::Context, key: String, is_svg: bool, read: F)
+    where
+        F: FnOnce() -> (Option<Vec<u8>>, Option<Vec<u8>>) + Send + 'static,
+    {
+        self.reset_cache();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new().name("ctrlgit-image-diff".into()).spawn(move || {
+            let (old, new) = read();
+            let decoded = (decode_side(old.as_deref(), is_svg), decode_side(new.as_deref(), is_svg));
+            let _ = tx.send(decoded);
+            ctx.request_repaint();
+        });
+        match spawned {
+            Ok(_) => self.pending = Some((key, rx)),
+            Err(e) => {
+                self.old_image = Some(Err(format!("Could not read the image: {e}")));
+                self.current_key = Some(key);
+            }
+        }
+    }
+
+    /// Takes the images [`Self::load`] read, once they are decoded.
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        let Some((_, rx)) = &self.pending else { return };
+        let Ok((old, new)) = rx.try_recv() else { return };
+        let Some((key, _)) = self.pending.take() else { return };
+        self.old_image = upload(ctx, "image_diff_before", old);
+        self.new_image = upload(ctx, "image_diff_after", new);
+        self.current_key = Some(key);
     }
 
     /// Loads and decodes Old and New images into GPU textures when the key changes.
@@ -158,44 +229,16 @@ impl ImageDiffState {
             return;
         }
 
-        self.old_image = old_bytes.map(|bytes| {
-            let color_img = decode_image(bytes, is_svg)?;
-            let size = color_img.size;
-            let texture = ctx.load_texture(
-                "image_diff_before",
-                color_img,
-                TextureOptions::LINEAR,
-            );
-            Ok(ImageEntry {
-                width: size[0],
-                height: size[1],
-                byte_size: bytes.len(),
-                texture,
-            })
-        });
-
-        self.new_image = new_bytes.map(|bytes| {
-            let color_img = decode_image(bytes, is_svg)?;
-            let size = color_img.size;
-            let texture = ctx.load_texture(
-                "image_diff_after",
-                color_img,
-                TextureOptions::LINEAR,
-            );
-            Ok(ImageEntry {
-                width: size[0],
-                height: size[1],
-                byte_size: bytes.len(),
-                texture,
-            })
-        });
-
+        self.pending = None;
+        self.old_image = upload(ctx, "image_diff_before", decode_side(old_bytes, is_svg));
+        self.new_image = upload(ctx, "image_diff_after", decode_side(new_bytes, is_svg));
         self.current_key = Some(key);
     }
 
     /// Renders the visual image diff viewer in the provided egui UI area.
     pub fn render(&mut self, ui: &mut Ui, file_path: &str) {
         let _ = is_svg_path(file_path);
+        self.poll(ui.ctx());
 
         // 1. Control Toolbar (Mode selector, metadata chips, fit toggle)
         ui.horizontal(|ui| {
@@ -371,6 +414,10 @@ impl ImageDiffState {
         );
 
         let painter = ui.painter().with_clip_rect(viewport_rect);
+        if self.is_loading() {
+            painter.text(viewport_rect.center(), Align2::CENTER_CENTER, "Loading images…", font_heading(), text_dim());
+            return;
+        }
 
         // Handle swipe dragging interaction before borrowing images
         if self.mode == ImageDiffMode::Swipe && (response.dragged() || response.clicked()) {
@@ -699,6 +746,34 @@ mod tests {
         let img = decode_image(svg, true).expect("should decode valid svg");
         assert_eq!(img.size[0], 20);
         assert_eq!(img.size[1], 20);
+    }
+
+    #[test]
+    fn images_are_read_and_decoded_on_a_thread_and_a_newer_file_wins() {
+        let ctx = egui::Context::default();
+        let svg = |side: u32| {
+            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}"><rect width="{side}" height="{side}" fill="red"/></svg>"#)
+                .into_bytes()
+        };
+        let mut state = ImageDiffState::default();
+        let (old, new) = (svg(10), svg(20));
+        state.load(&ctx, "old".into(), true, move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            (Some(old), Some(new))
+        });
+        let (old, new) = (svg(30), svg(40));
+        state.load(&ctx, "new".into(), true, move || (Some(old), Some(new)));
+        assert!(state.is_for("new") && !state.is_for("old"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while state.is_loading() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            state.poll(&ctx);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        state.poll(&ctx);
+        assert_eq!(state.current_key.as_deref(), Some("new"));
+        let width = |side: &Option<Result<ImageEntry, String>>| side.as_ref().unwrap().as_ref().unwrap().width;
+        assert_eq!((width(&state.old_image), width(&state.new_image)), (30, 40));
     }
 
     #[test]

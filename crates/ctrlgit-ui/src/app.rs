@@ -330,6 +330,9 @@ pub enum JobFollowUp {
     Commit { summary: String, description: String },
     /// Open this repository: a submodule cloned so that it could be opened.
     OpenRepository { path: String },
+    /// An LFS command from the Settings page: the page says how it went and reads the LFS
+    /// state again, whether it worked or not.
+    LfsSettings(crate::settings::LfsAction),
 }
 
 /// What a dialog asks the app to run once it closes, so git never runs on the UI thread.
@@ -429,6 +432,7 @@ fn delete_branch_job(name: &str) -> Option<QueuedJob> {
 }
 
 /// (repository root, job result, follow-up) from the local Git worker.
+type TagDetailAnswer = (String, String, Result<ctrlgit_core::types::TagDetail, String>);
 type LocalJobResult = (String, Result<String, String>, Option<JobFollowUp>);
 
 /// (request id, repository root, commit hash, detail or error) from a background load.
@@ -857,6 +861,10 @@ pub struct CtrlGitApp {
     /// The server's Git LFS locks (`git lfs locks`), read on a thread for the locks dialog.
     lfs_locks_tx: crossbeam_channel::Sender<(String, Result<Vec<ctrlgit_core::ops::LfsLock>, String>)>,
     lfs_locks_rx: crossbeam_channel::Receiver<(String, Result<Vec<ctrlgit_core::ops::LfsLock>, String>)>,
+    /// A tag's details for the Tag Details dialog, read on a thread (`git verify-tag` runs gpg,
+    /// which may ask a keyserver): the repository, the tag and what was read.
+    tag_detail_tx: crossbeam_channel::Sender<TagDetailAnswer>,
+    tag_detail_rx: crossbeam_channel::Receiver<TagDetailAnswer>,
 }
 
 type SignatureAnswer = (String, Vec<String>, Result<Vec<(String, ctrlgit_core::types::SignatureStatus)>, String>);
@@ -960,6 +968,7 @@ impl CtrlGitApp {
         let (ai_commit_tx, ai_commit_rx) = unbounded();
         let (signature_tx, signature_rx) = unbounded();
         let (lfs_locks_tx, lfs_locks_rx) = unbounded();
+        let (tag_detail_tx, tag_detail_rx) = unbounded();
 
         let clone_dir = if !config.clone_default_folder.trim().is_empty() {
             Some(PathBuf::from(config.clone_default_folder.trim()))
@@ -1192,6 +1201,8 @@ impl CtrlGitApp {
             signature_in_flight: false,
             lfs_locks_tx,
             lfs_locks_rx,
+            tag_detail_tx,
+            tag_detail_rx,
         };
 
         if !root_str.is_empty() {
@@ -1415,17 +1426,11 @@ impl CtrlGitApp {
             self.inspector_state.is_staged
         );
 
-        if self.image_diff_state.current_key.as_deref() != Some(&key) {
-            let (old_bytes, new_bytes) =
-                read_diff_images_raw_bytes(&self.repo_root, &diff_source, file);
-            let is_svg = is_svg_path(&file.path);
-            self.image_diff_state.update_images(
-                ui.ctx(),
-                key,
-                old_bytes.as_deref(),
-                new_bytes.as_deref(),
-                is_svg,
-            );
+        if !self.image_diff_state.is_for(&key) {
+            let (root, file_change) = (self.repo_root.clone(), file.clone());
+            self.image_diff_state.load(ui.ctx(), key, is_svg_path(&file.path), move || {
+                read_diff_images_raw_bytes(&root, &diff_source, &file_change)
+            });
         }
 
         self.image_diff_state.render(ui, &file.path);
@@ -1461,14 +1466,11 @@ impl CtrlGitApp {
             self.inspector_state.is_staged
         );
 
-        if self.hex_diff_state.current_key.as_deref() != Some(&key) {
-            let (old_bytes, new_bytes) =
-                read_diff_images_raw_bytes(&self.repo_root, &diff_source, file);
-            self.hex_diff_state.update_diff(
-                key,
-                old_bytes.as_deref(),
-                new_bytes.as_deref(),
-            );
+        if !self.hex_diff_state.is_for(&key) {
+            let (root, file_change) = (self.repo_root.clone(), file.clone());
+            self.hex_diff_state.load(ui.ctx(), key, move || {
+                read_diff_images_raw_bytes(&root, &diff_source, &file_change)
+            });
         }
 
         let is_split = self.inspector_state.diff_mode == DiffMode::SideBySide;
@@ -1601,6 +1603,26 @@ impl CtrlGitApp {
             .spawn(move || {
                 let res = ctrlgit_core::ops::lfs_locks(&root).map_err(|e| e.to_string());
                 let _ = tx.send((root, res));
+                repaint.request_repaint();
+            })
+            .ok();
+    }
+
+    /// Opens the Tag Details dialog once the tag is read: checking its signature runs gpg,
+    /// never on the UI thread.
+    fn open_tag_detail(&mut self, name: String) {
+        if self.repo_root.is_empty() {
+            return;
+        }
+        self.set_status(format!("Reading tag '{name}'…"));
+        let root = self.repo_root.clone();
+        let tx = self.tag_detail_tx.clone();
+        let repaint = self.repaint.clone();
+        std::thread::Builder::new()
+            .name("ctrlgit-tag-detail".into())
+            .spawn(move || {
+                let res = ctrlgit_core::ops::read_tag_detail(&root, &name).map_err(|e| e.to_string());
+                let _ = tx.send((root, name, res));
                 repaint.request_repaint();
             })
             .ok();
@@ -3094,27 +3116,9 @@ impl CtrlGitApp {
             PaletteCommand::ViewLfsLocks => {
                 self.open_lfs_locks();
             }
-            PaletteCommand::LfsPrune => {
-                self.queue_local_job("Pruning local Git LFS objects", None, move |root| {
-                    ctrlgit_core::ops::lfs_prune(root, true)
-                        .map(|out| if out.trim().is_empty() { "LFS cache pruned (no unreferenced objects)".to_string() } else { format!("LFS prune complete: {out}") })
-                        .map_err(|e| format!("LFS prune error: {e}"))
-                });
-            }
-            PaletteCommand::LfsPull => {
-                self.queue_local_job("Pulling Git LFS files", None, move |root| {
-                    ctrlgit_core::ops::lfs_pull(root)
-                        .map(|out| if out.trim().is_empty() { "LFS pull completed".to_string() } else { format!("LFS pull: {out}") })
-                        .map_err(|e| format!("LFS pull error: {e}"))
-                });
-            }
-            PaletteCommand::LfsFetchAll => {
-                self.queue_local_job("Fetching all Git LFS objects", None, move |root| {
-                    ctrlgit_core::ops::lfs_fetch_all(root)
-                        .map(|out| if out.trim().is_empty() { "LFS fetch all completed".to_string() } else { format!("LFS fetch: {out}") })
-                        .map_err(|e| format!("LFS fetch error: {e}"))
-                });
-            }
+            PaletteCommand::LfsPrune => self.queue_lfs_action(crate::settings::LfsAction::Prune, None),
+            PaletteCommand::LfsPull => self.queue_lfs_action(crate::settings::LfsAction::Pull, None),
+            PaletteCommand::LfsFetchAll => self.queue_lfs_action(crate::settings::LfsAction::FetchAll, None),
             PaletteCommand::LfsOpenSettings => {
                 self.settings_state.active_category = crate::settings::SettingsCategory::GitLfs;
                 self.settings_state.search_query.clear();
@@ -3874,7 +3878,8 @@ impl CtrlGitApp {
 
     /// Queues a local Git job on the serial worker. The window stays responsive; the status bar
     /// shows `label…` until it finishes, then the repository is refreshed.
-    fn queue_local_job<F>(&mut self, label: &str, follow_up: Option<JobFollowUp>, job: F)
+    /// Returns whether the job was queued.
+    fn queue_local_job<F>(&mut self, label: &str, follow_up: Option<JobFollowUp>, job: F) -> bool
     where
         F: FnOnce(&str) -> Result<String, String> + Send + 'static,
     {
@@ -3888,6 +3893,18 @@ impl CtrlGitApp {
         {
             self.local_jobs_pending -= 1;
             self.set_status(format!("Could not start {label}"));
+            return false;
+        }
+        true
+    }
+
+    /// Queues a Git LFS command, from the palette or (with its follow-up) the Settings page.
+    fn queue_lfs_action(&mut self, action: crate::settings::LfsAction, follow_up: Option<JobFollowUp>) {
+        let label = action.label();
+        let settings = matches!(follow_up, Some(JobFollowUp::LfsSettings(_)));
+        let done = action.clone();
+        if !self.queue_local_job(&label, follow_up, move |root| action.run(root)) && settings {
+            self.settings_state.lfs_action_done(&done, &Err(format!("Could not start {label}")));
         }
     }
 
@@ -3962,6 +3979,7 @@ impl CtrlGitApp {
             JobFollowUp::DeleteBranch { .. } => {}
             JobFollowUp::OpenRepository { path } => self.open_repository(path),
             JobFollowUp::Undone => self.redo_available = true,
+            JobFollowUp::LfsSettings(_) => {}
             JobFollowUp::Commit { .. } => {
                 // Amend applies to one commit, as in other GUIs: the next one is a new commit.
                 self.inspector_state.amend = false;
@@ -5281,7 +5299,6 @@ impl CtrlGitApp {
         action: SidebarAction,
         next_open_repo: &mut Option<String>,
     ) {
-        let repo_root = self.repo_root.clone();
                         match action {
                             SidebarAction::SelectCommit(hash) => {
                                 self.inspector_state.selected_file = None;
@@ -5303,16 +5320,7 @@ impl CtrlGitApp {
                                     sign: false,
                                 });
                             }
-                            SidebarAction::ViewTagDetails(name) => {
-                                match ctrlgit_core::ops::read_tag_detail(&repo_root, &name) {
-                                    Ok(detail) => self.prompt_modal = Some(PromptModal::TagDetail(detail)),
-                                    Err(e) => {
-                                        self.queue_local_job(&format!("Reading tag '{name}'"), None, move |_| {
-                                            Err(format!("Failed to read tag details: {e}"))
-                                        });
-                                    }
-                                }
-                            }
+                            SidebarAction::ViewTagDetails(name) => self.open_tag_detail(name),
                             SidebarAction::SoloRemoteBranch(branch) => {
                                 self.set_solo(Some(crate::branch_menu::remote_solo_ref(&branch)));
                             }
@@ -6467,11 +6475,17 @@ impl eframe::App for CtrlGitApp {
             self.local_jobs_pending = self.local_jobs_pending.saturating_sub(1);
             if root != self.repo_root {
                 // A job queued before switching repository: a failure there is still reported.
+                if let Some(JobFollowUp::LfsSettings(action)) = &follow_up {
+                    self.settings_state.lfs_action_done(action, &result);
+                }
                 if let Err(message) = result {
                     self.set_status(format!("{message} (in {})", repo_display_name(&root)));
                 }
                 self.repo_cache.retain(|cached| cached.root != root);
                 continue;
+            }
+            if let Some(JobFollowUp::LfsSettings(action)) = &follow_up {
+                self.settings_state.lfs_action_done(action, &result);
             }
             match (result, follow_up) {
                 (Err(message), Some(JobFollowUp::DeleteBranch { name }))
@@ -6627,6 +6641,19 @@ impl eframe::App for CtrlGitApp {
                     self.prompt_modal = Some(PromptModal::LfsLocks { locks });
                 }
                 Err(e) => self.set_status(format!("Could not read Git LFS locks: {e}")),
+            }
+        }
+
+        while let Ok((root, name, res)) = self.tag_detail_rx.try_recv() {
+            if root != self.repo_root {
+                continue;
+            }
+            match res {
+                Ok(detail) => {
+                    self.set_status(format!("Read tag '{name}'"));
+                    self.prompt_modal = Some(PromptModal::TagDetail(detail));
+                }
+                Err(e) => self.set_status(format!("Failed to read tag details: {e}")),
             }
         }
 
@@ -9340,16 +9367,7 @@ impl eframe::App for CtrlGitApp {
                                 GraphAction::ExportWorkingPatch(staged) => {
                                     self.open_export_working_patch_prompt(staged);
                                 }
-                                GraphAction::ViewTagDetails(name) => {
-                                    match ctrlgit_core::ops::read_tag_detail(&self.repo_root, &name) {
-                                        Ok(detail) => self.prompt_modal = Some(PromptModal::TagDetail(detail)),
-                                        Err(e) => {
-                                            self.queue_local_job(&format!("Reading tag '{name}'"), None, move |_| {
-                                                Err(format!("Failed to read tag details: {e}"))
-                                            });
-                                        }
-                                    }
-                                }
+                                GraphAction::ViewTagDetails(name) => self.open_tag_detail(name),
                                 GraphAction::ExportArchive(tree_ish) => {
                                     self.open_export_archive_prompt(&tree_ish);
                                 }
@@ -9648,6 +9666,9 @@ impl eframe::App for CtrlGitApp {
                 "ctrlgit-settings.json",
                 "Export CtrlGit Settings",
             );
+        }
+        if let Some(action) = self.settings_state.request_lfs_action.take() {
+            self.queue_lfs_action(action.clone(), Some(JobFollowUp::LfsSettings(action)));
         }
         if self.settings_state.request_forget_credentials {
             self.settings_state.request_forget_credentials = false;

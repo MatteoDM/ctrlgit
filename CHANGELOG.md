@@ -63,6 +63,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Reflog and Command Palette results lists now use `show_rows` virtualization and cached filter indices for smooth 60 FPS scrolling and instantaneous response.
 
 ### Fixed
+- The window no longer freezes while a Git LFS button in *Settings → Git LFS* runs (prune,
+  pull, fetch all, track, untrack, unlock, initialize: most of them go to the server), while a
+  tag's details are read (checking its signature runs gpg, which may ask a keyserver), or while
+  the two versions of an image or binary file are read and decoded for the image or hex diff.
+  They now run in the background: the LFS buttons wait for the answer, the diff shows that it is
+  loading.
 - Fixed independent horizontal scroll desynchronization in Side-by-Side diff view and 3-way conflict editor, preventing code indentation misalignment when reading long lines.
 - Fixed text overlapping in sidebar row headers when status badges and eye toggle icons coexist.
 - Fixed JSON parse error (`expected value at line 1 column 1`) when connecting to on-premises Azure DevOps Server or TFS behind corporate IIS redirects.

@@ -23,6 +23,8 @@ pub struct HexDiffUiState {
     pub current_key: Option<String>,
     pub diff_result: HexDiffResult,
     pub jump_offset_str: String,
+    /// The diff being read and computed on a thread ([`Self::load`]), with its key.
+    pending: Option<(String, crossbeam_channel::Receiver<HexDiffResult>)>,
 }
 
 impl HexDiffUiState {
@@ -30,6 +32,45 @@ impl HexDiffUiState {
     pub fn reset_cache(&mut self) {
         self.current_key = None;
         self.diff_result = HexDiffResult::default();
+        self.pending = None;
+    }
+
+    /// Whether the diff shown, or being read, is that of `key`.
+    pub fn is_for(&self, key: &str) -> bool {
+        self.current_key.as_deref() == Some(key) || self.pending.as_ref().is_some_and(|(k, _)| k == key)
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Reads both versions (`read`: a `git show` each, or the disk) and compares them on a
+    /// thread, never on the UI thread; [`Self::poll`] takes the answer, a newer key drops it.
+    pub fn load<F>(&mut self, ctx: &egui::Context, key: String, read: F)
+    where
+        F: FnOnce() -> (Option<Vec<u8>>, Option<Vec<u8>>) + Send + 'static,
+    {
+        self.reset_cache();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new().name("ctrlgit-hex-diff".into()).spawn(move || {
+            let (old, new) = read();
+            let _ = tx.send(compute_hex_diff(old.as_deref(), new.as_deref()));
+            ctx.request_repaint();
+        });
+        match spawned {
+            Ok(_) => self.pending = Some((key, rx)),
+            Err(_) => self.current_key = Some(key),
+        }
+    }
+
+    /// Takes the diff [`Self::load`] computed, once it is ready.
+    pub fn poll(&mut self) {
+        let Some((_, rx)) = &self.pending else { return };
+        let Ok(result) = rx.try_recv() else { return };
+        let Some((key, _)) = self.pending.take() else { return };
+        self.diff_result = result;
+        self.current_key = Some(key);
     }
 
     /// Updates the diff result if the key changed.
@@ -42,12 +83,21 @@ impl HexDiffUiState {
         if self.current_key.as_deref() == Some(&key) {
             return;
         }
+        self.pending = None;
         self.current_key = Some(key);
         self.diff_result = compute_hex_diff(old_bytes, new_bytes);
     }
 
     /// Renders the hex diff viewer.
     pub fn render(&mut self, ui: &mut Ui, file_path: &str, is_split: bool) {
+        self.poll();
+        if self.is_loading() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(egui::RichText::new("Reading both versions…").font(font_small()).color(text_dim()));
+            });
+            return;
+        }
         ui.vertical(|ui| {
             // Stats summary header
             render_hex_stats_bar(ui, file_path, &self.diff_result);
@@ -631,5 +681,20 @@ mod tests {
             state.render(ui, "data.bin", false);
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn both_versions_are_read_and_compared_on_a_thread() {
+        let ctx = egui::Context::default();
+        let mut state = HexDiffUiState::default();
+        state.load(&ctx, "key".into(), || (Some(b"abcd".to_vec()), Some(b"abXde".to_vec())));
+        assert!(state.is_for("key") && state.is_loading());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while state.is_loading() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            state.poll();
+        }
+        assert_eq!(state.current_key.as_deref(), Some("key"));
+        assert_eq!((state.diff_result.old_len, state.diff_result.new_len), (4, 5));
     }
 }

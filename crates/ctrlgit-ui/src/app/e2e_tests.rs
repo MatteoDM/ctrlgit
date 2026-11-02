@@ -5152,8 +5152,12 @@ fn e2e_annotated_and_signed_tag_creation_and_details() {
         assert!(detail.message.as_deref().unwrap().contains("Release v1.2.0"));
         assert!(detail.message.as_deref().unwrap().contains("- Highlight 1"));
 
-        // 4. Open TagDetail modal
-        d.app.prompt_modal = Some(PromptModal::TagDetail(detail));
+        // 4. Open TagDetail modal, as the sidebar and the graph ask: read on a thread (the
+        // signature check runs gpg), shown when it answers.
+        d.app.open_tag_detail("v1.2.0".into());
+        d.run_until("the tag details dialog opens", |app| {
+            matches!(&app.prompt_modal, Some(PromptModal::TagDetail(shown)) if *shown == detail)
+        });
         d.settle();
         assert!(d.has("Close"));
         assert!(d.has("v1.2.0"));
@@ -5162,6 +5166,26 @@ fn e2e_annotated_and_signed_tag_creation_and_details() {
         // 5. Close modal
         d.click_label("Close");
         assert!(d.app.prompt_modal.is_none());
+    });
+}
+
+/// The Git LFS buttons of Settings run on the app's job queue, never on the UI thread (most go
+/// to the server): the page waits for the answer and then says how it went, whether git-lfs is
+/// installed or not.
+#[test]
+fn e2e_settings_lfs_actions_run_on_the_job_queue() {
+    run_isolated("e2e_settings_lfs_actions_run_on_the_job_queue", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.app.active_tab = AppTab::Settings;
+        d.app.settings_state.active_category = crate::settings::SettingsCategory::GitLfs;
+        d.settle();
+
+        d.click_label("🧹 Prune LFS Cache Now");
+        assert_eq!(d.app.settings_state.lfs_actions_pending, 1, "queued, not run in the click's frame");
+        d.run_until("the prune answers", |app| app.settings_state.lfs_actions_pending == 0);
+        let (message, _) = d.app.settings_state.feedback_message.clone().expect("the page says how it went");
+        assert!(message.contains("LFS cache pruned") || message.contains("LFS prune"), "{message}");
     });
 }
 
@@ -7996,7 +8020,9 @@ fn e2e_hex_and_binary_diff_viewer() {
                 && app.inspector_state.diff_content.is_some()
         });
         d.settle();
-                        // Verify that the useless static message is NOT shown
+        d.run_until("the hex diff is read", |app| !app.hex_diff_state.is_loading());
+        d.settle();
+        // Verify that the useless static message is NOT shown
         assert!(!d.has("Binary file or no differences."));
 
         // Verify Hex Diff headers and elements
@@ -8031,6 +8057,9 @@ fn e2e_hex_and_binary_diff_viewer() {
 
         // Switch back to hex diff mode
         d.click_label("Switch to Hex Diff");
+        d.settle();
+        // Both versions are read again on a thread.
+        d.run_until("the hex diff is read", |app| !app.hex_diff_state.is_loading());
         d.settle();
         assert!(!d.has("Binary file or no differences."));
         assert!(d.has("OFFSET"));
