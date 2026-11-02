@@ -1970,10 +1970,9 @@ fn e2e_a_rejected_push_offers_pull_before_force() {
         git(area, &["init", "--bare", "-q", "-b", "main", origin.to_str().expect("UTF-8")]);
         let clone = |name: &str| {
             let dir = area.join(name);
-            git(area, &["clone", "-q", origin.to_str().expect("UTF-8"), dir.to_str().expect("UTF-8")]);
+            git(area, &["clone", "-q", "-c", "core.autocrlf=false", origin.to_str().expect("UTF-8"), dir.to_str().expect("UTF-8")]);
             git(&dir, &["config", "user.name", name]);
             git(&dir, &["config", "user.email", "e2e@example.invalid"]);
-            git(&dir, &["config", "core.autocrlf", "false"]);
             dir
         };
         let me = clone("me");
@@ -2029,10 +2028,9 @@ fn e2e_a_push_git_refuses_for_the_upstream_name_asks_where_to_push() {
         let origin = area.join("origin.git");
         git(area, &["init", "--bare", "-q", "-b", "main", origin.to_str().expect("UTF-8")]);
         let me = area.join("me");
-        git(area, &["clone", "-q", origin.to_str().expect("UTF-8"), me.to_str().expect("UTF-8")]);
+        git(area, &["clone", "-q", "-c", "core.autocrlf=false", origin.to_str().expect("UTF-8"), me.to_str().expect("UTF-8")]);
         git(&me, &["config", "user.name", "me"]);
         git(&me, &["config", "user.email", "e2e@example.invalid"]);
-        git(&me, &["config", "core.autocrlf", "false"]);
         git(&me, &["config", "push.default", "simple"]);
         fs::write(me.join("a.txt"), "base\n").expect("write");
         git(&me, &["add", "."]);
@@ -8222,6 +8220,7 @@ fn e2e_hex_and_binary_diff_viewer() {
 
         // Toggle to Unified Diff mode
         d.click_label("Unified Diff");
+        d.run_until("the staged hex diff is read", |app| !app.hex_diff_state.is_loading());
         d.settle();
         assert!(d.has("[DIFF]"), "expected [DIFF] title in unified hex view");
 
@@ -8486,8 +8485,8 @@ fn e2e_reflog_explorer() {
 
         // 6. Test row selection loading commit into Inspector
         d.click_label("feature commit");
+        d.run_until("the commit details", |app| app.commit_detail.is_some());
         d.settle();
-        assert!(d.app.commit_detail.is_some(), "commit details should load in inspector");
         assert_eq!(d.app.selected_hashes.len(), 1);
 
         // 7. View in Graph
@@ -9450,9 +9449,9 @@ fn e2e_arrow_key_file_and_list_navigation() {
         // 1. Commit details file navigation
         let latest_hash = d.app.repo_state.as_ref().unwrap().rows[0].hash.clone();
         d.app.select_commit_internal(latest_hash, false);
+        d.run_until("the commit details", |app| app.commit_detail.is_some());
         d.settle();
 
-        assert!(d.app.commit_detail.is_some());
         let files_count = d.app.commit_detail.as_ref().unwrap().files.len();
         assert!(files_count >= 3, "commit should have at least 3 files");
 

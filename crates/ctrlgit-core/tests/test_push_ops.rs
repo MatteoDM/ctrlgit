@@ -150,10 +150,12 @@ fn team(name: &str) -> Team {
     git(area.path(), &["init", "--bare", "-q", "-b", "main", "origin.git"]);
     let clone = |dir: &str| {
         let path = area.path().join(dir);
-        git(area.path(), &["clone", "-q", origin.to_str().expect("UTF-8"), dir]);
+        // Set while cloning, not after: the checkout would already have written CRLF files with
+        // the Windows runner's global `core.autocrlf=true`, and `git add .` would commit them.
+        let clone_args = ["clone", "-q", "-c", "core.autocrlf=false", origin.to_str().expect("UTF-8"), dir];
+        git(area.path(), &clone_args);
         git(&path, &["config", "user.name", dir]);
         git(&path, &["config", "user.email", "team@example.invalid"]);
-        git(&path, &["config", "core.autocrlf", "false"]);
         path
     };
     let me = clone("me");

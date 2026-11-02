@@ -730,6 +730,7 @@ fn test_patch_and_archive_ops() {
     run_git(&["init", "-b", "main"]);
     run_git(&["config", "user.name", "Patch Tester"]);
     run_git(&["config", "user.email", "patch@tester.org"]);
+    run_git(&["config", "core.autocrlf", "false"]);
 
     std::fs::write(dir.join("file1.txt"), "initial content
 ").unwrap();
