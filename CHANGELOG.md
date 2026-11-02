@@ -73,6 +73,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Reflog and Command Palette results lists now use `show_rows` virtualization and cached filter indices for smooth 60 FPS scrolling and instantaneous response.
 
 ### Fixed
+- The submodule status badges (`synced`, `↑1`, …) are no longer cut at the sidebar's edge under
+  a long pull request list: the *Show N more / Browse All…* row, and the other button rows in
+  the sidebar, wrap instead of widening it.
 - A repository opened through a symlinked folder (on macOS, anything under `/tmp` or `/var`) or
   a Windows short name no longer lists its own worktree as a linked one, and a rebase or merge
   stopped in a linked worktree is reported again.

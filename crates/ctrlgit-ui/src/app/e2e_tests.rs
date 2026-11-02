@@ -3037,6 +3037,84 @@ fn e2e_long_active_branch_keeps_sidebar_badges_inside_a_narrow_sidebar() {
     );
 }
 
+/// The "Show N more / Browse All..." row under a long pull request list used to be wider than
+/// the sidebar; it widened the scroll content, so the submodule badges below it were drawn
+/// past the sidebar's edge and cut.
+#[test]
+fn e2e_pull_request_more_row_keeps_submodule_badges_inside_the_sidebar() {
+    run_isolated(
+        "e2e_pull_request_more_row_keeps_submodule_badges_inside_the_sidebar",
+        |area| {
+            let child = area.join("child");
+            fs::create_dir(&child).unwrap();
+            git(&child, &["init", "-q", "-b", "main"]);
+            git(&child, &["config", "user.name", "Tester"]);
+            git(&child, &["config", "user.email", "test@example.com"]);
+            fs::write(child.join("lib.txt"), "lib\n").unwrap();
+            git(&child, &["add", "lib.txt"]);
+            git(&child, &["commit", "-qm", "child"]);
+
+            let repo = fixture_repo(area);
+            git(&repo, &["config", "protocol.file.allow", "always"]);
+            ctrlgit_core::ops::add_submodule(
+                &repo.to_string_lossy(),
+                &child.to_string_lossy(),
+                "deps/child",
+                Some("main"),
+            )
+            .expect("add submodule");
+
+            for width in [160.0, 240.0] {
+                let mut d = Driver::open_with(&repo, |app| app.config.sidebar_width = width);
+                d.run_until("submodule listed", |app| {
+                    app.repo_state.as_ref().is_some_and(|r| !r.submodules.is_empty())
+                });
+                d.app.sidebar_state.forge_provider = ctrlgit_core::ForgeProvider::GitHub;
+                d.app.sidebar_state.pull_requests_loading = false;
+                d.app.sidebar_state.pull_requests_error = None;
+                d.app.sidebar_state.pull_requests_open = true;
+                d.app.sidebar_state.pull_requests_filter_state = Some("open".to_string());
+                d.app.sidebar_state.pull_requests_limit = Some(3);
+                d.app.sidebar_state.pull_requests = (1..=10)
+                    .map(|n| ctrlgit_core::PullRequestItem {
+                        number: n,
+                        title: format!("Pull request {n}"),
+                        head_ref: format!("feature/{n}"),
+                        base_ref: "main".to_string(),
+                        author: "alice".to_string(),
+                        state: ctrlgit_core::PullRequestState::Open,
+                        url: String::new(),
+                        updated_at: String::new(),
+                        is_draft: false,
+                    })
+                    .collect();
+                d.settle();
+
+                let sidebar_right = d.app.config.sidebar_width;
+                assert!(
+                    d.texts.iter().any(|hit| hit.text.starts_with("➕")),
+                    "expected the show-more button at width {width}: {:?}",
+                    d.visible_labels()
+                );
+                let badges: Vec<&TextHit> = d
+                    .texts
+                    .iter()
+                    .filter(|hit| matches!(hit.text.as_str(), "synced" | "✓"))
+                    .collect();
+                assert_eq!(badges.len(), 1, "one submodule badge at width {width}: {:?}", d.visible_labels());
+                for hit in badges.iter().copied().chain(d.texts.iter().filter(|hit| hit.text.starts_with("➕"))) {
+                    assert!(
+                        hit.rect.right() <= sidebar_right,
+                        "`{}` ends at x={} past the sidebar edge {sidebar_right} (width {width})",
+                        hit.text,
+                        hit.rect.right()
+                    );
+                }
+            }
+        },
+    );
+}
+
 #[test]
 fn e2e_graph_is_drawn_after_reopening_a_repository() {
     run_isolated("e2e_graph_is_drawn_after_reopening_a_repository", |area| {

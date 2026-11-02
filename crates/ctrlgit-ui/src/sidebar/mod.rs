@@ -1515,7 +1515,7 @@ pub fn render_sidebar(
                 }
 
                 if remotes_list.is_empty() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.add_space(8.0);
                         ui.label(egui::RichText::new("No remotes configured.").font(font_small()).color(text_dim()));
                         if ui.button(egui::RichText::new("+ Add").font(font_small())).clicked() {
@@ -1707,7 +1707,7 @@ Push:  {push}"));
 
                         group_header.body(|ui| {
                             if remote_branches.is_empty() {
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.add_space(20.0);
                                     ui.label(egui::RichText::new("(no branches fetched)").font(font_small()).color(text_dim()));
                                     if ui.button(egui::RichText::new("Fetch").font(font_small())).clicked() {
@@ -1966,7 +1966,7 @@ Push:  {push}"));
                     } else {
                         clean_line.to_string()
                     };
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new(format!("⚠ {err_short}")).font(font_small()).color(danger()))
                             .on_hover_text(format!("Error loading pull requests:
@@ -1978,7 +1978,7 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                         }
                     });
                 } else if state.pull_requests.is_empty() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new(format!("  (No {item_label})")).font(font_small()).color(text_dim()));
                         if ui.small_button("↻").on_hover_text("Refresh pull requests").clicked() {
                             requested_action = Some(SidebarAction::RefreshPullRequests);
@@ -2032,7 +2032,7 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                     ui.add_space(2.0);
 
                     if matching_prs.is_empty() {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.add_space(8.0);
                             ui.label(
                                 egui::RichText::new(format!("(No {} {item_label})", active_state_lower))
@@ -2167,12 +2167,19 @@ Right-click for options",
 
                         if matching_prs.len() > active_limit {
                             ui.add_space(4.0);
-                            ui.horizontal(|ui| {
+                            // Wrapped and shortened when narrow: a row wider than the sidebar widens
+                            // the scroll content and pushes every later row's badges past the edge.
+                            ui.horizontal_wrapped(|ui| {
                                 ui.add_space(8.0);
                                 let remaining = matching_prs.len().saturating_sub(active_limit);
                                 let next_chunk = remaining.min(25);
-                                let more_btn = ui.small_button(format!("➕ Show {next_chunk} more ({visible_count} of {})", matching_prs.len()))
-                                    .on_hover_text(format!("Show next {next_chunk} pull requests (current limit: {active_limit})"));
+                                let more_text = if ui.available_width() < ui_px(200.0) {
+                                    format!("➕ {next_chunk} more")
+                                } else {
+                                    format!("➕ Show {next_chunk} more ({visible_count} of {})", matching_prs.len())
+                                };
+                                let more_btn = ui.small_button(more_text)
+                                    .on_hover_text(format!("Show next {next_chunk} pull requests ({visible_count} of {} shown)", matching_prs.len()));
                                 if more_btn.clicked() {
                                     state.pull_requests_limit = Some(active_limit + 25);
                                 }
@@ -2354,7 +2361,7 @@ Right-click for options",
                 }
                 if !repo.submodules.is_empty() {
                     ui.add_space(2.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.add_space(8.0);
                         if ui.small_button("Sync all").on_hover_text("Synchronize submodule remote URLs (git submodule sync)").clicked() {
                             requested_action = Some(SidebarAction::SyncAllSubmodules);
