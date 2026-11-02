@@ -497,3 +497,39 @@ Per trasformare CtrlGit nel client Git definitivo per la comunità degli svilupp
     * Aggiunto il test E2E `e2e_arrow_key_file_and_list_navigation` in `crates/ctrlgit-ui/src/app/e2e_tests.rs`: verifica il passaggio ciclico tra file in un commit multi-file, la transizione fluida tra file unstaged e staged nel working tree, la navigazione da tastiera tra le categorie di impostazioni e la persistenza corretta.
     * 100% test superati nell'intero workspace (`cargo test --workspace --locked --no-fail-fast` con tutti i 482+ test verdi).
     * Pacchetto release AppImage rigenerato e sincronizzato in `/home/matteo/Downloads/ctrlgit-v0.11.0-linux-x86_64.AppImage`.
+
+* [x] **4.16 Gestione, Filtri Rapidi e Paginazione Avanzata Pull Request nella Sidebar e in Settings (Stile GitKraken & VS Code)**:
+  * **Analisi e Diagnosi del Comportamento Precedente**:
+    * **Criterio di Conteggio e Limite non Trasparente**: In precedenza, CtrlGit interrogava le API o le CLI della forge con parametro `"all"` (tutti gli stati: aperte, completate, abbandonate), recuperando fino a 101 PR (limite predefinito di Azure DevOps per pagina) o 100 PR (GitHub/GitLab).
+    * L'intestazione della sezione mostrava il badge `(101)` (numero totale grezzo scaricato dal server), mentre il corpo della lista eseguiva silenziosamente `.take(25)` senza filtri né indicatori di paginazione. Di conseguenza, l'utente vedeva solo 25 elementi (spesso vecchie PR chiuse o mergiate anni prima disposte in cima dalla forge), mentre le PR aperte e attive venivano sommerse o tagliate fuori, generando confusione sul perché il contatore segnasse 101 a fronte di pochi o vecchi elementi visualizzati.
+  * **Soluzione UX & Architettura (Stile GitKraken & VS Code GitLens)**:
+    1. **Filtri Rapidi a Scheda nella Toolbar della Sezione Sidebar**:
+       - Inserita una toolbar di filtri compatti direttamente all'inizio della sezione collassabile:
+         `[Open]` `[All]` `[Merged]` `[Closed]` e il toggle `[Drafts ✓]`.
+       - Evidenziazione visiva dello stato attivo con colore primario accento (`accent()`) e background dedicato.
+       - Cliccando su un filtro (es. `[Open]`), l'elenco si aggiorna istantaneamente in memoria senza dover ripetere la richiesta di rete.
+    2. **Contatore Header Dinamico e Coerente**:
+       - Il badge nell'intestazione `PULL REQUESTS (N)` / `MERGE REQUESTS (N)` ora rispecchia fedelmente il numero di elementi corrispondenti al filtro attivo (ad es. `(3)` se sono presenti 3 PR aperte su 101 totali caricate).
+       - Il tooltip al passaggio del mouse sull'intestazione chiarisce il dettaglio: es. `"3 open pull requests (101 total loaded from remote)"`.
+    3. **Paginazione Progressiva Intelligente ("Show more")**:
+       - Se il numero di elementi che corrispondono al filtro supera il limite di visualizzazione (es. 25), a piè di lista compaiono i controlli:
+         * `➕ Show 25 more (25 of N)`: espande progressivamente la visualizzazione caricando i successivi 25 elementi.
+         * `🔍 Browse All...`: apre la modale di ricerca full-text e ispezione completa con filtro pre-impostato sullo stato selezionato.
+    4. **Gestione Elegante dell'Empty State**:
+       - Quando nessun elemento soddisfa il filtro attivo (es. 0 PR aperte su 101 totali), CtrlGit non mostra una lista vuota inesplicabile: visualizza `(No open pull requests)` e un pulsante rapido `Show all (101)` per permettere all'utente di passare con un solo clic a tutte le PR e verificare quelle chiuse/mergiate.
+    5. **Sezione di Configurazione Dedicata in Settings**:
+       - In *Settings → Cloud & Forge Integrations*, aggiunta la scheda dedicata:
+         **Pull Requests & Code Review Display**:
+         * **Default Status Filter**: `Open (Active PRs only)` [Consigliato / Default], `All`, `Merged`, `Closed`.
+         * **Sidebar Display Limit**: `10`, `25 (Default)`, `50`, `100`, `All (No limit)`.
+         * **Include Draft Pull Requests**: toggle per includere o escludere le PR in bozza (default: abilitato).
+       - Aggiunte parole chiave di ricerca per Settings: `"pull"`, `"request"`, `"pr"`, `"mr"`, `"review"`.
+    6. **Menu Contestuale Arricchito**:
+       - Clic destro su qualsiasi PR della lista: aggiunta l'opzione `⚙ Pull Request & Cloud Settings...` che reindirizza direttamente alla sezione di configurazione.
+  * **Verifica & E2E Test Suite**:
+    * Aggiunto il test di configurazione e deserializzazione `integrations_config_defaults_and_serde_roundtrip` in `ctrlgit-core`.
+    * Aggiunto il test `test_pull_request_sidebar_state_and_filter_matching` in `ctrlgit-ui::sidebar`.
+    * Aggiunto il test `test_integrations_pull_request_setting_filter_and_defaults` in `ctrlgit-ui::settings`.
+    * Aggiornato il test E2E `e2e_forge_pull_requests_listing_and_checkout` in `crates/ctrlgit-ui/src/app/e2e_tests.rs`: verifica il rendering della sidebar con filtro open predefinito (#42 visibile, #101 mergiata filtrata), lo switch a filtro all (#42 e #101 entrambe visibili), la ricerca testuale e il checkout.
+    * 100% test superati nell'intero workspace (`cargo test --workspace --locked --no-fail-fast`).
+    * Pacchetto release AppImage rigenerato e sincronizzato in `/home/matteo/Downloads/ctrlgit-v0.11.0-linux-x86_64.AppImage`.
