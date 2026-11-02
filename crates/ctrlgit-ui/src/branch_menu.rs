@@ -275,7 +275,7 @@ pub fn drop_menu_for(
     let target_behind = is_ancestor(repo, target_hash, source_hash);
     let source_merged = is_ancestor(repo, source_hash, target_hash);
 
-    // Sub-case A: Local branch dropped onto Remote branch (Push operations)
+    // Sub-case A: Local branch dropped onto Remote branch (Integration & Push operations)
     if !source.remote && target_is_remote {
         let (remote_name, remote_branch_name) = ctrlgit_core::ops::split_remote_branch(&repo.remotes, &t)
             .unwrap_or_else(|| {
@@ -284,6 +284,17 @@ pub fn drop_menu_for(
                     .unwrap_or_else(|| ("origin".to_string(), t.clone()))
             });
 
+        // 1. Integration operations: Rebase & Merge at the very top (GitKraken style)
+        menu.actions.push(DropAction::Rebase {
+            branch: s.clone(),
+            onto: t.clone(),
+        });
+        menu.actions.push(DropAction::Merge {
+            source: t.clone(),
+            into: s.clone(),
+        });
+
+        // 2. Remote operations: Push, Push -u, Force Push
         if source_hash == target_hash {
             menu.note = Some(format!("'{s}' and '{t}' point at the same commit."));
             menu.actions.push(DropAction::Push {
@@ -292,10 +303,6 @@ pub fn drop_menu_for(
                 remote_branch: remote_branch_name.clone(),
                 set_upstream: true,
                 force: false,
-            });
-            menu.actions.push(DropAction::Compare {
-                base: t.clone(),
-                head: s.clone(),
             });
         } else if target_behind == Some(true) {
             menu.actions.push(DropAction::Push {
@@ -312,10 +319,6 @@ pub fn drop_menu_for(
                 set_upstream: true,
                 force: false,
             });
-            menu.actions.push(DropAction::Compare {
-                base: t.clone(),
-                head: s.clone(),
-            });
         } else if source_merged == Some(true) {
             menu.note = Some(format!("'{t}' is ahead of '{s}'. Overwrite with force push?"));
             menu.actions.push(DropAction::Push {
@@ -324,10 +327,6 @@ pub fn drop_menu_for(
                 remote_branch: remote_branch_name.clone(),
                 set_upstream: false,
                 force: true,
-            });
-            menu.actions.push(DropAction::Compare {
-                base: t.clone(),
-                head: s.clone(),
             });
         } else {
             menu.note = Some(format!("'{s}' and '{t}' have diverged."));
@@ -352,12 +351,13 @@ pub fn drop_menu_for(
                 set_upstream: false,
                 force: true,
             });
-            menu.actions.push(DropAction::Compare {
-                base: t.clone(),
-                head: s.clone(),
-            });
         }
 
+        // 3. Inspection & PR
+        menu.actions.push(DropAction::Compare {
+            base: t.clone(),
+            head: s.clone(),
+        });
         menu.actions.push(DropAction::CreatePullRequest {
             head: s,
             base: t,
@@ -367,36 +367,53 @@ pub fn drop_menu_for(
 
     // Sub-case B: Remote branch dropped onto Local branch (Integration operations)
     if source.remote && !target_is_remote {
+        let (remote_name, remote_branch_name) = ctrlgit_core::ops::split_remote_branch(&repo.remotes, &s)
+            .unwrap_or_else(|| {
+                s.split_once('/')
+                    .map(|(r, b)| (r.to_string(), b.to_string()))
+                    .unwrap_or_else(|| ("origin".to_string(), s.clone()))
+            });
+
+        // 1. Integration operations: Rebase & Merge
+        menu.actions.push(DropAction::Rebase {
+            branch: t.clone(),
+            onto: s.clone(),
+        });
+        menu.actions.push(DropAction::Merge {
+            source: s.clone(),
+            into: t.clone(),
+        });
+
         if source_hash == target_hash {
             menu.note = Some(format!("'{s}' and '{t}' point at the same commit."));
-            menu.actions.push(DropAction::Compare {
-                base: s,
-                head: t,
-            });
-            return menu;
-        }
-
-        if target_behind != Some(false) {
+        } else if target_behind != Some(false) {
             menu.actions.push(DropAction::FastForward {
                 branch: t.clone(),
                 to: s.clone(),
             });
-        }
-        if source_merged == Some(true) {
+        } else if source_merged == Some(true) {
             menu.note = Some(format!("'{t}' already contains '{s}'."));
-        } else {
-            menu.actions.push(DropAction::Merge {
-                source: s.clone(),
-                into: t.clone(),
-            });
-            menu.actions.push(DropAction::Rebase {
-                branch: t.clone(),
-                onto: s.clone(),
+        }
+
+        // 2. Remote push back if target local was ahead
+        if target_behind == Some(true) {
+            menu.actions.push(DropAction::Push {
+                local: t.clone(),
+                remote: remote_name,
+                remote_branch: remote_branch_name,
+                set_upstream: false,
+                force: false,
             });
         }
+
+        // 3. Inspection & PR
         menu.actions.push(DropAction::Compare {
-            base: s,
+            base: s.clone(),
+            head: t.clone(),
+        });
+        menu.actions.push(DropAction::CreatePullRequest {
             head: t,
+            base: s,
         });
         return menu;
     }

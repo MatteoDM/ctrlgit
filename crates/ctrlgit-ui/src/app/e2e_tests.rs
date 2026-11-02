@@ -3271,6 +3271,71 @@ fn e2e_dragging_local_branch_onto_remote_branch_pushes_changes() {
 }
 
 #[test]
+fn e2e_rebase_local_branch_onto_remote_branch_via_dnd() {
+    run_isolated("e2e_rebase_local_branch_onto_remote_branch_via_dnd", |area| {
+        let bare = area.join("origin.git");
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&area.to_path_buf(), &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Rebase DND"]);
+        git(&repo, &["config", "user.email", "rebase-dnd@example.invalid"]);
+
+        fs::write(repo.join("base.txt"), "base commit A\n").expect("write base");
+        git(&repo, &["add", "base.txt"]);
+        git(&repo, &["commit", "-qm", "commit A"]);
+
+        let bare_str = bare.to_str().unwrap();
+        git(&repo, &["remote", "add", "origin", bare_str]);
+        git(&repo, &["push", "-u", "origin", "main"]);
+
+        // Create commit B on main and push to origin
+        fs::write(repo.join("b.txt"), "commit B on main\n").expect("write b");
+        git(&repo, &["add", "b.txt"]);
+        git(&repo, &["commit", "-qm", "commit B"]);
+        git(&repo, &["push", "origin", "main"]);
+
+        // Create local branch feature based on commit A (HEAD~1)
+        git(&repo, &["checkout", "-q", "HEAD~1", "-b", "feature"]);
+        fs::write(repo.join("feat.txt"), "feat commit C\n").expect("write feat");
+        git(&repo, &["add", "feat.txt"]);
+        git(&repo, &["commit", "-qm", "commit C"]);
+
+        // Switch to a third branch so feature is NOT active
+        git(&repo, &["checkout", "-qb", "other"]);
+        fs::write(repo.join("wip.txt"), "wip\n").unwrap();
+
+        let mut d = Driver::open(&repo);
+        d.run_until("origin remotes are loaded", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.remote_branches.iter().any(|rb| rb.name == "origin/main"))
+        });
+        d.settle();
+
+        // Drag local branch feature onto remote branch origin/main
+        d.drag_label_onto("Local branch feature", "Remote branch origin/main");
+        let menu = d.app.branch_drop_menu.as_ref().expect("drop menu must open for local onto remote");
+        assert_eq!((menu.source.as_str(), menu.target.as_str()), ("feature", "origin/main"));
+
+        // Both rebase, merge, push and compare are offered
+        assert!(d.has("Rebase 'feature' onto 'origin/main'"));
+        assert!(d.has("Merge 'origin/main' into 'feature'"));
+        assert!(d.has("🚀 Push 'feature' to 'origin/main'"));
+
+        // Click Rebase
+        d.click_label("Rebase 'feature' onto 'origin/main'");
+        d.run_until("rebase job to complete", |app| {
+            app.branch_drop_menu.is_none() && app.local_jobs_pending == 0 && !app.is_refreshing
+        });
+
+        // Verify feature has been rebased onto origin/main
+        let feature_log = git_stdout(&repo, &["log", "--oneline", "feature", "-3"]);
+        assert!(feature_log.contains("commit C"), "feature commit must be kept");
+        assert!(feature_log.contains("commit B"), "commit B from origin/main must be in feature history");
+        assert!(feature_log.contains("commit A"), "base commit A must be in feature history");
+    });
+}
+
+#[test]
 fn e2e_solo_mode_has_a_visible_exit_button() {
     run_isolated("e2e_solo_mode_has_a_visible_exit_button", |area| {
         let repo = fixture_repo(area);

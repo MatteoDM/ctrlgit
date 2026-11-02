@@ -5766,7 +5766,11 @@ impl CtrlGitApp {
             }
             DropAction::Rebase { branch, onto } => {
                 self.queue_local_job(&label, None, move |root| {
-                    rebase(root, &onto, Some(&branch))
+                    if current.as_deref() != Some(branch.as_str()) {
+                        checkout(root, &branch)
+                            .map_err(|e| format!("Could not check out '{branch}': {e}"))?;
+                    }
+                    rebase(root, &onto, None)
                         .map(|_| format!("Rebased '{branch}' onto '{onto}'"))
                         .map_err(|e| format!("Rebase failed: {e}"))
                 });
@@ -5802,8 +5806,12 @@ impl CtrlGitApp {
 
     pub fn create_pull_request_web(&mut self, head: &str, base: &str) {
         if let Some(repo) = &self.repo_state {
-            let clean_head = if let Some(idx) = head.find('/') { &head[idx + 1..] } else { head };
-            let clean_base = if let Some(idx) = base.find('/') { &base[idx + 1..] } else { base };
+            let clean_head = ctrlgit_core::ops::split_remote_branch(&repo.remotes, head)
+                .map(|(_, b)| b)
+                .unwrap_or_else(|| head.to_string());
+            let clean_base = ctrlgit_core::ops::split_remote_branch(&repo.remotes, base)
+                .map(|(_, b)| b)
+                .unwrap_or_else(|| base.to_string());
             let mut forge_info = None;
             for detail in &repo.remote_details {
                 if let Some(ref url) = detail.fetch_url.as_ref().or(detail.push_url.as_ref()) {
