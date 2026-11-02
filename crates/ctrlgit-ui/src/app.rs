@@ -5718,6 +5718,65 @@ impl CtrlGitApp {
                         .map_err(|e| format!("Rebase failed: {e}"))
                 });
             }
+            DropAction::Push { local, remote, remote_branch, set_upstream, force } => {
+                let force_opt = if force { Some("forceWithLease") } else { None };
+                self.queue_local_job(&label, None, move |root| {
+                    ctrlgit_core::ops::push_branch_to(
+                        root,
+                        &local,
+                        &remote,
+                        &remote_branch,
+                        set_upstream,
+                        force_opt,
+                    )
+                    .map_err(|e| e.to_string())
+                });
+            }
+            DropAction::Compare { base, head } => {
+                self.compare_base = base;
+                self.compare_target = head;
+                self.compare_last_key = None;
+                self.active_tab = AppTab::Compare;
+            }
+            DropAction::CheckoutRemote { remote_branch, .. } => {
+                self.checkout_branch(&remote_branch);
+            }
+            DropAction::CreatePullRequest { head, base } => {
+                self.create_pull_request_web(&head, &base);
+            }
+        }
+    }
+
+    pub fn create_pull_request_web(&mut self, head: &str, base: &str) {
+        if let Some(repo) = &self.repo_state {
+            let clean_head = if let Some(idx) = head.find('/') { &head[idx + 1..] } else { head };
+            let clean_base = if let Some(idx) = base.find('/') { &base[idx + 1..] } else { base };
+            let mut forge_info = None;
+            for detail in &repo.remote_details {
+                if let Some(ref url) = detail.fetch_url.as_ref().or(detail.push_url.as_ref()) {
+                    if let Some((provider, host, project)) = ctrlgit_core::forge::parse_forge_url(url) {
+                        forge_info = Some((provider, host, project));
+                        break;
+                    }
+                }
+            }
+            if let Some((provider, host, project)) = forge_info {
+                let pr_url = match provider {
+                    ctrlgit_core::forge::ForgeProvider::GitHub => {
+                        format!("https://{host}/{project}/compare/{clean_base}...{clean_head}?expand=1")
+                    }
+                    ctrlgit_core::forge::ForgeProvider::GitLab => {
+                        format!("https://{host}/{project}/-/merge_requests/new?merge_request[source_branch]={clean_head}&merge_request[target_branch]={clean_base}")
+                    }
+                    ctrlgit_core::forge::ForgeProvider::None => {
+                        format!("https://{host}/{project}")
+                    }
+                };
+                let _ = open::that_detached(&pr_url);
+                self.set_status(format!("Opened browser for Pull Request: {clean_head} → {clean_base}"));
+            } else {
+                self.set_status(format!("No GitHub/GitLab remote configured for PR: {clean_head} → {clean_base}"));
+            }
         }
     }
 

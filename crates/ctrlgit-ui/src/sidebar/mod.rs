@@ -250,6 +250,7 @@ struct SectionHeaderResponse {
     add_clicked: bool,
     title_clicked: bool,
     eye_clicked: bool,
+    dropped_payload: Option<crate::branch_menu::BranchDragPayload>,
 }
 
 fn render_collapsing_section_header(
@@ -308,7 +309,7 @@ fn render_collapsing_section_header(
         ui.interact(
             left.response.rect,
             ui.make_persistent_id(("sidebar_section_title", title)),
-            Sense::click(),
+            Sense::click_and_drag(),
         ),
         egui::Role::Button,
         None,
@@ -318,6 +319,26 @@ fn render_collapsing_section_header(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     response.title_clicked = title_resp.clicked();
+    if title == "LOCAL" {
+        let droppable = |payload: &crate::branch_menu::BranchDragPayload| payload.remote;
+        if title_resp
+            .dnd_hover_payload::<crate::branch_menu::BranchDragPayload>()
+            .is_some_and(|p| droppable(&p))
+        {
+            ui.painter().rect_stroke(
+                left.response.rect,
+                CornerRadius::same(3),
+                Stroke::new(2.0, accent()),
+                egui::epaint::StrokeKind::Inside,
+            );
+        }
+        if let Some(payload) = title_resp
+            .dnd_release_payload::<crate::branch_menu::BranchDragPayload>()
+            .filter(|p| droppable(p))
+        {
+            response.dropped_payload = Some((*payload).clone());
+        }
+    }
 
     ui.allocate_ui_with_layout(
         vec2(right_total_w, ui_px(18.0)),
@@ -1268,6 +1289,12 @@ pub fn render_sidebar(
             if header.eye_clicked {
                 requested_action = Some(SidebarAction::ToggleMuteAllLocalBranches);
             }
+            if let Some(source) = header.dropped_payload {
+                requested_action = Some(SidebarAction::Branch(BranchAction::Dropped {
+                    source,
+                    target: "LOCAL".to_string(),
+                }));
+            }
         });
         if branches_title_clicked {
             branches_header.toggle();
@@ -1527,7 +1554,28 @@ Push:  {push}"));
                         let r_name_clone = r_name.clone();
 
                         let group_header = group_collapsing.show_header(ui, |ui| {
-                            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(20.0)), Sense::click());
+                            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(20.0)), Sense::click_and_drag());
+                            let droppable = |payload: &crate::branch_menu::BranchDragPayload| !payload.remote;
+                            if resp
+                                .dnd_hover_payload::<crate::branch_menu::BranchDragPayload>()
+                                .is_some_and(|p| droppable(&p))
+                            {
+                                ui.painter().rect_stroke(
+                                    row_rect,
+                                    CornerRadius::same(3),
+                                    Stroke::new(2.0, accent()),
+                                    egui::epaint::StrokeKind::Inside,
+                                );
+                            }
+                            if let Some(payload) = resp
+                                .dnd_release_payload::<crate::branch_menu::BranchDragPayload>()
+                                .filter(|p| droppable(p))
+                            {
+                                requested_action = Some(SidebarAction::Branch(BranchAction::Dropped {
+                                    source: (*payload).clone(),
+                                    target: r_name_clone.clone(),
+                                }));
+                            }
                             if resp.hovered() {
                                 ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                             }
@@ -1662,7 +1710,13 @@ Push:  {push}"));
 
                                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click_and_drag());
                                     let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Remote branch {rb_name}"));
-                                    let _ = branch_drag_and_drop(ui, &resp, row_rect, &rb_name, true);
+                                    let dropped_source = branch_drag_and_drop(ui, &resp, row_rect, &rb_name, true);
+                                    if let Some(source) = dropped_source {
+                                        requested_action = Some(SidebarAction::Branch(BranchAction::Dropped {
+                                            source,
+                                            target: rb_name.clone(),
+                                        }));
+                                    }
                                     if resp.hovered() {
                                         ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1695,7 +1749,7 @@ Push:  {push}"));
                                         pos2(row_rect.left() + 16.0, row_rect.center().y - 7.0),
                                         vec2(14.0, 14.0),
                                     );
-                                    paint_codicon(painter, icon_rect, Codicon::Cloud, if is_muted { text_muted() } else { text_muted() });
+                                    paint_codicon(painter, icon_rect, Codicon::Cloud, if is_muted { text_muted() } else { text_secondary() });
 
                                     let display_name = if let Some(idx) = rb_name.find('/') {
                                         &rb_name[idx + 1..]

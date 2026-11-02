@@ -2212,8 +2212,13 @@ pub fn render_graph_canvas(
                             let c_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(chip_width, chip_h));
                             let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "rb", rb.name.as_str())), egui::Sense::click_and_drag());
                             let chip_resp = accessible(chip_resp, egui::Role::Button, None, &format!("Remote branch label {}", rb.name))
-                                .on_hover_text(format!("Remote branch: '{}'\nDouble-click to checkout, right-click for actions, drag onto a local branch to merge or fast-forward", rb.name));
-                            let _ = branch_drag_and_drop(ui, &chip_resp, c_rect, &rb.name, true);
+                                .on_hover_text(format!("Remote branch: '{}'\nDouble-click to checkout, right-click for actions, drag onto a branch to push, merge, rebase, or compare", rb.name));
+                            if let Some(source) = branch_drag_and_drop(ui, &chip_resp, c_rect, &rb.name, true) {
+                                requested_action = Some(GraphAction::Branch(BranchAction::Dropped {
+                                    source,
+                                    target: rb.name.clone(),
+                                }));
+                            }
                             let is_chip_hovered = chip_resp.hovered();
                             if is_chip_hovered {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

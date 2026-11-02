@@ -184,6 +184,48 @@ pub fn push_to(
     Ok(())
 }
 
+/// Pushes any local branch (even if not checked out) to a specific remote and remote branch.
+/// Optional force mode ("force", "forceWithLease").
+pub fn push_branch_to(
+    root: &str,
+    local_branch: &str,
+    remote: &str,
+    remote_branch: &str,
+    set_upstream: bool,
+    force: Option<&str>,
+) -> AppResult<String> {
+    let local_branch = local_branch.trim();
+    let remote = remote.trim();
+    let remote_branch = remote_branch.trim().strip_prefix("refs/heads/").unwrap_or(remote_branch);
+    if remote.is_empty() || remote.starts_with('-') {
+        return Err(AppError::General("Choose a remote to push to.".to_string()));
+    }
+    if git_exec(root, &["check-ref-format", "--branch", local_branch]).is_err() || local_branch.starts_with('-') {
+        return Err(AppError::General(format!("'{local_branch}' is not a valid local branch name.")));
+    }
+    if git_exec(root, &["check-ref-format", "--branch", remote_branch]).is_err() || remote_branch.starts_with('-') {
+        return Err(AppError::General(format!("'{remote_branch}' is not a valid remote branch name.")));
+    }
+    let refspec = format!("refs/heads/{local_branch}:refs/heads/{remote_branch}");
+    let mut args = vec!["push"];
+    if set_upstream {
+        args.push("--set-upstream");
+    }
+    match force {
+        Some("force") | Some("--force") => args.push("--force"),
+        Some("forceWithLease") | Some("--force-with-lease") => args.push("--force-with-lease"),
+        _ => {}
+    }
+    args.extend([remote, refspec.as_str()]);
+    let output = git_exec(root, &args)?;
+    let msg = if output.trim().is_empty() {
+        format!("Pushed '{local_branch}' to '{remote}/{remote_branch}'")
+    } else {
+        format!("Pushed '{local_branch}' to '{remote}/{remote_branch}': {}", output.trim())
+    };
+    Ok(msg)
+}
+
 pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
     let with_lease = matches!(force, Some("forceWithLease") | Some("--force-with-lease"));
     let mut force_args: Vec<String> = Vec::new();

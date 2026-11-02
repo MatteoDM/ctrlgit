@@ -51,9 +51,37 @@ pub enum BranchAction {
 /// An action offered by the drop menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DropAction {
-    FastForward { branch: String, to: String },
-    Merge { source: String, into: String },
-    Rebase { branch: String, onto: String },
+    FastForward {
+        branch: String,
+        to: String,
+    },
+    Merge {
+        source: String,
+        into: String,
+    },
+    Rebase {
+        branch: String,
+        onto: String,
+    },
+    Push {
+        local: String,
+        remote: String,
+        remote_branch: String,
+        set_upstream: bool,
+        force: bool,
+    },
+    Compare {
+        base: String,
+        head: String,
+    },
+    CheckoutRemote {
+        remote_branch: String,
+        local_name: String,
+    },
+    CreatePullRequest {
+        head: String,
+        base: String,
+    },
 }
 
 impl DropAction {
@@ -62,15 +90,36 @@ impl DropAction {
             DropAction::FastForward { branch, to } => format!("⏩ Fast-forward '{branch}' to '{to}'"),
             DropAction::Merge { source, into } => format!("Merge '{source}' into '{into}'"),
             DropAction::Rebase { branch, onto } => format!("Rebase '{branch}' onto '{onto}'"),
+            DropAction::Push { local, remote, remote_branch, set_upstream, force } => {
+                let target = format!("{remote}/{remote_branch}");
+                if *force {
+                    format!("⚠️ Force Push (with lease) '{local}' to '{target}'")
+                } else if *set_upstream {
+                    format!("🔗 Push '{local}' and set upstream to '{target}'")
+                } else {
+                    format!("🚀 Push '{local}' to '{target}'")
+                }
+            }
+            DropAction::Compare { base, head } => format!("🔍 Compare '{head}' with '{base}'"),
+            DropAction::CheckoutRemote { remote_branch, local_name } => {
+                format!("✓ Check out '{local_name}' (tracking '{remote_branch}')")
+            }
+            DropAction::CreatePullRequest { head, base } => {
+                format!("🌐 Create Pull Request ('{head}' → '{base}')")
+            }
         }
     }
 
     /// The branch the action checks out, if it is not the current one.
-    fn checks_out<'a>(&'a self, current: Option<&str>) -> Option<&'a str> {
+    pub fn checks_out<'a>(&'a self, current: Option<&str>) -> Option<&'a str> {
         let branch = match self {
             DropAction::FastForward { .. } => return None,
             DropAction::Merge { into, .. } => into,
             DropAction::Rebase { branch, .. } => branch,
+            DropAction::Push { .. } => return None,
+            DropAction::Compare { .. } => return None,
+            DropAction::CheckoutRemote { .. } => return None,
+            DropAction::CreatePullRequest { .. } => return None,
         };
         (current != Some(branch.as_str())).then_some(branch.as_str())
     }
@@ -140,7 +189,7 @@ fn branch_hash<'a>(repo: &'a RepoState, payload: &BranchDragPayload) -> Option<&
     }
 }
 
-/// The actions that make sense after dropping `source` on local branch `target`.
+/// The actions that make sense after dropping `source` on branch or target `target`.
 pub fn drop_menu_for(
     repo: &RepoState,
     source: &BranchDragPayload,
@@ -155,37 +204,248 @@ pub fn drop_menu_for(
         actions: Vec::new(),
         note: None,
     };
+
+    // Case 0: Dropping a remote branch onto LOCAL section
+    if target == "LOCAL" {
+        if source.remote {
+            let short_name = source.name.split_once('/').map(|(_, b)| b).unwrap_or(&source.name);
+            menu.actions.push(DropAction::CheckoutRemote {
+                remote_branch: source.name.clone(),
+                local_name: short_name.to_string(),
+            });
+        }
+        return menu;
+    }
+
+    // Case 1: Dropping a local branch onto a remote group (e.g. target == "origin")
+    if !source.remote && repo.remotes.iter().any(|r| r == target) {
+        let remote_name = target.to_string();
+        let remote_branch_name = source.name.clone();
+        let full_remote_ref = format!("{remote_name}/{remote_branch_name}");
+        menu.actions.push(DropAction::Push {
+            local: source.name.clone(),
+            remote: remote_name.clone(),
+            remote_branch: remote_branch_name.clone(),
+            set_upstream: false,
+            force: false,
+        });
+        menu.actions.push(DropAction::Push {
+            local: source.name.clone(),
+            remote: remote_name.clone(),
+            remote_branch: remote_branch_name.clone(),
+            set_upstream: true,
+            force: false,
+        });
+        menu.actions.push(DropAction::Push {
+            local: source.name.clone(),
+            remote: remote_name.clone(),
+            remote_branch: remote_branch_name.clone(),
+            set_upstream: false,
+            force: true,
+        });
+        if repo.remote_branches.iter().any(|rb| rb.name == full_remote_ref) {
+            menu.actions.push(DropAction::Compare {
+                base: full_remote_ref,
+                head: source.name.clone(),
+            });
+        }
+        return menu;
+    }
+
+    let target_is_remote = repo.remote_branches.iter().any(|rb| rb.name == target);
     let source_hash = branch_hash(repo, source);
-    let target_hash = repo
-        .branches
-        .iter()
-        .find(|b| b.name == target)
-        .map(|b| b.hash.as_str());
+    let target_hash = if target_is_remote {
+        repo.remote_branches
+            .iter()
+            .find(|rb| rb.name == target)
+            .map(|rb| rb.hash.as_str())
+    } else {
+        repo.branches
+            .iter()
+            .find(|b| b.name == target)
+            .map(|b| b.hash.as_str())
+    };
+
     let (Some(source_hash), Some(target_hash)) = (source_hash, target_hash) else {
         menu.note = Some("This branch no longer exists.".to_string());
         return menu;
     };
-    if source_hash == target_hash {
-        menu.note = Some(format!("'{}' and '{}' point at the same commit.", source.name, target));
+
+    let (s, t) = (source.name.clone(), target.to_string());
+    let target_behind = is_ancestor(repo, target_hash, source_hash);
+    let source_merged = is_ancestor(repo, source_hash, target_hash);
+
+    // Sub-case A: Local branch dropped onto Remote branch (Push operations)
+    if !source.remote && target_is_remote {
+        let (remote_name, remote_branch_name) = ctrlgit_core::ops::split_remote_branch(&repo.remotes, &t)
+            .unwrap_or_else(|| {
+                t.split_once('/')
+                    .map(|(r, b)| (r.to_string(), b.to_string()))
+                    .unwrap_or_else(|| ("origin".to_string(), t.clone()))
+            });
+
+        if source_hash == target_hash {
+            menu.note = Some(format!("'{s}' and '{t}' point at the same commit."));
+            menu.actions.push(DropAction::Push {
+                local: s.clone(),
+                remote: remote_name.clone(),
+                remote_branch: remote_branch_name.clone(),
+                set_upstream: true,
+                force: false,
+            });
+            menu.actions.push(DropAction::Compare {
+                base: t.clone(),
+                head: s.clone(),
+            });
+        } else if target_behind == Some(true) {
+            menu.actions.push(DropAction::Push {
+                local: s.clone(),
+                remote: remote_name.clone(),
+                remote_branch: remote_branch_name.clone(),
+                set_upstream: false,
+                force: false,
+            });
+            menu.actions.push(DropAction::Push {
+                local: s.clone(),
+                remote: remote_name.clone(),
+                remote_branch: remote_branch_name.clone(),
+                set_upstream: true,
+                force: false,
+            });
+            menu.actions.push(DropAction::Compare {
+                base: t.clone(),
+                head: s.clone(),
+            });
+        } else if source_merged == Some(true) {
+            menu.note = Some(format!("'{t}' is ahead of '{s}'. Overwrite with force push?"));
+            menu.actions.push(DropAction::Push {
+                local: s.clone(),
+                remote: remote_name.clone(),
+                remote_branch: remote_branch_name.clone(),
+                set_upstream: false,
+                force: true,
+            });
+            menu.actions.push(DropAction::Compare {
+                base: t.clone(),
+                head: s.clone(),
+            });
+        } else {
+            menu.note = Some(format!("'{s}' and '{t}' have diverged."));
+            menu.actions.push(DropAction::Push {
+                local: s.clone(),
+                remote: remote_name.clone(),
+                remote_branch: remote_branch_name.clone(),
+                set_upstream: false,
+                force: false,
+            });
+            menu.actions.push(DropAction::Push {
+                local: s.clone(),
+                remote: remote_name.clone(),
+                remote_branch: remote_branch_name.clone(),
+                set_upstream: true,
+                force: false,
+            });
+            menu.actions.push(DropAction::Push {
+                local: s.clone(),
+                remote: remote_name.clone(),
+                remote_branch: remote_branch_name.clone(),
+                set_upstream: false,
+                force: true,
+            });
+            menu.actions.push(DropAction::Compare {
+                base: t.clone(),
+                head: s.clone(),
+            });
+        }
+
+        menu.actions.push(DropAction::CreatePullRequest {
+            head: s,
+            base: t,
+        });
         return menu;
     }
 
-    let target_behind = is_ancestor(repo, target_hash, source_hash);
-    let source_merged = is_ancestor(repo, source_hash, target_hash);
-    let (s, t) = (source.name.clone(), target.to_string());
+    // Sub-case B: Remote branch dropped onto Local branch (Integration operations)
+    if source.remote && !target_is_remote {
+        if source_hash == target_hash {
+            menu.note = Some(format!("'{s}' and '{t}' point at the same commit."));
+            menu.actions.push(DropAction::Compare {
+                base: s,
+                head: t,
+            });
+            return menu;
+        }
+
+        if target_behind != Some(false) {
+            menu.actions.push(DropAction::FastForward {
+                branch: t.clone(),
+                to: s.clone(),
+            });
+        }
+        if source_merged == Some(true) {
+            menu.note = Some(format!("'{t}' already contains '{s}'."));
+        } else {
+            menu.actions.push(DropAction::Merge {
+                source: s.clone(),
+                into: t.clone(),
+            });
+            menu.actions.push(DropAction::Rebase {
+                branch: t.clone(),
+                onto: s.clone(),
+            });
+        }
+        menu.actions.push(DropAction::Compare {
+            base: s,
+            head: t,
+        });
+        return menu;
+    }
+
+    // Sub-case C: Remote branch dropped onto Remote branch
+    if source.remote && target_is_remote {
+        if source_hash == target_hash {
+            menu.note = Some(format!("'{s}' and '{t}' point at the same commit."));
+        }
+        menu.actions.push(DropAction::Compare {
+            base: t.clone(),
+            head: s.clone(),
+        });
+        menu.actions.push(DropAction::CreatePullRequest {
+            head: s,
+            base: t,
+        });
+        return menu;
+    }
+
+    // Sub-case D: Local branch dropped onto Local branch (original behavior)
+    if source_hash == target_hash {
+        menu.note = Some(format!("'{s}' and '{t}' point at the same commit."));
+        return menu;
+    }
+
     if target_behind != Some(false) {
-        menu.actions.push(DropAction::FastForward { branch: t.clone(), to: s.clone() });
+        menu.actions.push(DropAction::FastForward {
+            branch: t.clone(),
+            to: s.clone(),
+        });
     }
     if source_merged == Some(true) {
         menu.note = Some(format!("'{t}' already contains '{s}'."));
         return menu;
     }
-    menu.actions.push(DropAction::Merge { source: s.clone(), into: t.clone() });
+    menu.actions.push(DropAction::Merge {
+        source: s.clone(),
+        into: t.clone(),
+    });
     if target_behind != Some(true) {
-        menu.actions.push(DropAction::Rebase { branch: t.clone(), onto: s.clone() });
-        if !source.remote {
-            menu.actions.push(DropAction::Rebase { branch: s, onto: t });
-        }
+        menu.actions.push(DropAction::Rebase {
+            branch: t.clone(),
+            onto: s.clone(),
+        });
+        menu.actions.push(DropAction::Rebase {
+            branch: s.clone(),
+            onto: t.clone(),
+        });
     }
     menu
 }
@@ -255,10 +515,7 @@ pub fn branch_drag_and_drop(
         name: name.to_string(),
         remote,
     });
-    if remote {
-        return None;
-    }
-    let droppable = |payload: &BranchDragPayload| payload.remote || payload.name != name;
+    let droppable = |payload: &BranchDragPayload| payload.name != name;
     if resp
         .dnd_hover_payload::<BranchDragPayload>()
         .is_some_and(|payload| droppable(&payload))
@@ -628,5 +885,45 @@ mod tests {
         let menu = drop_menu_for(&repo, &local("old"), "main", Pos2::ZERO);
         assert!(menu.actions.is_empty());
         assert!(menu.note.unwrap().contains("already contains"));
+    }
+
+    #[test]
+    fn drop_menu_offers_push_for_local_onto_remote() {
+        let mut repo = repo();
+        repo.remotes = vec!["origin".into()];
+        repo.remote_branches = vec![
+            ctrlgit_core::types::NamedRef { name: "origin/main".into(), hash: "b".into() },
+            ctrlgit_core::types::NamedRef { name: "origin/feature".into(), hash: "a".into() },
+        ];
+
+        // feature (hash c) dropped onto origin/feature (hash a): origin/feature is behind, offers push and push -u
+        let menu = drop_menu_for(&repo, &local("feature"), "origin/feature", Pos2::ZERO);
+        assert!(menu.actions.iter().any(|a| matches!(a, DropAction::Push { set_upstream: false, force: false, .. })));
+        assert!(menu.actions.iter().any(|a| matches!(a, DropAction::Push { set_upstream: true, force: false, .. })));
+        assert!(menu.actions.iter().any(|a| matches!(a, DropAction::Compare { .. })));
+
+        // feature (hash c) dropped onto origin/main (hash b): origin/main is behind c, offers fast-forward push
+        let menu = drop_menu_for(&repo, &local("feature"), "origin/main", Pos2::ZERO);
+        assert!(menu.actions.iter().any(|a| matches!(a, DropAction::Push { set_upstream: false, .. })));
+
+        // local dropped onto remote group ("origin")
+        let menu = drop_menu_for(&repo, &local("feature"), "origin", Pos2::ZERO);
+        assert!(menu.actions.iter().any(|a| matches!(a, DropAction::Push { .. })));
+
+        // remote branch dropped onto "LOCAL" section header offers checkout
+        let remote_payload = BranchDragPayload { name: "origin/feature".into(), remote: true };
+        let menu = drop_menu_for(&repo, &remote_payload, "LOCAL", Pos2::ZERO);
+        assert_eq!(
+            menu.actions,
+            vec![DropAction::CheckoutRemote {
+                remote_branch: "origin/feature".into(),
+                local_name: "feature".into(),
+            }]
+        );
+
+        // remote branch dropped onto local branch: when origin/main (hash b) is dropped on old (hash a, behind b)
+        let remote_main = BranchDragPayload { name: "origin/main".into(), remote: true };
+        let menu = drop_menu_for(&repo, &remote_main, "old", Pos2::ZERO);
+        assert!(menu.actions.iter().any(|a| matches!(a, DropAction::FastForward { .. }) || matches!(a, DropAction::Merge { .. })));
     }
 }

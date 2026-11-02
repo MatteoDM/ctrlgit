@@ -3212,6 +3212,65 @@ fn e2e_drop_menu_is_dismissed_with_escape() {
 }
 
 #[test]
+fn e2e_dragging_local_branch_onto_remote_branch_pushes_changes() {
+    run_isolated(
+        "e2e_dragging_local_branch_onto_remote_branch_pushes_changes",
+        |area| {
+            let bare = area.join("origin.git");
+            let repo = area.join("repo");
+            fs::create_dir_all(&repo).expect("create repo");
+            git(&area.to_path_buf(), &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "DND E2E"]);
+            git(&repo, &["config", "user.email", "dnd@example.invalid"]);
+
+            fs::write(repo.join("file.txt"), "hello\n").expect("write file");
+            git(&repo, &["add", "file.txt"]);
+            git(&repo, &["commit", "-qm", "initial"]);
+
+            let bare_str = bare.to_str().unwrap();
+            git(&repo, &["remote", "add", "origin", bare_str]);
+            git(&repo, &["push", "-u", "origin", "main"]);
+
+            // Create a local feature branch with a new commit
+            git(&repo, &["checkout", "-qb", "feat-dnd"]);
+            fs::write(repo.join("feat.txt"), "feat content\n").unwrap();
+            git(&repo, &["add", "feat.txt"]);
+            git(&repo, &["commit", "-qm", "exclusive feat"]);
+            let feat_hash = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+            // Checkout main so feat-dnd is not active
+            git(&repo, &["checkout", "-q", "main"]);
+            fs::write(repo.join("wip.txt"), "wip\n").unwrap();
+
+            let mut d = Driver::open(&repo);
+            d.run_until("origin remotes are loaded", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.remote_branches.iter().any(|rb| rb.name == "origin/main"))
+            });
+            d.settle();
+
+            // Drag local feat-dnd onto remote origin/main
+            d.drag_label_onto("Local branch feat-dnd", "Remote branch origin/main");
+            let menu = d.app.branch_drop_menu.as_ref().expect("drop menu opens for local onto remote");
+            assert_eq!((menu.source.as_str(), menu.target.as_str()), ("feat-dnd", "origin/main"));
+            assert!(d.has("🚀 Push 'feat-dnd' to 'origin/main'"));
+            assert!(d.has("🔗 Push 'feat-dnd' and set upstream to 'origin/main'"));
+            assert!(d.has("🔍 Compare 'feat-dnd' with 'origin/main'"));
+
+            // Click push
+            d.click_label("🚀 Push 'feat-dnd' to 'origin/main'");
+            d.run_until("push job to complete", |app| {
+                app.branch_drop_menu.is_none() && app.local_jobs_pending == 0 && !app.is_refreshing
+            });
+
+            // Verify origin/main has been updated to feat_hash
+            let remote_main_hash = git_stdout(&bare, &["rev-parse", "main"]).trim().to_string();
+            assert_eq!(remote_main_hash, feat_hash, "feat commit must be pushed to origin/main");
+        },
+    );
+}
+
+#[test]
 fn e2e_solo_mode_has_a_visible_exit_button() {
     run_isolated("e2e_solo_mode_has_a_visible_exit_button", |area| {
         let repo = fixture_repo(area);
