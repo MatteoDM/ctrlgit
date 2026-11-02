@@ -73,6 +73,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Reflog and Command Palette results lists now use `show_rows` virtualization and cached filter indices for smooth 60 FPS scrolling and instantaneous response.
 
 ### Fixed
+- A repository opened through a symlinked folder (on macOS, anything under `/tmp` or `/var`) or
+  a Windows short name no longer lists its own worktree as a linked one, and a rebase or merge
+  stopped in a linked worktree is reported again.
 - The window no longer freezes while a Git LFS button in *Settings → Git LFS* runs (prune,
   pull, fetch all, track, untrack, unlock, initialize: most of them go to the server), while a
   tag's details are read (checking its signature runs gpg, which may ask a keyserver), or while

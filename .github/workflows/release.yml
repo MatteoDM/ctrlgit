@@ -23,6 +23,10 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      # Every test binary links egui and wgpu; with full debug info they filled the runner's
+      # disk and the linker died with a bus error. Line tables keep panic backtraces readable.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     strategy:
       fail-fast: false
       matrix:

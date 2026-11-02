@@ -281,6 +281,7 @@ fn assemble_repo_state_with_status(
                 read_or_git(root, inproc_state::worktree_output, &["worktree", "list", "--porcelain"])
                     .unwrap_or_default();
             let mut worktrees = parse_worktrees(&worktree_out, root);
+            mark_current_worktree_by_real_path(&mut worktrees, root);
             for worktree in worktrees.iter_mut().filter(|w| !w.current && !w.prunable) {
                 worktree.operation = crate::git::gitdir::detect_operation(Path::new(&worktree.path));
             }
@@ -1091,6 +1092,25 @@ pub fn get_commit_detail_cli(root: &str, hash: &str) -> AppResult<Option<CommitD
     }
 
     Ok(detail)
+}
+
+/// Git lists worktrees by their real path, which can differ in spelling from the root the
+/// repository was opened with: a symlinked directory (macOS `/var` is `/private/var`), a
+/// Windows 8.3 short name (`RUNNER~1`). When no listed path matches the root as text, the
+/// paths are compared once resolved, so the open worktree is never taken for a linked one.
+fn mark_current_worktree_by_real_path(worktrees: &mut [Worktree], root: &str) {
+    if worktrees.iter().any(|w| w.current) {
+        return;
+    }
+    let Ok(real_root) = crate::git::gitdir::probe(|| Path::new(root).canonicalize()) else {
+        return;
+    };
+    if let Some(worktree) = worktrees.iter_mut().find(|w| {
+        crate::git::gitdir::probe(|| Path::new(&w.path).canonicalize())
+            .is_ok_and(|real| real == real_root)
+    }) {
+        worktree.current = true;
+    }
 }
 
 fn detect_bisect(root: &str) -> Option<Bisect> {
