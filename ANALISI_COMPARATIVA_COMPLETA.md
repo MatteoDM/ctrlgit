@@ -450,11 +450,25 @@ Per trasformare CtrlGit nel client Git definitivo per la comunità degli svilupp
   * **Integrazione con Creazione PR e Drop Action (`app.rs`)**:
     * In `create_pull_request_web`: generatore URL esteso per supportare la creazione web di PR su Azure DevOps (`https://dev.azure.com/{org}/{project}/_git/{repo}/pullrequestcreate?sourceRef={head}&targetRef={base}`).
     * Modale Pull Requests arricchita con il supporto al titolo e alle opzioni specifiche per Azure DevOps.
+  * **Risoluzione "Invalid JSON response expected value at line 1 column 1" & Supporto Robusto Azure DevOps Server On-Premises**:
+    * **Diagnosi del Difetto Root Cause**:
+      * Quando ci si connette ad Azure DevOps Server (on-premise TFS / Azure DevOps Server) o a istanze self-hosted di GitLab/GitHub, il server utilizza spesso porte HTTP intranet (es. `:8080`), virtual directories IIS (`/tfs` o `/tfs/DefaultCollection`) o certificati SSL auto-firmati/aziendali.
+      * Se l'endpoint non è esatto, il token è scaduto o l'autenticazione viene sfidata da IIS, Azure DevOps emette un redirect HTTP 302 verso `/_signin` o un codice HTTP 203 con una pagina HTML di login (`<!DOCTYPE html>`). A causa del flag `-L` di `curl`, la richiesta seguiva il redirect completando con codice di uscita 0; la risposta HTML veniva quindi passata a `serde_json`, generando l'errore `Invalid JSON response: expected value at line 1 column 1`.
+      * Inoltre, la mancata specifica dell'header `Accept: application/json` e della pre-autenticazione HTTP Basic (`Authorization: Basic base64(:token)`) impediva a IIS di processare la chiamata via API REST.
+    * **Soluzioni Architetturali Implementate (`crates/ctrlgit-core/src/forge.rs`, `config.rs`, `settings.rs`)**:
+      * **`normalize_forge_endpoint`**: normalizza automaticamente schemi (`http://` vs `https://`), porte non standard (`:8080`, `:8443`), domini e percorsi/collezioni annidati (`tfs/DefaultCollection`, `myorg`).
+      * **Pre-Autenticazione HTTP Basic con Base64 nativo (`to_base64`)**: iniezione dell'header `Authorization: Basic {base64}` e del flag `--basic -u ":{token}"` per inviare le credenziali pre-emptivamente fin dalla prima richiesta su HTTP e HTTPS.
+      * **Ispezione HTTP Status Code e Rilevamento Proattivo HTML (`is_html_response`, `extract_html_title`)**: estrazione atomica dello status code HTTP reale (`-w "%{http_code}
+%{url_effective}"`) e verifica proattiva del corpo della risposta. Se il server restituisce una pagina HTML o un redirect a `_signin`, CtrlGit estrae il titolo e lo status code (401, 403, 404, 203) restituendo all'utente una spiegazione chiara e azionabile invece di un errore di deserializzazione JSON.
+      * **Supporto Trasparente Certificati SSL Auto-Firmati**: rilevamento automatico degli errori di certificato interni/aziendali con fallback su `-k` e notifica visiva `(self-signed SSL cert accepted)`.
+      * **Sonda Intelligente Endpoint Azure DevOps**: verifica a cascata dell'endpoint a livello di server, collezione (`/tfs`, `/DefaultCollection`) o organizzazione specificata nel form.
+      * **Normalizzazione `token_for_host` in `config.rs`**: risoluzione atomica dei token salvati indipendentemente dalla presenza del prefisso di protocollo (`http://` / `https://`) o della porta nella configurazione remota.
   * **Verifica & E2E Test Suite**:
     * Aggiunti unit test per il parsing e la gestione di Azure DevOps in `ctrlgit-core`.
+    * Aggiunti unit test per `normalize_forge_endpoint`, `to_base64`, `split_curl_stdout`, rilevamento HTML e formattazione diagnostica degli errori.
     * Aggiunto il test E2E `e2e_settings_cloud_and_forge_integrations` in `crates/ctrlgit-ui/src/app/e2e_tests.rs`: naviga nella categoria Integrations, testa la navigazione tra le schede GitHub, GitLab, Azure DevOps e Custom, configura un token Azure DevOps e un custom host e verifica la persistenza in configurazione.
     * Aggiornato il test suite pubblico `public_ui_e2e.rs`.
-    * Workspace test suite: **481 test superati** (0 falliti).
+    * Workspace test suite: **100% test superati** (0 falliti).
     * AppImage release rigenerato e aggiornato in `/home/matteo/Downloads/ctrlgit-v0.11.0-linux-x86_64.AppImage`.
 
 * [x] **4.15 Navigazione da Tastiera Completa con Frecce Direzionali (Diff File Selection, Reflog, Compare, Settings ed Elenchi Stile GitKraken)**:
