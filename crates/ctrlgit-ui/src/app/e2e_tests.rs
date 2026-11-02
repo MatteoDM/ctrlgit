@@ -8435,10 +8435,15 @@ fn e2e_forge_pull_requests_listing_and_checkout() {
             },
         ];
 
-        // 1. Sidebar section rendering
+        // 1. Sidebar section rendering (default filter is 'open', so only #42 is visible initially)
         d.app.sidebar_state.pull_requests_open = true;
         d.settle();
         assert!(d.has("PULL REQUESTS"), "expected PULL REQUESTS sidebar section header");
+        assert!(d.has("#42: Add awesome feature"), "expected PR #42 in sidebar");
+
+        // Switch to 'all' state filter: both #42 and merged #101 become visible
+        d.app.sidebar_state.pull_requests_filter_state = Some("all".to_string());
+        d.settle();
         assert!(d.has("#42: Add awesome feature"), "expected PR #42 in sidebar");
         assert!(d.has("#101: Fix nasty bug"), "expected PR #101 in sidebar");
 

@@ -103,6 +103,14 @@ pub fn default_azure_devops_account() -> ForgeAccountConfig {
     }
 }
 
+pub fn default_pr_state_filter() -> String {
+    "open".to_string()
+}
+
+pub fn default_pr_sidebar_limit() -> usize {
+    25
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IntegrationsConfig {
     #[serde(default = "default_github_account")]
@@ -113,6 +121,12 @@ pub struct IntegrationsConfig {
     pub azure_devops: ForgeAccountConfig,
     #[serde(default)]
     pub custom_hosts: Vec<ForgeAccountConfig>,
+    #[serde(default = "default_pr_state_filter")]
+    pub pr_state_filter: String,
+    #[serde(default = "default_pr_sidebar_limit")]
+    pub pr_sidebar_limit: usize,
+    #[serde(default = "default_true")]
+    pub pr_include_drafts: bool,
 }
 
 impl Default for IntegrationsConfig {
@@ -122,6 +136,9 @@ impl Default for IntegrationsConfig {
             gitlab: default_gitlab_account(),
             azure_devops: default_azure_devops_account(),
             custom_hosts: Vec::new(),
+            pr_state_filter: default_pr_state_filter(),
+            pr_sidebar_limit: default_pr_sidebar_limit(),
+            pr_include_drafts: true,
         }
     }
 }
@@ -1344,6 +1361,25 @@ pub type CtrlGitConfig = AppConfig;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integrations_config_defaults_and_serde_roundtrip() {
+        let json = r#"{}"#;
+        let cfg: IntegrationsConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(cfg.pr_state_filter, "open");
+        assert_eq!(cfg.pr_sidebar_limit, 25);
+        assert!(cfg.pr_include_drafts);
+
+        let custom_json = r#"{
+            "pr_state_filter": "all",
+            "pr_sidebar_limit": 50,
+            "pr_include_drafts": false
+        }"#;
+        let custom_cfg: IntegrationsConfig = serde_json::from_str(custom_json).unwrap();
+        assert_eq!(custom_cfg.pr_state_filter, "all");
+        assert_eq!(custom_cfg.pr_sidebar_limit, 50);
+        assert!(!custom_cfg.pr_include_drafts);
+    }
 
     #[test]
     fn older_config_files_get_the_default_sizes() {

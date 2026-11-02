@@ -3367,6 +3367,30 @@ mod tests {
     }
 
     #[test]
+    fn test_integrations_pull_request_setting_filter_and_defaults() {
+        assert!(matches_filter(
+            Some("pull"),
+            &[
+                "integration", "integrations", "forge", "github", "gitlab", "azure", "devops",
+                "cloud", "token", "pat", "account", "enterprise", "remote",
+                "pull", "request", "pr", "mr", "review",
+            ]
+        ));
+        assert!(matches_filter(
+            Some("review"),
+            &[
+                "integration", "integrations", "forge", "github", "gitlab", "azure", "devops",
+                "cloud", "token", "pat", "account", "enterprise", "remote",
+                "pull", "request", "pr", "mr", "review",
+            ]
+        ));
+        let config = CtrlGitConfig::default();
+        assert_eq!(config.integrations.pr_state_filter, "open");
+        assert_eq!(config.integrations.pr_sidebar_limit, 25);
+        assert!(config.integrations.pr_include_drafts);
+    }
+
+    #[test]
     fn test_editor_setting_filter_and_defaults() {
         assert!(matches_filter(
             Some("vscode"),
@@ -3394,6 +3418,7 @@ fn render_integrations_section(
         &[
             "integration", "integrations", "forge", "github", "gitlab", "azure", "devops",
             "cloud", "token", "pat", "account", "enterprise", "remote",
+            "pull", "request", "pr", "mr", "review",
         ],
     ) {
         return false;
@@ -3749,6 +3774,94 @@ fn render_custom_hosts_form(
             changed = true;
         }
     });
+
+    ui.add_space(16.0);
+    card_frame(
+        ui,
+        "Pull Requests & Code Review Display",
+        "Configure default display filters and limits for pull requests and merge requests in the sidebar",
+        |ui| {
+            // Default Status Filter
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Default Status Filter").font(font_body()).color(text_primary()));
+                    ui.label(
+                        egui::RichText::new("Default state shown in the sidebar PULL REQUESTS section on startup")
+                            .font(font_small())
+                            .color(text_dim()),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (val, label) in [
+                        ("closed", "Closed"),
+                        ("merged", "Merged"),
+                        ("all", "All"),
+                        ("open", "Open (Active)"),
+                    ] {
+                        let is_active = config.integrations.pr_state_filter.to_lowercase() == val;
+                        if ui.selectable_label(is_active, label).clicked() && !is_active {
+                            config.integrations.pr_state_filter = val.to_string();
+                            changed = true;
+                        }
+                    }
+                });
+            });
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+
+            // Sidebar Display Limit
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Sidebar Display Limit").font(font_body()).color(text_primary()));
+                    ui.label(
+                        egui::RichText::new("Maximum number of pull requests displayed before showing 'Show more'")
+                            .font(font_small())
+                            .color(text_dim()),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (lim, label) in [
+                        (0, "All (No limit)"),
+                        (100, "100"),
+                        (50, "50"),
+                        (25, "25"),
+                        (10, "10"),
+                    ] {
+                        let is_active = config.integrations.pr_sidebar_limit == lim;
+                        if ui.selectable_label(is_active, label).clicked() && !is_active {
+                            config.integrations.pr_sidebar_limit = lim;
+                            changed = true;
+                        }
+                    }
+                });
+            });
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+
+            // Include Drafts
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Include Draft Pull Requests").font(font_body()).color(text_primary()));
+                    ui.label(
+                        egui::RichText::new("Include work-in-progress draft pull requests in the list")
+                            .font(font_small())
+                            .color(text_dim()),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut drafts = config.integrations.pr_include_drafts;
+                    if ui.checkbox(&mut drafts, "").changed() {
+                        config.integrations.pr_include_drafts = drafts;
+                        changed = true;
+                    }
+                });
+            });
+        },
+    );
 
     changed
 }

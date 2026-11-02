@@ -1548,9 +1548,15 @@ impl CtrlGitApp {
         }
         let provider = self.sidebar_state.forge_provider;
         let prs = self.sidebar_state.pull_requests.clone();
+        let state_filter = self
+            .sidebar_state
+            .pull_requests_filter_state
+            .as_deref()
+            .unwrap_or(&self.config.integrations.pr_state_filter)
+            .to_uppercase();
         self.prompt_modal = Some(PromptModal::PullRequests {
             filter: String::new(),
-            state_filter: "OPEN".to_string(),
+            state_filter,
             prs,
             provider,
         });
@@ -5650,6 +5656,11 @@ impl CtrlGitApp {
                             SidebarAction::CopyPullRequestUrl(url) => {
                                 ctx.copy_text(url);
                                 self.set_status("PR URL copied to clipboard");
+                            }
+                            SidebarAction::OpenIntegrationsSettings => {
+                                self.settings_state.active_category = crate::settings::SettingsCategory::Integrations;
+                                self.settings_state.search_query = "pull".to_string();
+                                self.active_tab = AppTab::Settings;
                             }
                         }
     }

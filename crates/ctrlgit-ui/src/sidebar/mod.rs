@@ -84,6 +84,7 @@ pub enum SidebarAction {
     OpenPullRequestsModal,
     ViewPullRequestWeb(String),
     CopyPullRequestUrl(String),
+    OpenIntegrationsSettings,
     // File Explorer Actions
     OpenFile(String),
     EditFile(String),
@@ -121,6 +122,9 @@ pub struct SidebarState {
     pub pull_requests_loaded: bool,
     pub pull_requests_error: Option<String>,
     pub forge_provider: ctrlgit_core::forge::ForgeProvider,
+    pub pull_requests_filter_state: Option<String>,
+    pub pull_requests_limit: Option<usize>,
+    pub pull_requests_include_drafts: Option<bool>,
     pub show_repo_manager: bool,
     pub collapsed_repo_groups: HashSet<String>,
     pub editing_group: Option<String>,
@@ -166,6 +170,9 @@ impl Default for SidebarState {
             pull_requests_loaded: false,
             pull_requests_error: None,
             forge_provider: ctrlgit_core::forge::ForgeProvider::None,
+            pull_requests_filter_state: None,
+            pull_requests_limit: None,
+            pull_requests_include_drafts: None,
             show_repo_manager: false,
             collapsed_repo_groups: HashSet::new(),
             editing_group: None,
@@ -1866,6 +1873,48 @@ Push:  {push}"));
 
         // Pull Requests / Merge Requests (PULL REQUESTS / MERGE REQUESTS)
         if state.forge_provider != ctrlgit_core::forge::ForgeProvider::None || !state.pull_requests.is_empty() {
+            let active_state = state
+                .pull_requests_filter_state
+                .as_deref()
+                .unwrap_or(config.integrations.pr_state_filter.as_str());
+            let active_include_drafts = state
+                .pull_requests_include_drafts
+                .unwrap_or(config.integrations.pr_include_drafts);
+            let base_limit = state
+                .pull_requests_limit
+                .unwrap_or(config.integrations.pr_sidebar_limit);
+            let active_limit = if base_limit == 0 { usize::MAX } else { base_limit };
+
+            let active_state_lower = active_state.to_lowercase();
+            let total_loaded = state.pull_requests.len();
+
+            let matching_prs: Vec<&ctrlgit_core::forge::PullRequestItem> = state.pull_requests.iter().filter(|pr| {
+                let matches_state = match active_state_lower.as_str() {
+                    "open" => matches!(pr.state, ctrlgit_core::forge::PullRequestState::Open),
+                    "merged" => matches!(pr.state, ctrlgit_core::forge::PullRequestState::Merged),
+                    "closed" => matches!(pr.state, ctrlgit_core::forge::PullRequestState::Closed),
+                    _ => true,
+                };
+                if !matches_state {
+                    return false;
+                }
+                if !active_include_drafts && pr.is_draft {
+                    return false;
+                }
+                if !filter_lower.is_empty() {
+                    let num_str = format!("#{}", pr.number);
+                    let bare_num = pr.number.to_string();
+                    let title_match = pr.title.to_lowercase().contains(&filter_lower);
+                    let author_match = pr.author.to_lowercase().contains(&filter_lower);
+                    let head_match = pr.head_ref.to_lowercase().contains(&filter_lower);
+                    let base_match = pr.base_ref.to_lowercase().contains(&filter_lower);
+                    if !title_match && !author_match && !head_match && !base_match && !num_str.contains(&filter_lower) && bare_num != filter_lower {
+                        return false;
+                    }
+                }
+                true
+            }).collect();
+
             let mut refresh_prs_clicked = false;
             let prs_id = ui.make_persistent_id("sidebar_pull_requests_section");
             let mut prs_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(
@@ -1877,16 +1926,16 @@ Push:  {push}"));
                 prs_collapsing.set_open(open);
             }
             let mut prs_title_clicked = false;
-            let section_title = match state.forge_provider {
-                ctrlgit_core::forge::ForgeProvider::GitLab => "MERGE REQUESTS",
-                _ => "PULL REQUESTS",
-            };
+            let is_gitlab = state.forge_provider == ctrlgit_core::forge::ForgeProvider::GitLab;
+            let section_title = if is_gitlab { "MERGE REQUESTS" } else { "PULL REQUESTS" };
+            let item_label = if is_gitlab { "merge requests" } else { "pull requests" };
+
             let mut prs_header = prs_collapsing.show_header(ui, |ui| {
                 let header = render_collapsing_section_header(
                     ui,
                     Codicon::GitFork,
                     section_title,
-                    state.pull_requests.len(),
+                    matching_prs.len(),
                     Some("Refresh pull requests"),
                     None,
                 );
@@ -1928,115 +1977,209 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                     });
                 } else if state.pull_requests.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("  (No pull requests)").font(font_small()).color(text_dim()));
+                        ui.label(egui::RichText::new(format!("  (No {item_label})")).font(font_small()).color(text_dim()));
                         if ui.small_button("↻").on_hover_text("Refresh pull requests").clicked() {
                             requested_action = Some(SidebarAction::RefreshPullRequests);
                         }
                     });
                 } else {
-                    for pr in state.pull_requests.iter().take(25) {
-                        let filter_matches = filter_lower.is_empty()
-                            || pr.title.to_lowercase().contains(&filter_lower)
-                            || pr.author.to_lowercase().contains(&filter_lower)
-                            || pr.number.to_string().contains(&filter_lower)
-                            || pr.head_ref.to_lowercase().contains(&filter_lower);
-                        if !filter_matches {
-                            continue;
+                    // Quick Filter Pills Toolbar
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(4.0);
+                        for (st, label) in [("open", "Open"), ("all", "All"), ("merged", "Merged"), ("closed", "Closed")] {
+                            let is_selected = active_state_lower == st;
+                            let btn_resp = if is_selected {
+                                ui.add(
+                                    egui::Button::new(
+                                        egui::RichText::new(label)
+                                            .font(font_small())
+                                            .strong()
+                                            .color(accent()),
+                                    )
+                                    .small()
+                                    .fill(accent().gamma_multiply(0.18)),
+                                )
+                            } else {
+                                ui.add(
+                                    egui::Button::new(
+                                        egui::RichText::new(label)
+                                            .font(font_small())
+                                            .color(text_dim()),
+                                    )
+                                    .small()
+                                    .fill(egui::Color32::TRANSPARENT),
+                                )
+                            };
+                            if btn_resp.clicked() {
+                                state.pull_requests_filter_state = Some(st.to_string());
+                            }
                         }
 
-                        let (row_rect, resp) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), ui_px(22.0)),
-                            Sense::click(),
-                        );
-                        if resp.hovered() {
-                            ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        let draft_selected = active_include_drafts;
+                        let draft_label = if draft_selected { "Drafts ✓" } else { "Drafts" };
+                        let draft_color = if draft_selected { text_secondary() } else { text_dim() };
+                        let draft_btn = ui.add(
+                            egui::Button::new(egui::RichText::new(draft_label).font(font_small()).color(draft_color))
+                                .small()
+                                .fill(if draft_selected { bg_secondary() } else { egui::Color32::TRANSPARENT }),
+                        ).on_hover_text("Toggle display of work-in-progress draft pull requests");
+                        if draft_btn.clicked() {
+                            state.pull_requests_include_drafts = Some(!active_include_drafts);
                         }
+                    });
+                    ui.add_space(2.0);
 
-                        if resp.double_clicked() {
-                            requested_action = Some(SidebarAction::CheckoutPullRequest(pr.number));
-                        } else if resp.clicked() {
-                            requested_action = Some(SidebarAction::OpenPullRequestsModal);
-                        }
-
-                        let tooltip = format!(
-                            "#{}: {}\nAuthor: {}\nBranch: {} → {}\nState: {}\n\nDouble-click to checkout\nRight-click for options",
-                            pr.number, pr.title, pr.author, pr.head_ref, pr.base_ref, pr.state.label()
-                        );
-                        let resp = resp.on_hover_text(tooltip);
-
-                        let icon_rect = Rect::from_min_size(
-                            pos2(row_rect.left() + 6.0, row_rect.center().y - 6.0),
-                            vec2(12.0, 12.0),
-                        );
-                        let icon_color = if pr.is_draft {
-                            text_muted()
-                        } else {
-                            match pr.state {
-                                ctrlgit_core::forge::PullRequestState::Open => success(),
-                                ctrlgit_core::forge::PullRequestState::Merged => purple(),
-                                ctrlgit_core::forge::PullRequestState::Closed => danger(),
+                    if matching_prs.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            ui.label(
+                                egui::RichText::new(format!("(No {} {item_label})", active_state_lower))
+                                    .font(font_small())
+                                    .color(text_dim()),
+                            );
+                            if active_state_lower != "all" {
+                                if ui.small_button(format!("Show all ({total_loaded})")).clicked() {
+                                    state.pull_requests_filter_state = Some("all".to_string());
+                                }
                             }
-                        };
-                        paint_codicon(ui.painter(), icon_rect, Codicon::GitFork, icon_color);
-
-                        let label_rect = Rect::from_min_max(
-                            pos2(row_rect.left() + 22.0, row_rect.top()),
-                            pos2(row_rect.right() - 4.0, row_rect.bottom()),
-                        );
-                        let pr_text = if pr.is_draft {
-                            format!("#{}: {} (draft)", pr.number, pr.title)
-                        } else {
-                            format!("#{}: {}", pr.number, pr.title)
-                        };
-                        crate::fit::paint_elided(
-                            &ui.painter().with_clip_rect(label_rect),
-                            pos2(row_rect.left() + 22.0, row_rect.center().y),
-                            egui::Align::Min,
-                            &pr_text,
-                            font_small(),
-                            text_primary(),
-                            label_rect.width(),
-                        );
-
-                        let pr_num = pr.number;
-                        let pr_url = pr.url.clone();
-                        let pr_head = pr.head_ref.clone();
-                        let pr_title = pr.title.clone();
-                        resp.context_menu(|ui| {
-                            ui.set_min_width(200.0);
-                            if ui.button(format!("✓ Checkout Pull Request (#{pr_num})")).clicked() {
-                                requested_action = Some(SidebarAction::CheckoutPullRequest(pr_num));
-                                ui.close();
-                            }
-                            if ui.button("🔍 Browse All Pull Requests...").clicked() {
-                                requested_action = Some(SidebarAction::OpenPullRequestsModal);
-                                ui.close();
-                            }
-                            if ui.button("↻ Refresh Pull Requests").clicked() {
+                            if ui.small_button("↻").on_hover_text("Refresh pull requests").clicked() {
                                 requested_action = Some(SidebarAction::RefreshPullRequests);
-                                ui.close();
                             }
-                            if !pr_url.is_empty() {
-                                if ui.button("🌐 Open in Browser").clicked() {
-                                    requested_action = Some(SidebarAction::ViewPullRequestWeb(pr_url.clone()));
+                        });
+                    } else {
+                        let visible_count = matching_prs.len().min(active_limit);
+                        for pr in matching_prs.iter().take(active_limit) {
+                            let (row_rect, resp) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), ui_px(22.0)),
+                                Sense::click(),
+                            );
+                            if resp.hovered() {
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+
+                            if resp.double_clicked() {
+                                requested_action = Some(SidebarAction::CheckoutPullRequest(pr.number));
+                            } else if resp.clicked() {
+                                requested_action = Some(SidebarAction::OpenPullRequestsModal);
+                            }
+
+                            let tooltip = format!(
+                                "#{}: {}
+Author: {}
+Branch: {} → {}
+State: {}{}
+Updated: {}
+
+Double-click to checkout
+Right-click for options",
+                                pr.number,
+                                pr.title,
+                                pr.author,
+                                pr.head_ref,
+                                pr.base_ref,
+                                pr.state.label(),
+                                if pr.is_draft { " (draft)" } else { "" },
+                                pr.updated_at
+                            );
+                            let resp = resp.on_hover_text(tooltip);
+
+                            let icon_rect = Rect::from_min_size(
+                                pos2(row_rect.left() + 6.0, row_rect.center().y - 6.0),
+                                vec2(12.0, 12.0),
+                            );
+                            let icon_color = if pr.is_draft {
+                                text_muted()
+                            } else {
+                                match pr.state {
+                                    ctrlgit_core::forge::PullRequestState::Open => success(),
+                                    ctrlgit_core::forge::PullRequestState::Merged => purple(),
+                                    ctrlgit_core::forge::PullRequestState::Closed => danger(),
+                                }
+                            };
+                            paint_codicon(ui.painter(), icon_rect, Codicon::GitFork, icon_color);
+
+                            let label_rect = Rect::from_min_max(
+                                pos2(row_rect.left() + 22.0, row_rect.top()),
+                                pos2(row_rect.right() - 4.0, row_rect.bottom()),
+                            );
+                            let pr_text = if pr.is_draft {
+                                format!("#{}: {} (draft)", pr.number, pr.title)
+                            } else {
+                                format!("#{}: {}", pr.number, pr.title)
+                            };
+                            crate::fit::paint_elided(
+                                &ui.painter().with_clip_rect(label_rect),
+                                pos2(row_rect.left() + 22.0, row_rect.center().y),
+                                egui::Align::Min,
+                                &pr_text,
+                                font_small(),
+                                text_primary(),
+                                label_rect.width(),
+                            );
+
+                            let pr_num = pr.number;
+                            let pr_url = pr.url.clone();
+                            let pr_head = pr.head_ref.clone();
+                            let pr_title = pr.title.clone();
+                            resp.context_menu(|ui| {
+                                ui.set_min_width(220.0);
+                                if ui.button(format!("✓ Checkout Pull Request (#{pr_num})")).clicked() {
+                                    requested_action = Some(SidebarAction::CheckoutPullRequest(pr_num));
+                                    ui.close();
+                                }
+                                if ui.button("🔍 Browse All Pull Requests...").clicked() {
+                                    requested_action = Some(SidebarAction::OpenPullRequestsModal);
+                                    ui.close();
+                                }
+                                if ui.button("↻ Refresh Pull Requests").clicked() {
+                                    requested_action = Some(SidebarAction::RefreshPullRequests);
+                                    ui.close();
+                                }
+                                if !pr_url.is_empty() {
+                                    if ui.button("🌐 Open in Browser").clicked() {
+                                        requested_action = Some(SidebarAction::ViewPullRequestWeb(pr_url.clone()));
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button("📋 Copy Pull Request URL").clicked() {
+                                        requested_action = Some(SidebarAction::CopyPullRequestUrl(pr_url.clone()));
+                                        ui.close();
+                                    }
+                                }
+                                if ui.button(format!("📋 Copy Branch Name ({pr_head})")).clicked() {
+                                    ui.ctx().copy_text(pr_head);
+                                    ui.close();
+                                }
+                                if ui.button("📋 Copy Title").clicked() {
+                                    ui.ctx().copy_text(pr_title);
                                     ui.close();
                                 }
                                 ui.separator();
-                                if ui.button("📋 Copy Pull Request URL").clicked() {
-                                    requested_action = Some(SidebarAction::CopyPullRequestUrl(pr_url.clone()));
+                                if ui.button("⚙ Pull Request & Cloud Settings...").clicked() {
+                                    requested_action = Some(SidebarAction::OpenIntegrationsSettings);
                                     ui.close();
                                 }
-                            }
-                            if ui.button(format!("📋 Copy Branch Name ({pr_head})")).clicked() {
-                                ui.ctx().copy_text(pr_head);
-                                ui.close();
-                            }
-                            if ui.button("📋 Copy Title").clicked() {
-                                ui.ctx().copy_text(pr_title);
-                                ui.close();
-                            }
-                        });
+                            });
+                        }
+
+                        if matching_prs.len() > active_limit {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(8.0);
+                                let remaining = matching_prs.len().saturating_sub(active_limit);
+                                let next_chunk = remaining.min(25);
+                                let more_btn = ui.small_button(format!("➕ Show {next_chunk} more ({visible_count} of {})", matching_prs.len()))
+                                    .on_hover_text(format!("Show next {next_chunk} pull requests (current limit: {active_limit})"));
+                                if more_btn.clicked() {
+                                    state.pull_requests_limit = Some(active_limit + 25);
+                                }
+                                let browse_btn = ui.small_button("🔍 Browse All...").on_hover_text("Open full search & filter modal");
+                                if browse_btn.clicked() {
+                                    requested_action = Some(SidebarAction::OpenPullRequestsModal);
+                                }
+                            });
+                        }
                     }
                 }
             });
@@ -2936,6 +3079,69 @@ pub(crate) fn paint_row_label_and_badges(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_pull_request_sidebar_state_and_filter_matching() {
+        let state = SidebarState::default();
+        assert!(state.pull_requests_filter_state.is_none());
+        assert!(state.pull_requests_limit.is_none());
+        assert!(state.pull_requests_include_drafts.is_none());
+
+        let pr_open = ctrlgit_core::forge::PullRequestItem {
+            number: 101,
+            title: "Fix crash on startup".to_string(),
+            author: "alice".to_string(),
+            head_ref: "feature/fix-crash".to_string(),
+            base_ref: "main".to_string(),
+            state: ctrlgit_core::forge::PullRequestState::Open,
+            is_draft: false,
+            url: "https://dev.azure.com/org/proj/_git/repo/pullrequest/101".to_string(),
+            updated_at: "2026-11-01".to_string(),
+        };
+
+        let pr_draft = ctrlgit_core::forge::PullRequestItem {
+            number: 102,
+            title: "WIP: New UI layout".to_string(),
+            author: "bob".to_string(),
+            head_ref: "feature/wip-ui".to_string(),
+            base_ref: "main".to_string(),
+            state: ctrlgit_core::forge::PullRequestState::Open,
+            is_draft: true,
+            url: "https://dev.azure.com/org/proj/_git/repo/pullrequest/102".to_string(),
+            updated_at: "2026-11-01".to_string(),
+        };
+
+        let pr_merged = ctrlgit_core::forge::PullRequestItem {
+            number: 100,
+            title: "Merge old release".to_string(),
+            author: "charlie".to_string(),
+            head_ref: "release/1.0".to_string(),
+            base_ref: "main".to_string(),
+            state: ctrlgit_core::forge::PullRequestState::Merged,
+            is_draft: false,
+            url: "https://dev.azure.com/org/proj/_git/repo/pullrequest/100".to_string(),
+            updated_at: "2026-10-15".to_string(),
+        };
+
+        let prs = vec![pr_open.clone(), pr_draft.clone(), pr_merged.clone()];
+
+        let open_prs: Vec<_> = prs.iter().filter(|pr| {
+            matches!(pr.state, ctrlgit_core::forge::PullRequestState::Open)
+        }).collect();
+        assert_eq!(open_prs.len(), 2);
+
+        let open_no_drafts: Vec<_> = prs.iter().filter(|pr| {
+            matches!(pr.state, ctrlgit_core::forge::PullRequestState::Open) && !pr.is_draft
+        }).collect();
+        assert_eq!(open_no_drafts.len(), 1);
+        assert_eq!(open_no_drafts[0].number, 101);
+
+        let merged_prs: Vec<_> = prs.iter().filter(|pr| {
+            matches!(pr.state, ctrlgit_core::forge::PullRequestState::Merged)
+        }).collect();
+        assert_eq!(merged_prs.len(), 1);
+        assert_eq!(merged_prs[0].number, 100);
+    }
 
     #[test]
     fn badges_keep_their_place_and_the_label_gives_way_first() {
