@@ -708,6 +708,7 @@ pub struct CtrlGitApp {
     pub graph_state: GraphCanvasState,
     pub sidebar_state: SidebarState,
     pub inspector_state: InspectorState,
+    pub inspector_hovered: bool,
     /// The interactive cherry-pick / rebase editor, shown in place of the graph while open.
     pub rebase_editor: Option<RebaseEditorState>,
     pub preferences_modal: PreferencesModalState,
@@ -1080,6 +1081,7 @@ impl CtrlGitApp {
             graph_state,
             sidebar_state,
             inspector_state: InspectorState::default(),
+            inspector_hovered: false,
             rebase_editor: None,
             preferences_modal: PreferencesModalState::default(),
             settings_state: SettingsState::default(),
@@ -5927,6 +5929,214 @@ impl CtrlGitApp {
         });
     }
 
+    /// Steps through the list of changed files in the inspector (commit, multi-commit, or working directory),
+    /// selecting the file, opening it in the editor or requesting its diff, and scrolling the inspector row into view.
+    pub fn step_inspector_file(&mut self, forward: bool) {
+        if let Some(ref md) = self.multi_commit_detail.clone() {
+            if md.files.is_empty() {
+                return;
+            }
+            let current_idx = self
+                .inspector_state
+                .selected_file
+                .as_ref()
+                .and_then(|sel| md.files.iter().position(|f| f.path == sel.path));
+            let next_idx = match current_idx {
+                Some(idx) => {
+                    if forward {
+                        (idx + 1) % md.files.len()
+                    } else {
+                        (idx + md.files.len() - 1) % md.files.len()
+                    }
+                }
+                None => {
+                    if forward {
+                        0
+                    } else {
+                        md.files.len() - 1
+                    }
+                }
+            };
+            let file = md.files[next_idx].clone();
+            self.inspector_state.conflict_editor = None;
+            self.inspector_state.selected_file = Some(file.clone());
+            self.inspector_state.is_working_tree = false;
+            self.inspector_state.is_staged = false;
+            self.inspector_state.diff_selection.clear();
+            self.inspector_state.scroll_to_selected = true;
+            if self.editor_file_path.is_some() {
+                self.open_editor_file(file.path.clone());
+                self.inspector_state.selected_file = Some(file.clone());
+            } else {
+                let diff_source = DiffSource::Compare {
+                    from: md.base.clone(),
+                    to: md.target.clone(),
+                };
+                self.request_file_diff(diff_source, &file, true);
+            }
+            return;
+        }
+
+        if let Some(ref d) = self.commit_detail.clone() {
+            let mut files = d.files.clone();
+            if let Some(ref untracked) = d.untracked {
+                files.extend(untracked.files.clone());
+            }
+            if files.is_empty() {
+                return;
+            }
+            let current_idx = self
+                .inspector_state
+                .selected_file
+                .as_ref()
+                .and_then(|sel| files.iter().position(|f| f.path == sel.path && f.status == sel.status));
+            let next_idx = match current_idx {
+                Some(idx) => {
+                    if forward {
+                        (idx + 1) % files.len()
+                    } else {
+                        (idx + files.len() - 1) % files.len()
+                    }
+                }
+                None => {
+                    if forward {
+                        0
+                    } else {
+                        files.len() - 1
+                    }
+                }
+            };
+            let file = files[next_idx].clone();
+            self.inspector_state.conflict_editor = None;
+            self.inspector_state.selected_file = Some(file.clone());
+            self.inspector_state.is_working_tree = false;
+            self.inspector_state.is_staged = false;
+            self.inspector_state.diff_selection.clear();
+            self.inspector_state.scroll_to_selected = true;
+            if self.editor_file_path.is_some() {
+                self.open_editor_file(file.path.clone());
+                self.inspector_state.selected_file = Some(file.clone());
+            } else {
+                let diff_source = d.diff_source_for(&file);
+                self.request_file_diff(diff_source, &file, true);
+            }
+            return;
+        }
+
+        // Operation / Conflicts
+        if let Some(ref repo) = self.repo_state {
+            if repo.operation.is_some() && !repo.working.conflicts.is_empty() {
+                let conflicts = &repo.working.conflicts;
+                let current_idx = self
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .and_then(|c| conflicts.iter().position(|f| f.path == c.path));
+                let next_idx = match current_idx {
+                    Some(idx) => {
+                        if forward {
+                            (idx + 1) % conflicts.len()
+                        } else {
+                            (idx + conflicts.len() - 1) % conflicts.len()
+                        }
+                    }
+                    None => {
+                        if forward {
+                            0
+                        } else {
+                            conflicts.len() - 1
+                        }
+                    }
+                };
+                let conflict_file = conflicts[next_idx].clone();
+                self.open_conflict_file(conflict_file);
+                return;
+            }
+        }
+
+        // Working tree changes (WIP mode: unstaged first, staged second)
+        if let Some(ref repo) = self.repo_state.clone() {
+            let mut items: Vec<(FileChange, bool)> = Vec::new();
+            for f in &repo.working.unstaged {
+                items.push((f.clone(), false));
+            }
+            for f in &repo.working.staged {
+                items.push((f.clone(), true));
+            }
+            if items.is_empty() {
+                return;
+            }
+            let current_idx = self
+                .inspector_state
+                .selected_file
+                .as_ref()
+                .and_then(|sel| {
+                    items
+                        .iter()
+                        .position(|(f, staged)| f.path == sel.path && *staged == self.inspector_state.is_staged)
+                });
+            let next_idx = match current_idx {
+                Some(idx) => {
+                    if forward {
+                        (idx + 1) % items.len()
+                    } else {
+                        (idx + items.len() - 1) % items.len()
+                    }
+                }
+                None => {
+                    if forward {
+                        0
+                    } else {
+                        items.len() - 1
+                    }
+                }
+            };
+            let (file, staged) = items[next_idx].clone();
+            if staged {
+                self.inspector_state.selected_files.clear();
+                self.inspector_state.selected_staged_files.clear();
+                self.inspector_state.selected_staged_files.insert(file.path.clone());
+            } else {
+                self.inspector_state.selected_staged_files.clear();
+                self.inspector_state.selected_files.clear();
+                self.inspector_state.selected_files.insert(file.path.clone());
+            }
+            self.inspector_state.last_clicked_file = Some(file.path.clone());
+            self.inspector_state.conflict_editor = None;
+            self.inspector_state.selected_file = Some(file.clone());
+            self.inspector_state.is_working_tree = true;
+            self.inspector_state.is_staged = staged;
+            self.inspector_state.diff_selection.clear();
+            self.inspector_state.scroll_to_selected = true;
+            if self.editor_file_path.is_some() {
+                self.open_editor_file(file.path.clone());
+                self.inspector_state.selected_file = Some(file.clone());
+                self.inspector_state.is_working_tree = true;
+                self.inspector_state.is_staged = staged;
+            } else {
+                let diff_source = if staged {
+                    DiffSource::Staged
+                } else {
+                    DiffSource::Unstaged
+                };
+                self.request_file_diff(diff_source, &file, true);
+            }
+        }
+    }
+
+    /// Steps through settings categories forward or backward.
+    pub fn step_settings_category(&mut self, forward: bool) {
+        let all = crate::settings::SettingsCategory::all();
+        if let Some(pos) = all.iter().position(|c| *c == self.settings_state.active_category) {
+            let next_pos = if forward {
+                (pos + 1) % all.len()
+            } else {
+                (pos + all.len() - 1) % all.len()
+            };
+            self.settings_state.active_category = all[next_pos];
+        }
+    }
+
     fn select_commit(&mut self, hash: String) {
         self.select_commit_internal(hash, true);
     }
@@ -6699,6 +6909,41 @@ impl eframe::App for CtrlGitApp {
         // Keyboard Shortcuts
         let typing = ui.ctx().text_edit_focused();
         if !typing {
+            let alt_up = ui.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowUp));
+            let alt_down = ui.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowDown));
+            let plain_up = ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::ArrowUp));
+            let plain_down = ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::ArrowDown));
+            let f7_next = ui.input(|i| !i.modifiers.shift && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::F7));
+            let f7_prev = ui.input(|i| i.modifiers.shift && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::F7));
+
+            if self.active_tab == AppTab::Compare {
+                if alt_down || plain_down {
+                    self.compare_step_file(true);
+                } else if alt_up || plain_up {
+                    self.compare_step_file(false);
+                }
+            } else if self.active_tab == AppTab::Settings {
+                if plain_down {
+                    self.step_settings_category(true);
+                } else if plain_up {
+                    self.step_settings_category(false);
+                }
+            } else if self.active_tab == AppTab::Graph {
+                let diff_open = self.inspector_state.selected_file.is_some() || self.editor_file_path.is_some();
+                let has_text_caret = self.inspector_state.diff_selection.view.selection.is_some()
+                    || self.editor_view.selection.is_some();
+
+                if (f7_next || f7_prev) && diff_open {
+                    self.inspector_state.diff_selection.step_change(f7_next);
+                } else if alt_down {
+                    self.step_inspector_file(true);
+                } else if alt_up {
+                    self.step_inspector_file(false);
+                } else if (plain_down || plain_up) && !has_text_caret && (diff_open || self.inspector_hovered) {
+                    self.step_inspector_file(plain_down);
+                }
+            }
+
             if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && !i.modifiers.shift && i.key_pressed(egui::Key::Tab)) {
                 self.next_repo_tab();
             } else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.modifiers.shift && i.key_pressed(egui::Key::Tab)) {
@@ -6874,8 +7119,7 @@ impl eframe::App for CtrlGitApp {
             }
         }
         let return_to_parent_key = ui.input(|i| {
-            i.modifiers.alt
-                && (i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::ArrowLeft))
+            i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft)
         });
         if return_to_parent_key {
             if let Some(parent) = self
@@ -7671,6 +7915,9 @@ impl eframe::App for CtrlGitApp {
             }
             AppTab::Graph => {
                 // Right Inspector Panel
+                if !self.config.show_inspector {
+                    self.inspector_hovered = false;
+                }
                 if self.config.show_inspector {
                     let insp_width = self.config.inspector_width.clamp(200.0, 750.0);
                     let insp_response = egui::Panel::right("inspector_panel")
@@ -7977,6 +8224,8 @@ impl eframe::App for CtrlGitApp {
                         });
 
                     let insp_rect = insp_response.response.rect;
+                    self.inspector_hovered = insp_response.response.hovered()
+                        || insp_rect.contains(ui.ctx().pointer_latest_pos().unwrap_or_default());
                     let insp_sep_rect = Rect::from_min_max(
                         pos2(insp_rect.left() - 4.0, insp_rect.top()),
                         pos2(insp_rect.left() + 4.0, insp_rect.bottom()),
@@ -8189,6 +8438,13 @@ impl eframe::App for CtrlGitApp {
                                 if render_tab_item(ui, false, Codicon::GitCommit, "Graph (Esc)", None) {
                                     close_diff = true;
                                 }
+                                ui.separator();
+                                if codicon_icon_button(ui, Codicon::ChevronUp, 14.0, "Previous File (Alt+Up)").clicked() {
+                                    self.step_inspector_file(false);
+                                }
+                                if codicon_icon_button(ui, Codicon::ChevronDown, 14.0, "Next File (Alt+Down)").clicked() {
+                                    self.step_inspector_file(true);
+                                }
                                 let (b_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                                 paint_file_status(ui.painter(), b_rect, &file.status);
 
@@ -8221,7 +8477,7 @@ impl eframe::App for CtrlGitApp {
                                         }
                                         if !is_hex {
                                             ui.separator();
-                                            // Right to left: Previous shows on the left of Next.
+                                            // Right to left: Next Change on right, Previous Change left of it.
                                             if codicon_icon_button(ui, Codicon::ArrowDown, 14.0, "Next Change").clicked() {
                                                 self.inspector_state.diff_selection.step_change(true);
                                             }
@@ -8683,6 +8939,9 @@ impl eframe::App for CtrlGitApp {
                         }
                         if text_requests.save_edit {
                             self.save_editor_file(file_path);
+                        }
+                        if let Some(forward) = text_requests.step_file {
+                            self.step_inspector_file(forward);
                         }
                         if text_requests.reveal_in_folder {
                             self.reveal_path_in_folder(file_path);

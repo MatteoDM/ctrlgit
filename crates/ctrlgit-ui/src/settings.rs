@@ -2911,6 +2911,24 @@ const SHORTCUTS: &[ShortcutDef] = &[
         description: "Wrap long lines instead of scrolling sideways",
     },
     ShortcutDef {
+        keys: "Up  /  Down",
+        action: "Navigate Files / Lists / Commits",
+        context: "Global / Inspector / Reflog",
+        description: "Step through files in Inspector and Diff preview, entries in Reflog, categories in Settings, or commits in Graph",
+    },
+    ShortcutDef {
+        keys: "Alt + Up  /  Alt + Down",
+        action: "Previous / Next File",
+        context: "Diff / Compare / File View",
+        description: "Step directly to the previous or next changed file across diff viewer, file viewer, and compare streams",
+    },
+    ShortcutDef {
+        keys: "Shift + Up  /  Shift + Down",
+        action: "Previous / Next Change (Hunk)",
+        context: "Diff Viewer",
+        description: "Jump to the previous or next changed hunk within the active diff view",
+    },
+    ShortcutDef {
         keys: "Drag  ·  Shift + Arrows  ·  Double-Click",
         action: "Select Text",
         context: "Diff / File",

@@ -9086,3 +9086,111 @@ fn e2e_settings_cloud_and_forge_integrations() {
         );
     });
 }
+
+#[test]
+fn e2e_arrow_key_file_and_list_navigation() {
+    run_isolated("arrow_key_navigation", |area| {
+        let repo = fixture_repo(area);
+        // Add multiple files and commit them to test multi-file stepping
+        let f1 = repo.join("alpha.txt");
+        let f2 = repo.join("beta.txt");
+        let f3 = repo.join("gamma.txt");
+        std::fs::write(&f1, "alpha content\n").unwrap();
+        std::fs::write(&f2, "beta content\n").unwrap();
+        std::fs::write(&f3, "gamma content\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", "add multiple files"]);
+
+        let mut d = Driver::open(&repo);
+        d.settle();
+
+        // 1. Commit details file navigation
+        let latest_hash = d.app.repo_state.as_ref().unwrap().rows[0].hash.clone();
+        d.app.select_commit_internal(latest_hash, false);
+        d.settle();
+
+        assert!(d.app.commit_detail.is_some());
+        let files_count = d.app.commit_detail.as_ref().unwrap().files.len();
+        assert!(files_count >= 3, "commit should have at least 3 files");
+
+        // Stepping forward selects the first file
+        d.app.step_inspector_file(true);
+        d.settle();
+        assert!(d.app.inspector_state.selected_file.is_some());
+        let first_selected = d.app.inspector_state.selected_file.as_ref().unwrap().path.clone();
+
+        // Stepping forward again selects the second file
+        d.app.step_inspector_file(true);
+        d.settle();
+        let second_selected = d.app.inspector_state.selected_file.as_ref().unwrap().path.clone();
+        assert_ne!(first_selected, second_selected);
+
+        // Stepping backward returns to the first file
+        d.app.step_inspector_file(false);
+        d.settle();
+        assert_eq!(d.app.inspector_state.selected_file.as_ref().unwrap().path, first_selected);
+
+        // 2. Working tree unstaged and staged file stepping
+        std::fs::write(&f1, "alpha modified unstaged\n").unwrap();
+        std::fs::write(&f2, "beta modified to stage\n").unwrap();
+        git(&repo, &["add", "beta.txt"]); // staged
+        // alpha.txt remains unstaged
+        d.app.refresh_state();
+        d.settle();
+
+        // Clear commit details selection and test WIP stepping
+        d.app.commit_detail = None;
+        d.app.multi_commit_detail = None;
+        d.app.inspector_state.selected_file = None;
+
+        // Step into first working file (unstaged)
+        d.app.step_inspector_file(true);
+        d.settle();
+        assert!(d.app.inspector_state.selected_file.is_some());
+        assert!(!d.app.inspector_state.is_staged, "First file should be unstaged");
+        assert_eq!(d.app.inspector_state.selected_file.as_ref().unwrap().path, "alpha.txt");
+
+        // Step forward into second working file (staged)
+        d.app.step_inspector_file(true);
+        d.settle();
+        assert!(d.app.inspector_state.selected_file.is_some());
+        assert!(d.app.inspector_state.is_staged, "Second file should be staged");
+        assert_eq!(d.app.inspector_state.selected_file.as_ref().unwrap().path, "beta.txt");
+
+        // Step forward wraps back to first unstaged file
+        d.app.step_inspector_file(true);
+        d.settle();
+        assert!(!d.app.inspector_state.is_staged);
+        assert_eq!(d.app.inspector_state.selected_file.as_ref().unwrap().path, "alpha.txt");
+
+        // 3. Settings Category stepping with Arrow keys
+        d.app.active_tab = AppTab::Settings;
+        d.app.settings_state.active_category = crate::settings::SettingsCategory::General;
+        d.settle();
+
+        d.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+        d.settle();
+        assert_eq!(d.app.settings_state.active_category, crate::settings::SettingsCategory::Appearance);
+
+        d.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+        d.settle();
+        assert_eq!(d.app.settings_state.active_category, crate::settings::SettingsCategory::GitIdentity);
+
+        d.key(egui::Key::ArrowUp, egui::Modifiers::NONE);
+        d.settle();
+        assert_eq!(d.app.settings_state.active_category, crate::settings::SettingsCategory::Appearance);
+
+        // 4. Reflog View Arrow Key Navigation
+        d.app.active_tab = AppTab::Reflog;
+        d.app.load_reflog_if_needed();
+        d.settle();
+
+        assert!(!d.app.reflog_state.entries.is_empty(), "Reflog should have entries");
+        let initial_entry = d.app.reflog_state.entries[0].full_hash.clone();
+
+        // Step down in reflog
+        d.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+        d.settle();
+        assert_eq!(d.app.reflog_state.selected_hash.as_deref(), Some(initial_entry.as_str()));
+    });
+}

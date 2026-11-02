@@ -15,6 +15,7 @@ pub struct ReflogState {
     pub last_filter: String,
     pub filtered_indices: Vec<usize>,
     pub selected_hash: Option<String>,
+    pub scroll_to_selected: bool,
     pub dirty: bool,
 }
 
@@ -27,6 +28,7 @@ impl Default for ReflogState {
             last_filter: String::new(),
             filtered_indices: Vec::new(),
             selected_hash: None,
+            scroll_to_selected: false,
             dirty: true,
         }
     }
@@ -208,6 +210,60 @@ impl CtrlGitApp {
                 self.reflog_state.last_filter.clear();
             }
 
+            let is_typing = ui.ctx().text_edit_focused();
+            if !is_typing {
+                let (step_up, step_down) = ui.input(|i| {
+                    (
+                        (i.modifiers.is_none() || i.modifiers.alt) && i.key_pressed(egui::Key::ArrowUp),
+                        (i.modifiers.is_none() || i.modifiers.alt) && i.key_pressed(egui::Key::ArrowDown),
+                    )
+                });
+                let enter_pressed = ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::Enter));
+                if step_up || step_down {
+                    let total = if is_filter_empty {
+                        self.reflog_state.entries.len()
+                    } else {
+                        self.reflog_state.filtered_indices.len()
+                    };
+                    if total > 0 {
+                        let current_idx = self.reflog_state.selected_hash.as_ref().and_then(|hash| {
+                            if is_filter_empty {
+                                self.reflog_state.entries.iter().position(|e| &e.full_hash == hash)
+                            } else {
+                                self.reflog_state.filtered_indices.iter().position(|&idx| {
+                                    self.reflog_state.entries.get(idx).map_or(false, |e| &e.full_hash == hash)
+                                })
+                            }
+                        });
+                        let next_idx = match current_idx {
+                            Some(idx) => {
+                                if step_down {
+                                    (idx + 1).min(total - 1)
+                                } else {
+                                    idx.saturating_sub(1)
+                                }
+                            }
+                            None => {
+                                if step_down { 0 } else { total - 1 }
+                            }
+                        };
+                        let entry_idx = if is_filter_empty {
+                            next_idx
+                        } else {
+                            self.reflog_state.filtered_indices[next_idx]
+                        };
+                        if let Some(entry) = self.reflog_state.entries.get(entry_idx) {
+                            requested_action = Some(ReflogAction::SelectCommit(entry.full_hash.clone()));
+                            self.reflog_state.scroll_to_selected = true;
+                        }
+                    }
+                } else if enter_pressed {
+                    if let Some(hash) = self.reflog_state.selected_hash.clone() {
+                        requested_action = Some(ReflogAction::ViewInGraph(hash));
+                    }
+                }
+            }
+
             let total_rows = if is_filter_empty {
                 self.reflog_state.entries.len()
             } else {
@@ -245,6 +301,10 @@ impl CtrlGitApp {
 
                             if is_selected {
                                 ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_active());
+                                if self.reflog_state.scroll_to_selected {
+                                    resp.scroll_to_me(None);
+                                    self.reflog_state.scroll_to_selected = false;
+                                }
                             } else if is_hovered {
                                 ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                             }

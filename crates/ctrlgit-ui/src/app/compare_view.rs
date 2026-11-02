@@ -650,6 +650,21 @@ impl CtrlGitApp {
     pub(super) fn render_compare_view(&mut self, ui: &mut egui::Ui) {
         let mut run_compare = false;
 
+        let typing = ui.ctx().text_edit_focused();
+        if !typing {
+            let (step_up, step_down) = ui.input(|i| {
+                (
+                    (i.modifiers.is_none() || i.modifiers.alt) && i.key_pressed(egui::Key::ArrowUp),
+                    (i.modifiers.is_none() || i.modifiers.alt) && i.key_pressed(egui::Key::ArrowDown),
+                )
+            });
+            if step_down {
+                self.compare_step_file(true);
+            } else if step_up {
+                self.compare_step_file(false);
+            }
+        }
+
         let current_key = (self.compare_base.clone(), self.compare_target.clone());
         if self.compare_last_key.as_ref() != Some(&current_key) {
             run_compare = true;

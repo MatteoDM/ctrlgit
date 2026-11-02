@@ -415,7 +415,8 @@ pub fn render_tree_node(
     node: &TreeNode,
     selected_file_path: Option<&str>,
 ) -> Option<FileChange> {
-    match render_commit_tree_node(ui, node, selected_file_path, false) {
+    let mut scroll = false;
+    match render_commit_tree_node(ui, node, selected_file_path, false, &mut scroll) {
         Some(FileRowAction::Open(file)) => Some(file),
         _ => None,
     }
@@ -427,6 +428,7 @@ pub fn render_commit_tree_node(
     node: &TreeNode,
     selected_file_path: Option<&str>,
     stash: bool,
+    scroll_to_selected: &mut bool,
 ) -> Option<FileRowAction> {
     let mut selected = None;
 
@@ -439,11 +441,16 @@ pub fn render_commit_tree_node(
         } => {
             ui.push_id(name, |ui| {
                 let id = ui.make_persistent_id("folder_state");
-                let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+                let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
                     ui.ctx(),
                     id,
                     true,
                 );
+                if let Some(target) = selected_file_path {
+                    if target.starts_with(path.as_str()) {
+                        state.set_open(true);
+                    }
+                }
                 let is_open = state.is_open();
 
                 let mut clicked = false;
@@ -505,7 +512,7 @@ pub fn render_commit_tree_node(
 
                 collapsing_resp.body(|ui| {
                     for child in children.values() {
-                        if let Some(f) = render_commit_tree_node(ui, child, selected_file_path, stash) {
+                        if let Some(f) = render_commit_tree_node(ui, child, selected_file_path, stash, scroll_to_selected) {
                             selected = Some(f);
                         }
                     }
@@ -515,7 +522,7 @@ pub fn render_commit_tree_node(
         TreeNode::File { name, file } => {
             let is_selected = selected_file_path == Some(&file.path);
             let row_h = ui_px(20.0);
-            if super::panel_kit::skip_offscreen_row(ui, row_h) {
+            if !(is_selected && *scroll_to_selected) && super::panel_kit::skip_offscreen_row(ui, row_h) {
                 return None;
             }
             let (row_rect, resp) =
@@ -523,6 +530,10 @@ pub fn render_commit_tree_node(
 
             if is_selected {
                 paint_azzurrino_selection(ui.painter(), row_rect);
+                if *scroll_to_selected {
+                    resp.scroll_to_me(None);
+                    *scroll_to_selected = false;
+                }
             } else if resp.hovered() {
                 ui.painter()
                     .rect_filled(row_rect, CornerRadius::same(2), bg_hover());
@@ -587,6 +598,7 @@ pub fn render_working_tree_node(
     is_staged: bool,
     assume_unchanged: &[String],
     skip_worktree: &[String],
+    scroll_to_selected: &mut bool,
 ) -> (Option<FileChange>, Option<InspectorAction>) {
     let mut selected_file = None;
     let mut action = None;
@@ -604,11 +616,16 @@ pub fn render_working_tree_node(
                 } else {
                     "unstaged_tree_folder"
                 });
-                let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+                let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
                     ui.ctx(),
                     id,
                     true,
                 );
+                if let Some(target) = selected_path {
+                    if target.starts_with(path.as_str()) {
+                        state.set_open(true);
+                    }
+                }
                 let is_open = state.is_open();
 
                 let mut clicked = false;
@@ -690,6 +707,7 @@ pub fn render_working_tree_node(
                             is_staged,
                             assume_unchanged,
                             skip_worktree,
+                            scroll_to_selected,
                         );
                         if child_file.is_some() {
                             selected_file = child_file;
@@ -702,16 +720,20 @@ pub fn render_working_tree_node(
             });
         }
         TreeNode::File { name, file } => {
-            if super::panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
-                return (None, None);
-            }
             let is_selected =
                 selected_files.contains(&file.path) || selected_path == Some(&file.path);
+            if !(is_selected && *scroll_to_selected) && super::panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
+                return (None, None);
+            }
             let (row_rect, resp) =
                 ui.allocate_exact_size(vec2(ui.available_width(), ui_px(20.0)), Sense::click());
 
             if is_selected {
                 paint_azzurrino_selection(ui.painter(), row_rect);
+                if *scroll_to_selected {
+                    resp.scroll_to_me(None);
+                    *scroll_to_selected = false;
+                }
             } else if resp.hovered() {
                 ui.painter()
                     .rect_filled(row_rect, CornerRadius::same(2), bg_hover());

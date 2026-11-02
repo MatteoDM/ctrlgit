@@ -101,6 +101,7 @@ pub struct InspectorState {
     pub is_staged: bool,
     pub conflict_editor: Option<ConflictEditorState>,
     pub diff_selection: DiffSelectionState,
+    pub scroll_to_selected: bool,
     pub cached_commit_hash: Option<String>,
     pub cached_commit_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
     /// A stash's untracked files as a tree, built with `cached_commit_tree`.
@@ -153,6 +154,7 @@ impl Default for InspectorState {
             is_staged: false,
             conflict_editor: None,
             diff_selection: DiffSelectionState::default(),
+            scroll_to_selected: false,
             cached_commit_hash: None,
             cached_commit_tree: None,
             cached_untracked_tree: None,
@@ -401,7 +403,7 @@ pub fn render_inspector(
                         }
                         if let Some(ref tree) = state.cached_multi_tree {
                             for node in tree.values() {
-                                if let Some(act) = render_commit_tree_node(ui, node, selected_path, false) {
+                                if let Some(act) = render_commit_tree_node(ui, node, selected_path, false, &mut state.scroll_to_selected) {
                                     requested_action = Some(act.into());
                                 }
                             }
@@ -410,7 +412,7 @@ pub fn render_inspector(
                         for file in &md.files {
                             let is_selected = selected_path == Some(&file.path);
 
-                            if panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
+                            if !(is_selected && state.scroll_to_selected) && panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
                                 continue;
                             }
                             let (row_rect, resp) = ui.allocate_exact_size(
@@ -419,6 +421,10 @@ pub fn render_inspector(
                             );
                             if is_selected {
                                 paint_azzurrino_selection(ui.painter(), row_rect);
+                                if state.scroll_to_selected {
+                                    resp.scroll_to_me(None);
+                                    state.scroll_to_selected = false;
+                                }
                             } else if resp.hovered() {
                                 ui.painter().rect_filled(
                                     row_rect,
@@ -664,7 +670,7 @@ pub fn render_inspector(
                         }
                         if let Some(ref tree) = state.cached_commit_tree {
                             for node in tree.values() {
-                                if let Some(action) = render_commit_tree_node(ui, node, selected_path, is_stash) {
+                                if let Some(action) = render_commit_tree_node(ui, node, selected_path, is_stash, &mut state.scroll_to_selected) {
                                     requested_action = Some(action.into());
                                 }
                             }
@@ -674,7 +680,7 @@ pub fn render_inspector(
                             // Its folders can share names with the changed files' ones.
                             ui.push_id("stash_untracked_tree", |ui| {
                                 for node in tree.values() {
-                                    if let Some(action) = render_commit_tree_node(ui, node, selected_path, is_stash) {
+                                    if let Some(action) = render_commit_tree_node(ui, node, selected_path, is_stash, &mut state.scroll_to_selected) {
                                         requested_action = Some(action.into());
                                     }
                                 }
@@ -683,14 +689,14 @@ pub fn render_inspector(
                     } else {
                         let selected = state.selected_file.as_ref();
                         for file in &d.files {
-                            if let Some(action) = commit_file_row(ui, file, selected, is_stash) {
+                            if let Some(action) = commit_file_row(ui, file, selected, is_stash, &mut state.scroll_to_selected) {
                                 requested_action = Some(action.into());
                             }
                         }
                         if let Some(untracked) = &d.untracked {
                             untracked_files_heading(ui, d);
                             for file in &untracked.files {
-                                if let Some(action) = commit_file_row(ui, file, selected, is_stash) {
+                                if let Some(action) = commit_file_row(ui, file, selected, is_stash, &mut state.scroll_to_selected) {
                                     requested_action = Some(action.into());
                                 }
                             }
@@ -1088,6 +1094,7 @@ pub fn render_inspector(
                                     false,
                                     &repo.working.assume_unchanged,
                                     &repo.working.skip_worktree,
+                                    &mut state.scroll_to_selected,
                                 );
                                 if let Some(a) = act {
                                     requested_action = Some(a);
@@ -1103,7 +1110,7 @@ pub fn render_inspector(
                         for file in &repo.working.unstaged {
                             let is_selected = state.selected_files.contains(&file.path)
                                 || unstaged_selected_path == Some(&file.path);
-                            if panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
+                            if !(is_selected && state.scroll_to_selected) && panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
                                 continue;
                             }
                             let (row_rect, resp) = ui.allocate_exact_size(
@@ -1112,6 +1119,10 @@ pub fn render_inspector(
                             );
                             if is_selected {
                                 paint_azzurrino_selection(ui.painter(), row_rect);
+                                if state.scroll_to_selected {
+                                    resp.scroll_to_me(None);
+                                    state.scroll_to_selected = false;
+                                }
                             } else if resp.hovered() {
                                 ui.painter().rect_filled(
                                     row_rect,
@@ -1494,6 +1505,7 @@ pub fn render_inspector(
                                     true,
                                     &repo.working.assume_unchanged,
                                     &repo.working.skip_worktree,
+                                    &mut state.scroll_to_selected,
                                 );
                                 if let Some(a) = act {
                                     requested_action = Some(a);
@@ -1509,7 +1521,7 @@ pub fn render_inspector(
                         for file in &repo.working.staged {
                             let is_selected = state.selected_staged_files.contains(&file.path)
                                 || staged_selected_path == Some(&file.path);
-                            if panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
+                            if !(is_selected && state.scroll_to_selected) && panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
                                 continue;
                             }
                             let (row_rect, resp) = ui.allocate_exact_size(
@@ -1518,6 +1530,10 @@ pub fn render_inspector(
                             );
                             if is_selected {
                                 paint_azzurrino_selection(ui.painter(), row_rect);
+                                if state.scroll_to_selected {
+                                    resp.scroll_to_me(None);
+                                    state.scroll_to_selected = false;
+                                }
                             } else if resp.hovered() {
                                 ui.painter().rect_filled(
                                     row_rect,
@@ -1938,15 +1954,18 @@ impl From<FileRowAction> for InspectorAction {
 
 /// One file of the commit details' flat list, `stash` when the commit is a stash; returns what
 /// a click or its menu asked for.
-fn commit_file_row(ui: &mut Ui, file: &FileChange, selected: Option<&FileChange>, stash: bool) -> Option<FileRowAction> {
-    if panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
+fn commit_file_row(ui: &mut Ui, file: &FileChange, selected: Option<&FileChange>, stash: bool, scroll_to_selected: &mut bool) -> Option<FileRowAction> {
+    let is_selected = selected.is_some_and(|s| s.path == file.path && s.status == file.status);
+    if !(is_selected && *scroll_to_selected) && panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
         return None;
     }
-    // The status too: a stash can list a path among its changes and its untracked files.
-    let is_selected = selected.is_some_and(|s| s.path == file.path && s.status == file.status);
     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(20.0)), Sense::click());
     if is_selected {
         paint_azzurrino_selection(ui.painter(), row_rect);
+        if *scroll_to_selected {
+            resp.scroll_to_me(None);
+            *scroll_to_selected = false;
+        }
     } else if resp.hovered() {
         ui.painter().rect_filled(row_rect, CornerRadius::same(2), bg_hover());
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

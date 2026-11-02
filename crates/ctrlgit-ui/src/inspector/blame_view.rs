@@ -34,6 +34,7 @@ pub struct TextRequests {
     pub save_edit: bool,
     pub reveal_in_folder: bool,
     pub filter_graph: bool,
+    pub step_file: Option<bool>,
 }
 
 /// Central File Editor / Viewer supporting full code inspection and interactive Git Blame toggle
@@ -62,7 +63,7 @@ pub fn render_file_editor_view(
         // Top Toolbar
         let (bar_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
         let min_left_w: f32 = 180.0;
-        let right_w = 520.0_f32.min((bar_rect.width() - min_left_w).max(280.0));
+        let right_w = 580.0_f32.min((bar_rect.width() - min_left_w).max(280.0));
         let left_w = (bar_rect.width() - right_w - 8.0).max(60.0);
 
         let left_rect = Rect::from_min_max(
@@ -116,6 +117,13 @@ pub fn render_file_editor_view(
                         *on_close = true;
                     }
 
+                    ui.separator();
+                    if codicon_icon_button(ui, Codicon::ChevronDown, 14.0, "Next File (Alt+Down)").clicked() {
+                        requests.step_file = Some(true);
+                    }
+                    if codicon_icon_button(ui, Codicon::ChevronUp, 14.0, "Previous File (Alt+Up)").clicked() {
+                        requests.step_file = Some(false);
+                    }
                     ui.separator();
 
                     if codicon_icon_toggle_button(ui, Codicon::WordWrap, 14.0, text.word_wrap, "Word Wrap (Alt+Z)")

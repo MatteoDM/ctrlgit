@@ -289,6 +289,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             .is_none()
         );
 
+        let mut scroll = false;
         for node in tree.values() {
             let _ = render_repo_tree_node(ui, node, None, &mut expanded, 0);
             let _ = render_tree_node(ui, node, None);
@@ -302,6 +303,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                 false,
                 &[],
                 &[],
+                &mut scroll,
             );
         }
         let _ = render_conflict_merge(ui, &mut conflict);
