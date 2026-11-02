@@ -29,7 +29,8 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
 - **Topological Merge Routing**: Automatic convergence detection, curved cubic Bézier connectors, pass-through routing, and trailing empty lane trimming.
 - **Dedicated Stash Lanes**: Stashes visually branch off their parent base commit via distinct dashed purple curves and hollow purple commit dots.
 - **Top WIP (Working Copy) Node**: Direct real-time visual connection from actual staged, unstaged, and conflict entries to `HEAD`; Git's synthetic stash snapshot commits are filtered out of normal graph history.
-- **Full-Height Column Splitters**: Drag interactive column dividers to customize widths for Commit Graph, Author, Date, and SHA with automatic persistent layout.
+- **Branch / Tag Column**: As in GitKraken, each commit's branches and tags have their own column left of the graph, joined to the commit's node by a line in its lane's colour, instead of crowding the commit message. A commit with several labels shows the checked-out branch first (then local branches, remote branches, tags) with a `+N` counter; hovering opens the whole list, every label with its own menu, double-click and drag and drop. Narrowed, the first name is shortened, then only its icon shows; collapsed (double-click the column's edge), only the number of labels.
+- **Full-Height Column Splitters**: Drag interactive column dividers to customize widths for Branch / Tag, Commit Graph, Author, Date, and SHA with automatic persistent layout.
 - **Smooth Animated Scrolling**: Click any reference or search result to trigger smooth animated navigation to the target commit.
 
 ### 🌿 Interactive Branch & Stash Chips
@@ -330,6 +331,8 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.toolbar.fetchAction": "fetchAll",
   "ctrlgit.sidebar.openSections": { "local": true, "tags": false, "stashes": false },
   "ctrlgit.graph.initialLoadCommits": 1000,
+  "ctrlgit.graph.showRefs": true,
+  "ctrlgit.graph.refsWidth": 170,
   "ctrlgit.graph.showAuthor": true,
   "ctrlgit.graph.showDate": true,
   "ctrlgit.graph.dateFormat": "yyyy-mm-dd",

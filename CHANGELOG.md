@@ -13,6 +13,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- Branch / Tag column in the graph, as in GitKraken: each commit's branches and tags are left of
+  the graph, joined to the commit's node, instead of in the commit message column. A commit with
+  several labels shows the checked-out branch first and a `+N` counter; hovering lists them all,
+  each with its menu, double-click and drag and drop. A narrow column shortens the name, then
+  shows its icon; collapsed, the number of labels. Toggle it from the column headers' menu or
+  *Settings → Graph View* (`ctrlgit.graph.showRefs`, `ctrlgit.graph.refsWidth`).
 - Multi-repository workspace tabs: top horizontal tab bar for switching between multiple open
   repositories, with branch indicators, dirty state indicators, close buttons, and keyboard
   navigation (`Ctrl+T` to open/new tab, `Ctrl+W` to close tab, `Ctrl+Tab` / `Ctrl+Shift+Tab` to cycle tabs).

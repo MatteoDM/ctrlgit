@@ -979,6 +979,8 @@ impl CtrlGitApp {
 
         let graph_state = GraphCanvasState {
             custom_graph_width: config.graph_width,
+            refs_width: config.refs_width,
+            show_refs: config.show_refs,
             author_width: config.author_width,
             date_width: config.date_width,
             sha_width: config.sha_width,
@@ -9712,6 +9714,8 @@ impl eframe::App for CtrlGitApp {
         // Sync and persist graph column dimensions & visibility
         if self.active_tab == AppTab::Settings {
             self.graph_state.custom_graph_width = self.config.graph_width;
+            self.graph_state.refs_width = self.config.refs_width;
+            self.graph_state.show_refs = self.config.show_refs;
             self.graph_state.author_width = self.config.author_width;
             self.graph_state.date_width = self.config.date_width;
             self.graph_state.sha_width = self.config.sha_width;
@@ -9721,6 +9725,8 @@ impl eframe::App for CtrlGitApp {
             self.graph_state.date_format.clone_from(&self.config.graph_date_format);
             self.graph_state.time_format.clone_from(&self.config.graph_time_format);
         } else if self.config.graph_width != self.graph_state.custom_graph_width
+            || (self.config.refs_width - self.graph_state.refs_width).abs() > 0.5
+            || self.config.show_refs != self.graph_state.show_refs
             || (self.config.author_width - self.graph_state.author_width).abs() > 0.5
             || (self.config.date_width - self.graph_state.date_width).abs() > 0.5
             || (self.config.sha_width - self.graph_state.sha_width).abs() > 0.5
@@ -9729,6 +9735,8 @@ impl eframe::App for CtrlGitApp {
             || self.config.show_sha != self.graph_state.show_sha
         {
             self.config.graph_width = self.graph_state.custom_graph_width;
+            self.config.refs_width = self.graph_state.refs_width;
+            self.config.show_refs = self.graph_state.show_refs;
             self.config.author_width = self.graph_state.author_width;
             self.config.date_width = self.graph_state.date_width;
             self.config.sha_width = self.graph_state.sha_width;

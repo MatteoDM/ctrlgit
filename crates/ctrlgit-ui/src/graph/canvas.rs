@@ -62,7 +62,21 @@ const MIN_MESSAGE_COLUMN_WIDTH: f32 = 96.0;
 const MIN_AUTHOR_COLUMN_WIDTH: f32 = 72.0;
 const MIN_DATE_COLUMN_WIDTH: f32 = 72.0;
 const MIN_SHA_COLUMN_WIDTH: f32 = 52.0;
-const REMOTE_BRANCH_ICON_WIDTH: f32 = 13.0;
+/// The Branch / Tag column at its narrowest: the icon of a commit's first label, or how many
+/// labels it has.
+pub const MIN_REFS_COLUMN_WIDTH: f32 = 30.0;
+/// The Branch / Tag column keeps this much (or its own width when narrower) while Author, Date
+/// and Commit are hidden one by one; only then is it narrowed further.
+const READABLE_REFS_COLUMN_WIDTH: f32 = 96.0;
+pub const DEFAULT_REFS_COLUMN_WIDTH: f32 = 170.0;
+const MAX_REFS_COLUMN_WIDTH: f32 = 600.0;
+const REF_CHIP_ICON: f32 = 12.0;
+const REF_CHIP_PAD: f32 = 5.0;
+const REF_CHIP_GAP: f32 = 3.0;
+/// A shortened label keeps at least this much of its name before only its icon is shown.
+const REF_CHIP_MIN_NAME: f32 = 24.0;
+/// Widest a label grows in the list a commit's labels open into.
+const MAX_EXPANDED_REF_WIDTH: f32 = 420.0;
 
 fn local_branch_chip_colors(
     color: Color32,
@@ -87,8 +101,616 @@ fn local_branch_chip_colors(
     (fill, stroke, text)
 }
 
+/// One label of the Branch / Tag column: a name that points at a commit.
+#[derive(Clone, Copy)]
+enum RefLabel<'a> {
+    /// A local branch. `synced` is its upstream when that points at the same commit: a cloud on
+    /// the branch's label instead of a label of its own, as GitKraken draws them.
+    Local { branch: &'a Branch, synced: Option<&'a str> },
+    Remote(&'a NamedRef),
+    Tag(&'a NamedRef),
+    /// A tag that exists only on a remote.
+    RemoteTag(&'a RemoteTag),
+    Worktree(&'a Worktree),
+    Stash(&'a Stash),
+}
+
+impl<'a> RefLabel<'a> {
+    fn name(&self) -> std::borrow::Cow<'a, str> {
+        match *self {
+            RefLabel::Local { branch, .. } => branch.name.as_str().into(),
+            RefLabel::Remote(r) | RefLabel::Tag(r) => r.name.as_str().into(),
+            RefLabel::RemoteTag(t) => t.name.as_str().into(),
+            RefLabel::Stash(s) => s.r#ref.as_str().into(),
+            RefLabel::Worktree(wt) => {
+                let name = wt.branch.as_deref().unwrap_or_else(|| {
+                    std::path::Path::new(&wt.path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("worktree")
+                });
+                format!("wt: {name}").into()
+            }
+        }
+    }
+
+    fn icon(&self) -> Codicon {
+        match self {
+            RefLabel::Local { branch, .. } if branch.current => Codicon::Check,
+            RefLabel::Local { .. } => Codicon::GitBranch,
+            RefLabel::Remote(_) => Codicon::Cloud,
+            RefLabel::Tag(_) | RefLabel::RemoteTag(_) => Codicon::Tag,
+            RefLabel::Worktree(_) => Codicon::GitFork,
+            RefLabel::Stash(_) => Codicon::Stash,
+        }
+    }
+
+    /// The name tests and assistive tech find the label by.
+    fn accessible_name(&self) -> String {
+        let kind = match self {
+            RefLabel::Local { .. } => "Branch label",
+            RefLabel::Remote(_) => "Remote branch label",
+            RefLabel::Tag(_) => "Tag label",
+            RefLabel::RemoteTag(_) => "Remote tag label",
+            RefLabel::Worktree(_) => "Worktree label",
+            RefLabel::Stash(_) => "Stash label",
+        };
+        format!("{kind} {}", self.name())
+    }
+
+    fn synced(&self) -> Option<&'a str> {
+        match *self {
+            RefLabel::Local { synced, .. } => synced,
+            _ => None,
+        }
+    }
+
+    /// The width of the label with its whole name.
+    fn natural_width(&self, ui: &Ui) -> f32 {
+        let cloud = if self.synced().is_some() { REF_CHIP_GAP + REF_CHIP_ICON } else { 0.0 };
+        REF_CHIP_PAD * 2.0
+            + REF_CHIP_ICON
+            + REF_CHIP_GAP
+            + crate::fit::text_width(ui, &self.name(), font_small())
+            + cloud
+    }
+
+    /// Fill, border, text colour, and whether the border is dashed: a stash, and a tag only on a
+    /// remote, are not refs of this repository's history.
+    fn colors(&self, lane: Color32, hovered: bool) -> (Color32, Stroke, Color32, bool) {
+        let border = |color: Color32| Stroke::new(if hovered { 1.5 } else { 1.0 }, color);
+        let tint = |color: Color32| color.linear_multiply(if hovered { 0.38 } else { 0.2 });
+        match self {
+            RefLabel::Local { branch, .. } => {
+                let (fill, stroke, text) = local_branch_chip_colors(lane, branch.current, hovered);
+                (fill, stroke, text, false)
+            }
+            RefLabel::Remote(_) => (
+                text_muted().linear_multiply(if hovered { 0.4 } else { 0.18 }),
+                if hovered { Stroke::new(1.5, text_bright()) } else { Stroke::new(1.0, text_muted()) },
+                if hovered { text_bright() } else { text_primary() },
+                false,
+            ),
+            RefLabel::Tag(_) => (tint(warning()), border(warning()), warning(), false),
+            RefLabel::RemoteTag(_) => {
+                let color = warning().linear_multiply(if hovered { 0.85 } else { 0.6 });
+                let fill = if hovered { warning().linear_multiply(0.12) } else { Color32::TRANSPARENT };
+                (fill, Stroke::new(1.0, color), color, true)
+            }
+            RefLabel::Worktree(_) => {
+                (tint(info()), border(info()), mix(info(), text_bright(), 0.55), false)
+            }
+            RefLabel::Stash(_) => (
+                purple().linear_multiply(if hovered { 0.42 } else { 0.22 }),
+                Stroke::new(1.0, if hovered { text_bright() } else { purple() }),
+                if hovered { text_bright() } else { mix(purple(), text_bright(), 0.55) },
+                true,
+            ),
+        }
+    }
+
+    fn hover_text(&self) -> String {
+        match *self {
+            RefLabel::Local { branch, synced } => {
+                let mut text = if branch.current {
+                    format!("Current branch: '{}'\nRight-click for actions, drag onto another branch to merge or rebase", branch.name)
+                } else {
+                    format!("Double-click to checkout branch '{}'\nRight-click for actions, drag onto another branch to merge or rebase", branch.name)
+                };
+                if let Some(remote) = synced {
+                    text.push_str(&format!("\nIn sync with '{remote}'"));
+                }
+                text
+            }
+            RefLabel::Remote(rb) => format!("Remote branch: '{}'\nDouble-click to checkout, right-click for actions, drag onto a branch to push, merge, rebase, or compare", rb.name),
+            RefLabel::Tag(t) => format!("Tag: '{}'\nDouble-click to checkout, right-click for actions (including delete)", t.name),
+            RefLabel::RemoteTag(t) => format!(
+                "Tag '{}' exists only on {} (not in this repository).\nClick to restore it locally, right-click for more",
+                t.name,
+                t.remotes.join(", ")
+            ),
+            RefLabel::Worktree(wt) => format!("Worktree at {}", wt.path),
+            RefLabel::Stash(s) => format!("Stash: {} ({}) - Click to inspect diff, right-click for actions", s.r#ref, s.message),
+        }
+    }
+}
+
+/// The labels of a commit in the order GitKraken lists them: the checked-out branch, the other
+/// local branches, remote branches (an upstream on its branch's commit is a cloud on that
+/// branch's label), tags, tags only on a remote, worktrees and stashes. The first one is the
+/// one the Branch / Tag column shows; the others are counted next to it.
+fn commit_ref_labels<'a>(state: &'a GraphCanvasState, hash: &str) -> Vec<RefLabel<'a>> {
+    let mut labels = Vec::new();
+    let remotes = state.remote_branches_by_hash.get(hash);
+    if let Some(branches) = state.branches_by_hash.get(hash) {
+        let current_first = branches.iter().filter(|b| b.current).chain(branches.iter().filter(|b| !b.current));
+        for branch in current_first {
+            let synced = branch.upstream.as_ref().and_then(|up| {
+                remotes?.iter().find(|rb| rb.name == up.name).map(|rb| rb.name.as_str())
+            });
+            labels.push(RefLabel::Local { branch, synced });
+        }
+    }
+    for rb in remotes.into_iter().flatten() {
+        if !labels.iter().any(|label| label.synced() == Some(rb.name.as_str())) {
+            labels.push(RefLabel::Remote(rb));
+        }
+    }
+    labels.extend(state.tags_by_hash.get(hash).into_iter().flatten().map(RefLabel::Tag));
+    labels.extend(state.remote_tags_by_hash.get(hash).into_iter().flatten().map(RefLabel::RemoteTag));
+    // The worktree of this window is where the checked-out branch already is.
+    let other_worktrees = state.worktrees_by_hash.get(hash).into_iter().flatten().filter(|wt| !wt.current);
+    labels.extend(other_worktrees.map(RefLabel::Worktree));
+    labels.extend(state.stashes_by_hash.get(hash).into_iter().flatten().map(RefLabel::Stash));
+    labels
+}
+
+/// How a commit's first label and the "+N" counter of its other labels fit a cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RefCellFit {
+    /// The label `width` wide, its name shortened with "…" when `shortened`, then the counter.
+    Label { width: f32, shortened: bool },
+    /// Only the label's icon, then the counter.
+    Icon,
+    /// A single chip with the number of labels: the column is collapsed to its narrowest.
+    Count,
+}
+
+/// The whole name while it fits, then a shortened name, then the icon alone, then the number
+/// of labels alone: the counter of the others is given its room first, so a narrow column never
+/// hides that a commit has more than one label.
+fn fit_ref_cell(room: f32, natural: f32, counter: f32, icon_chip: f32) -> RefCellFit {
+    let counter = if counter > 0.0 { counter + REF_CHIP_GAP } else { 0.0 };
+    let min_named = REF_CHIP_PAD * 2.0 + REF_CHIP_ICON + REF_CHIP_GAP + REF_CHIP_MIN_NAME;
+    if natural + counter <= room {
+        RefCellFit::Label { width: natural, shortened: false }
+    } else if min_named.min(natural) + counter <= room {
+        RefCellFit::Label { width: room - counter, shortened: true }
+    } else if icon_chip + counter <= room || counter == 0.0 {
+        RefCellFit::Icon
+    } else {
+        RefCellFit::Count
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ChipContent {
+    Name,
+    Icon,
+    Count(usize),
+}
+
+/// Paints one label in `rect`, with its menu, clicks and drag and drop, and its tooltip when
+/// `tooltip` (in the expanded list a tooltip would cover the labels under it).
+#[allow(clippy::too_many_arguments)]
+fn ref_label_chip(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    label: RefLabel,
+    content: ChipContent,
+    lane: Color32,
+    salt: &str,
+    tooltip: bool,
+    repo: &RepoState,
+    state: &GraphCanvasState,
+    row: &Row,
+) -> Option<GraphAction> {
+    let mut action = None;
+    let draggable = matches!(label, RefLabel::Local { .. } | RefLabel::Remote(_));
+    let sense = if draggable { Sense::click_and_drag() } else { Sense::click() };
+    let id = ui.make_persistent_id((row.hash.as_str(), salt, label.accessible_name()));
+    let resp = ui.interact(rect, id, sense);
+    let current = match label {
+        RefLabel::Local { branch, .. } => Some(branch.current),
+        _ => None,
+    };
+    let mut resp = accessible(resp, egui::Role::Button, current, &label.accessible_name());
+    if tooltip {
+        resp = resp.on_hover_text(label.hover_text());
+    }
+    let hovered = resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    let (fill, stroke, text, dashed) = label.colors(lane, hovered);
+    let icon_color = if matches!(label, RefLabel::Remote(_)) { text_muted() } else { text };
+    painter.rect_filled(rect, CornerRadius::same(3), fill);
+    if dashed {
+        paint_dashed_rect(painter, rect, stroke.color);
+    } else {
+        painter.rect_stroke(rect, CornerRadius::same(3), stroke, egui::epaint::StrokeKind::Inside);
+    }
+    let icon_at = |x: f32| Rect::from_center_size(pos2(x, rect.center().y), vec2(REF_CHIP_ICON, REF_CHIP_ICON));
+    match content {
+        ChipContent::Count(count) => {
+            painter.text(rect.center(), Align2::CENTER_CENTER, count.to_string(), font_small(), text);
+        }
+        ChipContent::Icon => paint_codicon(painter, icon_at(rect.center().x), label.icon(), icon_color),
+        ChipContent::Name => {
+            let icon = icon_at(rect.left() + REF_CHIP_PAD + REF_CHIP_ICON / 2.0);
+            paint_codicon(painter, icon, label.icon(), icon_color);
+            let mut name_right = rect.right() - REF_CHIP_PAD;
+            if label.synced().is_some() {
+                let cloud = icon_at(name_right - REF_CHIP_ICON / 2.0);
+                paint_codicon(painter, cloud, Codicon::Cloud, icon_color);
+                name_right = cloud.left() - REF_CHIP_GAP;
+            }
+            let name_left = icon.right() + REF_CHIP_GAP;
+            crate::fit::paint_elided(
+                painter,
+                pos2(name_left, rect.center().y),
+                egui::Align::Min,
+                &label.name(),
+                font_small(),
+                text,
+                name_right - name_left + 1.0,
+            );
+        }
+    }
+
+    match label {
+        RefLabel::Local { branch, .. } => {
+            resp.context_menu(|ui| {
+                if let Some(branch_action) = local_branch_menu(ui, repo, branch) {
+                    action = Some(GraphAction::Branch(branch_action));
+                }
+            });
+            if let Some(source) = branch_drag_and_drop(ui, &resp, rect, &branch.name, false) {
+                action = Some(GraphAction::Branch(BranchAction::Dropped { source, target: branch.name.clone() }));
+            } else if resp.double_clicked() {
+                if !branch.current {
+                    action = Some(GraphAction::CheckoutBranch(branch.name.clone()));
+                }
+            } else if resp.clicked() {
+                action = Some(GraphAction::SelectCommit(row.hash.clone()));
+            }
+        }
+        RefLabel::Remote(rb) => {
+            if let Some(source) = branch_drag_and_drop(ui, &resp, rect, &rb.name, true) {
+                action = Some(GraphAction::Branch(BranchAction::Dropped { source, target: rb.name.clone() }));
+            }
+            resp.context_menu(|ui| action = action.take().or(remote_branch_menu(ui, rb, row, state)));
+            if resp.double_clicked() {
+                action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
+            } else if resp.clicked() {
+                action = Some(GraphAction::SelectCommit(row.hash.clone()));
+            }
+        }
+        RefLabel::Tag(t) => {
+            resp.context_menu(|ui| action = action.take().or(tag_menu(ui, t, row, state)));
+            if resp.double_clicked() {
+                action = Some(GraphAction::CheckoutTag(t.name.clone()));
+            } else if resp.clicked() {
+                action = Some(GraphAction::SelectCommit(row.hash.clone()));
+            }
+        }
+        RefLabel::RemoteTag(t) => {
+            resp.context_menu(|ui| action = action.take().or(remote_tag_menu(ui, t)));
+            if resp.clicked() {
+                let remote = t.remotes.first().cloned().unwrap_or_else(|| "origin".to_string());
+                action = Some(GraphAction::FetchRemoteTag { remote, tag: t.name.clone() });
+            }
+        }
+        RefLabel::Worktree(_) => {
+            if resp.clicked() {
+                action = Some(GraphAction::SelectCommit(row.hash.clone()));
+            }
+        }
+        RefLabel::Stash(s) => {
+            resp.context_menu(|ui| action = action.take().or(stash_label_menu(ui, s, row)));
+            if resp.clicked() {
+                action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
+            }
+        }
+    }
+    action
+}
+
+/// The "+N" chip after a commit's first label, in the colour of its lane.
+fn ref_counter_chip(ui: &Ui, painter: &egui::Painter, rect: Rect, labels: &[RefLabel], lane: Color32, row: &Row) -> Option<GraphAction> {
+    let hidden = labels.len() - 1;
+    let id = ui.make_persistent_id((row.hash.as_str(), "refs_more"));
+    let resp = accessible(ui.interact(rect, id, Sense::click()), egui::Role::Button, None, &format!("{hidden} more labels"))
+        .on_hover_ui(|ui| {
+            ui.label("Labels on this commit:");
+            for label in labels {
+                ui.label(label.name());
+            }
+        });
+    painter.rect_filled(rect, CornerRadius::same(3), lane.linear_multiply(if resp.hovered() { 0.35 } else { 0.2 }));
+    painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, lane), egui::epaint::StrokeKind::Inside);
+    painter.text(rect.center(), Align2::CENTER_CENTER, format!("+{hidden}"), font_small(), mix(lane, text_bright(), 0.35));
+    resp.clicked().then(|| GraphAction::SelectCommit(row.hash.clone()))
+}
+
+/// Where a commit's first label and the "+N" counter of the others go in its cell.
+struct RefCellLayout {
+    first: Rect,
+    content: ChipContent,
+    counter: Option<Rect>,
+    /// Something is hidden or shortened: hovering the cell opens the whole list.
+    partial: bool,
+}
+
+impl RefCellLayout {
+    /// The right edge of the labels, where the line to the commit's node starts.
+    fn right(&self) -> f32 {
+        self.counter.unwrap_or(self.first).right()
+    }
+}
+
+fn lay_out_ref_cell(ui: &Ui, cell: Rect, labels: &[RefLabel]) -> RefCellLayout {
+    let chip_h = ui_px(18.0);
+    let left = cell.left() + 4.0;
+    let room = cell.right() - 4.0 - left;
+    let counter = if labels.len() > 1 {
+        crate::fit::text_width(ui, &format!("+{}", labels.len() - 1), font_small()) + 10.0
+    } else {
+        0.0
+    };
+    let fit = fit_ref_cell(room, labels[0].natural_width(ui), counter, chip_h);
+    let chip_rect = |x: f32, width: f32| Rect::from_min_size(pos2(x, cell.center().y - chip_h / 2.0), vec2(width, chip_h));
+    let (first, content, shortened) = match fit {
+        RefCellFit::Label { width, shortened } => (chip_rect(left, width), ChipContent::Name, shortened),
+        RefCellFit::Icon => (chip_rect(left, chip_h), ChipContent::Icon, true),
+        RefCellFit::Count => (chip_rect(left, room.max(chip_h)), ChipContent::Count(labels.len()), true),
+    };
+    let counter = (counter > 0.0 && fit != RefCellFit::Count).then(|| chip_rect(first.right() + REF_CHIP_GAP, counter));
+    RefCellLayout { first, content, counter, partial: shortened || labels.len() > 1 }
+}
+
+/// Paints a commit's first label and the "+N" counter of the others where `layout` puts them.
+#[allow(clippy::too_many_arguments)]
+fn paint_ref_cell(
+    ui: &Ui,
+    painter: &egui::Painter,
+    layout: &RefCellLayout,
+    labels: &[RefLabel],
+    lane: Color32,
+    repo: &RepoState,
+    state: &GraphCanvasState,
+    row: &Row,
+) -> Option<GraphAction> {
+    let action = ref_label_chip(ui, painter, layout.first, labels[0], layout.content, lane, "cell", true, repo, state, row);
+    match layout.counter {
+        Some(rect) => ref_counter_chip(ui, painter, rect, labels, lane, row).or(action),
+        None => action,
+    }
+}
+
+/// Every label of a commit, one under the other over its cell, as GitKraken opens them when the
+/// pointer is on a commit's labels: the names whole (up to a limit) and each label usable. The
+/// first one lands on the one the cell shows. Returns the list's rect, to keep it open while the
+/// pointer is on it.
+#[allow(clippy::too_many_arguments)]
+fn expanded_ref_labels(
+    ui: &Ui,
+    cell: Rect,
+    labels: &[RefLabel],
+    lane: Color32,
+    repo: &RepoState,
+    state: &GraphCanvasState,
+    row: &Row,
+) -> (Rect, Option<GraphAction>) {
+    let chip_h = ui_px(18.0);
+    let margin = 3.0;
+    let widest = labels.iter().map(|label| label.natural_width(ui)).fold(0.0, f32::max);
+    let width = widest.min(MAX_EXPANDED_REF_WIDTH * ui_font_scale()).max(cell.width() - 8.0);
+    let anchor = pos2(cell.left() + 4.0 - margin, cell.center().y - chip_h / 2.0 - margin);
+    let mut action = None;
+    let area = egui::Area::new(ui.make_persistent_id(("refs_expanded", row.hash.as_str())))
+        .order(egui::Order::Foreground)
+        .fixed_pos(anchor)
+        .constrain(true)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(bg_secondary())
+                .stroke(Stroke::new(1.0, border_subtle()))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(margin)
+                .shadow(ui.style().visuals.popup_shadow)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, REF_CHIP_GAP + 1.0);
+                    for label in labels {
+                        let (_, rect) = ui.allocate_space(vec2(width, chip_h));
+                        let painter = ui.painter().with_clip_rect(rect.expand(1.0));
+                        let clicked = ref_label_chip(ui, &painter, rect, *label, ChipContent::Name, lane, "expanded", false, repo, state, row);
+                        action = clicked.or(action.take());
+                    }
+                });
+        });
+    (area.response.rect, action)
+}
+
+/// The menu of a remote branch's label.
+fn remote_branch_menu(ui: &mut Ui, rb: &NamedRef, row: &Row, state: &GraphCanvasState) -> Option<GraphAction> {
+    let mut action = None;
+    ui.set_min_width(240.0);
+    ui.label(egui::RichText::new(format!("Remote: {}", rb.name)).font(font_heading()).color(info()));
+    ui.separator();
+    if ui.button(format!("Checkout '{}' (create tracking)", rb.name)).clicked() {
+        action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
+        ui.close();
+    }
+    if ui.button("📋 Copy remote branch name").clicked() {
+        action = Some(GraphAction::CopyBranchName(rb.name.clone()));
+        ui.close();
+    }
+    ui.separator();
+    if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from origin...", rb.name)).color(danger()))
+        .on_hover_text(format!("Permanently delete branch '{}' on remote server (git push --delete)", rb.name))
+        .clicked()
+    {
+        action = Some(GraphAction::DeleteRemoteBranchPrompt(rb.name.clone()));
+        ui.close();
+    }
+    action = delete_local_branches_items(ui, row, state).or(action);
+    if let Some(tags) = state.tags_by_hash.get(row.hash.as_str()) {
+        if !tags.is_empty() {
+            ui.separator();
+            ui.label(egui::RichText::new("Tags on this commit:").font(font_small()).color(text_dim()));
+            for t in tags {
+                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}'", t.name)).color(danger())).clicked() {
+                    action = Some(GraphAction::DeleteTag(t.name.clone()));
+                    ui.close();
+                }
+            }
+            if tags.len() > 1 {
+                let tag_names: Vec<String> = tags.iter().map(|t| t.name.clone()).collect();
+                if ui.button(egui::RichText::new(format!("🗑 Delete all tags ({})...", tags.len())).color(danger()).strong()).clicked() {
+                    action = Some(GraphAction::DeleteAllTagsPrompt { commit_hash: row.hash.clone(), tags: tag_names });
+                    ui.close();
+                }
+            }
+        }
+    }
+    action
+}
+
+/// "Delete local branch" for each branch on the commit but the checked-out one, and all of them.
+fn delete_local_branches_items(ui: &mut Ui, row: &Row, state: &GraphCanvasState) -> Option<GraphAction> {
+    let mut action = None;
+    let branches = state.branches_by_hash.get(row.hash.as_str())?;
+    let deletable: Vec<String> = branches.iter().filter(|b| !b.current).map(|b| b.name.clone()).collect();
+    if deletable.is_empty() {
+        return None;
+    }
+    ui.separator();
+    ui.label(egui::RichText::new("Local branches on this commit:").font(font_small()).color(text_dim()));
+    for name in &deletable {
+        if ui.button(egui::RichText::new(format!("🗑 Delete local branch '{name}'")).color(danger())).clicked() {
+            action = Some(GraphAction::DeleteBranch(name.clone()));
+            ui.close();
+        }
+    }
+    if deletable.len() > 1
+        && ui.button(egui::RichText::new(format!("🗑 Delete all local branches ({})...", deletable.len())).color(danger()).strong()).clicked()
+    {
+        action = Some(GraphAction::DeleteAllBranchesPrompt { commit_hash: row.hash.clone(), branches: deletable });
+        ui.close();
+    }
+    action
+}
+
+/// The menu of a tag's label.
+fn tag_menu(ui: &mut Ui, t: &NamedRef, row: &Row, state: &GraphCanvasState) -> Option<GraphAction> {
+    let mut action = None;
+    let mut item = |ui: &mut Ui, text: egui::RichText, then: GraphAction| {
+        if ui.button(text).clicked() {
+            action = Some(then);
+            ui.close();
+        }
+    };
+    ui.set_min_width(240.0);
+    ui.label(egui::RichText::new(format!("Tag: {}", t.name)).font(font_heading()).color(warning()));
+    item(ui, format!("👁 Hide Tag '{}' in Graph (Mute)", t.name).into(), GraphAction::ToggleMuteTag(t.name.clone()));
+    ui.separator();
+    item(ui, format!("Checkout tag '{}' (detached HEAD)", t.name).into(), GraphAction::CheckoutTag(t.name.clone()));
+    item(ui, format!("🌿 Create branch from '{}'...", t.name).into(), GraphAction::CreateBranchPrompt(row.hash.clone()));
+    item(ui, format!("⬆ Push tag '{}'", t.name).into(), GraphAction::PushTag(t.name.clone()));
+    item(ui, "📋 View Tag Details...".into(), GraphAction::ViewTagDetails(t.name.clone()));
+    item(ui, "📦 Export Archive (.zip/.tar.gz)...".into(), GraphAction::ExportArchive(t.name.clone()));
+    item(ui, "📋 Copy tag name".into(), GraphAction::CopyTagName(t.name.clone()));
+    ui.separator();
+    item(
+        ui,
+        egui::RichText::new(format!("🗑 Delete tag '{}' (local)", t.name)).color(danger()),
+        GraphAction::DeleteTag(t.name.clone()),
+    );
+    item(
+        ui,
+        egui::RichText::new(format!("🗑 Delete tag '{}' from remote...", t.name)).color(danger()),
+        GraphAction::DeleteRemoteTagPrompt(t.name.clone()),
+    );
+    if let Some(tags) = state.tags_by_hash.get(row.hash.as_str()).filter(|tags| tags.len() > 1) {
+        ui.separator();
+        item(
+            ui,
+            egui::RichText::new(format!("🗑 Delete all tags on this commit ({} tags)...", tags.len())).color(danger()).strong(),
+            GraphAction::DeleteAllTagsPrompt {
+                commit_hash: row.hash.clone(),
+                tags: tags.iter().map(|tag| tag.name.clone()).collect(),
+            },
+        );
+    }
+    delete_local_branches_items(ui, row, state).or(action)
+}
+
+/// The menu of the label of a tag that exists only on a remote.
+fn remote_tag_menu(ui: &mut Ui, t: &RemoteTag) -> Option<GraphAction> {
+    let mut action = None;
+    let remotes = t.remotes.join(", ");
+    let first_remote = t.remotes.first().cloned().unwrap_or_else(|| "origin".to_string());
+    ui.set_min_width(240.0);
+    ui.label(egui::RichText::new(format!("☁ Remote tag: {}", t.name)).font(font_heading()).color(warning()));
+    ui.label(egui::RichText::new(format!("Only on {remotes}")).font(font_small()).color(text_dim()));
+    ui.separator();
+    if ui.button(format!("⬇ Restore tag '{}' from {}", t.name, first_remote)).clicked() {
+        action = Some(GraphAction::FetchRemoteTag { remote: first_remote, tag: t.name.clone() });
+        ui.close();
+    }
+    if ui.button("📋 Copy tag name").clicked() {
+        action = Some(GraphAction::CopyTagName(t.name.clone()));
+        ui.close();
+    }
+    if t.remotes.iter().any(|remote| remote == "origin") {
+        ui.separator();
+        if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote...", t.name)).color(danger())).clicked() {
+            action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
+            ui.close();
+        }
+    }
+    action
+}
+
+/// The menu of a stash's label.
+fn stash_label_menu(ui: &mut Ui, s: &Stash, row: &Row) -> Option<GraphAction> {
+    let mut action = None;
+    let mut item = |ui: &mut Ui, text: egui::RichText, then: GraphAction| {
+        if ui.button(text).clicked() {
+            action = Some(then);
+            ui.close();
+        }
+    };
+    ui.set_min_width(220.0);
+    ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(purple()));
+    ui.label(egui::RichText::new(&s.message).font(font_small()).color(text_dim()));
+    item(ui, format!("👁 Hide Stash '{}' in Graph (Mute)", s.r#ref).into(), GraphAction::ToggleMuteStash(s.hash.clone()));
+    ui.separator();
+    item(ui, format!("📥 Apply '{}' (keep stash)", s.r#ref).into(), GraphAction::ApplyStash(s.r#ref.clone()));
+    item(ui, format!("🍿 Pop '{}' (apply & remove)", s.r#ref).into(), GraphAction::PopStash(s.r#ref.clone()));
+    item(ui, format!("🌿 Branch from '{}'...", s.r#ref).into(), GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
+    item(ui, egui::RichText::new(format!("🗑 Drop '{}'", s.r#ref)).color(danger()), GraphAction::DropStash(s.r#ref.clone()));
+    ui.separator();
+    item(ui, "📄 View Diff in Stage".into(), GraphAction::OpenCommitDiff(row.hash.clone()));
+    action
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GraphColumns {
+    refs_width: f32,
     graph_width: f32,
     author_width: f32,
     date_width: f32,
@@ -98,8 +720,11 @@ struct GraphColumns {
     show_sha: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn calculate_graph_columns(
     available_width: f32,
+    // 0 when the Branch / Tag column is hidden.
+    refs_width: f32,
     graph_width: f32,
     author_width: f32,
     date_width: f32,
@@ -120,9 +745,18 @@ fn calculate_graph_columns(
     } else {
         0.0
     };
-    let metadata_budget = (available_width - graph_min - min_message).max(0.0);
+    let (refs_min, refs_kept) = if refs_width > 0.0 {
+        let min = MIN_REFS_COLUMN_WIDTH * scale;
+        (min, refs_width.min(READABLE_REFS_COLUMN_WIDTH * scale).max(min))
+    } else {
+        (0.0, 0.0)
+    };
+    // Below zero when even the graph and the message don't fit: the overflow counts it all, so
+    // that the commit hash's slack below is not taken for room there is.
+    let metadata_budget = available_width - graph_min - min_message - refs_kept;
 
     let mut columns = GraphColumns {
+        refs_width: 0.0,
         graph_width: 0.0,
         author_width: if show_author {
             author_width.max(min_author)
@@ -156,26 +790,37 @@ fn calculate_graph_columns(
         overflow -= reduction;
     }
 
-    for (visible, width) in [
-        (&mut columns.show_author, &mut columns.author_width),
-        (&mut columns.show_date, &mut columns.date_width),
-        (&mut columns.show_sha, &mut columns.sha_width),
+    // Author and Date are hidden before the labels go below `refs_kept`; the commit hash only
+    // once they would be collapsed to their narrowest.
+    for (visible, width, slack) in [
+        (&mut columns.show_author, &mut columns.author_width, 0.0),
+        (&mut columns.show_date, &mut columns.date_width, 0.0),
+        (&mut columns.show_sha, &mut columns.sha_width, refs_kept - refs_min),
     ] {
-        if overflow > 0.0 && *visible {
+        if overflow > slack && *visible {
             overflow = (overflow - *width).max(0.0);
             *visible = false;
             *width = 0.0;
         }
     }
+    let refs_reserved = if refs_width > 0.0 { (refs_kept - overflow).max(refs_min) } else { 0.0 };
 
+    // The graph comes before the Branch / Tag column's room above `refs_reserved`, which then
+    // takes what is left up to its own width.
     let metadata_width = columns.author_width + columns.date_width + columns.sha_width;
+    let left_width = metadata_width + refs_reserved;
     columns.graph_width = graph_width
-        .min((available_width - metadata_width - min_message).max(0.0))
+        .min((available_width - left_width - min_message).max(0.0))
         .max(if graph_width > 0.0 {
-            MIN_GRAPH_COLUMN_WIDTH.min((available_width - metadata_width).max(0.0))
+            MIN_GRAPH_COLUMN_WIDTH.min((available_width - left_width).max(0.0))
         } else {
             0.0
         });
+    if refs_width > 0.0 {
+        columns.refs_width = refs_width
+            .min((available_width - metadata_width - columns.graph_width - min_message).max(0.0))
+            .max(refs_reserved.min((available_width - metadata_width - columns.graph_width).max(refs_min)));
+    }
     columns
 }
 
@@ -395,6 +1040,12 @@ pub struct GraphCanvasState {
     pub last_refs_hash: u64,
     pub last_clicked_index: Option<usize>,
     pub custom_graph_width: Option<f32>,
+    /// The Branch / Tag column, left of the graph (`ctrlgit.graph.refsWidth`, `.showRefs`).
+    pub refs_width: f32,
+    pub show_refs: bool,
+    /// The commit whose labels are open in a list over the Branch / Tag column, and that list's
+    /// rect last frame: it stays open while the pointer is on it or one of its menus is open.
+    pub refs_expanded: Option<(String, Rect)>,
     pub author_width: f32,
     pub date_width: f32,
     pub sha_width: f32,
@@ -465,6 +1116,9 @@ impl Default for GraphCanvasState {
             last_refs_hash: 0,
             last_clicked_index: None,
             custom_graph_width: None,
+            refs_width: DEFAULT_REFS_COLUMN_WIDTH,
+            show_refs: true,
+            refs_expanded: None,
             author_width: 130.0,
             date_width: 85.0,
             sha_width: 68.0,
@@ -790,6 +1444,7 @@ pub fn render_graph_canvas(
     let sha_fit = crate::fit::text_width(ui, "0000000", font_code()) + 16.0;
     let columns = calculate_graph_columns(
         available_w,
+        if state.show_refs { state.refs_width.max(MIN_REFS_COLUMN_WIDTH) } else { 0.0 },
         state.custom_graph_width.unwrap_or(default_graph_w),
         state.author_width,
         state.date_width.max(date_fit),
@@ -800,6 +1455,7 @@ pub fn render_graph_canvas(
         scale,
     );
     let graph_col_width = columns.graph_width;
+    let refs_col_width = columns.refs_width;
 
     // Table Header (Strict Pixel-Perfect Layout & Interactive Column Resizing)
     let (h_rect, h_resp) = ui.allocate_exact_size(vec2(available_w, ui_px(22.0)), Sense::click());
@@ -809,6 +1465,12 @@ pub fn render_graph_canvas(
     h_resp.context_menu(|ui| {
         ui.label(egui::RichText::new("Columns").strong());
         ui.separator();
+        if ui.checkbox(&mut state.show_refs, "Branch / Tag").changed()
+            && state.show_refs
+            && state.refs_width < MIN_REFS_COLUMN_WIDTH
+        {
+            state.refs_width = DEFAULT_REFS_COLUMN_WIDTH;
+        }
         if ui.checkbox(&mut state.show_author, "Author").changed() {
             if state.show_author && state.author_width < 20.0 {
                 state.author_width = 130.0;
@@ -827,6 +1489,8 @@ pub fn render_graph_canvas(
         ui.separator();
         if ui.button("Reset Column Widths").clicked() {
             state.custom_graph_width = None;
+            state.refs_width = DEFAULT_REFS_COLUMN_WIDTH;
+            state.show_refs = true;
             state.author_width = 130.0;
             state.date_width = 85.0;
             state.sha_width = 68.0;
@@ -929,21 +1593,42 @@ pub fn render_graph_canvas(
         None
     };
 
-    // 4. Graph Column
-    let graph_sep_x = h_rect.left() + graph_col_width;
+    // 4. Branch / Tag Column
+    let refs_sep_x = h_rect.left() + refs_col_width;
+    if refs_col_width > 0.0 {
+        crate::fit::paint_elided(
+            &h_painter,
+            pos2(h_rect.left() + 8.0, h_rect.center().y),
+            egui::Align::Min,
+            "BRANCH / TAG",
+            font_small(),
+            text_muted(),
+            refs_sep_x - 6.0 - (h_rect.left() + 8.0),
+        );
+        h_painter.line_segment(
+            [
+                pos2(refs_sep_x, h_rect.top() + 3.0),
+                pos2(refs_sep_x, h_rect.bottom() - 3.0),
+            ],
+            Stroke::new(1.0, border_subtle()),
+        );
+    }
+
+    // 5. Graph Column
+    let graph_sep_x = refs_sep_x + graph_col_width;
     if graph_col_width >= 24.0 {
         let clip = Rect::from_min_max(
-            pos2(h_rect.left(), h_rect.top()),
+            pos2(refs_sep_x, h_rect.top()),
             pos2(graph_sep_x, h_rect.bottom()),
         );
         crate::fit::paint_elided(
             &h_painter.with_clip_rect(clip),
-            pos2(h_rect.left() + state.lane_offset_x(), h_rect.center().y),
+            pos2(refs_sep_x + state.lane_offset_x(), h_rect.center().y),
             egui::Align::Min,
             "GRAPH",
             font_small(),
             text_muted(),
-            graph_sep_x - 6.0 - (h_rect.left() + state.lane_offset_x()),
+            graph_sep_x - 6.0 - (refs_sep_x + state.lane_offset_x()),
         );
         h_painter.line_segment(
             [
@@ -954,7 +1639,7 @@ pub fn render_graph_canvas(
         );
     }
 
-    // 5. Commit Message Column
+    // 6. Commit Message Column
     let desc_left = graph_sep_x + 6.0;
     let desc_right = (right_cursor - 8.0).max(desc_left);
     if desc_right > desc_left {
@@ -1109,6 +1794,7 @@ pub fn render_graph_canvas(
         scroll_area = scroll_area.vertical_scroll_offset(offset);
     }
 
+    let prev_expanded = state.refs_expanded.take();
     let scroll_out = scroll_area.show_rows(ui, ROW_HEIGHT, num_rows, |ui, row_range| {
             ui.spacing_mut().item_spacing.y = 0.0;
 
@@ -1242,11 +1928,12 @@ pub fn render_graph_canvas(
                     if let Some(layout) = state.layouts.get(0) {
                         let y_top = rect.top();
                         let y_bottom = rect.bottom();
-                        let graph_clip = Rect::from_min_max(pos2(rect.left(), rect.top()), pos2(rect.left() + graph_col_width, rect.bottom()));
+                        let graph_left = rect.left() + refs_col_width;
+                        let graph_clip = Rect::from_min_max(pos2(graph_left, rect.top()), pos2(graph_left + graph_col_width, rect.bottom()));
                         let graph_painter = painter.with_clip_rect(graph_clip);
 
                         let lane_x = |lane: usize| -> f32 {
-                            rect.left() + lane_offset_x + lane as f32 * lane_width
+                            graph_left + lane_offset_x + lane as f32 * lane_width
                         };
 
                         // Top lines (pass-throughs)
@@ -1302,7 +1989,7 @@ pub fn render_graph_canvas(
                     }
 
                     // WIP badge & label
-                    let badge_x = rect.left() + graph_col_width + 4.0;
+                    let badge_x = rect.left() + refs_col_width + graph_col_width + 4.0;
                     let stat_text = format!("+{}", repo.changes);
                     let stat_w = crate::fit::text_width(ui, &stat_text, font_small()) + 10.0;
                     let stat_rect = Rect::from_min_size(pos2(badge_x, y_mid - chip_h / 2.0), vec2(stat_w, chip_h));
@@ -1876,11 +2563,12 @@ pub fn render_graph_canvas(
                 let chip_h = ui_px(18.0);
                 let y_bottom = rect.bottom();
 
-                let graph_clip = Rect::from_min_max(pos2(rect.left(), rect.top()), pos2(rect.left() + graph_col_width, rect.bottom()));
+                let graph_left = rect.left() + refs_col_width;
+                let graph_clip = Rect::from_min_max(pos2(graph_left, rect.top()), pos2(graph_left + graph_col_width, rect.bottom()));
                 let graph_painter = painter.with_clip_rect(graph_clip);
 
                 let lane_x = |lane: usize| -> f32 {
-                    rect.left() + lane_offset_x + lane as f32 * lane_width
+                    graph_left + lane_offset_x + lane as f32 * lane_width
                 };
 
                 // 1. Top Lines (incoming curves & pass-throughs)
@@ -1955,6 +2643,60 @@ pub fn render_graph_canvas(
                             ));
                         }
                     }
+                }
+
+                // The commit's labels: in the Branch / Tag column with a line to the node, as
+                // GitKraken draws them, or before the message when that column is hidden.
+                let label_color = if is_stash { purple() } else { lane_color(layout.color) };
+                let mut subject_x = graph_left + graph_col_width + 4.0;
+                let (label_action, expanded) = {
+                    let labels = commit_ref_labels(state, &row.hash);
+                    let mut action = None;
+                    let mut expanded = None;
+                    if !labels.is_empty() {
+                        let cell = if refs_col_width > 0.0 {
+                            Rect::from_min_max(rect.min, pos2(graph_left, rect.bottom()))
+                        } else {
+                            let message_right = rect.right() - columns.author_width - columns.date_width - columns.sha_width - 8.0;
+                            let room = ((message_right - subject_x) * 0.4).max(0.0);
+                            Rect::from_min_max(pos2(subject_x - 4.0, rect.top()), pos2(subject_x + room + 4.0, rect.bottom()))
+                        };
+                        let cell_layout = lay_out_ref_cell(ui, cell, &labels);
+                        if refs_col_width > 0.0 {
+                            let line_clip = Rect::from_min_max(rect.min, pos2(graph_left + graph_col_width, rect.bottom()));
+                            painter.with_clip_rect(line_clip.intersect(painter.clip_rect())).line_segment(
+                                [pos2(cell_layout.right(), y_mid), pos2(lane_x(layout.col), y_mid)],
+                                Stroke::new(1.5, label_color),
+                            );
+                        } else {
+                            subject_x = cell_layout.right() + 6.0;
+                        }
+                        // The whole list opens on the cell, covering it, and stays open while the
+                        // pointer is on it or the menu of one of its labels is open.
+                        let open_before = prev_expanded.as_ref().is_some_and(|(hash, list)| {
+                            *hash == row.hash
+                                && (ui.ctx().pointer_hover_pos().is_some_and(|p| list.contains(p))
+                                    || egui::Popup::is_any_open(ui.ctx()))
+                        });
+                        if cell_layout.partial && (ui.rect_contains_pointer(cell) || open_before) {
+                            let (list, clicked) = expanded_ref_labels(ui, cell, &labels, label_color, repo, state, row);
+                            action = clicked;
+                            expanded = Some((row.hash.clone(), list));
+                        } else {
+                            let cell_painter = painter.with_clip_rect(cell.intersect(painter.clip_rect()));
+                            action = paint_ref_cell(ui, &cell_painter, &cell_layout, &labels, label_color, repo, state, row);
+                        }
+                    }
+                    (action, expanded)
+                };
+                if let Some(action) = label_action {
+                    if matches!(action, GraphAction::SelectCommit(_)) {
+                        state.last_clicked_index = Some(row_idx);
+                    }
+                    requested_action = Some(action);
+                }
+                if expanded.is_some() {
+                    state.refs_expanded = expanded;
                 }
 
                 // 3. Commit Dot
@@ -2085,581 +2827,9 @@ pub fn render_graph_canvas(
                     right_cursor = left_x;
                 }
 
-                // --- 5. Middle Content: Branch Chips + Subject ---
-                let mut content_x = rect.left() + graph_col_width + 4.0;
+                // --- 5. Middle Content: Signature + Subject ---
+                let mut content_x = subject_x;
                 let max_content_x = right_cursor - 8.0;
-
-                // Branch Chips (colored identically to the graph point's lane color)
-                let remotes_here = state.remote_branches_by_hash.get(row.hash.as_str());
-                // Upstreams on the same commit as their branch: a cloud on the branch's chip
-                // instead of a chip of their own, which a narrow column would push out of view.
-                let mut synced_remotes: Vec<&str> = Vec::new();
-                if let Some(branches) = state.branches_by_hash.get(row.hash.as_str()) {
-                    let mut hidden_branches = 0;
-                    for (i, b) in branches.iter().enumerate() {
-                        let is_current = b.current;
-                        let chip_color = dot_color;
-                        let synced = b.upstream.as_ref().and_then(|up| {
-                            remotes_here?.iter().find(|rb| rb.name == up.name).map(|rb| rb.name.as_str())
-                        });
-
-                        let label_text = if is_current { format!("✓ {}", b.name) } else { b.name.clone() };
-                        let cloud_width = if synced.is_some() { REMOTE_BRANCH_ICON_WIDTH + 2.0 } else { 0.0 };
-                        let chip_width = crate::fit::text_width(ui, &label_text, font_small()) + 14.0 + cloud_width;
-                        if content_x + chip_width + 4.0 <= max_content_x {
-                            synced_remotes.extend(synced);
-                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(chip_width, chip_h));
-                            let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "b", b.name.as_str())), egui::Sense::click_and_drag());
-                            let chip_resp = accessible(chip_resp, egui::Role::Button, Some(is_current), &format!("Branch label {}", b.name))
-                                .on_hover_text({
-                                    let mut text = if is_current {
-                                        format!("Current branch: '{}'\nRight-click for actions, drag onto another branch to merge or rebase", b.name)
-                                    } else {
-                                        format!("Double-click to checkout branch '{}'\nRight-click for actions, drag onto another branch to merge or rebase", b.name)
-                                    };
-                                    if let Some(remote) = synced {
-                                        text.push_str(&format!("\nIn sync with '{remote}'"));
-                                    }
-                                    text
-                                });
-                            let is_chip_hovered = chip_resp.hovered();
-                            if is_chip_hovered {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-
-                            let (bg_fill, border_stroke, text_color) =
-                                local_branch_chip_colors(chip_color, is_current, is_chip_hovered);
-
-                            row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
-                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), border_stroke, egui::epaint::StrokeKind::Inside);
-                            let text_rect = Rect::from_min_max(c_rect.min, pos2(c_rect.right() - cloud_width, c_rect.bottom()));
-                            row_painter.text(
-                                text_rect.center(),
-                                Align2::CENTER_CENTER,
-                                &label_text,
-                                font_small(),
-                                text_color,
-                            );
-                            if synced.is_some() {
-                                let icon_rect = Rect::from_min_size(
-                                    pos2(text_rect.right() - 4.0, c_rect.center().y - 6.0),
-                                    vec2(12.0, 12.0),
-                                );
-                                paint_codicon(&row_painter, icon_rect, Codicon::Cloud, text_color);
-                            }
-
-                            chip_resp.context_menu(|ui| {
-                                if let Some(action) = local_branch_menu(ui, repo, b) {
-                                    requested_action = Some(GraphAction::Branch(action));
-                                }
-                            });
-
-                            if let Some(source) = branch_drag_and_drop(ui, &chip_resp, c_rect, &b.name, false) {
-                                requested_action = Some(GraphAction::Branch(BranchAction::Dropped {
-                                    source,
-                                    target: b.name.clone(),
-                                }));
-                            } else if chip_resp.double_clicked() {
-                                if !is_current {
-                                    requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
-                                }
-                            } else if chip_resp.clicked() {
-                                requested_action = Some(GraphAction::SelectCommit(row.hash.clone()));
-                                state.last_clicked_index = Some(row_idx);
-                            }
-
-                            content_x += chip_width + 4.0;
-                        } else {
-                            hidden_branches = branches.len() - i;
-                            break;
-                        }
-                    }
-
-                    if hidden_branches > 0 {
-                        let more_label = format!("+{}", hidden_branches);
-                        let more_w = crate::fit::text_width(ui, &more_label, font_small()) + 10.0;
-                        if content_x + more_w + 4.0 <= max_content_x {
-                            let m_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(more_w, chip_h));
-                            let all_branch_names: Vec<&str> = branches.iter().map(|b| b.name.as_str()).collect();
-                            let m_resp = ui.interact(m_rect, ui.make_persistent_id((row.hash.as_str(), "b_more")), egui::Sense::click())
-                                .on_hover_text(format!("More branches on this commit:\n{}", all_branch_names.join("\n")));
-                            row_painter.rect_filled(m_rect, CornerRadius::same(3), dot_color.linear_multiply(0.2));
-                            row_painter.rect_stroke(m_rect, CornerRadius::same(3), Stroke::new(1.0, dot_color), egui::epaint::StrokeKind::Inside);
-                            row_painter.text(m_rect.center(), Align2::CENTER_CENTER, &more_label, font_small(), dot_color);
-                            m_resp.context_menu(|ui| {
-                                ui.set_min_width(220.0);
-                                ui.label(egui::RichText::new("Branches on this commit:").font(font_heading()));
-                                ui.separator();
-                                let deletable: Vec<String> = branches.iter().filter(|b| !b.current).map(|b| b.name.clone()).collect();
-                                for b in branches {
-                                    if b.current {
-                                        ui.label(egui::RichText::new(format!("✓ {}", b.name)).color(success()));
-                                    } else {
-                                        ui.horizontal(|ui| {
-                                            if ui.button(format!("Checkout '{}'", b.name)).clicked() {
-                                                requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
-                                                ui.close();
-                                            }
-                                            if ui.button(egui::RichText::new("🗑").color(danger())).on_hover_text(format!("Delete branch '{}'", b.name)).clicked() {
-                                                requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
-                                                ui.close();
-                                            }
-                                        });
-                                    }
-                                }
-                                if deletable.len() > 1 {
-                                    ui.separator();
-                                    if ui.button(egui::RichText::new(format!("🗑 Delete all local branches ({})...", deletable.len())).color(danger()).strong()).clicked() {
-                                        requested_action = Some(GraphAction::DeleteAllBranchesPrompt {
-                                            commit_hash: row.hash.clone(),
-                                            branches: deletable,
-                                        });
-                                        ui.close();
-                                    }
-                                }
-                            });
-                            content_x += more_w + 4.0;
-                        }
-                    }
-                }
-
-                // Remote Branch Chips
-                if let Some(r_branches) = remotes_here {
-                    // Remote labels that don't fit are counted in a "+N" chip, never dropped unseen.
-                    let mut hidden_remotes: Vec<&str> = Vec::new();
-                    for rb in r_branches.iter().filter(|rb| !synced_remotes.contains(&rb.name.as_str())) {
-                        let chip_width = crate::fit::text_width(ui, &rb.name, font_small()) + REMOTE_BRANCH_ICON_WIDTH + 14.0;
-                        if !hidden_remotes.is_empty() || content_x + chip_width + 4.0 > max_content_x {
-                            hidden_remotes.push(&rb.name);
-                        } else {
-                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(chip_width, chip_h));
-                            let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "rb", rb.name.as_str())), egui::Sense::click_and_drag());
-                            let chip_resp = accessible(chip_resp, egui::Role::Button, None, &format!("Remote branch label {}", rb.name))
-                                .on_hover_text(format!("Remote branch: '{}'\nDouble-click to checkout, right-click for actions, drag onto a branch to push, merge, rebase, or compare", rb.name));
-                            if let Some(source) = branch_drag_and_drop(ui, &chip_resp, c_rect, &rb.name, true) {
-                                requested_action = Some(GraphAction::Branch(BranchAction::Dropped {
-                                    source,
-                                    target: rb.name.clone(),
-                                }));
-                            }
-                            let is_chip_hovered = chip_resp.hovered();
-                            if is_chip_hovered {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-
-                            let bg_fill = if is_chip_hovered {
-                                text_muted().linear_multiply(0.4)
-                            } else {
-                                text_muted().linear_multiply(0.18)
-                            };
-                            let border_stroke = if is_chip_hovered {
-                                Stroke::new(1.5, text_bright())
-                            } else {
-                                Stroke::new(1.0, text_muted())
-                            };
-
-                            row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
-                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), border_stroke, egui::epaint::StrokeKind::Inside);
-                            let icon_rect = Rect::from_min_size(
-                                pos2(c_rect.left() + 4.0, c_rect.center().y - 6.0),
-                                vec2(12.0, 12.0),
-                            );
-                            paint_codicon(&row_painter, icon_rect, Codicon::Cloud, text_muted());
-                            row_painter.text(
-                                pos2(icon_rect.right() + 3.0, c_rect.center().y),
-                                Align2::LEFT_CENTER,
-                                &rb.name,
-                                font_small(),
-                                if is_chip_hovered { text_bright() } else { text_primary() },
-                            );
-
-                            chip_resp.context_menu(|ui| {
-                                ui.set_min_width(240.0);
-                                ui.label(egui::RichText::new(format!("Remote: {}", rb.name)).font(font_heading()).color(info()));
-                                ui.separator();
-                                if ui.button(format!("Checkout '{}' (create tracking)", rb.name)).clicked() {
-                                    requested_action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
-                                    ui.close();
-                                }
-                                if ui.button("📋 Copy remote branch name").clicked() {
-                                    requested_action = Some(GraphAction::CopyBranchName(rb.name.clone()));
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from origin...", rb.name)).color(danger()))
-                                    .on_hover_text(format!("Permanently delete branch '{}' on remote server (git push --delete)", rb.name))
-                                    .clicked()
-                                {
-                                    requested_action = Some(GraphAction::DeleteRemoteBranchPrompt(rb.name.clone()));
-                                    ui.close();
-                                }
-
-                                if let Some(branches) = state.branches_by_hash.get(row.hash.as_str()) {
-                                    let deletable: Vec<String> = branches.iter().filter(|b| !b.current).map(|b| b.name.clone()).collect();
-                                    if !deletable.is_empty() {
-                                        ui.separator();
-                                        ui.label(egui::RichText::new("Local branches on this commit:").font(font_small()).color(text_dim()));
-                                        for b in branches {
-                                            if !b.current {
-                                                if ui.button(egui::RichText::new(format!("🗑 Delete local branch '{}'", b.name)).color(danger())).clicked() {
-                                                    requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
-                                                    ui.close();
-                                                }
-                                            }
-                                        }
-                                        if deletable.len() > 1 {
-                                            if ui.button(egui::RichText::new(format!("🗑 Delete all local branches ({})...", deletable.len())).color(danger()).strong()).clicked() {
-                                                requested_action = Some(GraphAction::DeleteAllBranchesPrompt {
-                                                    commit_hash: row.hash.clone(),
-                                                    branches: deletable,
-                                                });
-                                                ui.close();
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if let Some(tags) = state.tags_by_hash.get(row.hash.as_str()) {
-                                    if !tags.is_empty() {
-                                        ui.separator();
-                                        ui.label(egui::RichText::new("Tags on this commit:").font(font_small()).color(text_dim()));
-                                        for t in tags {
-                                            if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}'", t.name)).color(danger())).clicked() {
-                                                requested_action = Some(GraphAction::DeleteTag(t.name.clone()));
-                                                ui.close();
-                                            }
-                                        }
-                                        if tags.len() > 1 {
-                                            let tag_names: Vec<String> = tags.iter().map(|t| t.name.clone()).collect();
-                                            if ui.button(egui::RichText::new(format!("🗑 Delete all tags ({})...", tags.len())).color(danger()).strong()).clicked() {
-                                                requested_action = Some(GraphAction::DeleteAllTagsPrompt {
-                                                    commit_hash: row.hash.clone(),
-                                                    tags: tag_names,
-                                                });
-                                                ui.close();
-                                            }
-                                        }
-                                    }
-                                }
-                            });
-
-                            if chip_resp.double_clicked() {
-                                requested_action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
-                            } else if chip_resp.clicked() {
-                                requested_action = Some(GraphAction::SelectCommit(row.hash.clone()));
-                                state.last_clicked_index = Some(row_idx);
-                            }
-
-                            content_x += chip_width + 5.0;
-                        }
-                    }
-
-                    if !hidden_remotes.is_empty() {
-                        let more_label = format!("+{}", hidden_remotes.len());
-                        let more_w = crate::fit::text_width(ui, &more_label, font_small()) + REMOTE_BRANCH_ICON_WIDTH + 10.0;
-                        // Up to the column's edge: the count is all that's left to show.
-                        if content_x + more_w <= right_cursor {
-                            let m_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(more_w, chip_h));
-                            let m_resp = ui.interact(m_rect, ui.make_persistent_id((row.hash.as_str(), "rb_more")), egui::Sense::click());
-                            let m_resp = accessible(m_resp, egui::Role::Button, None, &format!("{} more remote branches", hidden_remotes.len()))
-                                .on_hover_text(format!("More remote branches on this commit:\n{}", hidden_remotes.join("\n")));
-                            row_painter.rect_filled(m_rect, CornerRadius::same(3), text_muted().linear_multiply(0.18));
-                            row_painter.rect_stroke(m_rect, CornerRadius::same(3), Stroke::new(1.0, text_muted()), egui::epaint::StrokeKind::Inside);
-                            let icon_rect = Rect::from_min_size(pos2(m_rect.left() + 4.0, m_rect.center().y - 6.0), vec2(12.0, 12.0));
-                            paint_codicon(&row_painter, icon_rect, Codicon::Cloud, text_muted());
-                            row_painter.text(pos2(icon_rect.right() + 3.0, m_rect.center().y), Align2::LEFT_CENTER, &more_label, font_small(), text_primary());
-                            if m_resp.clicked() {
-                                requested_action = Some(GraphAction::SelectCommit(row.hash.clone()));
-                                state.last_clicked_index = Some(row_idx);
-                            }
-                            content_x += more_w + 4.0;
-                        }
-                    }
-                }
-
-                // Tag Chips
-                if let Some(tags) = state.tags_by_hash.get(row.hash.as_str()) {
-                    for t in tags {
-                        let chip_width = crate::fit::text_width(ui, &t.name, font_small()) + 12.0;
-                        if content_x + chip_width + 30.0 < max_content_x {
-                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(chip_width, chip_h));
-                            let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "t", t.name.as_str())), egui::Sense::click())
-                                .on_hover_text(format!("Tag: '{}'\nDouble-click to checkout, right-click for actions (including delete)", t.name));
-                            let is_chip_hovered = chip_resp.hovered();
-                            if is_chip_hovered {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-
-                            let bg_fill = if is_chip_hovered {
-                                warning().linear_multiply(0.35)
-                            } else {
-                                warning().linear_multiply(0.2)
-                            };
-                            let border_stroke = if is_chip_hovered {
-                                Stroke::new(1.5, warning())
-                            } else {
-                                Stroke::new(1.0, warning())
-                            };
-
-                            row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
-                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), border_stroke, egui::epaint::StrokeKind::Inside);
-                            row_painter.text(c_rect.center(), Align2::CENTER_CENTER, &t.name, font_small(), warning());
-
-                            chip_resp.context_menu(|ui| {
-                                ui.set_min_width(240.0);
-                                ui.label(egui::RichText::new(format!("Tag: {}", t.name)).font(font_heading()).color(warning()));
-                                if ui.button(format!("👁 Hide Tag '{}' in Graph (Mute)", t.name)).clicked() {
-                                    requested_action = Some(GraphAction::ToggleMuteTag(t.name.clone()));
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui.button(format!("Checkout tag '{}' (detached HEAD)", t.name)).clicked() {
-                                    requested_action = Some(GraphAction::CheckoutTag(t.name.clone()));
-                                    ui.close();
-                                }
-                                if ui.button(format!("🌿 Create branch from '{}'...", t.name)).clicked() {
-                                    requested_action = Some(GraphAction::CreateBranchPrompt(row.hash.clone()));
-                                    ui.close();
-                                }
-                                if ui.button(format!("⬆ Push tag '{}'", t.name)).clicked() {
-                                    requested_action = Some(GraphAction::PushTag(t.name.clone()));
-                                    ui.close();
-                                }
-                                if ui.button("📋 View Tag Details...").clicked() {
-                                    requested_action = Some(GraphAction::ViewTagDetails(t.name.clone()));
-                                    ui.close();
-                                }
-                                if ui.button("📦 Export Archive (.zip/.tar.gz)...").clicked() {
-                                    requested_action = Some(GraphAction::ExportArchive(t.name.clone()));
-                                    ui.close();
-                                }
-                                if ui.button("📋 Copy tag name").clicked() {
-                                    requested_action = Some(GraphAction::CopyTagName(t.name.clone()));
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' (local)", t.name)).color(danger())).clicked() {
-                                    requested_action = Some(GraphAction::DeleteTag(t.name.clone()));
-                                    ui.close();
-                                }
-                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote...", t.name)).color(danger())).clicked() {
-                                    requested_action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
-                                    ui.close();
-                                }
-
-                                if tags.len() > 1 {
-                                    let tag_names: Vec<String> = tags.iter().map(|tag| tag.name.clone()).collect();
-                                    ui.separator();
-                                    if ui.button(egui::RichText::new(format!("🗑 Delete all tags on this commit ({} tags)...", tags.len())).color(danger()).strong()).clicked() {
-                                        requested_action = Some(GraphAction::DeleteAllTagsPrompt {
-                                            commit_hash: row.hash.clone(),
-                                            tags: tag_names,
-                                        });
-                                        ui.close();
-                                    }
-                                }
-
-                                if let Some(branches) = state.branches_by_hash.get(row.hash.as_str()) {
-                                    let deletable: Vec<String> = branches.iter().filter(|b| !b.current).map(|b| b.name.clone()).collect();
-                                    if !deletable.is_empty() {
-                                        ui.separator();
-                                        ui.label(egui::RichText::new("Local branches on this commit:").font(font_small()).color(text_dim()));
-                                        for b in branches {
-                                            if !b.current {
-                                                if ui.button(egui::RichText::new(format!("🗑 Delete local branch '{}'", b.name)).color(danger())).clicked() {
-                                                    requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
-                                                    ui.close();
-                                                }
-                                            }
-                                        }
-                                        if deletable.len() > 1 {
-                                            if ui.button(egui::RichText::new(format!("🗑 Delete all local branches ({})...", deletable.len())).color(danger()).strong()).clicked() {
-                                                requested_action = Some(GraphAction::DeleteAllBranchesPrompt {
-                                                    commit_hash: row.hash.clone(),
-                                                    branches: deletable,
-                                                });
-                                                ui.close();
-                                            }
-                                        }
-                                    }
-                                }
-                            });
-
-                            if chip_resp.double_clicked() {
-                                requested_action = Some(GraphAction::CheckoutTag(t.name.clone()));
-                            } else if chip_resp.clicked() {
-                                requested_action = Some(GraphAction::SelectCommit(row.hash.clone()));
-                                state.last_clicked_index = Some(row_idx);
-                            }
-
-                            content_x += chip_width + 5.0;
-                        }
-                    }
-                }
-
-                // Remote-only tag chips: dashed, dimmed, with a cloud. The tag was deleted locally
-                // (or never fetched) but still exists on a remote.
-                if let Some(remote_tags) = state.remote_tags_by_hash.get(row.hash.as_str()) {
-                    for t in remote_tags {
-                        let chip_width = crate::fit::text_width(ui, &t.name, font_small()) + 28.0;
-                        if content_x + chip_width + 30.0 < max_content_x {
-                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(chip_width, chip_h));
-                            let remotes = t.remotes.join(", ");
-                            let chip_resp = ui.interact(c_rect, ui.make_persistent_id((row.hash.as_str(), "rt", t.name.as_str())), egui::Sense::click())
-                                .on_hover_text(format!("Tag '{}' exists only on {} (not in this repository).\nClick to restore it locally, right-click for more", t.name, remotes));
-                            let hovered = chip_resp.hovered();
-                            if hovered {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            let color = if hovered {
-                                warning().linear_multiply(0.85)
-                            } else {
-                                warning().linear_multiply(0.6)
-                            };
-                            if hovered {
-                                row_painter.rect_filled(c_rect, CornerRadius::same(3), warning().linear_multiply(0.12));
-                            }
-                            paint_dashed_rect(&row_painter, c_rect, color);
-                            let icon_rect = Rect::from_min_size(pos2(c_rect.left() + 4.0, c_rect.center().y - 6.0), vec2(12.0, 12.0));
-                            paint_codicon(&row_painter, icon_rect, Codicon::Cloud, color);
-                            row_painter.text(pos2(c_rect.left() + 20.0, c_rect.center().y), Align2::LEFT_CENTER, &t.name, font_small(), color);
-
-                            let first_remote = t.remotes.first().cloned().unwrap_or_else(|| "origin".to_string());
-                            chip_resp.context_menu(|ui| {
-                                ui.set_min_width(240.0);
-                                ui.label(egui::RichText::new(format!("☁ Remote tag: {}", t.name)).font(font_heading()).color(warning()));
-                                ui.label(egui::RichText::new(format!("Only on {}", remotes)).font(font_small()).color(text_dim()));
-                                ui.separator();
-                                if ui.button(format!("⬇ Restore tag '{}' from {}", t.name, first_remote)).clicked() {
-                                    requested_action = Some(GraphAction::FetchRemoteTag { remote: first_remote.clone(), tag: t.name.clone() });
-                                    ui.close();
-                                }
-                                if ui.button("📋 Copy tag name").clicked() {
-                                    requested_action = Some(GraphAction::CopyTagName(t.name.clone()));
-                                    ui.close();
-                                }
-                                if t.remotes.iter().any(|remote| remote == "origin") {
-                                    ui.separator();
-                                    if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote...", t.name)).color(danger())).clicked() {
-                                        requested_action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
-                                        ui.close();
-                                    }
-                                }
-                            });
-                            if chip_resp.clicked() {
-                                requested_action = Some(GraphAction::FetchRemoteTag { remote: first_remote, tag: t.name.clone() });
-                            }
-
-                            content_x += chip_width + 5.0;
-                        }
-                    }
-                }
-
-                // Worktree Chips (cyan / teal badge with worktree fork icon)
-                if let Some(worktrees) = state.worktrees_by_hash.get(row.hash.as_str()) {
-                    for wt in worktrees {
-                        let label = wt.branch.clone().unwrap_or_else(|| {
-                            std::path::Path::new(&wt.path)
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("worktree")
-                                .to_string()
-                        });
-                        let label_text = format!("wt: {}", label);
-                        let chip_width = crate::fit::text_width(ui, &label_text, font_small()) + 24.0;
-                        if content_x + chip_width + 30.0 < max_content_x {
-                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(chip_width, chip_h));
-                            row_painter.rect_filled(c_rect, CornerRadius::same(3), info().linear_multiply(0.22));
-                            row_painter.rect_stroke(c_rect, CornerRadius::same(3), Stroke::new(1.0, info()), egui::epaint::StrokeKind::Inside);
-                            let ic_rect = Rect::from_min_size(pos2(c_rect.left() + 4.0, c_rect.center().y - 6.0), vec2(12.0, 12.0));
-                            paint_codicon(&row_painter, ic_rect, Codicon::GitFork, info());
-                            row_painter.text(pos2(c_rect.left() + 18.0, c_rect.center().y), Align2::LEFT_CENTER, &label_text, font_small(), mix(info(), text_bright(), 0.55));
-                            content_x += chip_width + 5.0;
-                        }
-                    }
-                }
-
-                // Stash Chips (dashed purple badges)
-                if let Some(stashes) = state.stashes_by_hash.get(row.hash.as_str()) {
-                    for s in stashes {
-                        let label_text = &s.r#ref;
-                        let chip_width = crate::fit::text_width(ui, label_text, font_small()) + 26.0;
-                        if content_x + chip_width + 30.0 < max_content_x {
-                            let c_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(chip_width, chip_h));
-                            let chip_resp = ui.interact(
-                                c_rect,
-                                ui.make_persistent_id((row.hash.as_str(), "stash", s.r#ref.as_str())),
-                                Sense::click(),
-                            ).on_hover_text(format!("Stash: {} ({}) - Click to inspect diff, right-click for actions", s.r#ref, s.message));
-
-                            let is_chip_hovered = chip_resp.hovered();
-                            if is_chip_hovered {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-
-                            let bg_fill = if is_chip_hovered {
-                                purple().linear_multiply(0.42)
-                            } else {
-                                purple().linear_multiply(0.22)
-                            };
-                            let border_color = if is_chip_hovered {
-                                text_bright()
-                            } else {
-                                purple()
-                            };
-
-                            row_painter.rect_filled(c_rect, CornerRadius::same(3), bg_fill);
-                            paint_dashed_rect(&row_painter, c_rect, border_color);
-                            let ic_rect = Rect::from_min_size(pos2(c_rect.left() + 4.0, c_rect.center().y - 6.0), vec2(12.0, 12.0));
-                            paint_codicon(&row_painter, ic_rect, Codicon::Stash, border_color);
-                            row_painter.text(
-                                pos2(c_rect.left() + 18.0, c_rect.center().y),
-                                Align2::LEFT_CENTER,
-                                label_text,
-                                font_small(),
-                                if is_chip_hovered { text_bright() } else { mix(purple(), text_bright(), 0.55) },
-                            );
-
-                            chip_resp.context_menu(|ui| {
-                                ui.set_min_width(220.0);
-                                ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(purple()));
-                                ui.label(egui::RichText::new(&s.message).font(font_small()).color(text_dim()));
-                                if ui.button(format!("👁 Hide Stash '{}' in Graph (Mute)", s.r#ref)).clicked() {
-                                    requested_action = Some(GraphAction::ToggleMuteStash(s.hash.clone()));
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui.button(format!("📥 Apply '{}' (keep stash)", s.r#ref)).clicked() {
-                                    requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
-                                    ui.close();
-                                }
-                                if ui.button(format!("🍿 Pop '{}' (apply & remove)", s.r#ref)).clicked() {
-                                    requested_action = Some(GraphAction::PopStash(s.r#ref.clone()));
-                                    ui.close();
-                                }
-                                if ui.button(format!("🌿 Branch from '{}'...", s.r#ref)).clicked() {
-                                    requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
-                                    ui.close();
-                                }
-                                if ui.button(egui::RichText::new(format!("🗑 Drop '{}'", s.r#ref)).color(danger())).clicked() {
-                                    requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui.button("📄 View Diff in Stage").clicked() {
-                                    requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
-                                    ui.close();
-                                }
-                            });
-
-                            if chip_resp.clicked() {
-                                requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
-                            }
-
-                            content_x += chip_width + 5.0;
-                        }
-                    }
-                }
 
                 // Signature Badge (GPG / SSH verification chip), once git checked it.
                 let signature = match state.signatures.get(row.hash.as_str()) {
@@ -2865,7 +3035,41 @@ pub fn render_graph_canvas(
         }
     }
 
-    // 4. Graph splitter
+    // 4. Branch / Tag splitter: dragged down to the column's narrowest, never hidden by a drag
+    // (the header's menu hides it); a double-click collapses it or opens it back.
+    if refs_col_width > 0.0 {
+        let sep_rect = Rect::from_min_max(
+            pos2(refs_sep_x - 4.0, canvas_top),
+            pos2(refs_sep_x + 4.0, canvas_bottom),
+        );
+        let sep_resp = ui.interact(
+            sep_rect,
+            ui.scope_id().with("splitter_refs"),
+            Sense::click_and_drag(),
+        );
+        let is_active = sep_resp.hovered() || sep_resp.dragged();
+        if is_active {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
+        }
+        ui.painter().line_segment(
+            [pos2(refs_sep_x, canvas_top), pos2(refs_sep_x, canvas_bottom)],
+            if is_active { Stroke::new(2.0, accent()) } else { Stroke::new(1.0, border_subtle()) },
+        );
+        if sep_resp.dragged() {
+            // From the width drawn: a column the window narrowed follows the pointer at once.
+            let from = if sep_resp.drag_started() { refs_col_width } else { state.refs_width };
+            state.refs_width = (from + sep_resp.drag_delta().x).clamp(MIN_REFS_COLUMN_WIDTH, MAX_REFS_COLUMN_WIDTH);
+        }
+        if sep_resp.double_clicked() {
+            state.refs_width = if refs_col_width > MIN_REFS_COLUMN_WIDTH * scale + 4.0 {
+                MIN_REFS_COLUMN_WIDTH
+            } else {
+                DEFAULT_REFS_COLUMN_WIDTH
+            };
+        }
+    }
+
+    // 5. Graph splitter
     let sep_rect = Rect::from_min_max(
         pos2(graph_sep_x - 4.0, canvas_top),
         pos2(graph_sep_x + 4.0, canvas_bottom),
@@ -3001,7 +3205,7 @@ mod tests {
 
     #[test]
     fn responsive_graph_columns_fit_the_available_width() {
-        let columns = calculate_graph_columns(420.0, 200.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        let columns = calculate_graph_columns(420.0, 0.0, 200.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
         let used_width = columns.graph_width
             + columns.author_width
             + columns.date_width
@@ -3016,7 +3220,7 @@ mod tests {
 
     #[test]
     fn responsive_graph_columns_hide_author_before_date_and_sha() {
-        let columns = calculate_graph_columns(200.0, 160.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        let columns = calculate_graph_columns(200.0, 0.0, 160.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
 
         assert!(!columns.show_author);
         assert!(!columns.show_date);
@@ -3026,8 +3230,8 @@ mod tests {
 
     #[test]
     fn responsive_graph_columns_restore_user_columns_when_width_grows() {
-        let compact = calculate_graph_columns(200.0, 160.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
-        let expanded = calculate_graph_columns(800.0, 160.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        let compact = calculate_graph_columns(200.0, 0.0, 160.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        let expanded = calculate_graph_columns(800.0, 0.0, 160.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
 
         assert!(!compact.show_author);
         assert!(expanded.show_author);
@@ -3036,6 +3240,116 @@ mod tests {
         assert_eq!(expanded.author_width, 130.0);
         assert_eq!(expanded.date_width, 85.0);
         assert_eq!(expanded.sha_width, 68.0);
+    }
+
+    #[test]
+    fn graph_columns_include_the_branch_tag_column_left_of_the_graph() {
+        let columns = calculate_graph_columns(1200.0, 170.0, 100.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        assert_eq!(columns.refs_width, 170.0);
+        assert_eq!(columns.graph_width, 100.0);
+        assert!(columns.show_author && columns.show_date && columns.show_sha);
+
+        let hidden = calculate_graph_columns(1200.0, 0.0, 100.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        assert_eq!(hidden.refs_width, 0.0);
+    }
+
+    #[test]
+    fn the_branch_tag_column_stays_readable_until_the_metadata_columns_are_hidden() {
+        // Narrow: Author goes first, then the labels keep a readable width.
+        let columns = calculate_graph_columns(400.0, 170.0, 100.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        assert!(!columns.show_author, "{columns:?}");
+        assert!(columns.refs_width >= READABLE_REFS_COLUMN_WIDTH, "{columns:?}");
+        let used = columns.refs_width + columns.graph_width + columns.author_width + columns.date_width + columns.sha_width;
+        assert!(used + MIN_MESSAGE_COLUMN_WIDTH <= 400.0, "{columns:?}");
+
+        // Narrower: the commit hash stays while the labels give up their room down to collapsed.
+        let narrower = calculate_graph_columns(260.0, 170.0, 100.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        assert!(!narrower.show_author && !narrower.show_date && narrower.show_sha, "{narrower:?}");
+        assert!(narrower.refs_width < READABLE_REFS_COLUMN_WIDTH && narrower.refs_width >= MIN_REFS_COLUMN_WIDTH, "{narrower:?}");
+        let used = narrower.refs_width + narrower.graph_width + narrower.sha_width;
+        assert!(used + MIN_MESSAGE_COLUMN_WIDTH <= 260.0, "{narrower:?}");
+
+        // Very narrow: every metadata column hidden, the labels collapsed but never gone.
+        let tiny = calculate_graph_columns(150.0, 170.0, 100.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        assert!(!tiny.show_author && !tiny.show_date && !tiny.show_sha, "{tiny:?}");
+        assert!(tiny.refs_width >= MIN_REFS_COLUMN_WIDTH, "{tiny:?}");
+    }
+
+    #[test]
+    fn the_graph_keeps_its_width_before_the_branch_tag_column_grows_past_readable() {
+        let columns = calculate_graph_columns(700.0, 300.0, 120.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        assert_eq!(columns.graph_width, 120.0, "{columns:?}");
+        assert!(columns.refs_width < 300.0 && columns.refs_width >= READABLE_REFS_COLUMN_WIDTH, "{columns:?}");
+    }
+
+    #[test]
+    fn a_narrowing_cell_shortens_the_label_then_shows_its_icon_then_the_count() {
+        let icon = 18.0;
+        let counter = 20.0;
+        assert_eq!(
+            fit_ref_cell(200.0, 80.0, counter, icon),
+            RefCellFit::Label { width: 80.0, shortened: false }
+        );
+        // The counter keeps its room: the name is shortened instead.
+        assert_eq!(
+            fit_ref_cell(90.0, 80.0, counter, icon),
+            RefCellFit::Label { width: 90.0 - counter - REF_CHIP_GAP, shortened: true }
+        );
+        assert_eq!(fit_ref_cell(45.0, 80.0, counter, icon), RefCellFit::Icon);
+        assert_eq!(fit_ref_cell(22.0, 80.0, counter, icon), RefCellFit::Count);
+        // A single label never turns into a count.
+        assert_eq!(fit_ref_cell(22.0, 80.0, 0.0, icon), RefCellFit::Icon);
+    }
+
+    #[test]
+    fn a_commit_lists_the_checked_out_branch_first_and_folds_its_upstream_into_it() {
+        let hash = "abc";
+        let named = |name: &str| NamedRef { name: name.into(), hash: hash.into() };
+        let mut state = GraphCanvasState::default();
+        let upstream = ctrlgit_core::types::Upstream {
+            name: "origin/main".into(),
+            remote: "origin".into(),
+            branch: "main".into(),
+            ahead: 0,
+            behind: 0,
+            gone: false,
+        };
+        state.branches_by_hash.insert(
+            hash.into(),
+            vec![
+                Branch { name: "aaa".into(), hash: hash.into(), current: false, upstream: None },
+                Branch { name: "main".into(), hash: hash.into(), current: true, upstream: Some(upstream) },
+            ],
+        );
+        state.remote_branches_by_hash.insert(hash.into(), vec![named("origin/main"), named("origin/release")]);
+        state.tags_by_hash.insert(hash.into(), vec![named("v1.0")]);
+        let worktree = |path: &str, current: bool| Worktree {
+            path: path.into(),
+            hash: hash.into(),
+            branch: None,
+            current,
+            main: current,
+            prunable: false,
+            changes: None,
+            locked: None,
+            operation: None,
+        };
+        state.worktrees_by_hash.insert(hash.into(), vec![worktree("/repo", true), worktree("/elsewhere/wt", false)]);
+
+        let labels = commit_ref_labels(&state, hash);
+        let names: Vec<String> = labels.iter().map(RefLabel::accessible_name).collect();
+        assert_eq!(
+            names,
+            [
+                "Branch label main",
+                "Branch label aaa",
+                "Remote branch label origin/release",
+                "Tag label v1.0",
+                "Worktree label wt: wt",
+            ]
+        );
+        assert_eq!(labels[0].synced(), Some("origin/main"));
+        assert!(commit_ref_labels(&state, "other").is_empty());
     }
 
     #[test]

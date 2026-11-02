@@ -53,7 +53,7 @@ ctrlgit-app/
             ├── console.rs        # Live Git diagnostic command log drawer
             ├── dialog.rs         # Safe native dialog launcher
             ├── graph/
-            │   ├── canvas.rs     # GPU painter, interactive chips, column splitters
+            │   ├── canvas.rs     # GPU painter, Branch / Tag column, column splitters
             │   ├── lanes.rs      # Topological routing, merge convergence, and Bézier curves
             │   └── mod.rs        # Graph view state
             ├── bisect_panel.rs   # Bisect view (replaces the graph while a bisect runs)
@@ -265,6 +265,10 @@ layout. Three rules, each with a helper in `fit.rs`:
 - **Chips** (`fit::chip`, `fit::chip_within`): a ref chip never wraps inside. In a wrapping row
   it moves whole to the next line, and a chip wider than the row is shortened. A chip that would
   not show a few characters is left out.
+- **Graph labels** (`graph/canvas.rs`, `fit_ref_cell`): a commit's labels live in the Branch /
+  Tag column, one at a time with a "+N" counter that always keeps its room. As the column
+  narrows, the first name is shortened, then only its icon is shown, then only the number of
+  labels; hovering the cell opens every label whole in a list over it.
 - **Controls first** (`fit::row_with_trailing`): buttons on the right are laid out before the
   text on the left, which gets what is left. When that is less than a minimum, the row splits:
   the text on one line, the buttons below, right-aligned and wrapping.

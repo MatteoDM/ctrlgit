@@ -3102,7 +3102,10 @@ fn e2e_graph_branch_label_menu_renames_the_branch() {
         assert!(d.has("✏ Rename branch 'topic'..."), "{:?}", d.visible_labels());
         d.key(Key::Escape, Modifiers::NONE);
 
-        // The label's own menu shows the branch's actions, rename included.
+        // The label's own menu shows the branch's actions, rename included. topic is on main's
+        // commit, counted after main's label: hovering it lists both.
+        let main = d.target("Branch label main").expect("main label");
+        hover(&mut d, main);
         d.context_click_label("Branch label topic");
         assert!(d.has("✓ Checkout Branch"));
         assert!(d.has("🗑 Delete Branch"));
@@ -3623,12 +3626,106 @@ fn e2e_remote_branch_labels_never_vanish_in_a_narrow_graph() {
         // origin/main is main's upstream on the same commit: a cloud on main's own label.
         assert!(d.has("Branch label main"), "{labels:?}");
         assert!(!d.has("Remote branch label origin/main"), "{labels:?}");
-        // The other one doesn't fit next to it, and is counted instead of dropped.
-        assert!(
-            d.has("Remote branch label origin/a-rather-long-release-branch")
-                || d.has("1 more remote branches"),
-            "{labels:?}"
-        );
+        // The other one is counted next to it instead of dropped.
+        assert!(d.has("1 more labels"), "{labels:?}");
+        assert!(!d.has("Remote branch label origin/a-rather-long-release-branch"), "{labels:?}");
+    });
+}
+
+/// A repository whose checked-out commit has the branch `main`, another branch and a tag.
+fn repo_with_three_labels_on_head(area: &Path) -> PathBuf {
+    let repo = fixture_repo(area);
+    git(&repo, &["branch", "topic"]);
+    git(&repo, &["tag", "v1.0"]);
+    repo
+}
+
+/// Moves the pointer without clicking, as hovering does.
+fn hover(d: &mut Driver, pos: Pos2) {
+    d.step(vec![Event::PointerMoved(pos)]);
+    d.settle();
+}
+
+#[test]
+fn e2e_branch_tag_column_shows_the_first_label_and_opens_every_label_on_hover() {
+    run_isolated("e2e_branch_tag_column_shows_the_first_label_and_opens_every_label_on_hover", |area| {
+        let repo = repo_with_three_labels_on_head(area);
+        let mut d = Driver::open(&repo);
+        d.settle();
+        let labels = d.visible_labels();
+        // The checked-out branch first, the others counted next to it.
+        assert!(d.has("Branch label main"), "{labels:?}");
+        assert!(d.has("2 more labels"), "{labels:?}");
+        assert!(!d.has("Branch label topic"), "{labels:?}");
+        assert!(!d.has("Tag label v1.0"), "{labels:?}");
+        // In their own column, left of the graph, not in the commit message.
+        let main = d.target("Branch label main").expect("main label");
+        let header = d.text_center("BRANCH / TAG").expect("the column's header");
+        let subject = d.text_center("second").expect("the commit's message");
+        assert!((main.x - header.x).abs() < 80.0 && main.x < subject.x - 60.0, "{main:?} {header:?} {subject:?}");
+
+        hover(&mut d, main);
+        let labels = d.visible_labels();
+        assert!(d.has("Branch label topic"), "{labels:?}");
+        assert!(d.has("Tag label v1.0"), "{labels:?}");
+        // Each label of the list has its own menu, and the list stays open while it is open.
+        d.context_click_label("Branch label topic");
+        assert!(d.has("✏ Rename Branch..."), "{:?}", d.visible_labels());
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(d.has("Tag label v1.0"), "{:?}", d.visible_labels());
+
+        // Away from it, the list closes.
+        hover(&mut d, subject);
+        assert!(!d.has("Branch label topic"), "{:?}", d.visible_labels());
+        assert!(d.has("Branch label main"));
+    });
+}
+
+#[test]
+fn e2e_a_collapsed_branch_tag_column_still_shows_that_a_commit_has_labels() {
+    run_isolated("e2e_a_collapsed_branch_tag_column_still_shows_that_a_commit_has_labels", |area| {
+        let repo = repo_with_three_labels_on_head(area);
+        let mut d = Driver::open_with(&repo, |app| {
+            app.graph_state.refs_width = crate::graph::canvas::MIN_REFS_COLUMN_WIDTH;
+        });
+        d.settle();
+        // One chip with the number of labels in place of the name and the counter.
+        let labels = d.visible_labels();
+        assert!(d.has("Branch label main"), "{labels:?}");
+        assert!(!d.has("2 more labels"), "{labels:?}");
+        let main = d.target("Branch label main").expect("main label");
+        assert!(d.texts.iter().any(|t| t.text == "3" && t.rect.contains(main)), "{labels:?}");
+
+        hover(&mut d, main);
+        let labels = d.visible_labels();
+        assert!(d.has("Branch label topic"), "{labels:?}");
+        assert!(d.has("Tag label v1.0"), "{labels:?}");
+        // The whole names, though the column is narrower than any of them.
+        assert!(labels.iter().any(|l| l == "topic"), "{labels:?}");
+    });
+}
+
+#[test]
+fn e2e_hiding_the_branch_tag_column_puts_the_labels_before_the_message() {
+    run_isolated("e2e_hiding_the_branch_tag_column_puts_the_labels_before_the_message", |area| {
+        let repo = repo_with_three_labels_on_head(area);
+        let mut d = Driver::open(&repo);
+        d.settle();
+        let header = d.text_center("BRANCH / TAG").expect("the column's header");
+        d.click_with(header, PointerButton::Secondary);
+        d.click_label("Branch / Tag");
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert!(!d.app.graph_state.show_refs);
+        assert!(!d.app.config.show_refs, "the choice is saved with the other columns");
+        assert!(d.text_center("BRANCH / TAG").is_none());
+
+        let labels = d.visible_labels();
+        assert!(d.has("Branch label main"), "{labels:?}");
+        assert!(d.has("2 more labels"), "{labels:?}");
+        let main = d.target("Branch label main").expect("main label");
+        let subject = d.text_center("second").expect("the commit's message");
+        assert!(main.x < subject.x && (subject.y - main.y).abs() < 2.0, "{main:?} {subject:?}");
     });
 }
 

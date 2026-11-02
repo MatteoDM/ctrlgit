@@ -533,6 +533,14 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.graph.graphWidth", default)]
     pub graph_width: Option<f32>,
 
+    /// The Branch / Tag column, left of the graph, where each commit's labels are.
+    #[serde(rename = "ctrlgit.graph.refsWidth", default = "default_refs_width")]
+    pub refs_width: f32,
+
+    /// Off, a commit's labels are drawn before its message instead.
+    #[serde(rename = "ctrlgit.graph.showRefs", default = "default_true")]
+    pub show_refs: bool,
+
     #[serde(rename = "ctrlgit.graph.authorWidth", default = "default_author_width")]
     pub author_width: f32,
 
@@ -704,6 +712,7 @@ impl AppConfig {
             600.0,
             default_commit_message_height(),
         );
+        clamp_f32(&mut self.refs_width, 30.0, 600.0, default_refs_width());
         clamp_f32(&mut self.author_width, 80.0, 300.0, default_author_width());
         clamp_f32(&mut self.date_width, 60.0, 220.0, default_date_width());
         clamp_f32(&mut self.sha_width, 50.0, 160.0, default_sha_width());
@@ -935,6 +944,9 @@ fn default_inspector_width() -> f32 {
 pub fn default_commit_message_height() -> f32 {
     140.0
 }
+fn default_refs_width() -> f32 {
+    170.0
+}
 fn default_author_width() -> f32 {
     130.0
 }
@@ -1089,6 +1101,8 @@ impl Default for AppConfig {
             commit_message_height: default_commit_message_height(),
             show_inspector: default_true(),
             graph_width: None,
+            refs_width: default_refs_width(),
+            show_refs: default_true(),
             author_width: default_author_width(),
             date_width: default_date_width(),
             sha_width: default_sha_width(),
@@ -1529,6 +1543,9 @@ mod tests {
         assert_eq!(config.ui_font_size, 16.0);
         assert_eq!(config.editor_tab_size, 4);
         assert_eq!(config.editor_line_ending, "auto");
+        // The Branch / Tag column came after the other graph columns.
+        assert_eq!(config.refs_width, 170.0);
+        assert!(config.show_refs);
         assert!(config.git_in_process_reads);
         assert!(!config.git_use_custom_executable);
         assert!(!config.diff_word_wrap);

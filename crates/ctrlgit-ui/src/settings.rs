@@ -2343,6 +2343,10 @@ fn render_graph_view_section(
             "hash",
             "visibility",
             "width",
+            "branch",
+            "tag",
+            "label",
+            "ref",
         ],
     ) {
         card_frame(
@@ -2350,6 +2354,24 @@ fn render_graph_view_section(
             "Graph Table Columns",
             "Toggle and resize individual table columns in the graph view",
             |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Show Branch / Tag Column",
+                    "Each commit's branches and tags in a column left of the graph; off, they come before the commit message",
+                    &mut config.show_refs,
+                );
+                if config.show_refs {
+                    changed |= setting_slider_row(
+                        ui,
+                        "Branch / Tag Column Width",
+                        "Narrower, a commit's first label is shortened, then shown as its icon; hover it for all of them",
+                        &mut config.refs_width,
+                        30.0..=600.0,
+                        " px",
+                    );
+                }
+
+                ui.add_space(4.0);
                 changed |= setting_toggle_row(
                     ui,
                     "Show Author Column",
