@@ -6918,7 +6918,7 @@ impl eframe::App for CtrlGitApp {
             && (self.code_view_settled || !egui::Popup::is_any_open(&ctx));
 
         // Keyboard Shortcuts
-        let typing = ui.ctx().text_edit_focused();
+        let typing = ui.ctx().egui_wants_keyboard_input() || ui.ctx().text_edit_focused();
         if !typing {
             let alt_up = ui.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowUp));
             let alt_down = ui.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowDown));

@@ -42,6 +42,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Submodule management in sidebar: add submodule, deinit, and sync.
 - Index flags: inspect and toggle `assume-unchanged` and `skip-worktree` on working tree files.
 - In-place file editor with target line and cursor preservation when transitioning from diffs or blame.
+- 1-Click Reference Hide/Show (Eye Toggles): Section-level eye icons for `LOCAL`, `REMOTE` (and remote groups), `TAGS`, and `STASHES`, as well as individual 1-click eye icons on each branch, tag, and stash row in the sidebar to instantly hide or show references from the graph canvas in GitKraken style.
+- Cross-Branch Drag and Drop Actions: Dragging any local branch onto a remote branch or remote header opens an intuitive drop menu offering *Push*, *Push and set upstream*, *Force Push with lease*, *Compare*, *Create Pull Request*, and *Rebase*. Dragging a remote branch onto a local branch offers *Fast-Forward*, *Merge*, *Rebase*, and *Compare*. Dragging a remote branch onto the `LOCAL` header creates and checks out the tracking branch.
+- Cloud & Forge Integrations: Dedicated *Settings → Cloud & Forge Integrations* category with full credentials and Personal Access Token (PAT) management for GitHub, GitLab, Azure DevOps, and custom enterprise hosts; live asynchronous connection testing with user feedback; support for on-premise TFS / Azure DevOps Server with custom ports and IIS virtual directories; and self-signed SSL certificate fallback (`-k`).
+- Diff File and List Keyboard Navigation: Fluid keyboard stepping with `ArrowUp` / `ArrowDown` and `Alt+Up` / `Alt+Down` through changed files in the Inspector (commit diffs and WIP changes), previous/next file chevron buttons in the diff top bar and blame view, with automatic folder expansion and auto-scroll (`scroll_to_me`) to keep the active file in view. Keyboard arrow navigation also extended to Compare view, Reflog view, and Settings categories.
+- Pull Request Sidebar Filters, Active Count Badge & Settings: Quick status filter toolbar (`[Open]`, `[All]`, `[Merged]`, `[Closed]`, and `[Drafts ✓]`) in the sidebar; dynamic section header count badge reflecting the active filter; progressive pagination with `➕ Show more` and `🔍 Browse All...`; and global display preferences in *Settings → Cloud & Forge Integrations* (default status filter, sidebar limit, and draft PR inclusion).
 - Author avatars on the graph, as in GitKraken: each commit is a round avatar in a ring of its
   lane's colour (merge commits stay small dots), with the picture the author set on Gravatar,
   their GitHub account's for GitHub's private addresses, or their initials. The commit details
@@ -51,10 +56,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   (`ctrlgit.avatars.download`) off.
 
 ### Changed
-- Settings categories expanded with dedicated *Git LFS* and *AI Assistant* sections, with cached state and zero OS calls per frame.
+- Settings categories expanded with dedicated *Git LFS*, *AI Assistant*, and *Cloud & Forge Integrations* sections, with cached state, asynchronous connection testing, and zero OS calls per frame.
+- Isolated `Scope::Muted` from `Scope::Visible` in git reference ranking and graph generation so hiding references reliably excludes them from canvas lane calculation without corrupting branch head visibility.
+- Improved Azure DevOps and Git forge REST API client with URL normalization (supporting HTTP, custom ports, IIS virtual directories, and TFS collections), pre-emptive Base64 HTTP Basic authentication, and actionable diagnostics for IIS HTML redirects (HTTP 401/403/404/203).
 - Reflog and Command Palette results lists now use `show_rows` virtualization and cached filter indices for smooth 60 FPS scrolling and instantaneous response.
 
 ### Fixed
+- Fixed text overlapping in sidebar row headers when status badges and eye toggle icons coexist.
+- Fixed JSON parse error (`expected value at line 1 column 1`) when connecting to on-premises Azure DevOps Server or TFS behind corporate IIS redirects.
+- Fixed sidebar Pull Request list truncation by introducing explicit status filtering and pagination controls instead of an unindicated 25-item slice.
 - Removed CLI conflicts between model names and effort flags in Antigravity CLI (`agy`).
 - Prevented header and column text overlap in Reflog explorer, Diff viewer, and Blame view across variable window widths.
 - Centered main navigation tabs on the window regardless of repository path length.

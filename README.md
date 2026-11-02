@@ -177,6 +177,11 @@ ctrlgit-app/
 | **New / Close Repo Tab** | `Ctrl + T` / `Ctrl + W` | Global: multi-repository workspace tabs |
 | **Switch Repo Tab** | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Global: cycle active repository tab |
 | **Toggle Reflog Timeline** | `Ctrl + H` | Global: inspect reflog history and restore |
+| **Navigate Files / Lists** | `↑` / `↓` | Inspector / Diff Viewer / Reflog / Compare / Settings |
+| **Previous / Next File** | `Alt + ↑` / `Alt + ↓` | Diff Viewer / File View / Compare |
+| **Previous / Next Change** | `F7` / `Shift + F7` | Diff Viewer |
+| **Hide / Show Reference** | Left-Click Eye Icon on Row / Section | Sidebar (Local, Remote, Tags, Stashes) |
+| **Cross-Branch Operations** | Drag Branch onto Another Branch / Remote | Sidebar / Graph |
 | **Find / Search Commits** | `Ctrl + F` | Diff and file view: find bar; elsewhere: commit search |
 | **Commit Staged Changes** | `Ctrl + Enter` | Commit message box |
 | **Refresh Repository** | `F5` | Global |
@@ -358,7 +363,13 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.git.saveCredentials": true,
   "ctrlgit.mergeTool.command": "code --wait --merge $LOCAL $REMOTE $BASE $MERGED",
   "ctrlgit.confirm.hardReset": true,
-  "ctrlgit.confirm.discardAll": true
+  "ctrlgit.confirm.discardAll": true,
+  "ctrlgit.integrations.github": { "enabled": true, "host": "github.com", "token": "", "username": "", "preferred_protocol": "https" },
+  "ctrlgit.integrations.gitlab": { "enabled": true, "host": "gitlab.com", "token": "", "username": "", "preferred_protocol": "https" },
+  "ctrlgit.integrations.azure_devops": { "enabled": true, "host": "dev.azure.com", "token": "", "username": "", "preferred_protocol": "https" },
+  "ctrlgit.integrations.pr_state_filter": "open",
+  "ctrlgit.integrations.pr_sidebar_limit": 25,
+  "ctrlgit.integrations.pr_include_drafts": true
 }
 ```
 `ctrlgit.ui.theme` is one of `dark-plus` (default), `github-dark`, `one-dark`, `dracula`, `monokai`, `nord`, `gruvbox-dark`, `catppuccin-mocha`, `tokyo-night`, `solarized-dark`, `matrix`, `minghie`, `github-light`, or `custom` for the colors in `ctrlgit.ui.customTheme` (`#rrggbb` by key: `background` (the graph and other content), `chrome` (the side panels and the toolbar around it; without it, a step off `background`), `panel` (the title bar, status bar and inputs), `raised`, `hover`, `selection`, `border`, `codeBackground`, `text`, `mutedText`, `brightText`, `accent`, `info`, `success`, `warning`, `danger`, `highlight`, `conflict`, `added`, `removed`, and `lanes`: `classic`, `rainbow` or `green` for the graph's lane colors; a missing key keeps the Dark+ value). The theme does not follow the operating system's light or dark mode.

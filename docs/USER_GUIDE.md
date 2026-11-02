@@ -396,3 +396,59 @@ Inspect binary assets and image modifications with precision:
   - **Swipe**: Interactive draggable divider bar to inspect pixel transitions.
   - **Onion Skin**: Opacity slider to overlay new image directly on top of old image.
 - **Hex Diff Viewer**: Inspect non-image binary files with side-by-side 16-byte hex chunk diffing, byte modification highlights, and ASCII preview.
+
+
+---
+
+## 18. Reference Solo, Hide & Eye Toggles (GitKraken Style)
+
+Control which branches, tags, and stashes are rendered on the graph canvas to eliminate visual clutter:
+- **Individual Eye Toggles**: Hover over any local branch, remote branch, tag, or stash row in the sidebar to reveal the eye icon (`Codicon::Eye`). Clicking it instantly mutes/hides that specific reference from the canvas (turning the icon amber `Codicon::EyeClosed`).
+- **Section-Level Bulk Toggles**: The headers for `LOCAL`, `REMOTE` (and remote group sub-headers such as `origin`), `TAGS`, and `STASHES` feature a section-level eye toggle. Clicking the section eye hides or reveals all references in that category simultaneously.
+- **Canvas Solo Mode**: Right-click any branch chip in the graph canvas or sidebar and select *Solo Branch* to isolate that single branch while dimming all other noise.
+
+---
+
+## 19. Cross-Branch Drag and Drop Operations
+
+Perform branch operations fluidly by dragging branches directly in the sidebar or across canvas nodes:
+- **Local Branch onto Remote Branch**: Dragging any local branch onto a remote branch (or remote header) opens an intuitive drop action menu:
+  - `🚀 Push '<local>' to '<target>'`: Pushes commits using explicit refspecs without requiring a local checkout.
+  - `🔗 Push '<local>' and set upstream to '<target>'`: Pushes and tracks upstream (`-u`).
+  - `⚠️ Force Push (with lease) to '<target>'`: Safely force-pushes with lease verification.
+  - `🔍 Compare '<local>' with '<target>'`: Opens the Compare stream between the two refs.
+  - `🌿 Create Pull Request`: Launches PR creation in browser or in-app modal.
+  - `🔄 Rebase '<local>' onto '<target>'`: Directly rebases the local branch onto the remote ref.
+- **Remote Branch onto Local Branch**: Offers *Fast-Forward*, *Merge*, *Rebase*, and *Compare*.
+- **Remote Branch onto LOCAL Header**: Creates and checks out a new tracking local branch in one gesture.
+
+---
+
+## 20. Cloud & Forge Integrations (GitHub, GitLab, Azure DevOps)
+
+Manage remote forge authentication and code review credentials under *Settings → Cloud & Forge Integrations*:
+- **Supported Providers**: First-class support for GitHub (`github.com` and GitHub Enterprise), GitLab (`gitlab.com` and self-hosted CE/EE), and Azure DevOps (`dev.azure.com`, legacy `visualstudio.com`, and on-premise Azure DevOps Server / TFS).
+- **Personal Access Tokens (PAT)**: Save tokens per host securely with password masking and system keychain fallback.
+- **Asynchronous Connection Test**: Click `⚡ Test Connection` on any provider tab to run an authenticated ping (`/user`, `/_apis/connectionData`) that validates scopes and displays your authenticated username with live feedback.
+- **Enterprise & Self-Signed SSL**: Supports custom HTTP ports (e.g. `:8080`), IIS virtual directories, and automatically retries with `-k` when corporate self-signed certificates are encountered.
+
+---
+
+## 21. Keyboard Arrow Navigation in Diffs & Lists
+
+Navigate files and lists fluidly with arrow keys without leaving the keyboard:
+- **Diff Inspector Files**: Press `↓` (`ArrowDown`) or `↑` (`ArrowUp`) when viewing commits or WIP changes to step through the list of modified files. The active diff preview updates in real time, and the file tree automatically expands parent folders and scrolls the active file into view (`scroll_to_me`).
+- **Toolbar Chevrons**: Click the `Codicon::ChevronUp` ("Previous File (Alt+Up)") or `Codicon::ChevronDown` ("Next File (Alt+Down)") buttons in the diff top bar or blame view toolbar to jump between files.
+- **List Navigation**: `ArrowUp` and `ArrowDown` navigate seamlessly across Compare stream files, Reflog recovery timeline entries (press `Enter` to jump to the commit in the graph), and Settings categories.
+- **Text Input Protection**: Global navigation shortcuts automatically yield when typing in text edit fields or commit boxes (`wants_keyboard_input()`), ensuring text selection and cursor movement remain uninterrupted.
+
+---
+
+## 22. Pull Requests & Code Review Workspace
+
+Browse, filter, and inspect forge pull requests directly in the left sidebar:
+- **Quick Status Filter Toolbar**: Select `[Open]`, `[All]`, `[Merged]`, `[Closed]`, or toggle `[Drafts ✓]` right below the section header to filter pull requests instantly in memory.
+- **Dynamic Header Badge**: The section counter badge reflects the count of pull requests matching the active filter (e.g. `(3)` for 3 active open PRs instead of a confusing total).
+- **Progressive Pagination**: View 25 items at a time by default with a `➕ Show more` button at the bottom of the list and a `🔍 Browse All...` shortcut to open the full modal dialog.
+- **Empty State Helper**: When no pull requests match the active filter, a quick `Show all` button allows viewing the complete list with one click.
+- **Display Preferences**: Configure the default status filter, sidebar limit (10, 25, 50, 100, or unlimited), and draft inclusion under *Settings → Cloud & Forge Integrations*.
