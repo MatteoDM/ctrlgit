@@ -651,6 +651,22 @@ pub fn muted_scope_branches(repo: &RepoState) -> Option<&[String]> {
     }
 }
 
+/// The tags currently muted in the loaded graph; `None` when no individual tags are muted.
+pub fn muted_scope_tags(repo: &RepoState) -> Option<&[String]> {
+    match &repo.scope {
+        Some(Scope::Muted { muted_tags, .. }) => Some(muted_tags),
+        _ => None,
+    }
+}
+
+/// The stashes currently muted in the loaded graph; `None` when no individual stashes are muted.
+pub fn muted_scope_stashes(repo: &RepoState) -> Option<&[String]> {
+    match &repo.scope {
+        Some(Scope::Muted { muted_stashes, .. }) => Some(muted_stashes),
+        _ => None,
+    }
+}
+
 /// Whether the branch is muted in the graph.
 pub fn is_muted(repo: &RepoState, name: &str) -> bool {
     muted_scope_branches(repo).is_some_and(|branches| branches.iter().any(|b| b == name))
@@ -664,12 +680,25 @@ pub fn is_tags_hidden(repo: &RepoState) -> bool {
     }
 }
 
+/// Whether the tag is muted in the graph.
+pub fn is_tag_muted(repo: &RepoState, name: &str) -> bool {
+    is_tags_hidden(repo) || muted_scope_tags(repo).is_some_and(|tags| tags.iter().any(|t| t == name))
+}
+
 /// Whether stashes are hidden in the loaded graph scope.
 pub fn is_stashes_hidden(repo: &RepoState) -> bool {
     match &repo.scope {
         Some(Scope::Muted { hide_stashes, .. }) => *hide_stashes,
         _ => false,
     }
+}
+
+/// Whether the stash is muted in the graph.
+pub fn is_stash_muted(repo: &RepoState, stash_ref: &str, stash_hash: &str) -> bool {
+    is_stashes_hidden(repo)
+        || muted_scope_stashes(repo).is_some_and(|stashes| {
+            stashes.iter().any(|s| s == stash_ref || s == stash_hash)
+        })
 }
 
 /// The right-click menu of local branch `branch`, with the actions that apply to it now.

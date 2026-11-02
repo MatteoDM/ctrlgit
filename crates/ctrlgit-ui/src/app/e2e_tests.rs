@@ -3241,7 +3241,7 @@ fn e2e_dragging_local_branch_onto_remote_branch_pushes_changes() {
 
             // Checkout main so feat-dnd is not active
             git(&repo, &["checkout", "-q", "main"]);
-            fs::write(repo.join("wip.txt"), "wip\n").unwrap();
+            fs::write(repo.join("file1.txt"), "wip\n").unwrap();
 
             let mut d = Driver::open(&repo);
             d.run_until("origin remotes are loaded", |app| {
@@ -8577,7 +8577,7 @@ fn e2e_muted_branches_and_rerere_info() {
         git(&repo, &["commit", "-qm", "Exclusive feature commit"]);
 
         git(&repo, &["checkout", "-q", "main"]);
-        fs::write(repo.join("wip.txt"), "uncommitted work\n").unwrap();
+        fs::write(repo.join("file1.txt"), "uncommitted work\n").unwrap();
 
         let repo_str = repo.to_str().unwrap();
         let rerere = ctrlgit_core::ops::get_rerere_info(repo_str);
@@ -8642,6 +8642,72 @@ fn e2e_muted_branches_and_rerere_info() {
         d.run_until("all local branches to be unmuted", |app| {
             !app.is_refreshing && !app.muted_branches.contains("main") && !app.muted_branches.contains("feature-xyz")
         });
+    });
+}
+
+#[test]
+fn e2e_individual_tag_and_stash_muting() {
+    run_isolated("e2e_individual_tag_and_stash_muting", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Individual Mute E2E"]);
+        git(&repo, &["config", "user.email", "ind-mute-e2e@example.invalid"]);
+
+        fs::write(repo.join("file1.txt"), "first content\n").unwrap();
+        git(&repo, &["add", "file1.txt"]);
+        git(&repo, &["commit", "-qm", "First commit"]);
+        git(&repo, &["tag", "v1.0.0"]);
+
+        fs::write(repo.join("file2.txt"), "second content\n").unwrap();
+        git(&repo, &["add", "file2.txt"]);
+        git(&repo, &["commit", "-qm", "Second commit"]);
+        git(&repo, &["tag", "v2.0.0"]);
+
+        fs::write(repo.join("file1.txt"), "stash content\n").unwrap();
+        git(&repo, &["stash", "push", "-qm", "my stash item"]);
+        fs::write(repo.join("wip.txt"), "wip\n").unwrap();
+
+        let mut d = Driver::open(&repo);
+        let ctx = d.ctx.clone();
+
+        // Check initial state: both tags and stash are present in graph_state
+        assert!(d.app.graph_state.tags_by_hash.values().any(|tags| tags.iter().any(|t| t.name == "v1.0.0")));
+        assert!(d.app.graph_state.tags_by_hash.values().any(|tags| tags.iter().any(|t| t.name == "v2.0.0")));
+        assert!(!d.app.graph_state.stashes_by_hash.is_empty(), "stash must be present initially");
+
+        // 1. Mute only tag v1.0.0
+        d.app.handle_sidebar_action(&ctx, SidebarAction::ToggleMuteTag("v1.0.0".to_string()));
+        d.run_until("tag v1.0.0 to be muted", |app| {
+            !app.is_refreshing && app.muted_tags.contains("v1.0.0")
+        });
+
+        // v1.0.0 must be gone from graph canvas, but v2.0.0 must remain!
+        assert!(!d.app.graph_state.tags_by_hash.values().any(|tags| tags.iter().any(|t| t.name == "v1.0.0")), "v1.0.0 must be hidden");
+        assert!(d.app.graph_state.tags_by_hash.values().any(|tags| tags.iter().any(|t| t.name == "v2.0.0")), "v2.0.0 must remain visible");
+
+        // 2. Mute stash item
+        d.app.handle_sidebar_action(&ctx, SidebarAction::ToggleMuteStash("stash@{0}".to_string()));
+        d.run_until("stash@{0} to be muted", |app| {
+            !app.is_refreshing && app.muted_stashes.contains("stash@{0}")
+        });
+
+        // Stash must be gone from graph canvas
+        assert!(d.app.graph_state.stashes_by_hash.is_empty(), "stash item must be hidden from graph canvas");
+
+        // 3. Unmute tag v1.0.0
+        d.app.handle_sidebar_action(&ctx, SidebarAction::ToggleMuteTag("v1.0.0".to_string()));
+        d.run_until("tag v1.0.0 to be unmuted", |app| {
+            !app.is_refreshing && !app.muted_tags.contains("v1.0.0")
+        });
+        assert!(d.app.graph_state.tags_by_hash.values().any(|tags| tags.iter().any(|t| t.name == "v1.0.0")), "v1.0.0 must reappear");
+
+        // 4. Click Show All (Unmute All) to restore stash
+        d.click_label("👁 Show All (Unmute All)");
+        d.run_until("all items to be unmuted", |app| {
+            !app.is_refreshing && app.muted_stashes.is_empty() && app.muted_tags.is_empty()
+        });
+        assert!(!d.app.graph_state.stashes_by_hash.is_empty(), "stash must reappear after unmute all");
     });
 }
 

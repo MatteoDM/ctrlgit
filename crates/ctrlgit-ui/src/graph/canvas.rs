@@ -324,6 +324,8 @@ pub enum GraphAction {
     DeleteRemoteBranch(String),
     ViewTagDetails(String),
     DeleteTag(String),
+    ToggleMuteTag(String),
+    ToggleMuteStash(String),
     DeleteRemoteTagPrompt(String),
     DeleteAllBranchesPrompt {
         commit_hash: String,
@@ -526,8 +528,12 @@ impl GraphCanvasState {
             && self.last_has_wip == has_wip
             && self.last_filter_path == filter_path;
         if !same_top || self.last_rows_len != repo.rows.len() {
-            let stash_hashes: HashSet<String> =
-                repo.stashes.iter().map(|s| s.hash.clone()).collect();
+            let stash_hashes: HashSet<String> = repo
+                .stashes
+                .iter()
+                .filter(|s| !crate::branch_menu::is_stash_muted(repo, &s.r#ref, &s.hash))
+                .map(|s| s.hash.clone())
+                .collect();
             // More commits loaded: the rows laid out are still the first ones.
             let laid_out = self.last_rows_len;
             let appended = same_top
@@ -603,6 +609,10 @@ impl GraphCanvasState {
         solo_refs.hash(&mut hasher);
         let muted = crate::branch_menu::muted_scope_branches(repo);
         muted.hash(&mut hasher);
+        let muted_tags = crate::branch_menu::muted_scope_tags(repo);
+        muted_tags.hash(&mut hasher);
+        let muted_stashes = crate::branch_menu::muted_scope_stashes(repo);
+        muted_stashes.hash(&mut hasher);
         let hide_tags = crate::branch_menu::is_tags_hidden(repo);
         hide_tags.hash(&mut hasher);
         let hide_stashes = crate::branch_menu::is_stashes_hidden(repo);
@@ -613,6 +623,12 @@ impl GraphCanvasState {
             self.last_refs_hash = refs_hash;
             let is_muted = |name: &str| {
                 muted.is_some_and(|list| list.iter().any(|m| m == name))
+            };
+            let is_tag_muted = |name: &str| {
+                hide_tags || muted_tags.is_some_and(|list| list.iter().any(|m| m == name))
+            };
+            let is_stash_muted = |s_ref: &str, s_hash: &str| {
+                hide_stashes || muted_stashes.is_some_and(|list| list.iter().any(|m| m == s_ref || m == s_hash))
             };
             // In solo mode only the soloed branch and its counterpart are labelled: another
             // branch pointing into that history is not part of what was asked to be shown.
@@ -642,8 +658,8 @@ impl GraphCanvasState {
             }
 
             self.tags_by_hash.clear();
-            if !hide_tags {
-                for t in &repo.tags {
+            for t in &repo.tags {
+                if !is_tag_muted(&t.name) {
                     self.tags_by_hash
                         .entry(t.hash.clone())
                         .or_default()
@@ -652,8 +668,8 @@ impl GraphCanvasState {
             }
 
             self.remote_tags_by_hash.clear();
-            if !hide_tags {
-                for t in &repo.remote_only_tags {
+            for t in &repo.remote_only_tags {
+                if !is_tag_muted(&t.name) {
                     self.remote_tags_by_hash
                         .entry(t.hash.clone())
                         .or_default()
@@ -662,8 +678,8 @@ impl GraphCanvasState {
             }
 
             self.stashes_by_hash.clear();
-            if !hide_stashes {
-                for s in &repo.stashes {
+            for s in &repo.stashes {
+                if !is_stash_muted(&s.r#ref, &s.hash) {
                     self.stashes_by_hash
                         .entry(s.hash.clone())
                         .or_default()
@@ -2385,6 +2401,10 @@ pub fn render_graph_canvas(
                             chip_resp.context_menu(|ui| {
                                 ui.set_min_width(240.0);
                                 ui.label(egui::RichText::new(format!("Tag: {}", t.name)).font(font_heading()).color(warning()));
+                                if ui.button(format!("👁 Hide Tag '{}' in Graph (Mute)", t.name)).clicked() {
+                                    requested_action = Some(GraphAction::ToggleMuteTag(t.name.clone()));
+                                    ui.close();
+                                }
                                 ui.separator();
                                 if ui.button(format!("Checkout tag '{}' (detached HEAD)", t.name)).clicked() {
                                     requested_action = Some(GraphAction::CheckoutTag(t.name.clone()));
@@ -2597,6 +2617,10 @@ pub fn render_graph_canvas(
                                 ui.set_min_width(220.0);
                                 ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(purple()));
                                 ui.label(egui::RichText::new(&s.message).font(font_small()).color(text_dim()));
+                                if ui.button(format!("👁 Hide Stash '{}' in Graph (Mute)", s.r#ref)).clicked() {
+                                    requested_action = Some(GraphAction::ToggleMuteStash(s.r#ref.clone()));
+                                    ui.close();
+                                }
                                 ui.separator();
                                 if ui.button(format!("📥 Apply '{}' (keep stash)", s.r#ref)).clicked() {
                                     requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));

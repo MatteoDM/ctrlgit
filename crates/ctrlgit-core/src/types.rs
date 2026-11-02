@@ -303,6 +303,10 @@ pub enum Scope {
         visible_refs: Vec<String>,
         muted_branches: Vec<String>,
         #[serde(default)]
+        muted_tags: Vec<String>,
+        #[serde(default)]
+        muted_stashes: Vec<String>,
+        #[serde(default)]
         hide_tags: bool,
         #[serde(default)]
         hide_stashes: bool,

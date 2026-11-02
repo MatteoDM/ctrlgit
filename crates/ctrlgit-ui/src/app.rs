@@ -583,6 +583,8 @@ pub struct CtrlGitApp {
     /// `refs/remotes/origin/topic`).
     pub solo_ref: Option<String>,
     pub muted_branches: HashSet<String>,
+    pub muted_tags: HashSet<String>,
+    pub muted_stashes: HashSet<String>,
     pub hide_tags: bool,
     pub hide_stashes: bool,
     pub prompt_modal: Option<PromptModal>,
@@ -997,6 +999,8 @@ impl CtrlGitApp {
             graph_path_filter: None,
             solo_ref: None,
             muted_branches: HashSet::new(),
+            muted_tags: HashSet::new(),
+            muted_stashes: HashSet::new(),
             hide_tags: false,
             hide_stashes: false,
             prompt_modal: None,
@@ -3028,9 +3032,13 @@ impl CtrlGitApp {
             }
             PaletteCommand::UnmuteAllBranches => {
                 self.muted_branches.clear();
+                self.muted_tags.clear();
+                self.muted_stashes.clear();
                 self.hide_tags = false;
                 self.hide_stashes = false;
                 self.sidebar_state.muted_branches.clear();
+                self.sidebar_state.muted_tags.clear();
+                self.sidebar_state.muted_stashes.clear();
                 self.sidebar_state.hide_tags = false;
                 self.sidebar_state.hide_stashes = false;
                 self.set_status("Unmuted all branches, tags, and stashes in graph");
@@ -4497,7 +4505,12 @@ impl CtrlGitApp {
             };
             return Some(Scope::Refs { refs });
         }
-        if !self.muted_branches.is_empty() || self.hide_tags || self.hide_stashes {
+        if !self.muted_branches.is_empty()
+            || !self.muted_tags.is_empty()
+            || !self.muted_stashes.is_empty()
+            || self.hide_tags
+            || self.hide_stashes
+        {
             if let Some(repo) = &self.repo_state {
                 let mut visible_refs = Vec::new();
                 for b in &repo.branches {
@@ -4514,9 +4527,13 @@ impl CtrlGitApp {
                     visible_refs.push("HEAD".to_string());
                 }
                 let muted_branches = self.muted_branches.iter().cloned().collect();
+                let muted_tags = self.muted_tags.iter().cloned().collect();
+                let muted_stashes = self.muted_stashes.iter().cloned().collect();
                 return Some(Scope::Muted {
                     visible_refs,
                     muted_branches,
+                    muted_tags,
+                    muted_stashes,
                     hide_tags: self.hide_tags,
                     hide_stashes: self.hide_stashes,
                 });
@@ -5064,9 +5081,13 @@ impl CtrlGitApp {
         self.last_periodic_refresh = Instant::now();
         self.solo_ref = None; // a branch filter from another repository would hide everything
         self.muted_branches.clear();
+        self.muted_tags.clear();
+        self.muted_stashes.clear();
         self.hide_tags = false;
         self.hide_stashes = false;
         self.sidebar_state.muted_branches.clear();
+        self.sidebar_state.muted_tags.clear();
+        self.sidebar_state.muted_stashes.clear();
         self.sidebar_state.hide_tags = false;
         self.sidebar_state.hide_stashes = false;
         self.graph_path_filter = None;
@@ -5324,24 +5345,56 @@ impl CtrlGitApp {
                                     self.refresh_state();
                                 }
                             }
-                            SidebarAction::ToggleHideTags => {
-                                self.hide_tags = !self.hide_tags;
-                                self.sidebar_state.hide_tags = self.hide_tags;
-                                self.set_status(if self.hide_tags {
-                                    "Tags hidden in graph"
+                            SidebarAction::ToggleMuteTag(tag) => {
+                                if self.muted_tags.contains(&tag) {
+                                    self.muted_tags.remove(&tag);
+                                    self.set_status(format!("Showing tag '{tag}' in graph"));
                                 } else {
-                                    "Tags shown in graph"
-                                });
+                                    self.muted_tags.insert(tag.clone());
+                                    self.set_status(format!("Hiding tag '{tag}' from graph"));
+                                }
+                                self.sidebar_state.muted_tags = self.muted_tags.clone();
+                                self.refresh_state();
+                            }
+                            SidebarAction::ToggleMuteStash(stash) => {
+                                if self.muted_stashes.contains(&stash) {
+                                    self.muted_stashes.remove(&stash);
+                                    self.set_status(format!("Showing stash '{stash}' in graph"));
+                                } else {
+                                    self.muted_stashes.insert(stash.clone());
+                                    self.set_status(format!("Hiding stash '{stash}' from graph"));
+                                }
+                                self.sidebar_state.muted_stashes = self.muted_stashes.clone();
+                                self.refresh_state();
+                            }
+                            SidebarAction::ToggleHideTags => {
+                                let any_muted = self.hide_tags || !self.muted_tags.is_empty();
+                                if any_muted {
+                                    self.hide_tags = false;
+                                    self.muted_tags.clear();
+                                    self.set_status("Showing all tags in graph");
+                                } else {
+                                    self.hide_tags = true;
+                                    self.muted_tags.clear();
+                                    self.set_status("Hiding all tags from graph");
+                                }
+                                self.sidebar_state.hide_tags = self.hide_tags;
+                                self.sidebar_state.muted_tags = self.muted_tags.clone();
                                 self.refresh_state();
                             }
                             SidebarAction::ToggleHideStashes => {
-                                self.hide_stashes = !self.hide_stashes;
-                                self.sidebar_state.hide_stashes = self.hide_stashes;
-                                self.set_status(if self.hide_stashes {
-                                    "Stashes hidden in graph"
+                                let any_muted = self.hide_stashes || !self.muted_stashes.is_empty();
+                                if any_muted {
+                                    self.hide_stashes = false;
+                                    self.muted_stashes.clear();
+                                    self.set_status("Showing all stashes in graph");
                                 } else {
-                                    "Stashes shown in graph"
-                                });
+                                    self.hide_stashes = true;
+                                    self.muted_stashes.clear();
+                                    self.set_status("Hiding all stashes from graph");
+                                }
+                                self.sidebar_state.hide_stashes = self.hide_stashes;
+                                self.sidebar_state.muted_stashes = self.muted_stashes.clone();
                                 self.refresh_state();
                             }
                             SidebarAction::DeleteRemoteBranch(name) => {
@@ -7225,7 +7278,11 @@ impl eframe::App for CtrlGitApp {
                     });
             }
 
-            let elements_hidden = !self.muted_branches.is_empty() || self.hide_tags || self.hide_stashes;
+            let elements_hidden = !self.muted_branches.is_empty()
+                || !self.muted_tags.is_empty()
+                || !self.muted_stashes.is_empty()
+                || self.hide_tags
+                || self.hide_stashes;
             if self.solo_ref.is_none() && elements_hidden {
                 let mut parts = Vec::new();
                 if !self.muted_branches.is_empty() {
@@ -7233,10 +7290,16 @@ impl eframe::App for CtrlGitApp {
                     parts.push(format!("{count} branch(es)"));
                 }
                 if self.hide_tags {
-                    parts.push("tags".to_string());
+                    parts.push("all tags".to_string());
+                } else if !self.muted_tags.is_empty() {
+                    let count = self.muted_tags.len();
+                    parts.push(format!("{count} tag(s)"));
                 }
                 if self.hide_stashes {
-                    parts.push("stashes".to_string());
+                    parts.push("all stashes".to_string());
+                } else if !self.muted_stashes.is_empty() {
+                    let count = self.muted_stashes.len();
+                    parts.push(format!("{count} stash(es)"));
                 }
                 let hidden_summary = parts.join(", ");
                 egui::Panel::top("muted_banner")
@@ -7264,9 +7327,13 @@ impl eframe::App for CtrlGitApp {
                                     .on_hover_text("Unmute all hidden branches, tags, and stashes in the graph");
                                 if exit.clicked() {
                                     self.muted_branches.clear();
+                                    self.muted_tags.clear();
+                                    self.muted_stashes.clear();
                                     self.hide_tags = false;
                                     self.hide_stashes = false;
                                     self.sidebar_state.muted_branches.clear();
+                                    self.sidebar_state.muted_tags.clear();
+                                    self.sidebar_state.muted_stashes.clear();
                                     self.sidebar_state.hide_tags = false;
                                     self.sidebar_state.hide_stashes = false;
                                     self.refresh_state();
@@ -8773,6 +8840,28 @@ impl eframe::App for CtrlGitApp {
                                             .map(|_| format!("Deleted tag '{name}'"))
                                             .map_err(|e| format!("Failed to delete tag '{name}': {e}"))
                                     });
+                                }
+                                GraphAction::ToggleMuteTag(tag) => {
+                                    if self.muted_tags.contains(&tag) {
+                                        self.muted_tags.remove(&tag);
+                                        self.set_status(format!("Showing tag '{tag}' in graph"));
+                                    } else {
+                                        self.muted_tags.insert(tag.clone());
+                                        self.set_status(format!("Hiding tag '{tag}' from graph"));
+                                    }
+                                    self.sidebar_state.muted_tags = self.muted_tags.clone();
+                                    self.refresh_state();
+                                }
+                                GraphAction::ToggleMuteStash(stash) => {
+                                    if self.muted_stashes.contains(&stash) {
+                                        self.muted_stashes.remove(&stash);
+                                        self.set_status(format!("Showing stash '{stash}' in graph"));
+                                    } else {
+                                        self.muted_stashes.insert(stash.clone());
+                                        self.set_status(format!("Hiding stash '{stash}' from graph"));
+                                    }
+                                    self.sidebar_state.muted_stashes = self.muted_stashes.clone();
+                                    self.refresh_state();
                                 }
                                 GraphAction::DeleteRemoteTagPrompt(tag) => {
                                     self.confirm_delete_remote_tag(tag);

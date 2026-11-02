@@ -21,6 +21,8 @@ pub enum SidebarAction {
     ToggleMuteRemoteGroup(String),
     ToggleHideTags,
     ToggleHideStashes,
+    ToggleMuteTag(String),
+    ToggleMuteStash(String),
     MergeBranch(String),
     /// An action on one local branch, from its menu or a drag and drop.
     Branch(BranchAction),
@@ -103,6 +105,8 @@ pub struct SidebarState {
     pub tab: SidebarTab,
     pub filter: String,
     pub muted_branches: HashSet<String>,
+    pub muted_tags: HashSet<String>,
+    pub muted_stashes: HashSet<String>,
     pub hide_tags: bool,
     pub hide_stashes: bool,
     pub branches_open: bool,
@@ -146,6 +150,8 @@ impl Default for SidebarState {
             tab: SidebarTab::Refs,
             filter: String::new(),
             muted_branches: HashSet::new(),
+            muted_tags: HashSet::new(),
+            muted_stashes: HashSet::new(),
             hide_tags: false,
             hide_stashes: false,
             branches_open: true,
@@ -2227,8 +2233,9 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                 tags_collapsing.set_open(open);
             }
             let mut tags_title_clicked = false;
+            let any_tag_muted = state.hide_tags || !state.muted_tags.is_empty();
             let eye_state = Some((
-                state.hide_tags,
+                any_tag_muted,
                 "Hide all tags in graph",
                 "Show all tags in graph",
             ));
@@ -2256,17 +2263,32 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                         continue;
                     }
 
+                    let is_muted = state.hide_tags || state.muted_tags.contains(&t.name);
+
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
+                    let eye_rect = Rect::from_center_size(
+                        pos2(row_rect.right() - 12.0, row_rect.center().y),
+                        vec2(22.0, 22.0),
+                    );
+                    let eye_resp = ui.interact(
+                        eye_rect,
+                        ui.make_persistent_id((t.name.as_str(), "tag_mute_toggle")),
+                        Sense::click(),
+                    );
+                    if eye_resp.clicked() {
+                        requested_action = Some(SidebarAction::ToggleMuteTag(t.name.clone()));
+                    }
+
                     if resp.hovered() {
                         ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
-                    if resp.clicked() {
+                    if resp.clicked() && !eye_resp.clicked() && !eye_resp.hovered() {
                         requested_action = Some(SidebarAction::SelectCommit(t.hash.clone()));
                     }
 
-                    if resp.double_clicked() {
+                    if resp.double_clicked() && !eye_resp.hovered() {
                         requested_action = Some(SidebarAction::CheckoutTag(t.name.clone()));
                     }
 
@@ -2275,11 +2297,11 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                         pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
                         vec2(14.0, 14.0),
                     );
-                    paint_codicon(painter, icon_rect, Codicon::Tag, warning());
+                    paint_codicon(painter, icon_rect, Codicon::Tag, if is_muted { text_muted() } else { warning() });
 
                     let text_clip = painter.with_clip_rect(Rect::from_min_max(
                         pos2(row_rect.left() + 24.0, row_rect.top()),
-                        pos2(row_rect.right() - 8.0, row_rect.bottom()),
+                        pos2(row_rect.right() - 24.0, row_rect.bottom()),
                     ));
                     crate::fit::paint_elided(
                         &text_clip,
@@ -2287,20 +2309,35 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                         egui::Align::Min,
                         &t.name,
                         font_small(),
-                        warning(),
-                        row_rect.right() - 8.0 - (row_rect.left() + 24.0),
+                        if is_muted { text_muted() } else { warning() },
+                        row_rect.right() - 24.0 - (row_rect.left() + 24.0),
                     );
+
+                    let show_eye = is_muted || resp.hovered() || eye_resp.hovered();
+                    if show_eye {
+                        let (eye_icon, eye_color, eye_tooltip) = if is_muted {
+                            (Codicon::EyeClosed, warning(), format!("Tag '{}' is hidden in graph. Click to unhide.", t.name))
+                        } else {
+                            (Codicon::Eye, text_muted(), format!("Click to hide tag '{}' from graph", t.name))
+                        };
+                        if eye_resp.hovered() {
+                            painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(3), bg_hover());
+                        }
+                        let icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
+                        paint_codicon(painter, icon_rect, eye_icon, if eye_resp.hovered() { warning() } else { eye_color });
+                        eye_resp.on_hover_text(eye_tooltip);
+                    }
 
                     let tag_name = t.name.clone();
                     let tag_hash = t.hash.clone();
                     resp.context_menu(|ui| {
-                        if state.hide_tags {
-                            if ui.button("👁 Show Tags in Graph").clicked() {
-                                requested_action = Some(SidebarAction::ToggleHideTags);
+                        if is_muted {
+                            if ui.button(format!("👁 Show Tag '{}' in Graph (Unmute)", tag_name)).clicked() {
+                                requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
                                 ui.close();
                             }
-                        } else if ui.button("👁 Hide Tags in Graph").clicked() {
-                            requested_action = Some(SidebarAction::ToggleHideTags);
+                        } else if ui.button(format!("👁 Hide Tag '{}' in Graph (Mute)", tag_name)).clicked() {
+                            requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
                             ui.close();
                         }
                         ui.separator();
@@ -2345,6 +2382,8 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                         continue;
                     }
 
+                    let is_muted = state.hide_tags || state.muted_tags.contains(&t.name);
+
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
                     let remotes = t.remotes.join(", ");
                     let resp = resp.on_hover_text(format!(
@@ -2352,16 +2391,29 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                         t.name, remotes
                     ));
                     let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Remote tag {}", t.name));
+                    let eye_rect = Rect::from_center_size(
+                        pos2(row_rect.right() - 12.0, row_rect.center().y),
+                        vec2(22.0, 22.0),
+                    );
+                    let eye_resp = ui.interact(
+                        eye_rect,
+                        ui.make_persistent_id((t.name.as_str(), "remote_tag_mute_toggle")),
+                        Sense::click(),
+                    );
+                    if eye_resp.clicked() {
+                        requested_action = Some(SidebarAction::ToggleMuteTag(t.name.clone()));
+                    }
+
                     if resp.hovered() {
                         ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    if resp.clicked() {
+                    if resp.clicked() && !eye_resp.clicked() && !eye_resp.hovered() {
                         requested_action = Some(SidebarAction::SelectCommit(t.hash.clone()));
                     }
 
                     let first_remote = t.remotes.first().cloned().unwrap_or_else(|| "origin".to_string());
-                    if resp.double_clicked() {
+                    if resp.double_clicked() && !eye_resp.hovered() {
                         requested_action = Some(SidebarAction::FetchRemoteTag {
                             remote: first_remote.clone(),
                             tag: t.name.clone(),
@@ -2374,20 +2426,44 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                         pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
                         vec2(14.0, 14.0),
                     );
-                    paint_codicon(painter, icon_rect, Codicon::Cloud, dim);
+                    paint_codicon(painter, icon_rect, Codicon::Cloud, if is_muted { text_muted() } else { dim });
                     paint_row_label_and_badges(
                         painter,
                         row_rect,
-                        0.0,
+                        24.0,
                         &t.name,
                         font_small(),
-                        dim,
+                        if is_muted { text_muted() } else { dim },
                         &[RowBadge::new(remotes.clone(), "☁", text_dim()).fill(Color32::TRANSPARENT)],
                     );
+
+                    let show_eye = is_muted || resp.hovered() || eye_resp.hovered();
+                    if show_eye {
+                        let (eye_icon, eye_color, eye_tooltip) = if is_muted {
+                            (Codicon::EyeClosed, warning(), format!("Remote tag '{}' is hidden in graph. Click to unhide.", t.name))
+                        } else {
+                            (Codicon::Eye, text_muted(), format!("Click to hide remote tag '{}' from graph", t.name))
+                        };
+                        if eye_resp.hovered() {
+                            painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(3), bg_hover());
+                        }
+                        let icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
+                        paint_codicon(painter, icon_rect, eye_icon, if eye_resp.hovered() { warning() } else { eye_color });
+                        eye_resp.on_hover_text(eye_tooltip);
+                    }
 
                     let tag_name = t.name.clone();
                     let on_origin = t.remotes.iter().any(|remote| remote == "origin");
                     resp.context_menu(|ui| {
+                        if is_muted {
+                            if ui.button(format!("👁 Show Tag '{}' in Graph (Unmute)", tag_name)).clicked() {
+                                requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
+                                ui.close();
+                            }
+                        } else if ui.button(format!("👁 Hide Tag '{}' in Graph (Mute)", tag_name)).clicked() {
+                            requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
+                            ui.close();
+                        }
                         ui.set_min_width(220.0);
                         if ui.button(format!("⬇ Restore Tag from {}", first_remote)).clicked() {
                             requested_action = Some(SidebarAction::FetchRemoteTag {
@@ -2611,14 +2687,30 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                 ui.label(egui::RichText::new("No stashes").font(font_small()).color(text_muted()));
             } else {
                 for s in &repo.stashes {
+                    let is_muted = state.hide_stashes || state.muted_stashes.contains(&s.r#ref) || state.muted_stashes.contains(&s.hash);
+
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
                     let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Stash {}", s.r#ref));
+
+                    let eye_rect = Rect::from_center_size(
+                        pos2(row_rect.right() - 12.0, row_rect.center().y),
+                        vec2(22.0, 22.0),
+                    );
+                    let eye_resp = ui.interact(
+                        eye_rect,
+                        ui.make_persistent_id((s.r#ref.as_str(), "stash_mute_toggle")),
+                        Sense::click(),
+                    );
+                    if eye_resp.clicked() {
+                        requested_action = Some(SidebarAction::ToggleMuteStash(s.r#ref.clone()));
+                    }
+
                     if resp.hovered() {
                         ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
-                    if resp.clicked() {
+                    if resp.clicked() && !eye_resp.clicked() && !eye_resp.hovered() {
                         requested_action = Some(SidebarAction::SelectCommit(s.hash.clone()));
                     }
 
@@ -2627,11 +2719,11 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                         pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
                         vec2(14.0, 14.0),
                     );
-                    paint_codicon(painter, icon_rect, Codicon::Stash, purple());
+                    paint_codicon(painter, icon_rect, Codicon::Stash, if is_muted { text_muted() } else { purple() });
 
                     let text_clip = painter.with_clip_rect(Rect::from_min_max(
                         pos2(row_rect.left() + 24.0, row_rect.top()),
-                        pos2(row_rect.right() - 8.0, row_rect.bottom()),
+                        pos2(row_rect.right() - 24.0, row_rect.bottom()),
                     ));
                     crate::fit::paint_elided(
                         &text_clip,
@@ -2639,19 +2731,35 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                         egui::Align::Min,
                         &format!("{} - {}", s.r#ref, s.message),
                         font_small(),
-                        text_primary(),
-                        row_rect.right() - 8.0 - (row_rect.left() + 24.0),
+                        if is_muted { text_muted() } else { text_primary() },
+                        row_rect.right() - 24.0 - (row_rect.left() + 24.0),
                     );
 
+                    let show_eye = is_muted || resp.hovered() || eye_resp.hovered();
+                    if show_eye {
+                        let (eye_icon, eye_color, eye_tooltip) = if is_muted {
+                            (Codicon::EyeClosed, warning(), format!("Stash '{}' is hidden in graph. Click to unhide.", s.r#ref))
+                        } else {
+                            (Codicon::Eye, text_muted(), format!("Click to hide stash '{}' from graph", s.r#ref))
+                        };
+                        if eye_resp.hovered() {
+                            painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(3), bg_hover());
+                        }
+                        let icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
+                        paint_codicon(painter, icon_rect, eye_icon, if eye_resp.hovered() { warning() } else { eye_color });
+                        eye_resp.on_hover_text(eye_tooltip);
+                    }
+
+                    let stash_ref = s.r#ref.clone();
                     resp.context_menu(|ui| {
                         ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(purple()));
-                        if state.hide_stashes {
-                            if ui.button("👁 Show Stashes in Graph").clicked() {
-                                requested_action = Some(SidebarAction::ToggleHideStashes);
+                        if is_muted {
+                            if ui.button(format!("👁 Show Stash '{}' in Graph (Unmute)", stash_ref)).clicked() {
+                                requested_action = Some(SidebarAction::ToggleMuteStash(stash_ref.clone()));
                                 ui.close();
                             }
-                        } else if ui.button("👁 Hide Stashes in Graph").clicked() {
-                            requested_action = Some(SidebarAction::ToggleHideStashes);
+                        } else if ui.button(format!("👁 Hide Stash '{}' in Graph (Mute)", stash_ref)).clicked() {
+                            requested_action = Some(SidebarAction::ToggleMuteStash(stash_ref.clone()));
                             ui.close();
                         }
                         ui.separator();
