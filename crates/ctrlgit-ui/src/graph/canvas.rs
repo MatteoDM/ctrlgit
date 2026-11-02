@@ -603,6 +603,10 @@ impl GraphCanvasState {
         solo_refs.hash(&mut hasher);
         let muted = crate::branch_menu::muted_scope_branches(repo);
         muted.hash(&mut hasher);
+        let hide_tags = crate::branch_menu::is_tags_hidden(repo);
+        hide_tags.hash(&mut hasher);
+        let hide_stashes = crate::branch_menu::is_stashes_hidden(repo);
+        hide_stashes.hash(&mut hasher);
         let refs_hash = hasher.finish();
 
         if refs_hash != self.last_refs_hash || self.branches_by_hash.is_empty() {
@@ -638,27 +642,33 @@ impl GraphCanvasState {
             }
 
             self.tags_by_hash.clear();
-            for t in &repo.tags {
-                self.tags_by_hash
-                    .entry(t.hash.clone())
-                    .or_default()
-                    .push(t.clone());
+            if !hide_tags {
+                for t in &repo.tags {
+                    self.tags_by_hash
+                        .entry(t.hash.clone())
+                        .or_default()
+                        .push(t.clone());
+                }
             }
 
             self.remote_tags_by_hash.clear();
-            for t in &repo.remote_only_tags {
-                self.remote_tags_by_hash
-                    .entry(t.hash.clone())
-                    .or_default()
-                    .push(t.clone());
+            if !hide_tags {
+                for t in &repo.remote_only_tags {
+                    self.remote_tags_by_hash
+                        .entry(t.hash.clone())
+                        .or_default()
+                        .push(t.clone());
+                }
             }
 
             self.stashes_by_hash.clear();
-            for s in &repo.stashes {
-                self.stashes_by_hash
-                    .entry(s.hash.clone())
-                    .or_default()
-                    .push(s.clone());
+            if !hide_stashes {
+                for s in &repo.stashes {
+                    self.stashes_by_hash
+                        .entry(s.hash.clone())
+                        .or_default()
+                        .push(s.clone());
+                }
             }
 
             self.worktrees_by_hash.clear();

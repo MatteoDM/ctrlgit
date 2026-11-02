@@ -583,6 +583,8 @@ pub struct CtrlGitApp {
     /// `refs/remotes/origin/topic`).
     pub solo_ref: Option<String>,
     pub muted_branches: HashSet<String>,
+    pub hide_tags: bool,
+    pub hide_stashes: bool,
     pub prompt_modal: Option<PromptModal>,
     /// The menu opened where a branch was dropped on another one.
     pub branch_drop_menu: Option<BranchDropMenu>,
@@ -995,6 +997,8 @@ impl CtrlGitApp {
             graph_path_filter: None,
             solo_ref: None,
             muted_branches: HashSet::new(),
+            hide_tags: false,
+            hide_stashes: false,
             prompt_modal: None,
             branch_drop_menu: None,
             askpass,
@@ -3024,8 +3028,12 @@ impl CtrlGitApp {
             }
             PaletteCommand::UnmuteAllBranches => {
                 self.muted_branches.clear();
+                self.hide_tags = false;
+                self.hide_stashes = false;
                 self.sidebar_state.muted_branches.clear();
-                self.set_status("Unmuted all branches in graph");
+                self.sidebar_state.hide_tags = false;
+                self.sidebar_state.hide_stashes = false;
+                self.set_status("Unmuted all branches, tags, and stashes in graph");
                 self.refresh_state();
             }
             PaletteCommand::ViewLfsLocks => {
@@ -4489,7 +4497,7 @@ impl CtrlGitApp {
             };
             return Some(Scope::Refs { refs });
         }
-        if !self.muted_branches.is_empty() {
+        if !self.muted_branches.is_empty() || self.hide_tags || self.hide_stashes {
             if let Some(repo) = &self.repo_state {
                 let mut visible_refs = Vec::new();
                 for b in &repo.branches {
@@ -4509,6 +4517,8 @@ impl CtrlGitApp {
                 return Some(Scope::Muted {
                     visible_refs,
                     muted_branches,
+                    hide_tags: self.hide_tags,
+                    hide_stashes: self.hide_stashes,
                 });
             }
         }
@@ -5054,7 +5064,11 @@ impl CtrlGitApp {
         self.last_periodic_refresh = Instant::now();
         self.solo_ref = None; // a branch filter from another repository would hide everything
         self.muted_branches.clear();
+        self.hide_tags = false;
+        self.hide_stashes = false;
         self.sidebar_state.muted_branches.clear();
+        self.sidebar_state.hide_tags = false;
+        self.sidebar_state.hide_stashes = false;
         self.graph_path_filter = None;
         self.reflog_state = reflog_view::ReflogState::default();
         self.active_diff_source = None;
@@ -5184,6 +5198,407 @@ impl CtrlGitApp {
     }
 
     /// Runs an action chosen from a branch's menu (graph label or sidebar row) or a drag and drop.
+    #[allow(dead_code)]
+    pub(crate) fn handle_sidebar_action(&mut self, ctx: &egui::Context, action: SidebarAction) {
+        let mut next_open_repo = None;
+        self.dispatch_sidebar_action(ctx, action, &mut next_open_repo);
+        if let Some(path) = next_open_repo {
+            self.open_repository(path);
+        }
+    }
+
+    fn dispatch_sidebar_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: SidebarAction,
+        next_open_repo: &mut Option<String>,
+    ) {
+        let repo_root = self.repo_root.clone();
+                        match action {
+                            SidebarAction::SelectCommit(hash) => {
+                                self.inspector_state.selected_file = None;
+                                self.inspector_state.diff_content = None;
+                                self.select_commit(hash);
+                                self.active_tab = AppTab::Graph;
+                            }
+                            SidebarAction::CheckoutBranch(branch) => {
+                                self.checkout_branch(&branch);
+                            }
+                            SidebarAction::CreateBranchPrompt(at) => {
+                                self.prompt_modal = Some(PromptModal::CreateBranch { at, name: String::new() });
+                            }
+                            SidebarAction::CreateTagPrompt(at) => {
+                                self.prompt_modal = Some(PromptModal::CreateTag {
+                                    at,
+                                    name: String::new(),
+                                    message: String::new(),
+                                    sign: false,
+                                });
+                            }
+                            SidebarAction::ViewTagDetails(name) => {
+                                match ctrlgit_core::ops::read_tag_detail(&repo_root, &name) {
+                                    Ok(detail) => self.prompt_modal = Some(PromptModal::TagDetail(detail)),
+                                    Err(e) => {
+                                        self.queue_local_job(&format!("Reading tag '{name}'"), None, move |_| {
+                                            Err(format!("Failed to read tag details: {e}"))
+                                        });
+                                    }
+                                }
+                            }
+                            SidebarAction::SoloRemoteBranch(branch) => {
+                                self.set_solo(Some(crate::branch_menu::remote_solo_ref(&branch)));
+                            }
+                            SidebarAction::ExitSolo => self.set_solo(None),
+                            SidebarAction::ToggleMuteBranch(branch) => {
+                                if self.muted_branches.contains(&branch) {
+                                    self.muted_branches.remove(&branch);
+                                    self.set_status(format!("Showing branch '{branch}' in graph"));
+                                } else {
+                                    self.muted_branches.insert(branch.clone());
+                                    self.set_status(format!("Hiding branch '{branch}' in graph"));
+                                }
+                                self.sidebar_state.muted_branches = self.muted_branches.clone();
+                                self.refresh_state();
+                            }
+                            SidebarAction::ToggleMuteAllLocalBranches => {
+                                if let Some(repo) = &self.repo_state {
+                                    let all_muted = !repo.branches.is_empty()
+                                        && repo.branches.iter().all(|b| self.muted_branches.contains(&b.name));
+                                    if all_muted {
+                                        for b in &repo.branches {
+                                            self.muted_branches.remove(&b.name);
+                                        }
+                                        self.set_status("Showing all local branches in graph");
+                                    } else {
+                                        for b in &repo.branches {
+                                            self.muted_branches.insert(b.name.clone());
+                                        }
+                                        self.set_status("Hiding all local branches from graph");
+                                    }
+                                    self.sidebar_state.muted_branches = self.muted_branches.clone();
+                                    self.refresh_state();
+                                }
+                            }
+                            SidebarAction::ToggleMuteAllRemoteBranches => {
+                                if let Some(repo) = &self.repo_state {
+                                    let all_muted = !repo.remote_branches.is_empty()
+                                        && repo.remote_branches.iter().all(|rb| self.muted_branches.contains(&rb.name));
+                                    if all_muted {
+                                        for rb in &repo.remote_branches {
+                                            self.muted_branches.remove(&rb.name);
+                                        }
+                                        self.set_status("Showing all remote branches in graph");
+                                    } else {
+                                        for rb in &repo.remote_branches {
+                                            self.muted_branches.insert(rb.name.clone());
+                                        }
+                                        self.set_status("Hiding all remote branches from graph");
+                                    }
+                                    self.sidebar_state.muted_branches = self.muted_branches.clone();
+                                    self.refresh_state();
+                                }
+                            }
+                            SidebarAction::ToggleMuteRemoteGroup(remote_name) => {
+                                if let Some(repo) = &self.repo_state {
+                                    let prefix = format!("{remote_name}/");
+                                    let group_branches: Vec<String> = repo
+                                        .remote_branches
+                                        .iter()
+                                        .filter(|rb| rb.name.starts_with(&prefix))
+                                        .map(|rb| rb.name.clone())
+                                        .collect();
+                                    let all_muted = !group_branches.is_empty()
+                                        && group_branches.iter().all(|name| self.muted_branches.contains(name));
+                                    if all_muted {
+                                        for name in &group_branches {
+                                            self.muted_branches.remove(name);
+                                        }
+                                        self.set_status(format!("Showing branches of '{remote_name}' in graph"));
+                                    } else {
+                                        for name in &group_branches {
+                                            self.muted_branches.insert(name.clone());
+                                        }
+                                        self.set_status(format!("Hiding branches of '{remote_name}' from graph"));
+                                    }
+                                    self.sidebar_state.muted_branches = self.muted_branches.clone();
+                                    self.refresh_state();
+                                }
+                            }
+                            SidebarAction::ToggleHideTags => {
+                                self.hide_tags = !self.hide_tags;
+                                self.sidebar_state.hide_tags = self.hide_tags;
+                                self.set_status(if self.hide_tags {
+                                    "Tags hidden in graph"
+                                } else {
+                                    "Tags shown in graph"
+                                });
+                                self.refresh_state();
+                            }
+                            SidebarAction::ToggleHideStashes => {
+                                self.hide_stashes = !self.hide_stashes;
+                                self.sidebar_state.hide_stashes = self.hide_stashes;
+                                self.set_status(if self.hide_stashes {
+                                    "Stashes hidden in graph"
+                                } else {
+                                    "Stashes shown in graph"
+                                });
+                                self.refresh_state();
+                            }
+                            SidebarAction::DeleteRemoteBranch(name) => {
+                                self.queue_local_job(&format!("Deleting remote branch '{name}'"), None, move |root| {
+                                    delete_remote_branch(root, &name)
+                                        .map(|_| format!("Deleted remote branch '{name}' from origin"))
+                                        .map_err(|e| format!("Failed to delete remote branch '{name}': {e}"))
+                                });
+                            }
+                            SidebarAction::CheckoutTag(tag_name) => {
+                                self.inspector_state.selected_file = None;
+                                self.inspector_state.diff_content = None;
+                                self.checkout_branch(&tag_name);
+                            }
+                            SidebarAction::Branch(action) => {
+                                self.handle_branch_action(ctx, action);
+                            }
+                            SidebarAction::FetchRemoteTag { remote, tag } => {
+                                self.restore_remote_tag(remote, tag);
+                            }
+                            SidebarAction::DeleteRemoteTagPrompt(tag) => {
+                                self.confirm_delete_remote_tag(tag);
+                            }
+                            SidebarAction::DeleteTag(name) => {
+                                self.queue_local_job(&format!("Deleting tag '{name}'"), None, move |root| {
+                                    delete_tag(root, &name)
+                                        .map(|_| format!("Deleted tag '{name}'"))
+                                        .map_err(|e| format!("Failed to delete tag '{name}': {e}"))
+                                });
+                            }
+                            SidebarAction::PushTag(name) => {
+                                self.queue_local_job(&format!("Pushing tag '{name}'"), None, move |root| {
+                                    push_tag(root, &name)
+                                        .map(|remote| format!("Pushed tag '{name}' to {remote}"))
+                                        .map_err(|e| format!("Push tag failed: {e}"))
+                                });
+                            }
+                            SidebarAction::UpdateSubmodule { path, recursive } => {
+                                self.queue_local_job("Updating submodule", None, move |root| {
+                                    update_submodules(root, Some(&[path]), recursive)
+                                        .map(|_| "Updated submodule".to_string())
+                                        .map_err(|e| format!("Submodule update failed: {e}"))
+                                });
+                            }
+                            SidebarAction::AddSubmodulePrompt => {
+                                self.prompt_modal = Some(PromptModal::AddSubmodule {
+                                    url: String::new(),
+                                    path: String::new(),
+                                    branch: String::new(),
+                                });
+                            }
+                            SidebarAction::SyncSubmodule(path) => {
+                                self.queue_local_job(&format!("Syncing submodule '{path}'"), None, move |root| {
+                                    ctrlgit_core::ops::sync_submodules(root, Some(&[path.clone()]), false)
+                                        .map(|_| format!("Synchronized submodule '{path}'"))
+                                        .map_err(|e| format!("Failed to sync submodule: {e}"))
+                                });
+                            }
+                            SidebarAction::SyncAllSubmodules => {
+                                self.queue_local_job("Syncing submodules", None, move |root| {
+                                    ctrlgit_core::ops::sync_submodules(root, None, true)
+                                        .map(|_| "Synchronized all submodules".to_string())
+                                        .map_err(|e| format!("Failed to sync submodules: {e}"))
+                                });
+                            }
+                            SidebarAction::UpdateAllSubmodules => {
+                                self.queue_local_job("Updating all submodules", None, move |root| {
+                                    ctrlgit_core::ops::update_submodules(root, None, true)
+                                        .map(|_| "Updated all submodules (recursive)".to_string())
+                                        .map_err(|e| format!("Submodule update failed: {e}"))
+                                });
+                            }
+                            SidebarAction::DeinitSubmodulePrompt(path) => {
+                                self.prompt_modal = Some(PromptModal::DeinitSubmoduleConfirm {
+                                    path,
+                                    force: false,
+                                });
+                            }
+                            SidebarAction::OpenSubmodule(full_path) => {
+                                let sub_git = std::path::Path::new(&full_path).join(".git");
+                                if !sub_git.exists() {
+                                    self.set_status("Initializing submodule...");
+                                    let rel_str = std::path::Path::new(&full_path)
+                                        .strip_prefix(&self.repo_root)
+                                        .map(|r| r.to_string_lossy().to_string())
+                                        .unwrap_or_else(|_| full_path.clone());
+                                    let _ = update_submodules(&self.repo_root, Some(&[rel_str]), true);
+                                }
+                                if std::path::Path::new(&full_path).join(".git").exists() {
+                                    *next_open_repo = Some(full_path);
+                                } else {
+                                    self.set_status(format!("Submodule is not initialized or failed to clone: {}", full_path));
+                                }
+                            }
+                            SidebarAction::RevealPath(path) => {
+                                self.reveal_path_in_folder(&path);
+                            }
+                            SidebarAction::TerminalPath(path) => {
+                                if let Err(e) = open_terminal(&path) {
+                                    self.set_status(format!("Error opening terminal: {}", e));
+                                }
+                            }
+                            SidebarAction::EditorPath(path) => {
+                                if let Err(e) = ctrlgit_core::open_in_editor(&path, &self.config.editor_command) {
+                                    self.set_status(format!("Error opening editor: {}", e));
+                                } else {
+                                    let ed_name = if self.config.editor_command.trim().is_empty() { "editor" } else { self.config.editor_command.trim() };
+                                    self.set_status(format!("Opened in {}", ed_name));
+                                }
+                            }
+                            SidebarAction::MergeBranch(branch) => {
+                                self.run_git_action_async("Merge branch", move |root| {
+                                    merge(&root, &branch).map_err(|e| e.to_string())
+                                });
+                            }
+                            SidebarAction::RebaseOnto(branch) => {
+                                self.queue_local_job(&format!("Rebasing onto '{branch}'"), None, move |root| {
+                                    rebase(root, &branch, None)
+                                        .map(|_| format!("Rebased onto '{branch}'. Remote branch may require force-push."))
+                                        .map_err(|e| format!("Rebase failed: {e}"))
+                                });
+                            }
+                            SidebarAction::FastForward(target) => {
+                                self.queue_local_job(&format!("Fast-forwarding to '{target}'"), None, move |root| {
+                                    fast_forward(root, &target)
+                                        .map(|_| format!("Fast-forwarded to '{target}'"))
+                                        .map_err(|e| format!("Fast-forward failed: {e}"))
+                                });
+                            }
+                            SidebarAction::CopyBranchName(name) => {
+                                ctx.copy_text(name.clone());
+                                self.set_status(format!("Copied branch name: {}", name));
+                            }
+                            SidebarAction::CopyTagName(name) => {
+                                ctx.copy_text(name.clone());
+                                self.set_status(format!("Copied tag name: {}", name));
+                            }
+                            SidebarAction::ApplyStash(r) => {
+                                self.run_git_action_async("Apply stash", move |root| stash_apply(&root, &r).map_err(|e| e.to_string()));
+                            }
+                            SidebarAction::PopStash(r) => {
+                                self.run_git_action_async("Pop stash", move |root| stash_pop(&root, &r).map_err(|e| e.to_string()));
+                            }
+                            SidebarAction::DropStash(r) => {
+                                self.request_destructive(DestructiveAction::DropStash { stash_ref: r });
+                            }
+                            SidebarAction::ClearStashes => {
+                                self.request_destructive(DestructiveAction::ClearStashes);
+                            }
+                            SidebarAction::BranchFromStashPrompt(r) => {
+                                self.prompt_modal = Some(PromptModal::BranchFromStash {
+                                    stash_ref: r,
+                                    branch_name: String::new(),
+                                });
+                            }
+                            SidebarAction::StashPrompt => {
+                                self.prompt_modal = Some(PromptModal::StashSave {
+                                    message: String::new(),
+                                    staged_only: false,
+                                    include_untracked: true,
+                                    paths: None,
+                                });
+                            }
+                            SidebarAction::OpenRepo(path) => {
+                                *next_open_repo = Some(path);
+                            }
+                            SidebarAction::AddRemotePrompt => self.open_add_remote(),
+                            SidebarAction::EditRemoteUrlPrompt(name) => self.open_edit_remote_url(&name),
+                            SidebarAction::RenameRemotePrompt(name) => self.open_rename_remote(&name),
+                            SidebarAction::RemoveRemotePrompt(name) => self.open_remove_remote(&name),
+                            SidebarAction::PruneRemote(name) => self.prune_remote_named(&name),
+                            SidebarAction::FetchRemote(name) => self.fetch_remote_named(&name, false),
+                            SidebarAction::PruneAllRemotes => self.prune_all_remotes(),
+                            SidebarAction::ExportArchive(tree_ish) => {
+                                self.open_export_archive_prompt(&tree_ish);
+                            }
+                            SidebarAction::ApplyPatchPrompt => {
+                                self.open_apply_patch_prompt();
+                            }
+                            SidebarAction::ExportWorkingPatchPrompt => {
+                                self.open_export_working_patch_prompt(false);
+                            }
+                            SidebarAction::AddRepoPrompt => {
+                                spawn_safe_folder_dialog(self.folder_pick_tx.clone(), Some(PathBuf::from(&self.repo_root)));
+                            }
+                            SidebarAction::CloneRepoPrompt => {
+                                self.open_clone_dialog();
+                            }
+                            SidebarAction::OpenWorktree(path) => {
+                                *next_open_repo = Some(path);
+                            }
+                            SidebarAction::AddWorktreePrompt(reference) => self.open_add_worktree(reference),
+                            SidebarAction::RemoveWorktree { path, force } => {
+                                self.queue_local_job("Removing worktree", None, move |root| {
+                                    worktree_remove(root, &path, force)
+                                        .map(|_| format!("Removed worktree '{path}'"))
+                                        .map_err(|e| format!("Error removing worktree: {e}"))
+                                });
+                            }
+                            SidebarAction::LockWorktreePrompt(path) => {
+                                self.prompt_modal = Some(PromptModal::LockWorktree {
+                                    path,
+                                    reason: String::new(),
+                                });
+                            }
+                            SidebarAction::UnlockWorktree(path) => {
+                                self.queue_local_job("Unlocking worktree", None, move |root| {
+                                    worktree_unlock(root, &path)
+                                        .map(|_| format!("Unlocked worktree '{path}'"))
+                                        .map_err(|e| format!("Error unlocking worktree: {e}"))
+                                });
+                            }
+                            SidebarAction::PruneWorktrees => {
+                                self.queue_local_job("Pruning worktrees", None, |root| {
+                                    worktree_prune(root)
+                                        .map(|_| "Pruned stale worktrees".to_string())
+                                        .map_err(|e| format!("Error pruning worktrees: {e}"))
+                                });
+                            }
+                            SidebarAction::OpenFile(path) => {
+                                self.open_editor_file(path);
+                            }
+                            SidebarAction::EditFile(path) => {
+                                self.open_file_in_editor(path);
+                            }
+                            SidebarAction::FilterGraphByPath(path) => {
+                                self.set_graph_path_filter(Some(path));
+                                self.active_tab = AppTab::Graph;
+                            }
+                            SidebarAction::CheckoutPullRequest(number) => {
+                                let provider = self.sidebar_state.forge_provider;
+                                self.queue_local_job(
+                                    &format!("Checking out PR #{}", number),
+                                    None,
+                                    move |root| {
+                                        ctrlgit_core::checkout_pull_request(root, provider, number)
+                                            .map(|msg| format!("Checked out PR #{}: {}", number, msg))
+                                            .map_err(|e| format!("Failed to checkout PR #{}: {}", number, e))
+                                    },
+                                );
+                            }
+                            SidebarAction::RefreshPullRequests => {
+                                self.load_pull_requests_async();
+                            }
+                            SidebarAction::OpenPullRequestsModal => {
+                                self.open_pull_requests_modal();
+                            }
+                            SidebarAction::ViewPullRequestWeb(url) => {
+                                let _ = open::that_detached(&url);
+                            }
+                            SidebarAction::CopyPullRequestUrl(url) => {
+                                ctx.copy_text(url);
+                                self.set_status("PR URL copied to clipboard");
+                            }
+                        }
+    }
+
     fn handle_branch_action(&mut self, ctx: &egui::Context, action: BranchAction) {
         match action {
             BranchAction::Checkout(name) => self.checkout_branch(&name),
@@ -6751,8 +7166,20 @@ impl eframe::App for CtrlGitApp {
                     });
             }
 
-            if self.solo_ref.is_none() && !self.muted_branches.is_empty() {
-                let count = self.muted_branches.len();
+            let elements_hidden = !self.muted_branches.is_empty() || self.hide_tags || self.hide_stashes;
+            if self.solo_ref.is_none() && elements_hidden {
+                let mut parts = Vec::new();
+                if !self.muted_branches.is_empty() {
+                    let count = self.muted_branches.len();
+                    parts.push(format!("{count} branch(es)"));
+                }
+                if self.hide_tags {
+                    parts.push("tags".to_string());
+                }
+                if self.hide_stashes {
+                    parts.push("stashes".to_string());
+                }
+                let hidden_summary = parts.join(", ");
                 egui::Panel::top("muted_banner")
                     .frame(
                         egui::Frame::new()
@@ -6765,20 +7192,24 @@ impl eframe::App for CtrlGitApp {
                             let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                             paint_codicon(ui.painter(), icon_rect, Codicon::EyeClosed, warning());
                             ui.label(
-                                egui::RichText::new(format!("{count} branch(es) hidden in graph"))
+                                egui::RichText::new(format!("👁 Elements hidden in graph: {hidden_summary}"))
                                     .strong()
                                     .color(warning()),
                             );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let exit = ui
                                     .add(
-                                        solid_button("👁 Show All Branches (Unmute All)", Tone::Accent)
+                                        solid_button("👁 Show All (Unmute All)", Tone::Accent)
                                             .min_size(vec2(0.0, 24.0)),
                                     )
-                                    .on_hover_text("Unmute all hidden branches and show them in the graph");
+                                    .on_hover_text("Unmute all hidden branches, tags, and stashes in the graph");
                                 if exit.clicked() {
                                     self.muted_branches.clear();
+                                    self.hide_tags = false;
+                                    self.hide_stashes = false;
                                     self.sidebar_state.muted_branches.clear();
+                                    self.sidebar_state.hide_tags = false;
+                                    self.sidebar_state.hide_stashes = false;
                                     self.refresh_state();
                                 }
                             });
@@ -7014,305 +7445,7 @@ impl eframe::App for CtrlGitApp {
                     render_settings_sidebar(ui, &mut self.settings_state, &mut self.config);
                 } else if let Some(ref repo) = self.repo_state {
                     if let Some(action) = render_sidebar(ui, &mut self.sidebar_state, repo, &mut self.config) {
-                        match action {
-                            SidebarAction::SelectCommit(hash) => {
-                                self.inspector_state.selected_file = None;
-                                self.inspector_state.diff_content = None;
-                                self.select_commit(hash);
-                                self.active_tab = AppTab::Graph;
-                            }
-                            SidebarAction::CheckoutBranch(branch) => {
-                                self.checkout_branch(&branch);
-                            }
-                            SidebarAction::CreateBranchPrompt(at) => {
-                                self.prompt_modal = Some(PromptModal::CreateBranch { at, name: String::new() });
-                            }
-                            SidebarAction::CreateTagPrompt(at) => {
-                                self.prompt_modal = Some(PromptModal::CreateTag {
-                                    at,
-                                    name: String::new(),
-                                    message: String::new(),
-                                    sign: false,
-                                });
-                            }
-                            SidebarAction::ViewTagDetails(name) => {
-                                match ctrlgit_core::ops::read_tag_detail(&repo.root, &name) {
-                                    Ok(detail) => self.prompt_modal = Some(PromptModal::TagDetail(detail)),
-                                    Err(e) => {
-                                        self.queue_local_job(&format!("Reading tag '{name}'"), None, move |_| {
-                                            Err(format!("Failed to read tag details: {e}"))
-                                        });
-                                    }
-                                }
-                            }
-                            SidebarAction::SoloRemoteBranch(branch) => {
-                                self.set_solo(Some(crate::branch_menu::remote_solo_ref(&branch)));
-                            }
-                            SidebarAction::ExitSolo => self.set_solo(None),
-                            SidebarAction::ToggleMuteBranch(branch) => {
-                                if self.muted_branches.contains(&branch) {
-                                    self.muted_branches.remove(&branch);
-                                    self.set_status(format!("Unmuted branch '{branch}' in graph"));
-                                } else {
-                                    self.muted_branches.insert(branch.clone());
-                                    self.set_status(format!("Muted branch '{branch}' in graph"));
-                                }
-                                self.sidebar_state.muted_branches = self.muted_branches.clone();
-                                self.refresh_state();
-                            }
-                            SidebarAction::DeleteRemoteBranch(name) => {
-                                self.queue_local_job(&format!("Deleting remote branch '{name}'"), None, move |root| {
-                                    delete_remote_branch(root, &name)
-                                        .map(|_| format!("Deleted remote branch '{name}' from origin"))
-                                        .map_err(|e| format!("Failed to delete remote branch '{name}': {e}"))
-                                });
-                            }
-                            SidebarAction::CheckoutTag(tag_name) => {
-                                self.inspector_state.selected_file = None;
-                                self.inspector_state.diff_content = None;
-                                self.checkout_branch(&tag_name);
-                            }
-                            SidebarAction::Branch(action) => {
-                                self.handle_branch_action(ui.ctx(), action);
-                            }
-                            SidebarAction::FetchRemoteTag { remote, tag } => {
-                                self.restore_remote_tag(remote, tag);
-                            }
-                            SidebarAction::DeleteRemoteTagPrompt(tag) => {
-                                self.confirm_delete_remote_tag(tag);
-                            }
-                            SidebarAction::DeleteTag(name) => {
-                                self.queue_local_job(&format!("Deleting tag '{name}'"), None, move |root| {
-                                    delete_tag(root, &name)
-                                        .map(|_| format!("Deleted tag '{name}'"))
-                                        .map_err(|e| format!("Failed to delete tag '{name}': {e}"))
-                                });
-                            }
-                            SidebarAction::PushTag(name) => {
-                                self.queue_local_job(&format!("Pushing tag '{name}'"), None, move |root| {
-                                    push_tag(root, &name)
-                                        .map(|remote| format!("Pushed tag '{name}' to {remote}"))
-                                        .map_err(|e| format!("Push tag failed: {e}"))
-                                });
-                            }
-                            SidebarAction::UpdateSubmodule { path, recursive } => {
-                                self.queue_local_job("Updating submodule", None, move |root| {
-                                    update_submodules(root, Some(&[path]), recursive)
-                                        .map(|_| "Updated submodule".to_string())
-                                        .map_err(|e| format!("Submodule update failed: {e}"))
-                                });
-                            }
-                            SidebarAction::AddSubmodulePrompt => {
-                                self.prompt_modal = Some(PromptModal::AddSubmodule {
-                                    url: String::new(),
-                                    path: String::new(),
-                                    branch: String::new(),
-                                });
-                            }
-                            SidebarAction::SyncSubmodule(path) => {
-                                self.queue_local_job(&format!("Syncing submodule '{path}'"), None, move |root| {
-                                    ctrlgit_core::ops::sync_submodules(root, Some(&[path.clone()]), false)
-                                        .map(|_| format!("Synchronized submodule '{path}'"))
-                                        .map_err(|e| format!("Failed to sync submodule: {e}"))
-                                });
-                            }
-                            SidebarAction::SyncAllSubmodules => {
-                                self.queue_local_job("Syncing submodules", None, move |root| {
-                                    ctrlgit_core::ops::sync_submodules(root, None, true)
-                                        .map(|_| "Synchronized all submodules".to_string())
-                                        .map_err(|e| format!("Failed to sync submodules: {e}"))
-                                });
-                            }
-                            SidebarAction::UpdateAllSubmodules => {
-                                self.queue_local_job("Updating all submodules", None, move |root| {
-                                    ctrlgit_core::ops::update_submodules(root, None, true)
-                                        .map(|_| "Updated all submodules (recursive)".to_string())
-                                        .map_err(|e| format!("Submodule update failed: {e}"))
-                                });
-                            }
-                            SidebarAction::DeinitSubmodulePrompt(path) => {
-                                self.prompt_modal = Some(PromptModal::DeinitSubmoduleConfirm {
-                                    path,
-                                    force: false,
-                                });
-                            }
-                            SidebarAction::OpenSubmodule(full_path) => {
-                                let sub_git = std::path::Path::new(&full_path).join(".git");
-                                if !sub_git.exists() {
-                                    self.set_status("Initializing submodule...");
-                                    let rel_str = std::path::Path::new(&full_path)
-                                        .strip_prefix(&self.repo_root)
-                                        .map(|r| r.to_string_lossy().to_string())
-                                        .unwrap_or_else(|_| full_path.clone());
-                                    let _ = update_submodules(&self.repo_root, Some(&[rel_str]), true);
-                                }
-                                if std::path::Path::new(&full_path).join(".git").exists() {
-                                    next_open_repo = Some(full_path);
-                                } else {
-                                    self.set_status(format!("Submodule is not initialized or failed to clone: {}", full_path));
-                                }
-                            }
-                            SidebarAction::RevealPath(path) => {
-                                self.reveal_path_in_folder(&path);
-                            }
-                            SidebarAction::TerminalPath(path) => {
-                                if let Err(e) = open_terminal(&path) {
-                                    self.set_status(format!("Error opening terminal: {}", e));
-                                }
-                            }
-                            SidebarAction::EditorPath(path) => {
-                                if let Err(e) = ctrlgit_core::open_in_editor(&path, &self.config.editor_command) {
-                                    self.set_status(format!("Error opening editor: {}", e));
-                                } else {
-                                    let ed_name = if self.config.editor_command.trim().is_empty() { "editor" } else { self.config.editor_command.trim() };
-                                    self.set_status(format!("Opened in {}", ed_name));
-                                }
-                            }
-                            SidebarAction::MergeBranch(branch) => {
-                                self.run_git_action_async("Merge branch", move |root| {
-                                    merge(&root, &branch).map_err(|e| e.to_string())
-                                });
-                            }
-                            SidebarAction::RebaseOnto(branch) => {
-                                self.queue_local_job(&format!("Rebasing onto '{branch}'"), None, move |root| {
-                                    rebase(root, &branch, None)
-                                        .map(|_| format!("Rebased onto '{branch}'. Remote branch may require force-push."))
-                                        .map_err(|e| format!("Rebase failed: {e}"))
-                                });
-                            }
-                            SidebarAction::FastForward(target) => {
-                                self.queue_local_job(&format!("Fast-forwarding to '{target}'"), None, move |root| {
-                                    fast_forward(root, &target)
-                                        .map(|_| format!("Fast-forwarded to '{target}'"))
-                                        .map_err(|e| format!("Fast-forward failed: {e}"))
-                                });
-                            }
-                            SidebarAction::CopyBranchName(name) => {
-                                ui.ctx().copy_text(name.clone());
-                                self.set_status(format!("Copied branch name: {}", name));
-                            }
-                            SidebarAction::CopyTagName(name) => {
-                                ui.ctx().copy_text(name.clone());
-                                self.set_status(format!("Copied tag name: {}", name));
-                            }
-                            SidebarAction::ApplyStash(r) => {
-                                self.run_git_action_async("Apply stash", move |root| stash_apply(&root, &r).map_err(|e| e.to_string()));
-                            }
-                            SidebarAction::PopStash(r) => {
-                                self.run_git_action_async("Pop stash", move |root| stash_pop(&root, &r).map_err(|e| e.to_string()));
-                            }
-                            SidebarAction::DropStash(r) => {
-                                self.request_destructive(DestructiveAction::DropStash { stash_ref: r });
-                            }
-                            SidebarAction::ClearStashes => {
-                                self.request_destructive(DestructiveAction::ClearStashes);
-                            }
-                            SidebarAction::BranchFromStashPrompt(r) => {
-                                self.prompt_modal = Some(PromptModal::BranchFromStash {
-                                    stash_ref: r,
-                                    branch_name: String::new(),
-                                });
-                            }
-                            SidebarAction::StashPrompt => {
-                                self.prompt_modal = Some(PromptModal::StashSave {
-                                    message: String::new(),
-                                    staged_only: false,
-                                    include_untracked: true,
-                                    paths: None,
-                                });
-                            }
-                            SidebarAction::OpenRepo(path) => {
-                                next_open_repo = Some(path);
-                            }
-                            SidebarAction::AddRemotePrompt => self.open_add_remote(),
-                            SidebarAction::EditRemoteUrlPrompt(name) => self.open_edit_remote_url(&name),
-                            SidebarAction::RenameRemotePrompt(name) => self.open_rename_remote(&name),
-                            SidebarAction::RemoveRemotePrompt(name) => self.open_remove_remote(&name),
-                            SidebarAction::PruneRemote(name) => self.prune_remote_named(&name),
-                            SidebarAction::FetchRemote(name) => self.fetch_remote_named(&name, false),
-                            SidebarAction::PruneAllRemotes => self.prune_all_remotes(),
-                            SidebarAction::ExportArchive(tree_ish) => {
-                                self.open_export_archive_prompt(&tree_ish);
-                            }
-                            SidebarAction::ApplyPatchPrompt => {
-                                self.open_apply_patch_prompt();
-                            }
-                            SidebarAction::ExportWorkingPatchPrompt => {
-                                self.open_export_working_patch_prompt(false);
-                            }
-                            SidebarAction::AddRepoPrompt => {
-                                spawn_safe_folder_dialog(self.folder_pick_tx.clone(), Some(PathBuf::from(&self.repo_root)));
-                            }
-                            SidebarAction::CloneRepoPrompt => {
-                                self.open_clone_dialog();
-                            }
-                            SidebarAction::OpenWorktree(path) => {
-                                next_open_repo = Some(path);
-                            }
-                            SidebarAction::AddWorktreePrompt(reference) => self.open_add_worktree(reference),
-                            SidebarAction::RemoveWorktree { path, force } => {
-                                self.queue_local_job("Removing worktree", None, move |root| {
-                                    worktree_remove(root, &path, force)
-                                        .map(|_| format!("Removed worktree '{path}'"))
-                                        .map_err(|e| format!("Error removing worktree: {e}"))
-                                });
-                            }
-                            SidebarAction::LockWorktreePrompt(path) => {
-                                self.prompt_modal = Some(PromptModal::LockWorktree {
-                                    path,
-                                    reason: String::new(),
-                                });
-                            }
-                            SidebarAction::UnlockWorktree(path) => {
-                                self.queue_local_job("Unlocking worktree", None, move |root| {
-                                    worktree_unlock(root, &path)
-                                        .map(|_| format!("Unlocked worktree '{path}'"))
-                                        .map_err(|e| format!("Error unlocking worktree: {e}"))
-                                });
-                            }
-                            SidebarAction::PruneWorktrees => {
-                                self.queue_local_job("Pruning worktrees", None, |root| {
-                                    worktree_prune(root)
-                                        .map(|_| "Pruned stale worktrees".to_string())
-                                        .map_err(|e| format!("Error pruning worktrees: {e}"))
-                                });
-                            }
-                            SidebarAction::OpenFile(path) => {
-                                self.open_editor_file(path);
-                            }
-                            SidebarAction::EditFile(path) => {
-                                self.open_file_in_editor(path);
-                            }
-                            SidebarAction::FilterGraphByPath(path) => {
-                                self.set_graph_path_filter(Some(path));
-                                self.active_tab = AppTab::Graph;
-                            }
-                            SidebarAction::CheckoutPullRequest(number) => {
-                                let provider = self.sidebar_state.forge_provider;
-                                self.queue_local_job(
-                                    &format!("Checking out PR #{}", number),
-                                    None,
-                                    move |root| {
-                                        ctrlgit_core::checkout_pull_request(root, provider, number)
-                                            .map(|msg| format!("Checked out PR #{}: {}", number, msg))
-                                            .map_err(|e| format!("Failed to checkout PR #{}: {}", number, e))
-                                    },
-                                );
-                            }
-                            SidebarAction::RefreshPullRequests => {
-                                self.load_pull_requests_async();
-                            }
-                            SidebarAction::OpenPullRequestsModal => {
-                                self.open_pull_requests_modal();
-                            }
-                            SidebarAction::ViewPullRequestWeb(url) => {
-                                let _ = open::that_detached(&url);
-                            }
-                            SidebarAction::CopyPullRequestUrl(url) => {
-                                ctx.copy_text(url);
-                                self.set_status("PR URL copied to clipboard");
-                            }
-                        }
+                        self.dispatch_sidebar_action(ui.ctx(), action, &mut next_open_repo);
                     }
                 } else if self.is_refreshing {
                     ui.vertical_centered(|ui| {
@@ -8609,11 +8742,11 @@ impl eframe::App for CtrlGitApp {
                                     });
                                 }
                                 GraphAction::CopyBranchName(name) => {
-                                    ui.ctx().copy_text(name.clone());
+                                    ctx.copy_text(name.clone());
                                     self.set_status(format!("Copied branch '{}' to clipboard", name));
                                 }
                                 GraphAction::CopyTagName(name) => {
-                                    ui.ctx().copy_text(name.clone());
+                                    ctx.copy_text(name.clone());
                                     self.set_status(format!("Copied tag '{}' to clipboard", name));
                                 }
                                 GraphAction::StageAll => {

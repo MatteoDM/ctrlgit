@@ -399,6 +399,22 @@ pub fn is_muted(repo: &RepoState, name: &str) -> bool {
     muted_scope_branches(repo).is_some_and(|branches| branches.iter().any(|b| b == name))
 }
 
+/// Whether tags are hidden in the loaded graph scope.
+pub fn is_tags_hidden(repo: &RepoState) -> bool {
+    match &repo.scope {
+        Some(Scope::Muted { hide_tags, .. }) => *hide_tags,
+        _ => false,
+    }
+}
+
+/// Whether stashes are hidden in the loaded graph scope.
+pub fn is_stashes_hidden(repo: &RepoState) -> bool {
+    match &repo.scope {
+        Some(Scope::Muted { hide_stashes, .. }) => *hide_stashes,
+        _ => false,
+    }
+}
+
 /// The right-click menu of local branch `branch`, with the actions that apply to it now.
 pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Option<BranchAction> {
     let mut action = None;

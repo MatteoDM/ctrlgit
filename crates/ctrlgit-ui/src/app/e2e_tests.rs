@@ -470,7 +470,7 @@ impl Driver {
                 .filter(|hit| hit.clip.contains(hit.center))
                 .map(|hit| hit.text.clone()),
         );
-        labels.truncate(120);
+        labels.truncate(256);
         labels
     }
 
@@ -4437,7 +4437,7 @@ fn e2e_commit_details_show_people_dates_refs_and_parents() {
             "authored date, time and age: {labels:?}"
         );
         assert!(!has(&|l| l.contains('\0')), "no stray NUL from git show -z");
-        assert_eq!(labels.iter().filter(|l| l.as_str() == "second").count(), 2, "subject shown once in the details (and once in the graph)");
+        assert_eq!(labels.iter().filter(|l| l.as_str() == "second").count(), 2, "subject shown once in the details (and once in the graph): {labels:?}");
         assert!(has(&|l| l == "On") && has(&|l| l == "main"), "the branch on the commit");
         assert!(has(&|l| l == "Parent"), "the parent heading");
         assert!(has(&|l| l == "2 modified" || l == "1 added"), "the change summary: {labels:?}");
@@ -8528,6 +8528,7 @@ fn e2e_muted_branches_and_rerere_info() {
         let rerere_after = ctrlgit_core::ops::get_rerere_info(repo_str);
         assert!(rerere_after.enabled);
 
+        git(&repo, &["tag", "v1.0.0"]);
         let mut d = Driver::open(&repo);
         assert!(d.app.repo_state.as_ref().unwrap().rows.iter().any(|r| r.subject == "Exclusive feature commit"));
 
@@ -8546,15 +8547,42 @@ fn e2e_muted_branches_and_rerere_info() {
         // Verify that muted branch chip is not in branches_by_hash
         assert!(!d.app.graph_state.branches_by_hash.values().any(|branches| branches.iter().any(|b| b.name == "feature-xyz")));
 
-        // 2. Unmute all
-        d.click_label("👁 Show All Branches (Unmute All)");
-        d.run_until("branches to be unmuted", |app| {
-            !app.is_refreshing && app.muted_branches.is_empty()
+        // 2. Hide tags
+        d.app.handle_sidebar_action(&ctx, SidebarAction::ToggleHideTags);
+        d.run_until("tags to be hidden", |app| {
+            !app.is_refreshing && app.hide_tags
+        });
+        assert!(d.app.graph_state.tags_by_hash.is_empty(), "tags must be hidden in graph canvas");
+
+        // 3. Hide stashes
+        d.app.handle_sidebar_action(&ctx, SidebarAction::ToggleHideStashes);
+        d.run_until("stashes to be hidden", |app| {
+            !app.is_refreshing && app.hide_stashes
+        });
+        assert!(d.app.graph_state.stashes_by_hash.is_empty(), "stashes must be hidden in graph canvas");
+
+        // 4. Unmute all elements via banner
+        d.click_label("👁 Show All (Unmute All)");
+        d.run_until("all elements to be unmuted", |app| {
+            !app.is_refreshing && app.muted_branches.is_empty() && !app.hide_tags && !app.hide_stashes
         });
 
         // Verify exclusive feature commit is back
         let rows_back = &d.app.repo_state.as_ref().unwrap().rows;
         assert!(rows_back.iter().any(|r| r.subject == "Exclusive feature commit"), "unmuted branch commit must reappear in graph");
+        assert!(!d.app.graph_state.tags_by_hash.is_empty(), "tags must reappear in graph canvas");
+
+        // 5. Test ToggleMuteAllLocalBranches
+        d.app.handle_sidebar_action(&ctx, SidebarAction::ToggleMuteAllLocalBranches);
+        d.run_until("all local branches to be muted", |app| {
+            !app.is_refreshing && app.muted_branches.contains("main") && app.muted_branches.contains("feature-xyz")
+        });
+
+        // Toggle again to unmute all local branches
+        d.app.handle_sidebar_action(&ctx, SidebarAction::ToggleMuteAllLocalBranches);
+        d.run_until("all local branches to be unmuted", |app| {
+            !app.is_refreshing && !app.muted_branches.contains("main") && !app.muted_branches.contains("feature-xyz")
+        });
     });
 }
 

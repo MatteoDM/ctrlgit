@@ -424,14 +424,18 @@ fn assemble_repo_state_with_status(
                             log_args.push(r.clone());
                         }
                     }
-                    Some(Scope::Muted { visible_refs, .. }) => {
+                    Some(Scope::Muted { visible_refs, hide_tags, hide_stashes, .. }) => {
                         for r in visible_refs {
                             log_args.push(r.clone());
                         }
-                        log_args.push("--tags".to_string());
+                        if !*hide_tags {
+                            log_args.push("--tags".to_string());
+                        }
                         log_args.push("HEAD".to_string());
-                        for s in stashes.iter().take(25) {
-                            log_args.push(s.hash.clone());
+                        if !*hide_stashes {
+                            for s in stashes.iter().take(25) {
+                                log_args.push(s.hash.clone());
+                            }
                         }
                     }
                     None => {
@@ -831,11 +835,16 @@ fn graph_walk_inproc(
             .chain(stashes.map(LogTip::Required))
             .collect(),
         (None, Some(Scope::Refs { refs })) => refs.iter().map(|r| LogTip::Required(r)).collect(),
-        (None, Some(Scope::Muted { visible_refs, .. })) => {
-            visible_refs.iter().map(|r| LogTip::Required(r.as_str()))
-                .chain([LogTip::Prefix("refs/tags/"), LogTip::Rev("HEAD")])
-                .chain(stashes.map(LogTip::Rev))
-                .collect()
+        (None, Some(Scope::Muted { visible_refs, hide_tags, hide_stashes, .. })) => {
+            let mut tips: Vec<LogTip<'_>> = visible_refs.iter().map(|r| LogTip::Required(r.as_str())).collect();
+            if !*hide_tags {
+                tips.push(LogTip::Prefix("refs/tags/"));
+            }
+            tips.push(LogTip::Rev("HEAD"));
+            if !*hide_stashes {
+                tips.extend(stashes.map(LogTip::Rev));
+            }
+            tips
         }
     };
     match LogWalk::start(root, &tips) {
@@ -1228,11 +1237,13 @@ fn search_commits_universal(
                     scope_args.push(r.clone());
                 }
             }
-            Some(Scope::Muted { visible_refs, .. }) => {
+            Some(Scope::Muted { visible_refs, hide_tags, .. }) => {
                 for r in visible_refs {
                     scope_args.push(r.clone());
                 }
-                scope_args.push("--tags".to_string());
+                if !*hide_tags {
+                    scope_args.push("--tags".to_string());
+                }
                 scope_args.push("HEAD".to_string());
             }
             None => add_user_history_refs(&mut scope_args, stashes),

@@ -16,6 +16,11 @@ pub enum SidebarAction {
     SoloRemoteBranch(String),
     ExitSolo,
     ToggleMuteBranch(String),
+    ToggleMuteAllLocalBranches,
+    ToggleMuteAllRemoteBranches,
+    ToggleMuteRemoteGroup(String),
+    ToggleHideTags,
+    ToggleHideStashes,
     MergeBranch(String),
     /// An action on one local branch, from its menu or a drag and drop.
     Branch(BranchAction),
@@ -98,6 +103,8 @@ pub struct SidebarState {
     pub tab: SidebarTab,
     pub filter: String,
     pub muted_branches: HashSet<String>,
+    pub hide_tags: bool,
+    pub hide_stashes: bool,
     pub branches_open: bool,
     pub remotes_open: bool,
     pub tags_open: bool,
@@ -139,6 +146,8 @@ impl Default for SidebarState {
             tab: SidebarTab::Refs,
             filter: String::new(),
             muted_branches: HashSet::new(),
+            hide_tags: false,
+            hide_stashes: false,
             branches_open: true,
             remotes_open: true,
             tags_open: false,
@@ -240,6 +249,7 @@ fn toggle_repo_group(state: &mut SidebarState, group_name: &str) {
 struct SectionHeaderResponse {
     add_clicked: bool,
     title_clicked: bool,
+    eye_clicked: bool,
 }
 
 fn render_collapsing_section_header(
@@ -248,14 +258,21 @@ fn render_collapsing_section_header(
     title: &str,
     count: usize,
     add_tooltip: Option<&str>,
+    eye_state: Option<(bool, &'static str, &'static str)>,
 ) -> SectionHeaderResponse {
     let avail_w = ui.available_width();
-    let compact = avail_w < 190.0;
     let has_add = add_tooltip.is_some();
-    let add_w = if has_add { 18.0 } else { 0.0 };
+    let add_w = if has_add { ui_px(18.0) } else { 0.0 };
+    let has_eye = eye_state.is_some();
+    let eye_w = if has_eye { ui_px(18.0) } else { 0.0 };
+    let spacing = ui.spacing().item_spacing.x;
     let count_text = format!("({})", count);
     let count_w = crate::fit::text_width(ui, &count_text, font_small()) + 4.0;
-    let right_total_w = count_w + add_w + 4.0;
+    let right_total_w = count_w
+        + if has_add { add_w + spacing } else { 0.0 }
+        + if has_eye { eye_w + spacing } else { 0.0 }
+        + 10.0;
+    let compact = avail_w < 190.0;
     let left_w = (avail_w - right_total_w).max(20.0);
 
     let mut response = SectionHeaderResponse::default();
@@ -274,11 +291,14 @@ fn render_collapsing_section_header(
                 )
                 .on_hover_text(title);
             } else {
-                ui.label(
-                    egui::RichText::new(title)
-                        .font(font_small())
-                        .strong()
-                        .color(text_secondary()),
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(title)
+                            .font(font_small())
+                            .strong()
+                            .color(text_secondary()),
+                    )
+                    .truncate(),
                 );
             }
         },
@@ -303,6 +323,16 @@ fn render_collapsing_section_header(
         vec2(right_total_w, ui_px(18.0)),
         egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
+            if let Some((muted, unmuted_tooltip, muted_tooltip)) = eye_state {
+                let (eye_icon, eye_tooltip) = if muted {
+                    (Codicon::EyeClosed, muted_tooltip)
+                } else {
+                    (Codicon::Eye, unmuted_tooltip)
+                };
+                if codicon_icon_button(ui, eye_icon, 12.0, eye_tooltip).clicked() {
+                    response.eye_clicked = true;
+                }
+            }
             if let Some(tooltip) = add_tooltip {
                 if codicon_icon_button(ui, Codicon::Add, 11.0, tooltip).clicked() {
                     response.add_clicked = true;
@@ -1217,10 +1247,27 @@ pub fn render_sidebar(
             branches_collapsing.set_open(open);
         }
         let mut branches_title_clicked = false;
+        let all_local_muted = !repo.branches.is_empty()
+            && repo.branches.iter().all(|b| state.muted_branches.contains(&b.name));
+        let eye_state = Some((
+            all_local_muted,
+            "Hide all local branches in graph",
+            "Show all local branches in graph",
+        ));
         let mut branches_header = branches_collapsing.show_header(ui, |ui| {
-            let header = render_collapsing_section_header(ui, Codicon::GitBranch, "LOCAL", repo.branches.len(), Some("Create branch..."));
+            let header = render_collapsing_section_header(
+                ui,
+                Codicon::GitBranch,
+                "LOCAL",
+                repo.branches.len(),
+                Some("Create branch..."),
+                eye_state,
+            );
             add_branch_clicked |= header.add_clicked;
             branches_title_clicked = header.title_clicked;
+            if header.eye_clicked {
+                requested_action = Some(SidebarAction::ToggleMuteAllLocalBranches);
+            }
         });
         if branches_title_clicked {
             branches_header.toggle();
@@ -1259,11 +1306,25 @@ pub fn render_sidebar(
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
 
-                if resp.clicked() && dropped_source.is_none() {
+                // Generous 22x22 hit box allocated unconditionally on every frame
+                let eye_rect = Rect::from_min_size(
+                    pos2(row_rect.right() - 22.0, row_rect.top()),
+                    vec2(22.0, row_rect.height()),
+                );
+                let eye_resp = ui.interact(
+                    eye_rect,
+                    ui.make_persistent_id((b.name.as_str(), "mute_toggle")),
+                    Sense::click(),
+                );
+                if eye_resp.clicked() {
+                    requested_action = Some(SidebarAction::ToggleMuteBranch(b.name.clone()));
+                }
+
+                if resp.clicked() && dropped_source.is_none() && !eye_resp.clicked() && !eye_resp.hovered() {
                     requested_action = Some(SidebarAction::SelectCommit(b.hash.clone()));
                 }
 
-                if resp.double_clicked() && !is_current && dropped_source.is_none() {
+                if resp.double_clicked() && !is_current && dropped_source.is_none() && !eye_resp.hovered() {
                     requested_action = Some(SidebarAction::CheckoutBranch(branch_name.clone()));
                 }
 
@@ -1276,7 +1337,7 @@ pub fn render_sidebar(
                 if is_current {
                     paint_codicon(painter, icon_rect, Codicon::Check, success());
                 } else {
-                    paint_codicon(painter, icon_rect, Codicon::GitBranch, text_muted());
+                    paint_codicon(painter, icon_rect, Codicon::GitBranch, if is_muted { text_muted() } else { text_secondary() });
                 }
 
                 let (tracking_label, tracking_compact, tracking_color, tracking_tooltip) = match &b.upstream {
@@ -1326,42 +1387,31 @@ pub fn render_sidebar(
                     "{}\nDrag this branch onto another local branch for merge, fast-forward, rebase, or checkout actions.",
                     tracking_tooltip
                 ));
+                // Reserve 24.0px so badges NEVER overlap the eye button!
                 paint_row_label_and_badges(
                     painter,
                     row_rect,
-                    0.0,
+                    24.0,
                     &branch_name,
                     font_body(),
                     text_color,
-                    &[RowBadge::new(tracking_label, tracking_compact, tracking_color)],
+                    &[RowBadge::new(tracking_label, tracking_compact, if is_muted { text_muted() } else { tracking_color })],
                 );
 
-                let eye_rect = Rect::from_min_size(
-                    pos2(row_rect.right() - 20.0, row_rect.center().y - 7.0),
-                    vec2(14.0, 14.0),
-                );
-                if is_muted {
-                    paint_codicon(painter, eye_rect, Codicon::EyeClosed, warning());
-                    let eye_resp = ui.interact(
-                        eye_rect,
-                        ui.make_persistent_id((b.name.as_str(), "mute_toggle")),
-                        Sense::click(),
-                    ).on_hover_text(format!("Branch '{}' is hidden in graph. Click to unhide.", b.name));
-                    if eye_resp.clicked() {
-                        requested_action = Some(SidebarAction::ToggleMuteBranch(b.name.clone()));
+                let show_eye = is_muted || resp.hovered() || eye_resp.hovered();
+                if show_eye {
+                    let (eye_icon, eye_color, eye_tooltip) = if is_muted {
+                        (Codicon::EyeClosed, warning(), format!("Branch '{}' is hidden in graph. Click to unhide.", b.name))
+                    } else {
+                        (Codicon::Eye, text_muted(), format!("Click to hide branch '{}' from graph", b.name))
+                    };
+                    if eye_resp.hovered() {
+                        painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(3), bg_hover());
                     }
-                } else if resp.hovered() {
-                    paint_codicon(painter, eye_rect, Codicon::Eye, text_muted());
-                    let eye_resp = ui.interact(
-                        eye_rect,
-                        ui.make_persistent_id((b.name.as_str(), "mute_toggle")),
-                        Sense::click(),
-                    ).on_hover_text(format!("Click to hide branch '{}' from graph", b.name));
-                    if eye_resp.clicked() {
-                        requested_action = Some(SidebarAction::ToggleMuteBranch(b.name.clone()));
-                    }
+                    let icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
+                    paint_codicon(painter, icon_rect, eye_icon, if eye_resp.hovered() { warning() } else { eye_color });
+                    eye_resp.on_hover_text(eye_tooltip);
                 }
-
                 // Context Menu on ENTIRE row
                 branch_row.context_menu(|ui| {
                     if let Some(action) = local_branch_menu(ui, repo, b) {
@@ -1387,9 +1437,26 @@ pub fn render_sidebar(
             }
             let mut remotes_title_clicked = false;
             let mut remotes_header = remotes_collapsing.show_header(ui, |ui| {
-                let header = render_collapsing_section_header(ui, Codicon::Cloud, "REMOTE", repo.remote_branches.len(), Some("Add remote..."));
+                let all_remote_muted = !repo.remote_branches.is_empty()
+                    && repo.remote_branches.iter().all(|rb| state.muted_branches.contains(&rb.name));
+                let eye_state = Some((
+                    all_remote_muted,
+                    "Hide all remote branches in graph",
+                    "Show all remote branches in graph",
+                ));
+                let header = render_collapsing_section_header(
+                    ui,
+                    Codicon::Cloud,
+                    "REMOTE",
+                    repo.remote_branches.len(),
+                    Some("Add remote..."),
+                    eye_state,
+                );
                 add_remote_clicked |= header.add_clicked;
                 remotes_title_clicked = header.title_clicked;
+                if header.eye_clicked {
+                    requested_action = Some(SidebarAction::ToggleMuteAllRemoteBranches);
+                }
             });
             if remotes_title_clicked {
                 remotes_header.toggle();
@@ -1458,7 +1525,6 @@ Push:  {push}"));
                         }
 
                         let r_name_clone = r_name.clone();
-                        let count = remote_branches.len();
 
                         let group_header = group_collapsing.show_header(ui, |ui| {
                             let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(20.0)), Sense::click());
@@ -1473,9 +1539,61 @@ Push:  {push}"));
                             );
                             paint_codicon(painter, icon_rect, Codicon::Cloud, accent());
 
+                            let count = remote_branches.len();
+                            let count_text = count.to_string();
+                            let count_w = crate::fit::text_width(ui, &count_text, font_small()) + 4.0;
+
+                            let all_this_remote_muted = !remote_branches.is_empty()
+                                && remote_branches.iter().all(|rb| state.muted_branches.contains(&rb.name));
+
+                            let eye_rect = Rect::from_min_size(
+                                pos2(row_rect.right() - 22.0, row_rect.top()),
+                                vec2(22.0, row_rect.height()),
+                            );
+                            let eye_resp = ui.interact(
+                                eye_rect,
+                                ui.make_persistent_id((r_name_clone.as_str(), "remote_group_eye")),
+                                Sense::click(),
+                            );
+                            if eye_resp.clicked() {
+                                requested_action = Some(SidebarAction::ToggleMuteRemoteGroup(r_name_clone.clone()));
+                            }
+
+                            let show_remote_eye = all_this_remote_muted || resp.hovered() || eye_resp.hovered();
+                            if show_remote_eye {
+                                let (icon, color, tooltip) = if all_this_remote_muted {
+                                    (
+                                        Codicon::EyeClosed,
+                                        warning(),
+                                        format!("All branches of '{r_name_clone}' are hidden in graph. Click to show."),
+                                    )
+                                } else {
+                                    (
+                                        Codicon::Eye,
+                                        text_muted(),
+                                        format!("Click to hide all branches of '{r_name_clone}' from graph"),
+                                    )
+                                };
+                                if eye_resp.hovered() {
+                                    painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(3), bg_hover());
+                                }
+                                let icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
+                                paint_codicon(painter, icon_rect, icon, if eye_resp.hovered() { warning() } else { color });
+                                eye_resp.on_hover_text(tooltip);
+                            }
+
+                            // Branch count badge placed safely before the eye button
+                            painter.text(
+                                pos2(row_rect.right() - 26.0, row_rect.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                &count_text,
+                                font_small(),
+                                text_dim(),
+                            );
+
                             let label_rect = Rect::from_min_max(
                                 pos2(row_rect.left() + 18.0, row_rect.top()),
-                                pos2(row_rect.right() - 36.0, row_rect.bottom()),
+                                pos2(row_rect.right() - 26.0 - count_w - 4.0, row_rect.bottom()),
                             );
                             crate::fit::paint_elided(
                                 &ui.painter().with_clip_rect(label_rect),
@@ -1483,18 +1601,8 @@ Push:  {push}"));
                                 egui::Align::Min,
                                 &r_name_clone,
                                 font_body(),
-                                text_primary(),
+                                if all_this_remote_muted { text_muted() } else { text_primary() },
                                 label_rect.width(),
-                            );
-
-                            // Branch count badge
-                            let count_text = count.to_string();
-                            painter.text(
-                                pos2(row_rect.right() - 8.0, row_rect.center().y),
-                                egui::Align2::RIGHT_CENTER,
-                                count_text,
-                                font_small(),
-                                text_dim(),
                             );
 
                             resp.on_hover_text(tooltip).context_menu(|ui| {
@@ -1560,11 +1668,25 @@ Push:  {push}"));
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                     }
 
-                                    if resp.clicked() {
+                                    let is_muted = state.muted_branches.contains(&rb_name);
+                                    let eye_rect = Rect::from_min_size(
+                                        pos2(row_rect.right() - 22.0, row_rect.top()),
+                                        vec2(22.0, row_rect.height()),
+                                    );
+                                    let eye_resp = ui.interact(
+                                        eye_rect,
+                                        ui.make_persistent_id((rb_name.as_str(), "remote_mute_toggle")),
+                                        Sense::click(),
+                                    );
+                                    if eye_resp.clicked() {
+                                        requested_action = Some(SidebarAction::ToggleMuteBranch(rb_name.clone()));
+                                    }
+
+                                    if resp.clicked() && !eye_resp.clicked() && !eye_resp.hovered() {
                                         requested_action = Some(SidebarAction::SelectCommit(rb.hash.clone()));
                                     }
 
-                                    if resp.double_clicked() {
+                                    if resp.double_clicked() && !eye_resp.hovered() {
                                         requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
                                     }
 
@@ -1573,7 +1695,7 @@ Push:  {push}"));
                                         pos2(row_rect.left() + 16.0, row_rect.center().y - 7.0),
                                         vec2(14.0, 14.0),
                                     );
-                                    paint_codicon(painter, icon_rect, Codicon::Cloud, text_muted());
+                                    paint_codicon(painter, icon_rect, Codicon::Cloud, if is_muted { text_muted() } else { text_muted() });
 
                                     let display_name = if let Some(idx) = rb_name.find('/') {
                                         &rb_name[idx + 1..]
@@ -1583,7 +1705,7 @@ Push:  {push}"));
 
                                     let text_clip = painter.with_clip_rect(Rect::from_min_max(
                                         pos2(row_rect.left() + 34.0, row_rect.top()),
-                                        pos2(row_rect.right() - 8.0, row_rect.bottom()),
+                                        pos2(row_rect.right() - 24.0, row_rect.bottom()),
                                     ));
                                     crate::fit::paint_elided(
                                         &text_clip,
@@ -1591,37 +1713,24 @@ Push:  {push}"));
                                         egui::Align::Min,
                                         display_name,
                                         font_small(),
-                                        text_muted(),
-                                        row_rect.right() - 8.0 - (row_rect.left() + 34.0),
+                                        if is_muted { text_muted() } else { text_secondary() },
+                                        row_rect.right() - 24.0 - (row_rect.left() + 34.0),
                                     );
 
-                                    let is_muted = state.muted_branches.contains(&rb_name);
-                                    let eye_rect = Rect::from_min_size(
-                                        pos2(row_rect.right() - 20.0, row_rect.center().y - 7.0),
-                                        vec2(14.0, 14.0),
-                                    );
-                                    if is_muted {
-                                        paint_codicon(painter, eye_rect, Codicon::EyeClosed, warning());
-                                        let eye_resp = ui.interact(
-                                            eye_rect,
-                                            ui.make_persistent_id((rb_name.as_str(), "remote_mute_toggle")),
-                                            Sense::click(),
-                                        ).on_hover_text(format!("Remote branch '{rb_name}' is hidden in graph. Click to unhide."));
-                                        if eye_resp.clicked() {
-                                            requested_action = Some(SidebarAction::ToggleMuteBranch(rb_name.clone()));
+                                    let show_eye = is_muted || resp.hovered() || eye_resp.hovered();
+                                    if show_eye {
+                                        let (eye_icon, eye_color, eye_tooltip) = if is_muted {
+                                            (Codicon::EyeClosed, warning(), format!("Remote branch '{rb_name}' is hidden in graph. Click to unhide."))
+                                        } else {
+                                            (Codicon::Eye, text_muted(), format!("Click to hide remote branch '{rb_name}' from graph"))
+                                        };
+                                        if eye_resp.hovered() {
+                                            painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(3), bg_hover());
                                         }
-                                    } else if resp.hovered() {
-                                        paint_codicon(painter, eye_rect, Codicon::Eye, text_muted());
-                                        let eye_resp = ui.interact(
-                                            eye_rect,
-                                            ui.make_persistent_id((rb_name.as_str(), "remote_mute_toggle")),
-                                            Sense::click(),
-                                        ).on_hover_text(format!("Click to hide remote branch '{rb_name}' from graph"));
-                                        if eye_resp.clicked() {
-                                            requested_action = Some(SidebarAction::ToggleMuteBranch(rb_name.clone()));
-                                        }
+                                        let icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
+                                        paint_codicon(painter, icon_rect, eye_icon, if eye_resp.hovered() { warning() } else { eye_color });
+                                        eye_resp.on_hover_text(eye_tooltip);
                                     }
-
                                     resp.on_hover_text(&rb_name).context_menu(|ui| {
                                         ui.set_min_width(220.0);
                                         if ui.button("✓ Checkout as Local Branch").clicked() {
@@ -1719,6 +1828,7 @@ Push:  {push}"));
                     section_title,
                     state.pull_requests.len(),
                     Some("Refresh pull requests"),
+                    None,
                 );
                 refresh_prs_clicked |= header.add_clicked;
                 prs_title_clicked = header.title_clicked;
@@ -1884,7 +1994,7 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
             }
             let mut submodules_title_clicked = false;
             let mut submodules_header = submodules_collapsing.show_header(ui, |ui| {
-                let header = render_collapsing_section_header(ui, Codicon::Folder, "SUBMODULES", repo.submodules.len(), Some("Add submodule..."));
+                let header = render_collapsing_section_header(ui, Codicon::Folder, "SUBMODULES", repo.submodules.len(), Some("Add submodule..."), None);
                 add_submodule_clicked |= header.add_clicked;
                 submodules_title_clicked = header.title_clicked;
             });
@@ -2063,10 +2173,25 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                 tags_collapsing.set_open(open);
             }
             let mut tags_title_clicked = false;
+            let eye_state = Some((
+                state.hide_tags,
+                "Hide all tags in graph",
+                "Show all tags in graph",
+            ));
             let mut tags_header = tags_collapsing.show_header(ui, |ui| {
-                let header = render_collapsing_section_header(ui, Codicon::Tag, "TAGS", repo.tags.len() + repo.remote_only_tags.len(), Some("Create tag..."));
+                let header = render_collapsing_section_header(
+                    ui,
+                    Codicon::Tag,
+                    "TAGS",
+                    repo.tags.len() + repo.remote_only_tags.len(),
+                    Some("Create tag..."),
+                    eye_state,
+                );
                 add_tag_clicked |= header.add_clicked;
                 tags_title_clicked = header.title_clicked;
+                if header.eye_clicked {
+                    requested_action = Some(SidebarAction::ToggleHideTags);
+                }
             });
             if tags_title_clicked {
                 tags_header.toggle();
@@ -2115,6 +2240,16 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                     let tag_name = t.name.clone();
                     let tag_hash = t.hash.clone();
                     resp.context_menu(|ui| {
+                        if state.hide_tags {
+                            if ui.button("👁 Show Tags in Graph").clicked() {
+                                requested_action = Some(SidebarAction::ToggleHideTags);
+                                ui.close();
+                            }
+                        } else if ui.button("👁 Hide Tags in Graph").clicked() {
+                            requested_action = Some(SidebarAction::ToggleHideTags);
+                            ui.close();
+                        }
+                        ui.separator();
                         ui.set_min_width(200.0);
                         if ui.button("ℹ View Tag Details...").clicked() {
                             requested_action = Some(SidebarAction::ViewTagDetails(tag_name.clone()));
@@ -2238,7 +2373,7 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
             }
             let mut worktrees_title_clicked = false;
             let mut worktrees_header = worktrees_collapsing.show_header(ui, |ui| {
-                let header = render_collapsing_section_header(ui, Codicon::GitFork, "WORKTREES", repo.worktrees.len(), Some("Add worktree..."));
+                let header = render_collapsing_section_header(ui, Codicon::GitFork, "WORKTREES", repo.worktrees.len(), Some("Add worktree..."), None);
                 add_wt_clicked |= header.add_clicked;
                 worktrees_title_clicked = header.title_clicked;
             });
@@ -2394,10 +2529,25 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
         }
         let mut add_stash_clicked = false;
         let mut stashes_title_clicked = false;
+        let eye_state = Some((
+            state.hide_stashes,
+            "Hide all stashes in graph",
+            "Show all stashes in graph",
+        ));
         let mut stashes_header = stashes_collapsing.show_header(ui, |ui| {
-            let header = render_collapsing_section_header(ui, Codicon::Stash, "STASHES", repo.stashes.len(), Some("Stash changes..."));
+            let header = render_collapsing_section_header(
+                ui,
+                Codicon::Stash,
+                "STASHES",
+                repo.stashes.len(),
+                Some("Stash changes..."),
+                eye_state,
+            );
             add_stash_clicked |= header.add_clicked;
             stashes_title_clicked = header.title_clicked;
+            if header.eye_clicked {
+                requested_action = Some(SidebarAction::ToggleHideStashes);
+            }
         });
         if stashes_title_clicked {
             stashes_header.toggle();
@@ -2441,6 +2591,16 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
 
                     resp.context_menu(|ui| {
                         ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(purple()));
+                        if state.hide_stashes {
+                            if ui.button("👁 Show Stashes in Graph").clicked() {
+                                requested_action = Some(SidebarAction::ToggleHideStashes);
+                                ui.close();
+                            }
+                        } else if ui.button("👁 Hide Stashes in Graph").clicked() {
+                            requested_action = Some(SidebarAction::ToggleHideStashes);
+                            ui.close();
+                        }
+                        ui.separator();
                         ui.label(egui::RichText::new(&s.message).font(font_small()).color(text_dim()));
                         ui.separator();
                         if ui.button("📥 Apply Stash (keep in list)").clicked() {
