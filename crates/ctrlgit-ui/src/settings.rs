@@ -3539,11 +3539,29 @@ fn render_forge_account_form(
     );
     ui.add_space(4.0);
 
+    let (host_desc, user_desc, user_placeholder) = match provider {
+        ctrlgit_core::ForgeProvider::AzureDevOps => (
+            "Cloud domain with org (dev.azure.com/my-org) or Azure DevOps Server / TFS URL (http://server:8080/tfs)",
+            "Organization name (cloud) or Collection name (e.g. DefaultCollection)",
+            "organization or collection",
+        ),
+        ctrlgit_core::ForgeProvider::GitLab => (
+            "Domain of the GitLab server (gitlab.com or custom on-premises instance)",
+            "Your GitLab username or group (optional)",
+            "username",
+        ),
+        _ => (
+            "Domain of the forge server (default cloud domain or custom on-premises instance)",
+            "Your account username or organization on this service (optional)",
+            "username",
+        ),
+    };
+
     // Host
     changed |= setting_text_row(
         ui,
         "Host / Server Domain",
-        "Domain of the forge server (default cloud domain or custom on-premises instance)",
+        host_desc,
         &mut account.host,
         default_host,
     );
@@ -3553,9 +3571,9 @@ fn render_forge_account_form(
     changed |= setting_text_row(
         ui,
         "Account Username / Organization",
-        "Your account username or organization name on this service (optional)",
+        user_desc,
         &mut account.username,
-        "username",
+        user_placeholder,
     );
     ui.add_space(4.0);
 
@@ -3635,12 +3653,13 @@ fn render_forge_account_form(
                 state.forge_test_status = None;
                 state.forge_test_rx = Some(rx);
                 let host = if account.host.trim().is_empty() { default_host.to_string() } else { account.host.clone() };
+                let username = account.username.clone();
                 let token = account.token.clone();
                 let ctx = ui.ctx().clone();
                 std::thread::Builder::new()
                     .name("ctrlgit-forge-test".into())
                     .spawn(move || {
-                        let res = ctrlgit_core::forge::test_forge_connection(provider, &host, &token);
+                        let res = ctrlgit_core::forge::test_forge_connection(provider, &host, Some(&username), &token);
                         let _ = tx.send(res);
                         ctx.request_repaint();
                     })

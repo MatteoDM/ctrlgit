@@ -129,23 +129,46 @@ impl Default for IntegrationsConfig {
 impl IntegrationsConfig {
     pub fn token_for_host(&self, host: &str) -> Option<String> {
         let clean = host.trim().to_lowercase();
-        if self.github.enabled && (clean == "github.com" || clean == self.github.host.to_lowercase()) {
+        let clean_domain = clean
+            .strip_prefix("https://")
+            .or_else(|| clean.strip_prefix("http://"))
+            .unwrap_or(&clean)
+            .trim_matches('/')
+            .split('/')
+            .next()
+            .unwrap_or(&clean);
+
+        let matches_host = |cfg_host: &str| -> bool {
+            let ch = cfg_host.trim().to_lowercase();
+            if ch.is_empty() { return false; }
+            let ch_domain = ch
+                .strip_prefix("https://")
+                .or_else(|| ch.strip_prefix("http://"))
+                .unwrap_or(&ch)
+                .trim_matches('/')
+                .split('/')
+                .next()
+                .unwrap_or(&ch);
+            clean == ch || clean_domain == ch_domain || clean.contains(ch_domain) || ch.contains(clean_domain)
+        };
+
+        if self.github.enabled && (clean_domain == "github.com" || matches_host(&self.github.host)) {
             if !self.github.token.trim().is_empty() {
                 return Some(self.github.token.trim().to_string());
             }
         }
-        if self.gitlab.enabled && (clean == "gitlab.com" || clean == self.gitlab.host.to_lowercase() || clean.contains("gitlab")) {
+        if self.gitlab.enabled && (clean_domain == "gitlab.com" || clean_domain.contains("gitlab") || matches_host(&self.gitlab.host)) {
             if !self.gitlab.token.trim().is_empty() {
                 return Some(self.gitlab.token.trim().to_string());
             }
         }
-        if self.azure_devops.enabled && (clean == "dev.azure.com" || clean.contains("visualstudio.com") || clean == self.azure_devops.host.to_lowercase()) {
+        if self.azure_devops.enabled && (clean_domain == "dev.azure.com" || clean_domain.contains("visualstudio.com") || matches_host(&self.azure_devops.host)) {
             if !self.azure_devops.token.trim().is_empty() {
                 return Some(self.azure_devops.token.trim().to_string());
             }
         }
         for custom in &self.custom_hosts {
-            if custom.enabled && clean == custom.host.to_lowercase() && !custom.token.trim().is_empty() {
+            if custom.enabled && matches_host(&custom.host) && !custom.token.trim().is_empty() {
                 return Some(custom.token.trim().to_string());
             }
         }
