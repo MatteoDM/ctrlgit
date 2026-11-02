@@ -533,3 +533,30 @@ Per trasformare CtrlGit nel client Git definitivo per la comunità degli svilupp
     * Aggiornato il test E2E `e2e_forge_pull_requests_listing_and_checkout` in `crates/ctrlgit-ui/src/app/e2e_tests.rs`: verifica il rendering della sidebar con filtro open predefinito (#42 visibile, #101 mergiata filtrata), lo switch a filtro all (#42 e #101 entrambe visibili), la ricerca testuale e il checkout.
     * 100% test superati nell'intero workspace (`cargo test --workspace --locked --no-fail-fast`).
     * Pacchetto release AppImage rigenerato e sincronizzato in `/home/matteo/Downloads/ctrlgit-v0.11.0-linux-x86_64.AppImage`.
+
+* [x] **4.17 Sincronizzazione dello Scorrimento Laterale (Orizzontale) nelle Viste Side-by-Side (Diff Viewer, Compare Stream & 3-Way Merge)**:
+  * **Analisi e Requisiti Utente**:
+    * Nelle viste di confronto affiancato (Side-by-Side / Split diff nel visore centrale dell'Inspector, diff affiancati incorporati nel flusso della Compare View e pannelli Current vs Incoming dell'editor di merge a 3 vie per la risoluzione dei conflitti), lo scorrimento laterale su un lato deve muovere sincronicamente e all'istante anche il lato opposto.
+    * In precedenza, ciascuna colonna calcolava e memorizzava un offset orizzontale indipendente (`diff_scroll_x` per indice di colonna), e la barra di scorrimento laterale aggiornava esclusivamente la propria colonna. Di conseguenza, scorrendo su una riga lunga a sinistra o destra, il codice perdeva l'allineamento visivo orizzontale e l'indentazione tra riga vecchia e riga nuova risultava sfalsata.
+  * **Implementazione nel Visore Diff (`crates/ctrlgit-ui/src/inspector/diff_view.rs`)**:
+    * **Visore Diff Principale (`render_scrolled_diff`)**:
+      * In modalità affiancata (`split && columns.len() >= 2`), la larghezza massima del contenuto viene uniformata su entrambe le colonne in base alla riga più lunga (`max_len = left_len.max(right_len)`).
+      * Introdotto lo stato condiviso persistente `diff_scroll_x_shared` che traccia l'offset orizzontale complessivo.
+      * L'area di intercettazione per lo scorrimento laterale con rotellina del mouse (o touchpad / `Shift`+wheel) viene estesa all'intera larghezza complessiva delle due colonne (`columns[0].left..=columns[1].left + columns[1].width`), rispondendo a gesti effettuati su qualsiasi punto del pannello sinistro o destro.
+      * Il disvelamento del caret da tastiera (frecce o ricerca) mantiene in vista la posizione del cursore e adegua simultaneamente lo scroll condiviso per entrambe le colonne.
+      * L'offset finale viene assegnato e salvato in sincronia su entrambe le colonne.
+    * **Barre di Scorrimento Orizzontale (`paint_slide_bars`)**:
+      * Quando l'utente trascina la barra di scorrimento laterale (thumb) di una colonna o clicca sul suo tracciato, la nuova posizione viene propagata all'istante a tutte le colonne affiancate e memorizzata in `diff_scroll_x_shared`. In questo modo le thumb di entrambi i pannelli scorrono in perfetto parallelismo.
+    * **Diff Incorporati nella Compare View (`render_side_by_side_embedded`)**:
+      * Applicata la medesima logica di sincronizzazione orizzontale anche ai diff affiancati visualizzati nel flusso multi-file della scheda Compare.
+  * **Implementazione nell'Editor Risoluzione Conflitti (`crates/ctrlgit-ui/src/inspector/conflict_merge.rs`)**:
+    * Aggiunto il parametro `apply_x: Option<f32>` a `PaneSpec`.
+    * Aggiunti i campi `needs_pane_sync_x: Option<f32>` e `pane_scroll_x: f32` a `ConflictEditorState`.
+    * In `render_pane`, applicato `scroll.horizontal_scroll_offset(x)` quando è presente un offset orizzontale da sincronizzare.
+    * In `render_panes`, calcolati gli scostamenti orizzontali del pannello Current (`left.x`) e Incoming (`right.x`); il pannello che si è mosso per ultimo guida l'altro, garantendo scorrimento orizzontale a specchio e identica indentazione.
+  * **Verifica & E2E Test Suite**:
+    * Aggiunto il test unitario `side_by_side_horizontal_scrolling_is_synchronized_across_columns` in `diff_view.rs`: verifica che impostando o scorrendo l'offset condiviso entrambe le colonne (left e right) riportino lo stesso identico `scroll_x`.
+    * Aggiunto il test unitario `side_by_side_embedded_horizontal_scrolling_is_synchronized` in `diff_view.rs`: verifica la sincronizzazione laterale nel diff affiancato incorporato.
+    * Aggiunto il test unitario `conflict_merge_horizontal_scroll_is_synchronized_between_panes` in `conflict_merge.rs`: verifica che lo scorrimento orizzontale di un riquadro piloti l'altro pannello al medesimo offset.
+    * Verificata l'integrità dell'intera suite di test del workspace (`cargo test --workspace --locked --no-fail-fast` con 487+ test superati, 100% verde).
+    * Pacchetto release AppImage rigenerato e sincronizzato in `/home/matteo/Downloads/ctrlgit-v0.11.0-linux-x86_64.AppImage`.

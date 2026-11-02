@@ -42,6 +42,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Submodule management in sidebar: add submodule, deinit, and sync.
 - Index flags: inspect and toggle `assume-unchanged` and `skip-worktree` on working tree files.
 - In-place file editor with target line and cursor preservation when transitioning from diffs or blame.
+- Synchronized horizontal scrolling in Side-by-Side diff views: Both panes (base/original and head/modified) in Side-by-Side mode—including the main diff viewer in Inspector, embedded side-by-side diff in Compare view stream, and the 3-way conflict merge editor—now scroll horizontally in exact lockstep. Navigating via trackpad, mouse wheel (or Shift+wheel), keyboard caret revelation, or dragging either pane's horizontal slide bar immediately and synchronously moves both columns, preserving column alignment and indentation readability across both sides.
 - 1-Click Reference Hide/Show (Eye Toggles): Section-level eye icons for `LOCAL`, `REMOTE` (and remote groups), `TAGS`, and `STASHES`, as well as individual 1-click eye icons on each branch, tag, and stash row in the sidebar to instantly hide or show references from the graph canvas in GitKraken style.
 - Cross-Branch Drag and Drop Actions: Dragging any local branch onto a remote branch or remote header opens an intuitive drop menu offering *Push*, *Push and set upstream*, *Force Push with lease*, *Compare*, *Create Pull Request*, and *Rebase*. Dragging a remote branch onto a local branch offers *Fast-Forward*, *Merge*, *Rebase*, and *Compare*. Dragging a remote branch onto the `LOCAL` header creates and checks out the tracking branch.
 - Cloud & Forge Integrations: Dedicated *Settings → Cloud & Forge Integrations* category with full credentials and Personal Access Token (PAT) management for GitHub, GitLab, Azure DevOps, and custom enterprise hosts; live asynchronous connection testing with user feedback; support for on-premise TFS / Azure DevOps Server with custom ports and IIS virtual directories; and self-signed SSL certificate fallback (`-k`).
@@ -62,6 +63,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Reflog and Command Palette results lists now use `show_rows` virtualization and cached filter indices for smooth 60 FPS scrolling and instantaneous response.
 
 ### Fixed
+- Fixed independent horizontal scroll desynchronization in Side-by-Side diff view and 3-way conflict editor, preventing code indentation misalignment when reading long lines.
 - Fixed text overlapping in sidebar row headers when status badges and eye toggle icons coexist.
 - Fixed JSON parse error (`expected value at line 1 column 1`) when connecting to on-premises Azure DevOps Server or TFS behind corporate IIS redirects.
 - Fixed sidebar Pull Request list truncation by introducing explicit status filtering and pagination controls instead of an unindicated 25-item slice.

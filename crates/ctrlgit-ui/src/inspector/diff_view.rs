@@ -2201,27 +2201,59 @@ fn render_scrolled_diff(
 
     if !options.word_wrap {
         let (left_len, right_len) = layout.widths;
-        let lengths = if split { [left_len, right_len] } else { [left_len.max(right_len); 2] };
         let caret = state.view.selection.filter(|_| state.view.reveal).map(|s| (s.side as usize, s.caret));
-        for (index, column) in columns.iter_mut().enumerate() {
-            column.content_w = lengths[index] as f32 * char_w + 20.0;
-            let max_scroll = (column.content_w - column.view_w).max(0.0);
-            let id = ui.make_persistent_id(("diff_scroll_x", mode, index, file_path));
-            let area = Rect::from_x_y_ranges(column.left..=column.left + column.width, full.y_range());
-            let mut scroll_x: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
-            scroll_x -= wheel_scroll_x(ui, area);
+        if split && columns.len() >= 2 {
+            let max_len = left_len.max(right_len);
+            for column in &mut columns {
+                column.content_w = max_len as f32 * char_w + 20.0;
+            }
+            let max_scroll = columns.iter().map(|c| (c.content_w - c.view_w).max(0.0)).fold(0.0, f32::max);
+            let shared_id = ui.make_persistent_id(("diff_scroll_x_shared", mode, file_path));
+            let mut scroll_x: f32 = ui.data(|d| d.get_temp(shared_id))
+                .or_else(|| ui.data(|d| d.get_temp(ui.make_persistent_id(("diff_scroll_x", mode, 0usize, file_path)))))
+                .unwrap_or(0.0);
+            let total_area = Rect::from_x_y_ranges(columns[0].left..=columns[1].left + columns[1].width, full.y_range());
+            scroll_x -= wheel_scroll_x(ui, total_area);
             // Keep a caret moved by the keyboard or the search in view sideways too.
-            if let Some((_, at)) = caret.filter(|(side, _)| *side == index) {
+            if let Some((side, at)) = caret {
                 let text = doc.text(at.line);
                 let x = text[..at.col.min(text.len())].chars().count() as f32 * char_w;
+                let view_w = columns[side.min(columns.len() - 1)].view_w;
                 if x < scroll_x {
                     scroll_x = (x - 40.0).max(0.0);
-                } else if x > scroll_x + column.view_w - 20.0 {
-                    scroll_x = x - column.view_w + 60.0;
+                } else if x > scroll_x + view_w - 20.0 {
+                    scroll_x = x - view_w + 60.0;
                 }
             }
-            column.scroll_x = scroll_x.clamp(0.0, max_scroll);
-            ui.data_mut(|d| d.insert_temp(id, column.scroll_x));
+            let clamped = scroll_x.clamp(0.0, max_scroll);
+            ui.data_mut(|d| d.insert_temp(shared_id, clamped));
+            for (index, column) in columns.iter_mut().enumerate() {
+                column.scroll_x = clamped;
+                let id = ui.make_persistent_id(("diff_scroll_x", mode, index, file_path));
+                ui.data_mut(|d| d.insert_temp(id, clamped));
+            }
+        } else {
+            let lengths = [left_len.max(right_len); 2];
+            for (index, column) in columns.iter_mut().enumerate() {
+                column.content_w = lengths[index.min(lengths.len() - 1)] as f32 * char_w + 20.0;
+                let max_scroll = (column.content_w - column.view_w).max(0.0);
+                let id = ui.make_persistent_id(("diff_scroll_x", mode, index, file_path));
+                let area = Rect::from_x_y_ranges(column.left..=column.left + column.width, full.y_range());
+                let mut scroll_x: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+                scroll_x -= wheel_scroll_x(ui, area);
+                // Keep a caret moved by the keyboard or the search in view sideways too.
+                if let Some((_, at)) = caret.filter(|(side, _)| *side == index) {
+                    let text = doc.text(at.line);
+                    let x = text[..at.col.min(text.len())].chars().count() as f32 * char_w;
+                    if x < scroll_x {
+                        scroll_x = (x - 40.0).max(0.0);
+                    } else if x > scroll_x + column.view_w - 20.0 {
+                        scroll_x = x - column.view_w + 60.0;
+                    }
+                }
+                column.scroll_x = scroll_x.clamp(0.0, max_scroll);
+                ui.data_mut(|d| d.insert_temp(id, column.scroll_x));
+            }
         }
     }
     let show_slides = columns.iter().any(|c| c.content_w > c.view_w);
@@ -2441,6 +2473,8 @@ fn paint_slide_bars(ui: &mut Ui, bar: Rect, columns: &mut [Column], file_path: &
         [bar.left_top(), bar.right_top()],
         Stroke::new(1.0, diff_gutter_sep()),
     );
+    let is_split = columns.len() >= 2;
+    let mut updated_scroll = None;
     for (index, column) in columns.iter_mut().enumerate() {
         let gutter = Rect::from_min_max(pos2(column.left, bar.top()), pos2(column.left + column.gutter, bar.bottom()));
         ui.painter().rect_filled(gutter, CornerRadius::ZERO, diff_gutter_bg());
@@ -2455,8 +2489,18 @@ fn paint_slide_bars(ui: &mut Ui, bar: Rect, columns: &mut [Column], file_path: &
         let track = Rect::from_min_max(pos2(gutter.right(), bar.top()), pos2(column.left + column.width, bar.bottom()));
         let id = ui.make_persistent_id(("diff_slide", mode, index, file_path));
         if slide_bar(ui, id, track, column.view_w, column.content_w, &mut column.scroll_x) {
+            updated_scroll = Some(column.scroll_x);
             let scroll_id = ui.make_persistent_id(("diff_scroll_x", mode, index, file_path));
             ui.data_mut(|d| d.insert_temp(scroll_id, column.scroll_x));
+        }
+    }
+    if let Some(new_scroll) = updated_scroll && is_split {
+        let shared_id = ui.make_persistent_id(("diff_scroll_x_shared", mode, file_path));
+        ui.data_mut(|d| d.insert_temp(shared_id, new_scroll));
+        for (index, col) in columns.iter_mut().enumerate() {
+            col.scroll_x = new_scroll;
+            let scroll_id = ui.make_persistent_id(("diff_scroll_x", mode, index, file_path));
+            ui.data_mut(|d| d.insert_temp(scroll_id, new_scroll));
         }
     }
 }
@@ -2586,17 +2630,28 @@ fn render_side_by_side_embedded(
         forget_cached::<DiffLayout>(ui.ctx(), EMBEDDED_SLOT, embedded_layout_id(text, false));
     }
     let (left_len, right_len) = layout.widths;
-    for (index, (column, len)) in columns.iter_mut().zip([left_len, right_len]).enumerate() {
-        if options.word_wrap {
-            break;
+    if !options.word_wrap && columns.len() >= 2 {
+        let max_len = left_len.max(right_len);
+        let content_w = max_len as f32 * char_w + 20.0;
+        for column in columns.iter_mut() {
+            column.content_w = content_w;
         }
-        column.content_w = len as f32 * char_w + 20.0;
-        let max_scroll = (column.content_w - column.view_w).max(0.0);
-        let id = ui.make_persistent_id(("diff_scroll_x", "embedded", index, file_path));
-        let area = Rect::from_x_y_ranges(column.left..=column.left + column.width, ui.clip_rect().y_range());
-        let scroll_x: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
-        column.scroll_x = (scroll_x - wheel_scroll_x(ui, area)).clamp(0.0, max_scroll);
-        ui.data_mut(|d| d.insert_temp(id, column.scroll_x));
+        let total_area = Rect::from_x_y_ranges(
+            columns[0].left..=columns[1].left + columns[1].width,
+            ui.clip_rect().y_range(),
+        );
+        let shared_id = ui.make_persistent_id(("diff_scroll_x_shared", "embedded", file_path));
+        let max_scroll = columns.iter().map(|c| (c.content_w - c.view_w).max(0.0)).fold(0.0, f32::max);
+        let mut scroll_x: f32 = ui.data(|d| d.get_temp(shared_id))
+            .or_else(|| ui.data(|d| d.get_temp(ui.make_persistent_id(("diff_scroll_x", "embedded", 0usize, file_path)))))
+            .unwrap_or(0.0);
+        scroll_x = (scroll_x - wheel_scroll_x(ui, total_area)).clamp(0.0, max_scroll);
+        ui.data_mut(|d| d.insert_temp(shared_id, scroll_x));
+        for (index, column) in columns.iter_mut().enumerate() {
+            column.scroll_x = scroll_x;
+            let id = ui.make_persistent_id(("diff_scroll_x", "embedded", index, file_path));
+            ui.data_mut(|d| d.insert_temp(id, scroll_x));
+        }
     }
 
     let (rect, _) = ui.allocate_exact_size(vec2(avail_w, layout.height), Sense::hover());
@@ -3448,5 +3503,88 @@ index 1234567..89abcdef 100644
                 assert_eq!(&*layout.inline_ranges(&text, count as u32), &*added, "{line:?} x{count}, trim {trim}");
             }
         }
+    }
+
+    #[test]
+    fn side_by_side_horizontal_scrolling_is_synchronized_across_columns() {
+        let diff: Arc<str> = ("@@ -1,2 +1,2 @@\n-short\n+let very_long_line_for_testing = \"".to_string() + &"x".repeat(300) + &"\";\n").into();
+        let ctx = egui::Context::default();
+        let mut mode = DiffMode::SideBySide;
+        let mut selection = DiffSelectionState::default();
+        let file_path = "src/long.rs";
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            ..Default::default()
+        };
+
+        let mut shared_id = egui::Id::NULL;
+        let mut left_id = egui::Id::NULL;
+        let mut right_id = egui::Id::NULL;
+
+        // Frame 1: Initial layout and scroll state (0.0)
+        let mut output = ctx.run_ui(input.clone(), |ui| {
+            shared_id = ui.make_persistent_id(("diff_scroll_x_shared", "split", file_path));
+            left_id = ui.make_persistent_id(("diff_scroll_x", "split", 0usize, file_path));
+            right_id = ui.make_persistent_id(("diff_scroll_x", "split", 1usize, file_path));
+            render_diff_viewer(ui, &diff, file_path, &mut mode, &mut selection, false, false, DiffViewOptions::default());
+        });
+        output.textures_delta.clear();
+
+        let left_scroll: f32 = ctx.data(|d| d.get_temp(left_id)).unwrap_or(0.0);
+        let right_scroll: f32 = ctx.data(|d| d.get_temp(right_id)).unwrap_or(0.0);
+        assert_eq!(left_scroll, right_scroll);
+
+        // Simulate scrolling horizontally: update shared_id
+        let target_scroll = 150.0;
+        ctx.data_mut(|d| d.insert_temp(shared_id, target_scroll));
+
+        // Frame 2: Render with updated scroll offset
+        let mut output = ctx.run_ui(input, |ui| {
+            render_diff_viewer(ui, &diff, file_path, &mut mode, &mut selection, false, false, DiffViewOptions::default());
+        });
+        output.textures_delta.clear();
+
+        let left_after: f32 = ctx.data(|d| d.get_temp(left_id)).unwrap_or(0.0);
+        let right_after: f32 = ctx.data(|d| d.get_temp(right_id)).unwrap_or(0.0);
+        assert_eq!(left_after, target_scroll, "left column must synchronize to target scroll");
+        assert_eq!(right_after, target_scroll, "right column must synchronize to target scroll");
+        assert_eq!(left_after, right_after, "left and right columns must have identical scroll offset");
+    }
+
+    #[test]
+    fn side_by_side_embedded_horizontal_scrolling_is_synchronized() {
+        let diff: Arc<str> = ("@@ -1,2 +1,2 @@\n-short\n+let very_long_line_for_embedded = \"".to_string() + &"y".repeat(300) + &"\";\n").into();
+        let ctx = egui::Context::default();
+        let file_path = "src/embedded.rs";
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            ..Default::default()
+        };
+
+        let mut shared_id = egui::Id::NULL;
+        let mut left_id = egui::Id::NULL;
+        let mut right_id = egui::Id::NULL;
+
+        let mut output = ctx.run_ui(input.clone(), |ui| {
+            shared_id = ui.make_persistent_id(("diff_scroll_x_shared", "embedded", file_path));
+            left_id = ui.make_persistent_id(("diff_scroll_x", "embedded", 0usize, file_path));
+            right_id = ui.make_persistent_id(("diff_scroll_x", "embedded", 1usize, file_path));
+            render_diff_content(ui, &diff, file_path, DiffMode::SideBySide, DiffViewOptions::default(), None);
+        });
+        output.textures_delta.clear();
+
+        let target_scroll = 120.0;
+        ctx.data_mut(|d| d.insert_temp(shared_id, target_scroll));
+
+        let mut output = ctx.run_ui(input, |ui| {
+            render_diff_content(ui, &diff, file_path, DiffMode::SideBySide, DiffViewOptions::default(), None);
+        });
+        output.textures_delta.clear();
+
+        let left_after: f32 = ctx.data(|d| d.get_temp(left_id)).unwrap_or(0.0);
+        let right_after: f32 = ctx.data(|d| d.get_temp(right_id)).unwrap_or(0.0);
+        assert_eq!(left_after, target_scroll, "embedded left column must synchronize");
+        assert_eq!(right_after, target_scroll, "embedded right column must synchronize");
+        assert_eq!(left_after, right_after, "embedded columns must match exactly");
     }
 }

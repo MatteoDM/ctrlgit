@@ -83,6 +83,8 @@ pub struct ConflictEditorState {
     pending_output_lines: Option<(usize, usize, u8)>,
     needs_pane_sync: Option<f32>,
     pane_scroll_y: f32,
+    needs_pane_sync_x: Option<f32>,
+    pane_scroll_x: f32,
     /// Set until the output editor first draws. Every file shares its id, so the cursor and undo
     /// history the previous file left are dropped then; undo would bring back that file's text.
     fresh_output: bool,
@@ -167,6 +169,8 @@ impl ConflictEditorState {
             pending_output_lines: None,
             needs_pane_sync: None,
             pane_scroll_y: 0.0,
+            needs_pane_sync_x: None,
+            pane_scroll_x: 0.0,
             fresh_output: true,
             conflict_pieces: Vec::new(),
             rows: Arc::from(Vec::new()),
@@ -905,6 +909,7 @@ struct PaneSpec<'a> {
     locked: &'a [bool],
     active: usize,
     apply_y: Option<f32>,
+    apply_x: Option<f32>,
 }
 
 /// A filled button in the style of the merge tool's toolbar ("Take all", "A only", ...).
@@ -1249,6 +1254,7 @@ fn render_panes(
         }
         None => state.needs_pane_sync.take(),
     };
+    let apply_x = state.needs_pane_sync_x.take();
     let active = state.active_conflict;
     let labels = (state.current_label.clone(), state.incoming_label.clone());
 
@@ -1265,6 +1271,7 @@ fn render_panes(
             locked,
             active,
             apply_y,
+            apply_x,
         };
         offsets.0 = render_pane(ui, state, rows, &left, events);
         ui.add_space(CELL_GAP);
@@ -1286,6 +1293,14 @@ fn render_panes(
         state.needs_pane_sync = Some(driver);
     }
     state.pane_scroll_y = driver;
+
+    let previous_x = state.pane_scroll_x;
+    let left_moved_x = (left.x - previous_x).abs() > 0.5;
+    let driver_x = if left_moved_x { left.x } else { right.x };
+    if (left.x - right.x).abs() > 0.5 {
+        state.needs_pane_sync_x = Some(driver_x);
+    }
+    state.pane_scroll_x = driver_x;
 }
 
 fn render_pane(
@@ -1322,6 +1337,9 @@ fn render_pane(
                     .max_height(scroll_height);
                 if let Some(y) = spec.apply_y {
                     scroll = scroll.vertical_scroll_offset(y);
+                }
+                if let Some(x) = spec.apply_x {
+                    scroll = scroll.horizontal_scroll_offset(x);
                 }
                 let output = scroll.show_rows(ui, spec.row_height, rows.len(), |ui, range| {
                     ui.set_min_width(spec.content_width);
@@ -2425,6 +2443,36 @@ n
         assert!(!state.focus_request);
         assert!(state.needs_pane_sync.is_none());
         assert_eq!(state.last_scrolled_conflict, Some(0));
+    }
+
+    #[test]
+    fn conflict_merge_horizontal_scroll_is_synchronized_between_panes() {
+        let long_a = "x".repeat(250);
+        let long_b = "y".repeat(250);
+        let text = format!("a\n<<<<<<< ours\n{long_a}\n=======\n{long_b}\n>>>>>>> theirs\nb\n");
+        let mut state = ConflictEditorState::new("file_long.txt".into(), versions(&text));
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input.clone(), |ui| {
+            render_conflict_merge(ui, &mut state);
+        });
+        output.textures_delta.clear();
+
+        // Simulate horizontal scroll on one pane by setting needs_pane_sync_x
+        state.pane_scroll_x = 100.0;
+        state.needs_pane_sync_x = Some(100.0);
+
+        let mut output = ctx.run_ui(input, |ui| {
+            render_conflict_merge(ui, &mut state);
+        });
+        output.textures_delta.clear();
+
+        // needs_pane_sync_x is consumed and pane_scroll_x is maintained across panes
+        assert!(state.needs_pane_sync_x.is_none());
+        assert_eq!(state.pane_scroll_x, 100.0);
     }
 
     /// `top` lines of context, then `conflicts` one-line conflicts, each after 20 lines of

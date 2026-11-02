@@ -137,6 +137,8 @@ While a diff, a file or its history fills the centre the left sidebar steps asid
 
 **Side by side, a selection shows on both sides.** Selecting lines on one side (by mouse, a click on the line numbers, `Shift` + arrows, or a `Ctrl`+click) marks the rows beside them on the other side too, and the caret's row is framed on both: what *Stage/Discard Selected Lines* take is visible on each side.
 
+**Synchronized Horizontal Scrolling**: In Side-by-Side (Split) mode and in the 3-Way Conflict Merge Editor, lateral (horizontal) scrolling is automatically synchronized between the base and head (or Current and Incoming) panes. Scrolling sideways via mouse wheel (or Shift+wheel), touchpad, keyboard caret movement, or dragging either column's horizontal slide bar immediately and synchronously moves both panes, keeping character indentation and corresponding code lines perfectly aligned across both sides.
+
 **Side by side, lines line up as in VS Code.** Inside a block of replaced lines, a line goes beside its counterpart on the other side, found by comparing the block character by character: a line inserted in the middle of a modified block takes a row of its own, with an empty row on the other side, instead of pushing every following line out of line. Rows are painted edge to edge, and the changed text takes the whole height of its row, so consecutive changes read as one block of colour without lighter lines between them.
 
 ### The File and Its History
