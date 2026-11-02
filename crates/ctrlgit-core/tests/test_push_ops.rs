@@ -291,3 +291,37 @@ fn pull_from_brings_the_branch_the_user_picks() {
     ctrlgit_core::ops::pull_from(me, ctrlgit_core::ops::PullMode::Merge, false, "origin", "--all")
         .expect_err("an option is not a branch");
 }
+
+#[test]
+fn a_branch_dragged_onto_a_remote_branch_is_force_pushed_only_over_what_it_contained() {
+    // `push_branch_to` (a branch dropped on `origin/main`) used a bare `--force-with-lease`,
+    // which the background fetch makes pass: the colleague's commit was deleted.
+    let team = team("drop_lease");
+    let me = team.me.to_str().unwrap();
+    git(&team.me, &["checkout", "-q", "-b", "other"]);
+    git(&team.me, &["checkout", "-q", "main"]);
+    colleague_pushes(&team, "colleague.txt");
+    amend_my_commit(&team);
+    git(&team.me, &["checkout", "-q", "other"]);
+    ctrlgit_core::ops::fetch_in_background(me).expect("background fetch");
+
+    let error = ctrlgit_core::ops::push_branch_to(me, "main", "origin", "main", false, Some("forceWithLease"))
+        .expect_err("the safe force push refuses");
+    assert!(error.to_string().contains("never contained"), "{error}");
+    assert_eq!(remote_log(&team), "colleague work\nbase", "the colleague's commit is still there");
+
+    // A branch rewritten over what it pushed itself goes through, without checking it out.
+    git(&team.me, &["checkout", "-q", "main"]);
+    git(&team.me, &["reset", "-q", "--hard", "origin/main"]);
+    std::fs::write(team.me.join("mine.txt"), "mine\n").expect("write");
+    git(&team.me, &["add", "."]);
+    git(&team.me, &["commit", "-qm", "mine"]);
+    git(&team.me, &["checkout", "-q", "other"]);
+    ctrlgit_core::ops::push_branch_to(me, "main", "origin", "main", false, None).expect("plain push");
+    git(&team.me, &["checkout", "-q", "main"]);
+    git(&team.me, &["commit", "-q", "--amend", "-m", "mine, reworded"]);
+    git(&team.me, &["checkout", "-q", "other"]);
+    ctrlgit_core::ops::push_branch_to(me, "main", "origin", "main", false, Some("forceWithLease"))
+        .expect("safe force push");
+    assert_eq!(git(&team.origin, &["rev-parse", "main"]), git(&team.me, &["rev-parse", "main"]));
+}

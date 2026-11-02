@@ -328,6 +328,8 @@ pub enum JobFollowUp {
     /// A commit: the message box was emptied on click, so a commit git refuses (a hook, no
     /// identity, nothing staged) puts the message back instead of losing it.
     Commit { summary: String, description: String },
+    /// Open this repository: a submodule cloned so that it could be opened.
+    OpenRepository { path: String },
 }
 
 /// What a dialog asks the app to run once it closes, so git never runs on the UI thread.
@@ -847,7 +849,17 @@ pub struct CtrlGitApp {
     pub ai_generating: bool,
     pub ai_commit_tx: crossbeam_channel::Sender<(String, Result<(String, String), String>)>,
     pub ai_commit_rx: crossbeam_channel::Receiver<(String, Result<(String, String), String>)>,
+    /// Signatures of the graph's rows on screen, checked on a thread (`ops::signature_statuses`):
+    /// the repository, the hashes asked and what git answered.
+    signature_tx: crossbeam_channel::Sender<SignatureAnswer>,
+    signature_rx: crossbeam_channel::Receiver<SignatureAnswer>,
+    signature_in_flight: bool,
+    /// The server's Git LFS locks (`git lfs locks`), read on a thread for the locks dialog.
+    lfs_locks_tx: crossbeam_channel::Sender<(String, Result<Vec<ctrlgit_core::ops::LfsLock>, String>)>,
+    lfs_locks_rx: crossbeam_channel::Receiver<(String, Result<Vec<ctrlgit_core::ops::LfsLock>, String>)>,
 }
+
+type SignatureAnswer = (String, Vec<String>, Result<Vec<(String, ctrlgit_core::types::SignatureStatus)>, String>);
 
 pub use ctrlgit_core::CommitSearchQuery;
 
@@ -946,6 +958,8 @@ impl CtrlGitApp {
         let (credentials_forgotten_tx, credentials_forgotten_rx) = unbounded();
         let (pull_requests_tx, pull_requests_rx) = unbounded();
         let (ai_commit_tx, ai_commit_rx) = unbounded();
+        let (signature_tx, signature_rx) = unbounded();
+        let (lfs_locks_tx, lfs_locks_rx) = unbounded();
 
         let clone_dir = if !config.clone_default_folder.trim().is_empty() {
             Some(PathBuf::from(config.clone_default_folder.trim()))
@@ -1173,6 +1187,11 @@ impl CtrlGitApp {
             ai_generating: false,
             ai_commit_tx,
             ai_commit_rx,
+            signature_tx,
+            signature_rx,
+            signature_in_flight: false,
+            lfs_locks_tx,
+            lfs_locks_rx,
         };
 
         if !root_str.is_empty() {
@@ -1565,6 +1584,26 @@ impl CtrlGitApp {
         {
             self.load_pull_requests_async();
         }
+    }
+
+    /// Opens the Git LFS locks dialog once the server answered: `git lfs locks` is a network
+    /// request, never run on the UI thread.
+    pub fn open_lfs_locks(&mut self) {
+        if self.repo_root.is_empty() {
+            return;
+        }
+        self.set_status("Reading Git LFS locks…");
+        let root = self.repo_root.clone();
+        let tx = self.lfs_locks_tx.clone();
+        let repaint = self.repaint.clone();
+        std::thread::Builder::new()
+            .name("ctrlgit-lfs-locks".into())
+            .spawn(move || {
+                let res = ctrlgit_core::ops::lfs_locks(&root).map_err(|e| e.to_string());
+                let _ = tx.send((root, res));
+                repaint.request_repaint();
+            })
+            .ok();
     }
 
     pub fn load_pull_requests_async(&mut self) {
@@ -3053,8 +3092,7 @@ impl CtrlGitApp {
                 self.refresh_state();
             }
             PaletteCommand::ViewLfsLocks => {
-                let locks = ctrlgit_core::ops::get_lfs_state(&self.repo_root).locks;
-                self.prompt_modal = Some(PromptModal::LfsLocks { locks });
+                self.open_lfs_locks();
             }
             PaletteCommand::LfsPrune => {
                 self.queue_local_job("Pruning local Git LFS objects", None, move |root| {
@@ -3922,6 +3960,7 @@ impl CtrlGitApp {
         match follow_up {
             JobFollowUp::Checkout { target } => self.update_submodules_after_checkout(&target),
             JobFollowUp::DeleteBranch { .. } => {}
+            JobFollowUp::OpenRepository { path } => self.open_repository(path),
             JobFollowUp::Undone => self.redo_available = true,
             JobFollowUp::Commit { .. } => {
                 // Amend applies to one commit, as in other GUIs: the next one is a new commit.
@@ -5365,12 +5404,24 @@ impl CtrlGitApp {
                                 self.refresh_state();
                             }
                             SidebarAction::ToggleMuteStash(stash) => {
-                                if self.muted_stashes.contains(&stash) {
-                                    self.muted_stashes.remove(&stash);
-                                    self.set_status(format!("Showing stash '{stash}' in graph"));
+                                // Kept by commit id: `stash@{n}` names another stash after the
+                                // next push or pop.
+                                let name = self
+                                    .repo_state
+                                    .as_ref()
+                                    .and_then(|r| r.stashes.iter().find(|s| s.hash == stash || s.r#ref == stash))
+                                    .map(|s| s.r#ref.clone())
+                                    .unwrap_or_else(|| stash.clone());
+                                let hash = self
+                                    .repo_state
+                                    .as_ref()
+                                    .and_then(|r| r.stashes.iter().find(|s| s.r#ref == stash).map(|s| s.hash.clone()))
+                                    .unwrap_or(stash);
+                                if self.muted_stashes.remove(&hash) {
+                                    self.set_status(format!("Showing stash '{name}' in graph"));
                                 } else {
-                                    self.muted_stashes.insert(stash.clone());
-                                    self.set_status(format!("Hiding stash '{stash}' from graph"));
+                                    self.muted_stashes.insert(hash);
+                                    self.set_status(format!("Hiding stash '{name}' from graph"));
                                 }
                                 self.sidebar_state.muted_stashes = self.muted_stashes.clone();
                                 self.refresh_state();
@@ -5482,19 +5533,21 @@ impl CtrlGitApp {
                                 });
                             }
                             SidebarAction::OpenSubmodule(full_path) => {
-                                let sub_git = std::path::Path::new(&full_path).join(".git");
-                                if !sub_git.exists() {
-                                    self.set_status("Initializing submodule...");
-                                    let rel_str = std::path::Path::new(&full_path)
-                                        .strip_prefix(&self.repo_root)
-                                        .map(|r| r.to_string_lossy().to_string())
-                                        .unwrap_or_else(|_| full_path.clone());
-                                    let _ = update_submodules(&self.repo_root, Some(&[rel_str]), true);
-                                }
                                 if std::path::Path::new(&full_path).join(".git").exists() {
                                     *next_open_repo = Some(full_path);
                                 } else {
-                                    self.set_status(format!("Submodule is not initialized or failed to clone: {}", full_path));
+                                    // Not cloned yet: clone it in the background (it may take a
+                                    // while, and may ask for credentials), then open it.
+                                    let rel_str = std::path::Path::new(&full_path)
+                                        .strip_prefix(&self.repo_root)
+                                        .map(|r| r.to_string_lossy().replace('\\', "/"))
+                                        .unwrap_or_else(|_| full_path.clone());
+                                    let follow_up = Some(JobFollowUp::OpenRepository { path: full_path.clone() });
+                                    self.queue_local_job(&format!("Initializing submodule '{rel_str}'"), follow_up, move |root| {
+                                        update_submodules(root, Some(&[rel_str.clone()]), true)
+                                            .map(|_| format!("Initialized submodule '{rel_str}'"))
+                                            .map_err(|e| format!("Could not initialize submodule '{rel_str}': {e}"))
+                                    });
                                 }
                             }
                             SidebarAction::RevealPath(path) => {
@@ -5650,8 +5703,17 @@ impl CtrlGitApp {
                             SidebarAction::OpenPullRequestsModal => {
                                 self.open_pull_requests_modal();
                             }
+                            SidebarAction::ShowPullRequest(number) => {
+                                self.open_pull_requests_modal();
+                                if let Some(PromptModal::PullRequests { filter, state_filter, .. }) = &mut self.prompt_modal {
+                                    *filter = format!("#{number}");
+                                    *state_filter = "ALL".to_string();
+                                }
+                            }
                             SidebarAction::ViewPullRequestWeb(url) => {
-                                let _ = open::that_detached(&url);
+                                if let Err(e) = open::that_detached(&url) {
+                                    self.set_status(format!("Could not open the browser for {url}: {e}"));
+                                }
                             }
                             SidebarAction::CopyPullRequestUrl(url) => {
                                 ctx.copy_text(url);
@@ -5817,49 +5879,56 @@ impl CtrlGitApp {
         }
     }
 
+    /// Opens the forge's page to create a pull request from `head` into `base` (either may be a
+    /// remote branch, `origin/feature`). The forge is the one of `base`'s remote, then `head`'s,
+    /// then the repository's first forge remote: a fork's pull request goes to `upstream`.
     pub fn create_pull_request_web(&mut self, head: &str, base: &str) {
-        if let Some(repo) = &self.repo_state {
-            let clean_head = ctrlgit_core::ops::split_remote_branch(&repo.remotes, head)
-                .map(|(_, b)| b)
-                .unwrap_or_else(|| head.to_string());
-            let clean_base = ctrlgit_core::ops::split_remote_branch(&repo.remotes, base)
-                .map(|(_, b)| b)
-                .unwrap_or_else(|| base.to_string());
-            let mut forge_info = None;
-            for detail in &repo.remote_details {
-                if let Some(ref url) = detail.fetch_url.as_ref().or(detail.push_url.as_ref()) {
-                    if let Some((provider, host, project)) = ctrlgit_core::forge::parse_forge_url(url) {
-                        forge_info = Some((provider, host, project));
-                        break;
-                    }
+        let Some(repo) = &self.repo_state else {
+            return;
+        };
+        let split = |name: &str| ctrlgit_core::ops::split_remote_branch(&repo.remotes, name);
+        let (base_remote, clean_base) = split(base).map_or((None, base.to_string()), |(r, b)| (Some(r), b));
+        let (head_remote, clean_head) = split(head).map_or((None, head.to_string()), |(r, b)| (Some(r), b));
+        let forge_of = |remote: &ctrlgit_core::types::RemoteDetail| {
+            [&remote.fetch_url, &remote.push_url]
+                .into_iter()
+                .flatten()
+                .find_map(|url| ctrlgit_core::forge::parse_forge_url(url))
+        };
+        let forge_info = [base_remote.as_deref(), head_remote.as_deref(), Some("origin")]
+            .into_iter()
+            .flatten()
+            .find_map(|name| repo.remote_details.iter().find(|d| d.name == name).and_then(forge_of))
+            .or_else(|| repo.remote_details.iter().find_map(forge_of));
+        let Some((provider, host, project)) = forge_info else {
+            self.set_status(format!("No GitHub, GitLab or Azure DevOps remote to open a pull request {clean_head} → {clean_base}"));
+            return;
+        };
+        let q = |s: &str| ctrlgit_core::forge::url_encode_component(s);
+        let path = |s: &str| s.split('/').map(|part| ctrlgit_core::forge::url_encode_component(part)).collect::<Vec<_>>().join("/");
+        let pr_url = match provider {
+            ctrlgit_core::forge::ForgeProvider::GitHub => {
+                format!("https://{host}/{project}/compare/{}...{}?expand=1", path(&clean_base), path(&clean_head))
+            }
+            ctrlgit_core::forge::ForgeProvider::GitLab => format!(
+                "https://{host}/{project}/-/merge_requests/new?merge_request%5Bsource_branch%5D={}&merge_request%5Btarget_branch%5D={}",
+                q(&clean_head),
+                q(&clean_base)
+            ),
+            ctrlgit_core::forge::ForgeProvider::AzureDevOps => {
+                let (org, proj, repo_name) = ctrlgit_core::forge::parse_azure_devops_coords(&project)
+                    .unwrap_or(("".to_string(), "".to_string(), project.clone()));
+                if !org.is_empty() && !proj.is_empty() {
+                    format!("https://{host}/{org}/{proj}/_git/{repo_name}/pullrequestcreate?sourceRef={}&targetRef={}", q(&clean_head), q(&clean_base))
+                } else {
+                    format!("https://{host}/{project}/pullrequestcreate?sourceRef={}&targetRef={}", q(&clean_head), q(&clean_base))
                 }
             }
-            if let Some((provider, host, project)) = forge_info {
-                let pr_url = match provider {
-                    ctrlgit_core::forge::ForgeProvider::GitHub => {
-                        format!("https://{host}/{project}/compare/{clean_base}...{clean_head}?expand=1")
-                    }
-                    ctrlgit_core::forge::ForgeProvider::GitLab => {
-                        format!("https://{host}/{project}/-/merge_requests/new?merge_request[source_branch]={clean_head}&merge_request[target_branch]={clean_base}")
-                    }
-                    ctrlgit_core::forge::ForgeProvider::AzureDevOps => {
-                        let (org, proj, repo) = ctrlgit_core::forge::parse_azure_devops_coords(&project)
-                            .unwrap_or(("".to_string(), "".to_string(), project.clone()));
-                        if !org.is_empty() && !proj.is_empty() {
-                            format!("https://{host}/{org}/{proj}/_git/{repo}/pullrequestcreate?sourceRef={clean_head}&targetRef={clean_base}")
-                        } else {
-                            format!("https://{host}/{project}/pullrequestcreate?sourceRef={clean_head}&targetRef={clean_base}")
-                        }
-                    }
-                    ctrlgit_core::forge::ForgeProvider::None => {
-                        format!("https://{host}/{project}")
-                    }
-                };
-                let _ = open::that_detached(&pr_url);
-                self.set_status(format!("Opened browser for Pull Request: {clean_head} → {clean_base}"));
-            } else {
-                self.set_status(format!("No GitHub/GitLab remote configured for PR: {clean_head} → {clean_base}"));
-            }
+            ctrlgit_core::forge::ForgeProvider::None => format!("https://{host}/{project}"),
+        };
+        match open::that_detached(&pr_url) {
+            Ok(()) => self.set_status(format!("Opened the browser to create a pull request: {clean_head} → {clean_base}")),
+            Err(e) => self.set_status(format!("Could not open the browser for {pr_url}: {e}")),
         }
     }
 
@@ -6548,6 +6617,53 @@ impl eframe::App for CtrlGitApp {
             ctx.request_repaint();
         }
 
+        while let Ok((root, res)) = self.lfs_locks_rx.try_recv() {
+            if root != self.repo_root {
+                continue;
+            }
+            match res {
+                Ok(locks) => {
+                    self.set_status(format!("{} Git LFS lock(s)", locks.len()));
+                    self.prompt_modal = Some(PromptModal::LfsLocks { locks });
+                }
+                Err(e) => self.set_status(format!("Could not read Git LFS locks: {e}")),
+            }
+        }
+
+        while let Ok((root, asked, res)) = self.signature_rx.try_recv() {
+            self.signature_in_flight = false;
+            if root != self.repo_root || self.graph_state.signatures_root != root {
+                continue;
+            }
+            // A failed check is remembered as unsigned, so it is not asked again every frame.
+            let found: HashMap<String, ctrlgit_core::types::SignatureStatus> = res.unwrap_or_default().into_iter().collect();
+            for hash in asked {
+                let status = found.get(&hash).copied().unwrap_or_default();
+                self.graph_state.signatures.insert(hash, status);
+            }
+            ctx.request_repaint();
+        }
+        if !self.signature_in_flight && !self.graph_state.signatures_wanted.is_empty() && !self.repo_root.is_empty() {
+            let mut asked = std::mem::take(&mut self.graph_state.signatures_wanted);
+            // Drawn before the last answer arrived: some may be known by now.
+            asked.retain(|hash| !self.graph_state.signatures.contains_key(hash));
+            asked.sort();
+            asked.dedup();
+            asked.truncate(128);
+            let root = self.repo_root.clone();
+            let tx = self.signature_tx.clone();
+            let repaint = self.repaint.clone();
+            self.signature_in_flight = !asked.is_empty()
+                && std::thread::Builder::new()
+                .name("ctrlgit-signatures".into())
+                .spawn(move || {
+                    let res = ctrlgit_core::ops::signature_statuses(&root, &asked).map_err(|e| e.to_string());
+                    let _ = tx.send((root, asked, res));
+                    repaint.request_repaint();
+                })
+                .is_ok();
+        }
+
         while let Ok((root, provider, res)) = self.pull_requests_rx.try_recv() {
             if root != self.repo_root {
                 continue;
@@ -6919,6 +7035,12 @@ impl eframe::App for CtrlGitApp {
 
         // Keyboard Shortcuts
         let typing = ui.ctx().egui_wants_keyboard_input() || ui.ctx().text_edit_focused();
+        // Arrow keys move through lists only when no dialog, menu or palette has them.
+        let lists_have_keys = !typing
+            && self.prompt_modal.is_none()
+            && !self.command_palette.is_open
+            && !self.clone_repo_modal.is_open
+            && !egui::Popup::is_any_open(&ctx);
         if !typing {
             let alt_up = ui.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowUp));
             let alt_down = ui.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowDown));
@@ -6927,19 +7049,14 @@ impl eframe::App for CtrlGitApp {
             let f7_next = ui.input(|i| !i.modifiers.shift && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::F7));
             let f7_prev = ui.input(|i| i.modifiers.shift && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::F7));
 
-            if self.active_tab == AppTab::Compare {
-                if alt_down || plain_down {
-                    self.compare_step_file(true);
-                } else if alt_up || plain_up {
-                    self.compare_step_file(false);
-                }
-            } else if self.active_tab == AppTab::Settings {
+            // The Compare tab steps through its files itself (`render_compare_view`).
+            if lists_have_keys && self.active_tab == AppTab::Settings {
                 if plain_down {
                     self.step_settings_category(true);
                 } else if plain_up {
                     self.step_settings_category(false);
                 }
-            } else if self.active_tab == AppTab::Graph {
+            } else if lists_have_keys && self.active_tab == AppTab::Graph {
                 let diff_open = self.inspector_state.selected_file.is_some() || self.editor_file_path.is_some();
                 let has_text_caret = self.inspector_state.diff_selection.view.selection.is_some()
                     || self.editor_view.selection.is_some();
@@ -6950,7 +7067,17 @@ impl eframe::App for CtrlGitApp {
                     self.step_inspector_file(true);
                 } else if alt_up {
                     self.step_inspector_file(false);
-                } else if (plain_down || plain_up) && !has_text_caret && (diff_open || self.inspector_hovered) {
+                } else if (plain_down || plain_up)
+                    && !has_text_caret
+                    && !self.diff_history_active
+                    && !self.editor_history_active
+                    && (diff_open || self.inspector_hovered)
+                {
+                    // The file list has the key: the graph under it must not move its selection too.
+                    ui.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+                    });
                     self.step_inspector_file(plain_down);
                 }
             }
@@ -8144,8 +8271,7 @@ impl eframe::App for CtrlGitApp {
                                             });
                                         }
                                         InspectorAction::OpenLfsLocksModal => {
-                                            let locks = ctrlgit_core::ops::get_lfs_state(&self.repo_root).locks;
-                                            self.prompt_modal = Some(PromptModal::LfsLocks { locks });
+                                            self.open_lfs_locks();
                                         }
                                         InspectorAction::StashFilesPrompt(paths) => {
                                             self.prompt_modal = Some(PromptModal::StashSave {
@@ -9140,12 +9266,18 @@ impl eframe::App for CtrlGitApp {
                                     self.refresh_state();
                                 }
                                 GraphAction::ToggleMuteStash(stash) => {
-                                    if self.muted_stashes.contains(&stash) {
-                                        self.muted_stashes.remove(&stash);
-                                        self.set_status(format!("Showing stash '{stash}' in graph"));
+                                    // By commit id, as from the sidebar.
+                                    let name = repo
+                                        .stashes
+                                        .iter()
+                                        .find(|s| s.hash == stash)
+                                        .map(|s| s.r#ref.clone())
+                                        .unwrap_or_else(|| stash.clone());
+                                    if self.muted_stashes.remove(&stash) {
+                                        self.set_status(format!("Showing stash '{name}' in graph"));
                                     } else {
-                                        self.muted_stashes.insert(stash.clone());
-                                        self.set_status(format!("Hiding stash '{stash}' from graph"));
+                                        self.muted_stashes.insert(stash);
+                                        self.set_status(format!("Hiding stash '{name}' from graph"));
                                     }
                                     self.sidebar_state.muted_stashes = self.muted_stashes.clone();
                                     self.refresh_state();

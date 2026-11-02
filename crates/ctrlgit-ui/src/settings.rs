@@ -174,6 +174,9 @@ pub struct SettingsState {
     pub ai_test_rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
     pub lfs_pattern_input: String,
     pub cached_lfs_state: Option<(String, ctrlgit_core::ops::LfsState)>,
+    /// The full LFS state with the server's locks (`git lfs locks` asks the server), read on a
+    /// thread: the page shows the local state until it arrives.
+    pub lfs_state_rx: Option<crossbeam_channel::Receiver<(String, ctrlgit_core::ops::LfsState)>>,
     pub initialized: bool,
 }
 
@@ -212,6 +215,7 @@ impl Default for SettingsState {
             ai_test_rx: None,
             lfs_pattern_input: String::new(),
             cached_lfs_state: None,
+            lfs_state_rx: None,
             initialized: false,
         }
     }
@@ -2417,6 +2421,23 @@ fn render_submodules_worktrees_section(
     changed
 }
 
+/// Shows the repository's LFS patterns at once (`.gitattributes`, no process) and reads the
+/// locks, which ask the server, on a thread.
+fn refresh_lfs_state(state: &mut SettingsState, repo_root: &str, ctx: &egui::Context) {
+    state.cached_lfs_state = Some((repo_root.to_string(), ctrlgit_core::ops::get_lfs_local_state(repo_root)));
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let root = repo_root.to_string();
+    let ctx = ctx.clone();
+    let spawned = std::thread::Builder::new()
+        .name("ctrlgit-lfs-state".into())
+        .spawn(move || {
+            let lfs = ctrlgit_core::ops::get_lfs_state(&root);
+            let _ = tx.send((root, lfs));
+            ctx.request_repaint();
+        });
+    state.lfs_state_rx = spawned.is_ok().then_some(rx);
+}
+
 fn render_git_lfs_section(
     ui: &mut Ui,
     config: &mut CtrlGitConfig,
@@ -2426,8 +2447,16 @@ fn render_git_lfs_section(
 ) -> bool {
     let mut changed = false;
 
+    if let Some(rx) = &state.lfs_state_rx
+        && let Ok((root, lfs)) = rx.try_recv()
+    {
+        state.lfs_state_rx = None;
+        if root == repo_root {
+            state.cached_lfs_state = Some((root, lfs));
+        }
+    }
     if !repo_root.is_empty() && state.cached_lfs_state.as_ref().map(|(r, _)| r.as_str()) != Some(repo_root) {
-        state.cached_lfs_state = Some((repo_root.to_string(), ctrlgit_core::ops::get_lfs_state(repo_root)));
+        refresh_lfs_state(state, repo_root, ui.ctx());
     }
     let local_lfs = state.cached_lfs_state.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
 
@@ -2458,7 +2487,7 @@ fn render_git_lfs_section(
                                 match ctrlgit_core::ops::lfs_install(repo_root) {
                                     Ok(_) => {
                                         state.feedback_message = Some(("Initialized Git LFS in repository".to_string(), Instant::now()));
-                                        state.cached_lfs_state = Some((repo_root.to_string(), ctrlgit_core::ops::get_lfs_state(repo_root)));
+                                        refresh_lfs_state(state, repo_root, ui.ctx());
                                     }
                                     Err(err) => {
                                         state.feedback_message = Some((format!("LFS init failed: {err}"), Instant::now()));
@@ -2577,7 +2606,7 @@ fn render_git_lfs_section(
                             match ctrlgit_core::ops::lfs_untrack(repo_root, &pat) {
                                 Ok(_) => {
                                     state.feedback_message = Some((format!("Untracked '{pat}' from Git LFS"), Instant::now()));
-                                    state.cached_lfs_state = Some((repo_root.to_string(), ctrlgit_core::ops::get_lfs_state(repo_root)));
+                                    refresh_lfs_state(state, repo_root, ui.ctx());
                                 }
                                 Err(err) => {
                                     state.feedback_message = Some((format!("Untrack failed: {err}"), Instant::now()));
@@ -2598,7 +2627,7 @@ fn render_git_lfs_section(
                             match ctrlgit_core::ops::lfs_track(repo_root, &pat) {
                                 Ok(_) => {
                                     state.feedback_message = Some((format!("Tracking '{pat}' in Git LFS (.gitattributes)"), Instant::now()));
-                                    state.cached_lfs_state = Some((repo_root.to_string(), ctrlgit_core::ops::get_lfs_state(repo_root)));
+                                    refresh_lfs_state(state, repo_root, ui.ctx());
                                     state.lfs_pattern_input.clear();
                                 }
                                 Err(err) => {
@@ -2639,7 +2668,7 @@ fn render_git_lfs_section(
                             match ctrlgit_core::ops::lfs_unlock(repo_root, &path, false) {
                                 Ok(_) => {
                                     state.feedback_message = Some((format!("Unlocked '{path}'"), Instant::now()));
-                                    state.cached_lfs_state = Some((repo_root.to_string(), ctrlgit_core::ops::get_lfs_state(repo_root)));
+                                    refresh_lfs_state(state, repo_root, ui.ctx());
                                 }
                                 Err(err) => {
                                     state.feedback_message = Some((format!("Unlock failed: {err}"), Instant::now()));

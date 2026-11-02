@@ -70,6 +70,7 @@ impl SignatureStatus {
         self != Self::None
     }
 
+    /// A valid signature, from a trusted key or not (`G` or `U`); only `Good` is "Verified".
     pub fn is_verified(self) -> bool {
         matches!(self, Self::Good | Self::GoodUntrusted)
     }
@@ -90,8 +91,6 @@ pub struct Commit {
     pub email: String,
     pub date: i64,
     pub subject: String,
-    #[serde(default)]
-    pub signature_status: SignatureStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,8 +102,6 @@ pub struct Row {
     pub date: i64,
     pub subject: String,
     pub graph: GraphRow,
-    #[serde(default)]
-    pub signature_status: SignatureStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -615,7 +612,8 @@ pub struct ReflogEntry {
     pub full_hash: String,
     pub action: String,
     pub message: String,
-    pub relative_date: String,
-    pub iso_date: String,
+    /// When the reference moved (the reflog entry's time, not the commit's), in seconds.
+    pub timestamp: i64,
+    /// Who moved it: the reflog's identity (`%gn`), not the commit's author.
     pub author_name: String,
 }

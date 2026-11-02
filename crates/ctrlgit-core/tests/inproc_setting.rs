@@ -496,3 +496,25 @@ fn git_status_ok(dir: &PathBuf, args: &[&str]) -> String {
         .expect("run git");
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
+
+#[test]
+fn configuration_booleans_go_through_git_when_in_process_reads_are_off() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("ctrlgit_inproc_setting_bool_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create repository");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    git(&dir, &["config", "rerere.enabled", "on"]);
+    let root = dir.to_str().unwrap();
+
+    inproc::set_enabled(true);
+    let in_process = ctrlgit_core::ops::config_bool(root, "rerere.enabled");
+    inproc::set_enabled(false);
+    clear_git_command_log();
+    let with_git = ctrlgit_core::ops::config_bool(root, "rerere.enabled");
+    assert!(ran(&["config", "--type=bool", "rerere.enabled"]), "the setting off asks git");
+    inproc::set_enabled(true);
+    assert_eq!(in_process, Some(true));
+    assert_eq!(with_git, in_process);
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -201,8 +201,8 @@ pub fn render_commit_info(
                 "Cryptographic signature is valid and trusted.",
             ),
             ctrlgit_core::types::SignatureStatus::GoodUntrusted => (
-                "Verified (untrusted key)",
-                success(),
+                "Signed (untrusted key)",
+                text_muted(),
                 Codicon::Lock,
                 "Cryptographic signature is valid, but the key has unknown validity or trust.",
             ),

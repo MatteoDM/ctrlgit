@@ -327,38 +327,65 @@ pub fn detect_repo_forge(root: &str) -> ForgeProvider {
     ForgeProvider::None
 }
 
-/// Retrieves a saved token/password for `host` from CtrlGit's SystemKeychain or active session CredentialCache.
-pub fn get_saved_forge_token(host: &str) -> Option<String> {
-    // 1. Check configured integrations in AppConfig
+/// The first of the environment variables `names` that holds a value.
+fn env_token(names: &[&str]) -> Option<String> {
+    names
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .map(|value| value.trim().to_string())
+        .find(|value| !value.is_empty())
+}
+
+/// The token to send to the `provider` server `host` (a remote's host, maybe with a port): the
+/// account configured for exactly that server in Settings, then the environment variable the
+/// provider's own CLI reads for that server, then the password CtrlGit saved for it in the
+/// system keychain. A token meant for one server is never sent to another: the environment's
+/// `GITHUB_TOKEN` goes to github.com only (`GH_ENTERPRISE_TOKEN` to other GitHub servers, as
+/// `gh` does), `GITLAB_TOKEN` to gitlab.com or the server named by `GITLAB_HOST` or Settings.
+pub fn get_saved_forge_token(provider: ForgeProvider, host: &str) -> Option<String> {
+    let name = crate::config::forge_host_name(host);
+    if name.is_empty() {
+        return None;
+    }
     let cfg = crate::config::load_config();
     if let Some(tok) = cfg.integrations.token_for_host(host) {
         return Some(tok);
     }
 
-    // 2. Check environment variables
-    let host_lower = host.to_lowercase();
-    if host_lower.contains("github") {
-        if let Ok(tok) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
-            let t = tok.trim();
-            if !t.is_empty() { return Some(t.to_string()); }
-        }
-    } else if host_lower.contains("gitlab") {
-        if let Ok(tok) = std::env::var("GITLAB_TOKEN").or_else(|_| std::env::var("GLAB_TOKEN")) {
-            let t = tok.trim();
-            if !t.is_empty() { return Some(t.to_string()); }
-        }
-    } else if host_lower.contains("dev.azure.com") || host_lower.contains("visualstudio.com") {
-        if let Ok(tok) = std::env::var("AZURE_DEVOPS_TOKEN")
-            .or_else(|_| std::env::var("AZURE_DEVOPS_EXT_PAT"))
-            .or_else(|_| std::env::var("AZ_TOKEN"))
+    let configured = |account_host: &str| {
+        let configured = crate::config::forge_host_name(account_host);
+        !configured.is_empty() && configured == name
+    };
+    let from_env = match provider {
+        ForgeProvider::GitHub if name == "github.com" => env_token(&["GH_TOKEN", "GITHUB_TOKEN"]),
+        ForgeProvider::GitHub => env_token(&["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]),
+        ForgeProvider::GitLab
+            if name == "gitlab.com"
+                || configured(&cfg.integrations.gitlab.host)
+                || std::env::var("GITLAB_HOST").is_ok_and(|h| configured(&h)) =>
         {
-            let t = tok.trim();
-            if !t.is_empty() { return Some(t.to_string()); }
+            env_token(&["GITLAB_TOKEN", "GLAB_TOKEN"])
         }
+        ForgeProvider::AzureDevOps
+            if name == "dev.azure.com"
+                || name.ends_with(".visualstudio.com")
+                || configured(&cfg.integrations.azure_devops.host) =>
+        {
+            env_token(&["AZURE_DEVOPS_EXT_PAT", "AZURE_DEVOPS_TOKEN"])
+        }
+        _ => None,
+    };
+    if from_env.is_some() {
+        return from_env;
     }
 
-    // 3. Fallback to SystemKeychain / session CredentialCache
-    let query = format!("protocol=https\nhost={host}\n\n");
+    // The password CtrlGit's credential helper saved for this server's HTTPS remotes; git
+    // names the server with its port, when there is one.
+    let lower = host.trim().to_lowercase();
+    let authority = lower.split_once("://").map_or(lower.as_str(), |(_, rest)| rest);
+    let authority = authority.split('/').next().unwrap_or(authority);
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let query = format!("protocol=https\nhost={host_port}\n\n");
     let mut cache = crate::credential_cache::CredentialCache::default();
     if let Some(ans) = cache.handle("get", &query, Some(&crate::credential_cache::SystemKeychain)) {
         for line in ans.lines() {
@@ -371,6 +398,12 @@ pub fn get_saved_forge_token(host: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// `value` percent-encoded for a URL's path segment or query value: everything but
+/// `A-Z a-z 0-9 - _ . ~`.
+pub fn url_encode_component(value: &str) -> String {
+    url_encode_project_path(value)
 }
 
 fn url_encode_project_path(project_path: &str) -> String {
@@ -538,32 +571,97 @@ pub fn format_http_or_html_error(
     }
 }
 
-pub fn run_forge_curl(
+/// `value` quoted for a curl config file, where `\\`, `\"`, `\t`, `\n`, `\r` and `\v` are the
+/// escapes read inside double quotes.
+fn curl_config_quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\u{0b}' => out.push_str("\\v"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The curl config file of one request: what [`curl_request`] writes to curl's standard input.
+fn curl_config(
     url: &str,
     headers: &[(&str, &str)],
-    insecure: bool,
+    body: Option<&str>,
+    follow_redirects: bool,
+    timeout_secs: u32,
+) -> String {
+    let mut config = String::from("silent\nshow-error\n");
+    if follow_redirects {
+        config.push_str("location\n");
+    }
+    config.push_str(&format!("max-time = \"{timeout_secs}\"\n"));
+    config.push_str(&format!("write-out = {}\n", curl_config_quote("\n%{http_code}\n%{url_effective}")));
+    config.push_str(&format!("url = {}\n", curl_config_quote(url)));
+    for (name, value) in headers {
+        config.push_str(&format!("header = {}\n", curl_config_quote(&format!("{name}: {value}"))));
+    }
+    if let Some(body) = body {
+        config.push_str(&format!("data-binary = {}\n", curl_config_quote(body)));
+    }
+    config
+}
+
+/// One HTTP request with curl: a `GET`, or a `POST` of `body`. The URL (an API key may be in
+/// its query), the headers (tokens) and the body reach curl on its standard input
+/// (`--config -`), never on its command line, which any user of the machine can read (`ps`,
+/// the task manager). The server's certificate is always checked: a token is never sent to a
+/// server curl does not trust. Returns the body, the HTTP status and the URL that answered.
+pub fn curl_request(
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+    follow_redirects: bool,
+    timeout_secs: u32,
 ) -> Result<(Vec<u8>, u16, String), String> {
+    use std::io::Write;
     let curl_bin = find_cli_binary("curl").unwrap_or_else(|| PathBuf::from("curl"));
     let mut cmd = Command::new(&curl_bin);
     crate::git::exec::hide_console_window(&mut cmd);
-    cmd.stdin(Stdio::null());
-    cmd.args(["-sS", "-L", "--max-time", "12", "-w", "\n%{http_code}\n%{url_effective}"]);
-    if insecure {
-        cmd.arg("-k");
+    cmd.args(["--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("Failed to run curl: {e}"))?;
+    let config = curl_config(url, headers, body, follow_redirects, timeout_secs);
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(config.as_bytes())
+            .map_err(|e| format!("Failed to pass the request to curl: {e}"))?;
     }
-    for (k, v) in headers {
-        cmd.args(["-H", &format!("{k}: {v}")]);
-    }
-    cmd.arg(url);
-
-    let output = cmd.output().map_err(|e| format!("Failed to run curl: {e}"))?;
+    let output = child.wait_with_output().map_err(|e| format!("Failed to run curl: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if stderr.to_lowercase().contains("certificate") {
+            return Err(format!(
+                "{stderr}. The server's certificate is not trusted: add your organization's \
+                 certificate authority to the system's trusted certificates (or point \
+                 CURL_CA_BUNDLE to it)."
+            ));
+        }
         return Err(if stderr.is_empty() { "HTTP request failed".into() } else { stderr });
     }
 
     let (body, status, eff_url) = split_curl_stdout(&output.stdout);
     Ok((body.to_vec(), status, eff_url))
+}
+
+/// A `GET` of a forge's REST API, following redirects.
+pub fn run_forge_curl(url: &str, headers: &[(&str, &str)]) -> Result<(Vec<u8>, u16, String), String> {
+    curl_request(url, headers, None, true, 12)
 }
 
 fn fetch_github_prs_via_rest(
@@ -584,13 +682,7 @@ fn fetch_github_prs_via_rest(
     };
     let url = format!("{api_base}/repos/{project_path}/pulls?state={rest_state}&per_page=50");
 
-    let env_token = std::env::var("GITHUB_TOKEN")
-        .ok()
-        .or_else(|| std::env::var("GH_TOKEN").ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| get_saved_forge_token(&host_port))
-        .or_else(|| get_saved_forge_token(host));
+    let env_token = get_saved_forge_token(ForgeProvider::GitHub, host);
 
     let run_curl_gh = |token: Option<&str>| -> Result<(Vec<u8>, u16, String), String> {
         let mut headers = vec![
@@ -603,13 +695,7 @@ fn fetch_github_prs_via_rest(
             headers.push(("Authorization", &tok_str));
         }
 
-        match run_forge_curl(&url, &headers, false) {
-            Ok(res) => Ok(res),
-            Err(err) if err.contains("SSL certificate") || err.contains("certificate") => {
-                run_forge_curl(&url, &headers, true)
-            }
-            Err(e) => Err(e),
-        }
+        run_forge_curl(&url, &headers)
     };
 
     let (body, status, eff_url) = if let Some(ref tok) = env_token {
@@ -642,18 +728,12 @@ fn fetch_gitlab_mrs_via_rest(
         _ => "opened",
     };
     let encoded_proj = url_encode_project_path(project_path);
-    let (_, host_port, _, base_url) = normalize_forge_endpoint(host, "gitlab.com");
+    let (_, _, _, base_url) = normalize_forge_endpoint(host, "gitlab.com");
     let url = format!(
         "{base_url}/api/v4/projects/{encoded_proj}/merge_requests?state={glab_state}&per_page=50"
     );
 
-    let env_token = std::env::var("GITLAB_TOKEN")
-        .ok()
-        .or_else(|| std::env::var("GLAB_TOKEN").ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| get_saved_forge_token(&host_port))
-        .or_else(|| get_saved_forge_token(host));
+    let env_token = get_saved_forge_token(ForgeProvider::GitLab, host);
 
     let run_curl_gl = |token: Option<&str>| -> Result<(Vec<u8>, u16, String), String> {
         let mut headers = vec![
@@ -666,13 +746,7 @@ fn fetch_gitlab_mrs_via_rest(
             headers.push(("PRIVATE-TOKEN", &tok_str));
         }
 
-        match run_forge_curl(&url, &headers, false) {
-            Ok(res) => Ok(res),
-            Err(err) if err.contains("SSL certificate") || err.contains("certificate") => {
-                run_forge_curl(&url, &headers, true)
-            }
-            Err(e) => Err(e),
-        }
+        run_forge_curl(&url, &headers)
     };
 
     let (body, status, eff_url) = if let Some(ref tok) = env_token {
@@ -726,15 +800,7 @@ pub fn test_forge_connection(
                 ("Authorization", bearer_str.as_str()),
             ];
 
-            let mut used_insecure = false;
-            let (body, status, eff_url) = match run_forge_curl(&url, &headers, false) {
-                Ok(res) => res,
-                Err(err) if err.contains("SSL certificate") || err.contains("certificate") => {
-                    used_insecure = true;
-                    run_forge_curl(&url, &headers, true)?
-                }
-                Err(e) => return Err(e),
-            };
+            let (body, status, eff_url) = run_forge_curl(&url, &headers)?;
 
             if is_html_response(&body) || status >= 400 {
                 return Err(format_http_or_html_error("GitHub", status, &eff_url, &body));
@@ -747,11 +813,10 @@ pub fn test_forge_connection(
             }
             let login = val.get("login").and_then(|l| l.as_str()).unwrap_or("authenticated user");
             let name = val.get("name").and_then(|n| n.as_str());
-            let ssl_note = if used_insecure { " (self-signed SSL cert accepted)" } else { "" };
             if let Some(display_name) = name {
-                Ok(format!("Connected as @{login} ({display_name}){ssl_note}"))
+                Ok(format!("Connected as @{login} ({display_name})"))
             } else {
-                Ok(format!("Connected as @{login}{ssl_note}"))
+                Ok(format!("Connected as @{login}"))
             }
         }
         ForgeProvider::GitLab => {
@@ -763,15 +828,7 @@ pub fn test_forge_connection(
                 ("PRIVATE-TOKEN", clean_token),
             ];
 
-            let mut used_insecure = false;
-            let mut res = match run_forge_curl(&url, &headers, false) {
-                Ok(r) => r,
-                Err(err) if err.contains("SSL certificate") || err.contains("certificate") => {
-                    used_insecure = true;
-                    run_forge_curl(&url, &headers, true)?
-                }
-                Err(e) => return Err(e),
-            };
+            let mut res = run_forge_curl(&url, &headers)?;
 
             // If 401 with PRIVATE-TOKEN, retry with Bearer token (supports OAuth / project access tokens)
             if res.1 == 401 {
@@ -781,7 +838,7 @@ pub fn test_forge_connection(
                     ("User-Agent", "CtrlGit"),
                     ("Authorization", &bearer_hdr),
                 ];
-                if let Ok(retry_res) = run_forge_curl(&url, &headers, used_insecure) {
+                if let Ok(retry_res) = run_forge_curl(&url, &headers) {
                     if retry_res.1 < 400 && !is_html_response(&retry_res.0) {
                         res = retry_res;
                     }
@@ -800,11 +857,10 @@ pub fn test_forge_connection(
             }
             let username = val.get("username").and_then(|u| u.as_str()).unwrap_or("authenticated user");
             let name = val.get("name").and_then(|n| n.as_str());
-            let ssl_note = if used_insecure { " (self-signed SSL cert accepted)" } else { "" };
             if let Some(display_name) = name {
-                Ok(format!("Connected as @{username} ({display_name}){ssl_note}"))
+                Ok(format!("Connected as @{username} ({display_name})"))
             } else {
-                Ok(format!("Connected as @{username}{ssl_note}"))
+                Ok(format!("Connected as @{username}"))
             }
         }
         ForgeProvider::AzureDevOps => {
@@ -851,21 +907,10 @@ pub fn test_forge_connection(
             ];
 
             let mut last_err = None;
-            let mut used_insecure = false;
 
             for candidate_url in &candidates {
-                let res = match run_forge_curl(candidate_url, &headers, false) {
+                let res = match run_forge_curl(candidate_url, &headers) {
                     Ok(r) => r,
-                    Err(err) if err.contains("SSL certificate") || err.contains("certificate") => {
-                        used_insecure = true;
-                        match run_forge_curl(candidate_url, &headers, true) {
-                            Ok(r) => r,
-                            Err(e) => {
-                                last_err = Some(e);
-                                continue;
-                            }
-                        }
-                    }
                     Err(e) => {
                         last_err = Some(e);
                         continue;
@@ -896,11 +941,10 @@ pub fn test_forge_connection(
                         })
                         .and_then(|n| n.as_str());
 
-                    let ssl_note = if used_insecure { " (self-signed SSL cert accepted)" } else { "" };
-                    if let Some(name) = user_name {
-                        return Ok(format!("Connected to Azure DevOps as {name}{ssl_note}"));
+                            if let Some(name) = user_name {
+                        return Ok(format!("Connected to Azure DevOps as {name}"));
                     } else {
-                        return Ok(format!("Connected to Azure DevOps successfully{ssl_note}"));
+                        return Ok(format!("Connected to Azure DevOps successfully"));
                     }
                 } else {
                     last_err = Some("Azure DevOps returned an unparseable response".to_string());
@@ -941,8 +985,7 @@ fn fetch_azure_devops_prs_via_rest(
         "{scheme}://{host_port}/{full_prefix}/_apis/git/repositories/{repo}/pullrequests?searchCriteria.status={az_state}&api-version=6.0"
     );
 
-    let token = get_saved_forge_token(&host_port)
-        .or_else(|| get_saved_forge_token(host));
+    let token = get_saved_forge_token(ForgeProvider::AzureDevOps, host);
 
     let mut headers = vec![
         ("Accept", "application/json"),
@@ -954,13 +997,7 @@ fn fetch_azure_devops_prs_via_rest(
         headers.push(("Authorization", &b64_token));
     }
 
-    let (body, status, eff_url) = match run_forge_curl(&url, &headers, false) {
-        Ok(res) => res,
-        Err(err) if err.contains("SSL certificate") || err.contains("certificate") => {
-            run_forge_curl(&url, &headers, true)?
-        }
-        Err(e) => return Err(e),
-    };
+    let (body, status, eff_url) = run_forge_curl(&url, &headers)?;
 
     if is_html_response(&body) || status >= 400 {
         return Err(format_http_or_html_error("Azure DevOps", status, &eff_url, &body));
@@ -1174,9 +1211,26 @@ pub fn checkout_pull_request(
         ForgeProvider::None => return Err("No supported forge provider".to_string()),
     };
 
-    crate::git::exec::git_exec(root, &["fetch", &remote_name, &refspec])
-        .map_err(|e| format!("Failed to fetch {refspec} from '{remote_name}': {e}"))?;
-    crate::git::exec::git_exec(root, &["checkout", "-B", &local_branch, "FETCH_HEAD"])
+    // The pull request's branch is created, or moved forward, like `git fetch` moves a branch:
+    // never reset over commits made on it here (what `checkout -B` would do).
+    let current = crate::git::gitdir::read_head_branch(Path::new(root));
+    if current.as_deref() == Some(local_branch.as_str()) {
+        crate::git::exec::git_exec(root, &["fetch", &remote_name, &refspec])
+            .map_err(|e| format!("Failed to fetch {refspec} from '{remote_name}': {e}"))?;
+        crate::git::exec::git_exec(root, &["merge", "--ff-only", "FETCH_HEAD"]).map_err(|e| {
+            format!("'{local_branch}' has commits the pull request does not have, so it was not updated: {e}")
+        })?;
+        return Ok(format!("Updated '{local_branch}' from {remote_name}"));
+    }
+    let into_branch = format!("{refspec}:refs/heads/{local_branch}");
+    crate::git::exec::git_exec(root, &["fetch", &remote_name, &into_branch]).map_err(|e| {
+        if e.to_string().contains("non-fast-forward") || e.to_string().contains("rejected") {
+            format!("'{local_branch}' already exists with commits the pull request does not have; rename or delete it first.")
+        } else {
+            format!("Failed to fetch {refspec} from '{remote_name}': {e}")
+        }
+    })?;
+    crate::ops::checkout(root, &local_branch)
         .map_err(|e| format!("Failed to checkout branch '{local_branch}': {e}"))?;
 
     Ok(format!("Checked out '{local_branch}' from {remote_name}"))
@@ -1445,6 +1499,24 @@ pub fn parse_azure_devops_pr_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_reaches_curl_as_a_config_with_its_secrets_quoted() {
+        let config = curl_config(
+            "https://api.example.com/x?key=s\"e cret",
+            &[("Authorization", "Bearer tok\\en")],
+            Some("{\"a\":\"line\\nnext\"}"),
+            true,
+            12,
+        );
+        assert!(config.contains("location\n"), "{config}");
+        assert!(config.contains("max-time = \"12\"\n"), "{config}");
+        assert!(config.contains("url = \"https://api.example.com/x?key=s\\\"e cret\"\n"), "{config}");
+        assert!(config.contains("header = \"Authorization: Bearer tok\\\\en\"\n"), "{config}");
+        assert!(config.contains("data-binary = \"{\\\"a\\\":\\\"line\\\\nnext\\\"}\"\n"), "{config}");
+        assert!(config.contains("write-out = \"\\n%{http_code}\\n%{url_effective}\"\n"), "{config}");
+        assert!(!curl_config("u", &[], None, false, 5).contains("location"));
+    }
 
     #[test]
     fn test_detect_forge_provider_and_parse_url() {

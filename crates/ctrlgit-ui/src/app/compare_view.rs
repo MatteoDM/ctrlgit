@@ -650,8 +650,8 @@ impl CtrlGitApp {
     pub(super) fn render_compare_view(&mut self, ui: &mut egui::Ui) {
         let mut run_compare = false;
 
-        let typing = ui.ctx().text_edit_focused();
-        if !typing {
+        let typing = ui.ctx().egui_wants_keyboard_input() || ui.ctx().text_edit_focused();
+        if !typing && self.prompt_modal.is_none() && !self.command_palette.is_open && !egui::Popup::is_any_open(ui.ctx()) {
             let (step_up, step_down) = ui.input(|i| {
                 (
                     (i.modifiers.is_none() || i.modifiers.alt) && i.key_pressed(egui::Key::ArrowUp),

@@ -1006,6 +1006,42 @@ submodule, sotto `.git/worktrees/<nome>/modules`), quindi inutilizzabile per un 
 (riferimento, poi branch, poi cartella `<repo>.worktrees/<nome>`) con in più il clone ricorsivo
 dei submodule, attivabile nel dialogo.
 
+### 29. Revisione delle funzioni aggiunte dopo la 0.11.0
+
+**Dove**: `ops::apply_patch`/`check_patch`/`am_patch`, `ops::push_branch_to`,
+`ops::create_fixup_commit`/`create_squash_commit`, `forge::checkout_pull_request`,
+`ops::read_reflog`, `ops::signature_statuses`, `config::IntegrationsConfig::token_for_host`,
+`forge::curl_request`.
+
+- `git apply --3way` scrive "Applied patch to 'f' cleanly." su stderr con exit 0; gli avvisi di
+  spazi finali anche: un stderr non vuoto era trattato come errore. Ora decide l'exit status.
+  Test: `a_patch_git_applies_with_warnings_or_three_way_is_reported_applied`.
+- Il push da drag & drop usava un `--force-with-lease` nudo (punto 3). Ora passa da
+  `lease_on_integrated_tip` con il ref remoto scelto. Test:
+  `a_branch_dragged_onto_a_remote_branch_is_force_pushed_only_over_what_it_contained`.
+- `fixup!`/`squash!` usavano `--no-verify` e `-a` quando nulla era in stage: ora come
+  `git commit --fixup` (lo stage, con gli hook). Test:
+  `a_fixup_commit_takes_the_staged_changes_and_runs_the_hooks`.
+- Il checkout di una PR senza `gh` faceva `checkout -B pr-<n>`, perdendo i commit locali su quel
+  branch: ora `fetch <remote> refs/pull/<n>/head:refs/heads/pr-<n>` (rifiuta un non fast-forward)
+  o `merge --ff-only` se è il branch attivo. Test:
+  `checking_out_a_pull_request_never_resets_a_local_branch_of_the_same_name`.
+- Il reflog mostrava `%cr`/`%an` del commit invece dell'ora e dell'identità della voce: ora
+  `--date=unix` con `%gd` e `%gn`. Test:
+  `the_reflog_shows_when_the_reference_moved_not_when_the_commit_was_made`.
+- Badge firme: la lettura in-process segnava *Good* ogni commit con un header `gpgsig`, la CLI
+  eseguiva `%G?` (gpg) su tutta la storia a ogni refresh. Ora git verifica solo i commit firmati
+  visibili; `U` (chiave non fidata) non è *Verified*. Test:
+  `the_graph_badges_come_from_verifying_only_the_signed_commits`.
+- Token delle forge: il confronto per sottostringa mandava il token a host come
+  `github.com.example.net`; il fallback `curl -k` lo mandava a server con certificato non
+  valido; i token erano sulla riga di comando di curl. Test:
+  `a_forge_token_is_given_only_to_the_server_it_was_saved_for`,
+  `a_request_reaches_curl_as_a_config_with_its_secrets_quoted`.
+
+**Resta aperto**: i token delle forge e la chiave API dell'assistente AI sono ancora salvati in
+chiaro in `config.json` invece che nel portachiavi del sistema (regola *Credentials*).
+
 ---
 
 ## Verificato e corretto

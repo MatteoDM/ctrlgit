@@ -182,6 +182,14 @@ fn render_hex_stats_bar(ui: &mut Ui, _file_path: &str, stats: &HexDiffResult) {
             format!("{old_str} → {new_str} ({delta_sign}{delta_str})")
         };
         render_chip(ui, &size_label, bg_secondary(), text_secondary());
+        if stats.truncated {
+            render_chip(
+                ui,
+                &format!("Showing the first {}", format_byte_size(ctrlgit_core::hex_diff::HEX_DIFF_MAX_BYTES)),
+                bg_secondary(),
+                warning(),
+            );
+        }
 
         // Byte differences badges
         if stats.modified_bytes > 0 {

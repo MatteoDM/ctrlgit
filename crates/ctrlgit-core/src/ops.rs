@@ -211,9 +211,17 @@ pub fn push_branch_to(
     if set_upstream {
         args.push("--set-upstream");
     }
+    // Never a bare `--force-with-lease`: the background fetch moves the remote-tracking branch,
+    // which would make it always pass (see `lease_on_integrated_tip`).
+    let lease;
     match force {
         Some("force") | Some("--force") => args.push("--force"),
-        Some("forceWithLease") | Some("--force-with-lease") => args.push("--force-with-lease"),
+        Some("forceWithLease") | Some("--force-with-lease") => {
+            let tracking = format!("refs/remotes/{remote}/{remote_branch}");
+            let remote_ref = format!("refs/heads/{remote_branch}");
+            lease = lease_on_integrated_tip(root, local_branch, &tracking, Some(&remote_ref))?;
+            args.push(lease.as_str());
+        }
         _ => {}
     }
     args.extend([remote, refspec.as_str()]);
@@ -255,7 +263,7 @@ pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
     let upstream_ref = upstream_ref.trim();
     if !upstream_ref.is_empty() {
         if with_lease {
-            force_args = vec![lease_on_integrated_tip(root, &branch, upstream_ref)?];
+            force_args = vec![lease_on_integrated_tip(root, &branch, upstream_ref, None)?];
         }
         let mut args = vec!["push"];
         args.extend(force_args.iter().map(String::as_str));
@@ -324,7 +332,10 @@ pub fn tag_remote(root: &str) -> AppResult<String> {
 /// A bare `--force-with-lease` only compares the remote with `origin/main`, which every fetch
 /// moves — the background fetch included — so it would overwrite commits the user never saw.
 /// This is what git's `--force-if-includes` checks, done here so it works with any git version.
-fn lease_on_integrated_tip(root: &str, branch: &str, upstream_ref: &str) -> AppResult<String> {
+///
+/// `remote_ref` is the branch on the remote the lease is on; `None` is the branch's upstream
+/// (`branch.<name>.merge`).
+fn lease_on_integrated_tip(root: &str, branch: &str, upstream_ref: &str, remote_ref: Option<&str>) -> AppResult<String> {
     let Ok(tip) = git_exec(root, &["rev-parse", "--verify", "--quiet", &format!("{upstream_ref}^{{commit}}")]) else {
         // No remote-tracking branch yet: there is nothing on the remote to protect.
         return Ok("--force-with-lease".to_string());
@@ -358,9 +369,12 @@ fn lease_on_integrated_tip(root: &str, branch: &str, upstream_ref: &str) -> AppR
              Force (--force) if they must go."
         )));
     }
-    let remote_ref = git_exec(root, &["config", "--get", &format!("branch.{branch}.merge")])
-        .map(|merge| merge.trim().to_string())
-        .unwrap_or_else(|_| local.clone());
+    let remote_ref = match remote_ref {
+        Some(remote_ref) => remote_ref.to_string(),
+        None => git_exec(root, &["config", "--get", &format!("branch.{branch}.merge")])
+            .map(|merge| merge.trim().to_string())
+            .unwrap_or_else(|_| local.clone()),
+    };
     Ok(format!("--force-with-lease={remote_ref}:{tip}"))
 }
 
@@ -633,6 +647,44 @@ pub fn read_tag_detail(root: &str, tag_name: &str) -> AppResult<TagDetail> {
         signature_signer,
         signature_key,
     })
+}
+
+/// Whether each of `hashes` is signed and how its signature verifies (`%G?`, checked by git
+/// with gpg or ssh-keygen as configured): one `git log --no-walk` for all of them. Checking a
+/// signature starts a process per signed commit, which is why the graph asks only for the rows
+/// on screen instead of the whole history.
+pub fn signature_statuses(root: &str, hashes: &[String]) -> AppResult<Vec<(String, SignatureStatus)>> {
+    // Unsigned commits are known in process: only the signed ones reach git.
+    let signed: Vec<String>;
+    let mut answers = Vec::new();
+    let hashes = if crate::git::inproc::enabled()
+        && let Ok(flags) = crate::git::inproc::signed_commits(root, hashes)
+    {
+        signed = hashes
+            .iter()
+            .zip(flags)
+            .filter_map(|(hash, is_signed)| {
+                if !is_signed {
+                    answers.push((hash.clone(), SignatureStatus::None));
+                }
+                is_signed.then(|| hash.clone())
+            })
+            .collect();
+        &signed[..]
+    } else {
+        hashes
+    };
+    if hashes.is_empty() {
+        return Ok(answers);
+    }
+    let mut input = hashes.join("\n");
+    input.push('\n');
+    let out = git_exec_stdin(root, &["log", "--no-walk=unsorted", "--stdin", "--format=%H%x1f%G?"], &input)?;
+    answers.extend(out.lines().filter_map(|line| {
+        let (hash, flag) = line.split_once('\x1f')?;
+        Some((hash.trim().to_string(), SignatureStatus::from_flag(flag.chars().next().unwrap_or('N'))))
+    }));
+    Ok(answers)
 }
 
 fn parse_verify_tag_output(output: &str) -> (Option<String>, Option<String>) {
@@ -1219,14 +1271,7 @@ fn merge_side_labels(root: &str) -> (String, String) {
 /// `message` replaces the message of the commit being replayed: git reads it from
 /// `rebase-merge/message` (rebase) or `MERGE_MSG` (cherry-pick, revert) when continuing.
 pub fn continue_operation(root: &str, kind: &str, message: Option<&str>) -> AppResult<()> {
-    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root)).map(|d| d.git_dir);
-    let is_am = kind == "am"
-        || (kind == "rebase"
-            && git_dir.as_ref().is_some_and(|d| {
-                d.join("rebase-apply/applying").exists()
-                    || (!d.join("rebase-apply/rebasing").exists() && d.join("rebase-apply").exists())
-            }));
-    let actual_kind = if is_am { "am" } else { kind };
+    let actual_kind = operation_kind(root, kind);
     continue_operation_with(root, actual_kind, message, false)
 }
 
@@ -1234,14 +1279,7 @@ pub fn continue_operation(root: &str, kind: &str, message: Option<&str>) -> AppR
 /// on a rebase's detached HEAD, `commit-msg` on another branch's issue id), this once without
 /// the hooks.
 pub fn continue_operation_without_hooks(root: &str, kind: &str, message: Option<&str>) -> AppResult<()> {
-    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root)).map(|d| d.git_dir);
-    let is_am = kind == "am"
-        || (kind == "rebase"
-            && git_dir.as_ref().is_some_and(|d| {
-                d.join("rebase-apply/applying").exists()
-                    || (!d.join("rebase-apply/rebasing").exists() && d.join("rebase-apply").exists())
-            }));
-    let actual_kind = if is_am { "am" } else { kind };
+    let actual_kind = operation_kind(root, kind);
     if !matches!(actual_kind, "rebase" | "cherry-pick" | "revert" | "am") {
         return Err(AppError::GitError(format!("A {actual_kind} is not continued without hooks.")));
     }
@@ -1350,8 +1388,9 @@ fn continue_operation_with(root: &str, kind: &str, message: Option<&str>, skip_h
     Ok(())
 }
 
-/// Aborts the in-progress operation, restoring the state from before it started.
-pub fn abort_operation(root: &str, kind: &str) -> AppResult<()> {
+/// `kind` as git sees it: a "rebase" whose `rebase-apply` folder was left by `git am` (an
+/// `applying` file, or no `rebasing` one) is an `am`, continued and aborted as such.
+fn operation_kind<'a>(root: &str, kind: &'a str) -> &'a str {
     let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root)).map(|d| d.git_dir);
     let is_am = kind == "am"
         || (kind == "rebase"
@@ -1359,7 +1398,12 @@ pub fn abort_operation(root: &str, kind: &str) -> AppResult<()> {
                 d.join("rebase-apply/applying").exists()
                     || (!d.join("rebase-apply/rebasing").exists() && d.join("rebase-apply").exists())
             }));
-    let actual_kind = if is_am { "am" } else { kind };
+    if is_am { "am" } else { kind }
+}
+
+/// Aborts the in-progress operation, restoring the state from before it started.
+pub fn abort_operation(root: &str, kind: &str) -> AppResult<()> {
+    let actual_kind = operation_kind(root, kind);
 
     match actual_kind {
         "merge" | "rebase" | "cherry-pick" | "revert" | "am" => {
@@ -1415,14 +1459,7 @@ pub fn is_lock_file_error(error: &str) -> bool {
 /// resolution of them) and going on with the next one. The way past a commit that became empty
 /// once its conflicts were resolved, which a cherry-pick or revert cannot continue with.
 pub fn skip_operation(root: &str, kind: &str) -> AppResult<()> {
-    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root)).map(|d| d.git_dir);
-    let is_am = kind == "am"
-        || (kind == "rebase"
-            && git_dir.as_ref().is_some_and(|d| {
-                d.join("rebase-apply/applying").exists()
-                    || (!d.join("rebase-apply/rebasing").exists() && d.join("rebase-apply").exists())
-            }));
-    let actual_kind = if is_am { "am" } else { kind };
+    let actual_kind = operation_kind(root, kind);
 
     match actual_kind {
         "rebase" | "cherry-pick" | "revert" | "am" => {
@@ -2361,36 +2398,34 @@ pub fn commit_changes(root: &str, message: &str, amend: bool) -> AppResult<()> {
     commit_changes_ext(root, message, amend, false, None)
 }
 
-/// Creates a `fixup!` commit targeting `target_hash` (`git commit --fixup <target_hash>`).
-/// Automatically stages tracked modified changes (`-a`) if nothing is staged in the index.
-pub fn create_fixup_commit(root: &str, target_hash: &str) -> AppResult<String> {
-    let has_staged = git_exec(root, &["diff", "--cached", "--quiet"]).is_err();
-    let has_unstaged = git_exec(root, &["diff", "--quiet"]).is_err();
-
-    let mut args = vec!["commit", "--no-verify"];
-    if !has_staged && has_unstaged {
-        args.push("-a");
-    } else if !has_staged && !has_unstaged {
-        return Err(AppError::General("No changes in working tree to create a fixup commit.".to_string()));
-    }
-    args.extend(["--fixup", target_hash]);
-    git_exec(root, &args)
+/// Whether the index differs from `HEAD`: something staged to commit.
+fn has_staged_changes(root: &str) -> bool {
+    git_exec(root, &["diff", "--cached", "--quiet"]).is_err()
 }
 
-/// Creates a `squash!` commit targeting `target_hash` (`git commit --squash <target_hash>`).
-/// Automatically stages tracked modified changes (`-a`) if nothing is staged in the index.
-pub fn create_squash_commit(root: &str, target_hash: &str, custom_message: Option<&str>) -> AppResult<String> {
-    let has_staged = git_exec(root, &["diff", "--cached", "--quiet"]).is_err();
-    let has_unstaged = git_exec(root, &["diff", "--quiet"]).is_err();
-
-    let mut args = vec!["commit", "--no-verify"];
-    if !has_staged && has_unstaged {
-        args.push("-a");
-    } else if !has_staged && !has_unstaged {
-        return Err(AppError::General("No changes in working tree to create a squash commit.".to_string()));
+/// Creates a `fixup!` commit of the staged changes for `target_hash`
+/// (`git commit --fixup <target_hash>`), with the repository's hooks, as git does. Nothing
+/// staged is refused with a sentence instead of committing every tracked change behind the
+/// user's back.
+pub fn create_fixup_commit(root: &str, target_hash: &str) -> AppResult<String> {
+    if !has_staged_changes(root) {
+        return Err(AppError::General(
+            "Nothing is staged: stage the changes that belong in the fixup commit first.".to_string(),
+        ));
     }
-    args.extend(["--squash", target_hash]);
-    if let Some(msg) = custom_message {
+    git_exec(root, &["commit", "--cleanup=whitespace", "--fixup", target_hash])
+}
+
+/// Creates a `squash!` commit of the staged changes for `target_hash`
+/// (`git commit --squash <target_hash>`), its message after git's `squash! <subject>` line.
+pub fn create_squash_commit(root: &str, target_hash: &str, custom_message: Option<&str>) -> AppResult<String> {
+    if !has_staged_changes(root) {
+        return Err(AppError::General(
+            "Nothing is staged: stage the changes that belong in the squash commit first.".to_string(),
+        ));
+    }
+    let mut args = vec!["commit", "--cleanup=whitespace", "--squash", target_hash];
+    if let Some(msg) = custom_message.map(str::trim).filter(|m| !m.is_empty()) {
         args.extend(["-m", msg]);
     }
     git_exec(root, &args)
@@ -2422,9 +2457,23 @@ pub fn update_submodules(root: &str, paths: Option<&[String]>, recursive: bool) 
     Ok(())
 }
 
-/// Adds a new submodule to the repository: `git -c protocol.file.allow=always submodule add [-b <branch>] -- <url> <path>`.
+/// Adds a new submodule to the repository: `git submodule add [-b <branch>] -- <url> <path>`.
+/// git refuses the `file` transport for submodules by default since 2.38.1 (CVE-2022-39253);
+/// it is allowed here only when the URL the user typed is itself a local repository, never
+/// for a remote one whose own content could point there.
 pub fn add_submodule(root: &str, url: &str, path: &str, branch: Option<&str>) -> AppResult<()> {
-    let mut args = vec!["-c", "protocol.file.allow=always", "submodule", "add"];
+    let url = url.trim();
+    let is_local = url.starts_with("file://")
+        || url.starts_with('/')
+        || url.starts_with("./")
+        || url.starts_with("../")
+        || url.starts_with('~')
+        || (url.len() > 2 && url.as_bytes()[1] == b':' && matches!(url.as_bytes()[2], b'\\' | b'/'));
+    let mut args = if is_local {
+        vec!["-c", "protocol.file.allow=always", "submodule", "add"]
+    } else {
+        vec!["submodule", "add"]
+    };
     let b_str;
     if let Some(b) = branch.filter(|b| !b.trim().is_empty()) {
         args.push("-b");
@@ -5619,22 +5668,22 @@ pub fn fetch_remote_named(root: &str, name: &str, prune: bool) -> AppResult<Stri
     git_exec(root, &args)
 }
 
-/// Prunes stale branches for all configured remotes.
+/// Prunes stale branches for all configured remotes: one `git remote prune <remotes>...`.
 pub fn prune_all_remotes(root: &str) -> AppResult<String> {
     let remotes_out = git_exec(root, &["remote"])?;
-    let mut outputs = Vec::new();
-    for remote in remotes_out.lines().map(str::trim).filter(|s| !s.is_empty()) {
-        let out = git_exec(root, &["remote", "prune", remote])?;
-        if !out.trim().is_empty() {
-            outputs.push(out.trim().to_string());
-        }
+    let remotes: Vec<&str> = remotes_out.lines().map(str::trim).filter(|s| !s.is_empty()).collect();
+    if remotes.is_empty() {
+        return Ok("No remote is configured".to_string());
     }
-    if outputs.is_empty() {
-        Ok("All remotes pruned (no stale branches found)".to_string())
+    let mut args = vec!["remote", "prune"];
+    args.extend(remotes);
+    let out = git_exec(root, &args)?;
+    let pruned: Vec<&str> = out.lines().filter(|l| l.contains("[pruned]")).collect();
+    Ok(if pruned.is_empty() {
+        "No stale remote branches to prune".to_string()
     } else {
-        Ok(outputs.join("
-"))
-    }
+        format!("Pruned {} stale remote branch(es)", pruned.len())
+    })
 }
 
 
@@ -5651,17 +5700,19 @@ pub fn split_remote_branch(remotes: &[String], name: &str) -> Option<(String, St
 pub fn read_reflog(root: &str, target_ref: Option<&str>, max_count: usize) -> AppResult<Vec<ReflogEntry>> {
     let target = target_ref.unwrap_or("HEAD");
     let count_str = max_count.to_string();
-    let format = "%gD%x00%h%x00%H%x00%gs%x00%cr%x00%ci%x00%an%x00";
+    let format = "%gd%x00%h%x00%H%x00%gs%x00%gn%x00";
     let args = [
         "reflog",
         "show",
-        target,
+        "--date=unix",
         "-n",
         &count_str,
         &format!("--format={format}"),
+        target,
+        "--",
     ];
     let out = git_exec(root, &args)?;
-    Ok(crate::git::parse::parse_reflog(&out))
+    Ok(crate::git::parse::parse_reflog(&out, target))
 }
 
 /// Exports a commit as a formatted patch file (`git format-patch -1 <rev>`).
@@ -5706,13 +5757,17 @@ pub fn export_working_patch(root: &str, staged_only: bool, output_path: &Path) -
 }
 
 /// Verifies whether a patch file applies cleanly without making changes (`git apply --check`).
+/// git's exit status decides: warnings it prints (trailing whitespace) don't stop a patch.
 pub fn check_patch(root: &str, patch_path: &Path) -> AppResult<()> {
     let patch_str = patch_path.to_string_lossy();
-    let (_, stderr) = crate::git::exec::git_exec_with_stderr(root, &["apply", "--check", &patch_str])?;
-    if !stderr.trim().is_empty() {
-        return Err(AppError::GitError(stderr.trim().to_string()));
-    }
+    git_exec(root, &["apply", "--check", &patch_str])?;
     Ok(())
+}
+
+/// What git said about a patch it applied: its output, or `done` when it said nothing.
+fn patch_outcome(stdout: &str, stderr: &str, done: String) -> String {
+    let said: Vec<&str> = [stdout.trim(), stderr.trim()].into_iter().filter(|s| !s.is_empty()).collect();
+    if said.is_empty() { done } else { said.join("\n") }
 }
 
 /// Applies a patch to the working copy or index (`git apply [--3way] [--index] <patch>`).
@@ -5725,15 +5780,9 @@ pub fn apply_patch(root: &str, patch_path: &Path, three_way: bool, index: bool) 
         args.push("--index".to_string());
     }
     args.push(patch_path.to_string_lossy().to_string());
+    // `--3way` reports "Applied patch to 'x' cleanly." on stderr: only the exit status fails.
     let (stdout, stderr) = crate::git::exec::git_exec_with_stderr(root, &args)?;
-    if !stderr.trim().is_empty() {
-        return Err(AppError::GitError(stderr.trim().to_string()));
-    }
-    Ok(if stdout.trim().is_empty() {
-        format!("Patch applied successfully from {}", patch_path.display())
-    } else {
-        stdout
-    })
+    Ok(patch_outcome(&stdout, &stderr, format!("Patch applied from {}", patch_path.display())))
 }
 
 /// Applies a mailbox/format-patch patch as a commit (`git am [--3way] <patch>`).
@@ -5744,14 +5793,7 @@ pub fn am_patch(root: &str, patch_path: &Path, three_way: bool) -> AppResult<Str
     }
     args.push(patch_path.to_string_lossy().to_string());
     let (stdout, stderr) = crate::git::exec::git_exec_with_stderr(root, &args)?;
-    if !stderr.trim().is_empty() && stdout.trim().is_empty() {
-        return Err(AppError::GitError(stderr.trim().to_string()));
-    }
-    Ok(if stdout.trim().is_empty() {
-        format!("Patch committed successfully from {}", patch_path.display())
-    } else {
-        stdout
-    })
+    Ok(patch_outcome(&stdout, &stderr, format!("Patch committed from {}", patch_path.display())))
 }
 
 /// Exports a repository commit or tree-ish as a compressed archive (`git archive`).
@@ -5807,55 +5849,23 @@ pub struct RerereInfo {
     pub active_files: Vec<String>,
 }
 
-fn parse_ini_bool_in_section(content: &str, target_section: &str, target_key: &str) -> Option<bool> {
-    let mut in_section = false;
-    let mut result = None;
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-            continue;
-        }
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            let sec = trimmed[1..trimmed.len() - 1].trim();
-            in_section = sec.eq_ignore_ascii_case(target_section);
-            continue;
-        }
-        if in_section {
-            let uncommented = trimmed.split(['#', ';']).next().unwrap_or(trimmed).trim();
-            if let Some((k, v)) = uncommented.split_once('=') {
-                if k.trim().eq_ignore_ascii_case(target_key) {
-                    let val = v.trim().trim_matches('"').to_ascii_lowercase();
-                    result = Some(matches!(val.as_str(), "true" | "yes" | "on" | "1"));
-                }
-            } else if uncommented.eq_ignore_ascii_case(target_key) {
-                result = Some(true);
-            }
+/// A boolean of the configuration git reads for `root` (every file, includes):
+/// `git config --type=bool --get <key>`, read in process when possible. `None` when unset.
+pub fn config_bool(root: &str, key: &str) -> Option<bool> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc_state::config_bool(root, key) {
+            Ok(value) => return value,
+            Err(e) => log::debug!("in-process config {key} fell back to git: {e}"),
         }
     }
-    result
+    git_exec(root, &["config", "--type=bool", "--get", key])
+        .ok()
+        .map(|value| value.trim() == "true")
 }
 
-/// Checks whether `commit.gpgsign` is enabled in the repository's local or global Git config
-/// without spawning a subprocess.
+/// Whether git signs commits here by default (`commit.gpgSign`).
 pub fn is_commit_gpgsign_enabled(root: &str) -> bool {
-    if let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) {
-        for cfg in [dirs.git_dir.join("config"), dirs.common_dir.join("config")] {
-            if let Ok(s) = std::fs::read_to_string(&cfg)
-                && let Some(val) = parse_ini_bool_in_section(&s, "commit", "gpgsign")
-            {
-                return val;
-            }
-        }
-    }
-    if let Some(base) = directories::BaseDirs::new() {
-        let global_cfg = base.home_dir().join(".gitconfig");
-        if let Ok(s) = std::fs::read_to_string(&global_cfg)
-            && let Some(val) = parse_ini_bool_in_section(&s, "commit", "gpgsign")
-        {
-            return val;
-        }
-    }
-    false
+    config_bool(root, "commit.gpgSign").unwrap_or(false)
 }
 
 pub fn get_rerere_info(root: &str) -> RerereInfo {
@@ -5899,22 +5909,8 @@ pub fn get_rerere_info(root: &str) -> RerereInfo {
         }
     }
 
-    let mut enabled_opt = None;
-    for cfg in [git_dir.join("config"), common_dir.join("config")] {
-        if let Ok(s) = std::fs::read_to_string(&cfg)
-            && let Some(val) = parse_ini_bool_in_section(&s, "rerere", "enabled")
-        {
-            enabled_opt = Some(val);
-            break;
-        }
-    }
-    if enabled_opt.is_none()
-        && let Some(base) = directories::BaseDirs::new()
-        && let Ok(s) = std::fs::read_to_string(base.home_dir().join(".gitconfig"))
-    {
-        enabled_opt = parse_ini_bool_in_section(&s, "rerere", "enabled");
-    }
-    let enabled = enabled_opt.unwrap_or_else(|| rr_cache.is_dir());
+    // As git: `rerere.enabled`, or, when it is unset, whether `rr-cache` exists.
+    let enabled = config_bool(root, "rerere.enabled").unwrap_or_else(|| rr_cache.is_dir());
 
     RerereInfo {
         enabled,
@@ -5995,25 +5991,31 @@ pub fn get_lfs_local_state(root: &str) -> LfsState {
     }
 }
 
+/// The files locked on the LFS server (`git lfs locks`: a network request, never for the UI
+/// thread).
+pub fn lfs_locks(root: &str) -> AppResult<Vec<LfsLock>> {
+    let out = git_exec(root, &["lfs", "locks"])?;
+    Ok(out
+        .lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.trim().split('\t').collect();
+            (parts.len() >= 3).then(|| LfsLock {
+                path: parts[0].trim().to_string(),
+                owner: parts[1].trim().to_string(),
+                id: parts[2].trim().trim_start_matches("ID:").to_string(),
+            })
+        })
+        .collect())
+}
+
+/// [`get_lfs_local_state`] with the server's locks, when the repository uses LFS.
 pub fn get_lfs_state(root: &str) -> LfsState {
     let mut state = get_lfs_local_state(root);
     if state.installed
         && state.has_lfs_attributes
-        && let Ok(out) = git_exec(root, &["lfs", "locks"])
+        && let Ok(locks) = lfs_locks(root)
     {
-        for line in out.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let parts: Vec<&str> = trimmed.split('\t').collect();
-            if parts.len() >= 3 {
-                let path = parts[0].trim().to_string();
-                let owner = parts[1].trim().to_string();
-                let id = parts[2].trim().trim_start_matches("ID:").to_string();
-                state.locks.push(LfsLock { id, path, owner });
-            }
-        }
+        state.locks = locks;
     }
     state
 }

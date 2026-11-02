@@ -17,6 +17,9 @@ pub struct ReflogState {
     pub selected_hash: Option<String>,
     pub scroll_to_selected: bool,
     pub dirty: bool,
+    /// What the entries were read for: the reference and where HEAD and it pointed then. A
+    /// commit, checkout or reset changes it, so the list follows them without a read per frame.
+    pub loaded_key: Option<String>,
 }
 
 impl Default for ReflogState {
@@ -30,6 +33,7 @@ impl Default for ReflogState {
             selected_hash: None,
             scroll_to_selected: false,
             dirty: true,
+            loaded_key: None,
         }
     }
 }
@@ -48,19 +52,37 @@ pub enum ReflogAction {
 }
 
 impl CtrlGitApp {
+    /// Reads the reflog when it was never read, a refresh was asked, or the reference or HEAD
+    /// moved since. An empty reflog or a failed read is remembered too: never a read per frame.
     pub fn load_reflog_if_needed(&mut self) {
-        if self.reflog_state.dirty || self.reflog_state.entries.is_empty() {
-            let root = self.repo_root.clone();
-            let target = self.reflog_state.selected_ref.trim();
-            let target_ref = if target.is_empty() { "HEAD" } else { target };
-            match ctrlgit_core::ops::read_reflog(&root, Some(target_ref), 1000) {
-                Ok(entries) => {
-                    self.reflog_state.entries = entries;
-                    self.reflog_state.dirty = false;
-                }
-                Err(e) => {
-                    self.set_status(format!("Failed to load reflog: {e}"));
-                }
+        let target = self.reflog_state.selected_ref.trim();
+        let target_ref = if target.is_empty() { "HEAD" } else { target }.to_string();
+        let key = match &self.repo_state {
+            Some(repo) => {
+                let tip = repo.branches.iter().find(|b| b.name == target_ref).map(|b| b.hash.as_str());
+                format!(
+                    "{}\0{target_ref}\0{}\0{}\0{}",
+                    self.repo_root,
+                    repo.head.as_deref().unwrap_or(""),
+                    repo.branch.as_deref().unwrap_or(""),
+                    tip.unwrap_or("")
+                )
+            }
+            None => format!("{}\0{target_ref}", self.repo_root),
+        };
+        if !self.reflog_state.dirty && self.reflog_state.loaded_key.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.reflog_state.dirty = false;
+        self.reflog_state.loaded_key = Some(key);
+        // The filter's indices point into the old entries.
+        self.reflog_state.last_filter.clear();
+        self.reflog_state.filtered_indices.clear();
+        match ctrlgit_core::ops::read_reflog(&self.repo_root, Some(&target_ref), 1000) {
+            Ok(entries) => self.reflog_state.entries = entries,
+            Err(e) => {
+                self.reflog_state.entries.clear();
+                self.set_status(format!("Failed to load reflog: {e}"));
             }
         }
     }
@@ -190,7 +212,7 @@ impl CtrlGitApp {
 
             // List of reflog entries (cached indices to eliminate per-frame allocations)
             let is_filter_empty = self.reflog_state.filter.is_empty();
-            if !is_filter_empty && (self.reflog_state.filter != self.reflog_state.last_filter || self.reflog_state.filtered_indices.is_empty()) {
+            if !is_filter_empty && self.reflog_state.filter != self.reflog_state.last_filter {
                 let filter_lower = self.reflog_state.filter.to_lowercase();
                 self.reflog_state.filtered_indices = self.reflog_state.entries
                     .iter()
@@ -289,6 +311,7 @@ impl CtrlGitApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show_rows(ui, row_height, total_rows, |ui, row_range| {
+                        let now = chrono::Utc::now().timestamp();
                         for idx in row_range {
                             let entry = if is_filter_empty {
                                 &self.reflog_state.entries[idx]
@@ -383,7 +406,7 @@ impl CtrlGitApp {
                                 &time_clip,
                                 pos2(time_x, row_rect.center().y),
                                 Align::Min,
-                                &entry.relative_date,
+                                &crate::inspector::commit_info::relative_age(entry.timestamp, now),
                                 font_small(),
                                 text_dim(),
                                 time_w,

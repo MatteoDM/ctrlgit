@@ -387,6 +387,7 @@ Recover lost commits, detached states, or accidental branch resets:
 - **Toggle Reflog (`Ctrl+H`)**: Opens the dedicated Reflog Explorer above the workbench.
 - **Branch/Ref Picker**: Switch between `HEAD`, local branches, and remote refs.
 - **One-Click Actions**: Checkout commit, create branch at reflog state, soft/mixed/hard reset, copy hash, or export commit patch.
+- **When and who**: each entry shows when the reference moved and who moved it (the reflog's own time and identity, as `git reflog --date` shows them), not the commit's date and author; the list follows your commits, checkouts and resets as they happen.
 
 ---
 
@@ -430,9 +431,10 @@ Perform branch operations fluidly by dragging branches directly in the sidebar o
 
 Manage remote forge authentication and code review credentials under *Settings → Cloud & Forge Integrations*:
 - **Supported Providers**: First-class support for GitHub (`github.com` and GitHub Enterprise), GitLab (`gitlab.com` and self-hosted CE/EE), and Azure DevOps (`dev.azure.com`, legacy `visualstudio.com`, and on-premise Azure DevOps Server / TFS).
-- **Personal Access Tokens (PAT)**: Save tokens per host securely with password masking and system keychain fallback.
+- **Personal Access Tokens (PAT)**: Save a token per host, with password masking. A token is sent only to the server it was saved for (the exact host name: never to `github.com.example.net`), and `GITHUB_TOKEN` / `GH_TOKEN` from the environment only to github.com (`GH_ENTERPRISE_TOKEN` to other GitHub servers), as `gh` does. Without one, the password CtrlGit saved in the system keychain for the server's HTTPS remotes is used. Tokens never appear on a command line: curl reads the request from its standard input. Saved tokens are kept in CtrlGit's `config.json`; prefer the keychain or the environment on a shared machine.
 - **Asynchronous Connection Test**: Click `⚡ Test Connection` on any provider tab to run an authenticated ping (`/user`, `/_apis/connectionData`) that validates scopes and displays your authenticated username with live feedback.
-- **Enterprise & Self-Signed SSL**: Supports custom HTTP ports (e.g. `:8080`), IIS virtual directories, and automatically retries with `-k` when corporate self-signed certificates are encountered.
+- **Enterprise servers and certificates**: Supports custom HTTP ports (e.g. `:8080`), IIS virtual directories and TFS collections. The server's certificate is always checked, so a token is never sent to a server pretending to be yours: for a company certificate authority, add it to the system's trusted certificates (or point `CURL_CA_BUNDLE` to it).
+- **Pull requests in the sidebar**: a click shows the pull request in the *Pull Requests* dialog, a double click checks it out. Without `gh`/`glab`, the checkout fetches `refs/pull/<n>/head` into a `pr-<n>` branch, which is only created or moved forward: commits you made on it are never reset.
 
 ---
 

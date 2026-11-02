@@ -1598,6 +1598,23 @@ impl ConsumeHunk for GitHunks<'_> {
     }
 }
 
+/// Whether each of `hashes` carries a signature (a `gpgsig` or `gpgsig-sha256` header), read
+/// in process: which commits are worth asking git (and gpg) to verify. A hash that is not a
+/// commit here is an error, so the caller asks git about all of them.
+pub fn signed_commits(root: &str, hashes: &[String]) -> InprocResult<Vec<bool>> {
+    let repo = open(root)?;
+    hashes
+        .iter()
+        .map(|hash| {
+            let id = gix::ObjectId::from_hex(hash.as_bytes()).map_err(err)?;
+            let object = repo.find_object(id).map_err(err)?;
+            let commit = object.try_into_commit().map_err(err)?;
+            let decoded = commit.decode().map_err(err)?;
+            Ok(decoded.extra_headers.iter().any(|(k, _)| *k == "gpgsig" || *k == "gpgsig-sha256"))
+        })
+        .collect()
+}
+
 /// Reads assume-unchanged and skip-worktree entries from the index in process.
 pub fn locally_ignored_files(root: &str) -> InprocResult<Vec<crate::types::LocalIgnoredFile>> {
     let repo = open(root)?;
@@ -1618,5 +1635,7 @@ pub fn locally_ignored_files(root: &str) -> InprocResult<Vec<crate::types::Local
             });
         }
     }
+    // In the order the `git ls-files -v` fallback gives them.
+    result.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(result)
 }

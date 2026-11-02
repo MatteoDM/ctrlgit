@@ -1700,3 +1700,50 @@ fn a_config_edit_made_outside_the_app_just_before_a_read_is_seen() {
         );
     });
 }
+
+/// What `git config --type=bool --get <key>` answers: `Some`, `None` (unset), or `Err` (git
+/// refuses the value as a boolean).
+fn git_config_bool(fx: &Fixture, key: &str) -> Result<Option<bool>, ()> {
+    let out = Command::new("git")
+        .args(["config", "--type=bool", "--get", key])
+        .current_dir(fx.path())
+        .output()
+        .expect("run git");
+    match out.status.code() {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim() == "true")),
+        Some(1) => Ok(None),
+        _ => Err(()),
+    }
+}
+
+#[test]
+fn configuration_booleans_match_git() {
+    let fx = Fixture::new("config_bool");
+    let included = fx.path().join("included.gitconfig");
+    fs::write(&included, "[rerere]\n\tenabled = yes\n").expect("write include");
+    fx.git(&["config", "include.path", included.to_str().unwrap()]);
+    for (key, value) in [
+        ("ctrlgit.test.a", Some("true")),
+        ("ctrlgit.test.b", Some("on")),
+        ("ctrlgit.test.c", Some("0")),
+        ("ctrlgit.test.d", Some("NO")),
+        ("ctrlgit.test.e", Some("")),
+        ("ctrlgit.test.bad", Some("maybe")),
+        ("ctrlgit.test.unset", None),
+    ] {
+        if let Some(value) = value {
+            fx.git(&["config", key, value]);
+        }
+        let expected = git_config_bool(&fx, key);
+        let inproc = ctrlgit_core::git::inproc_state::config_bool(fx.root(), key);
+        match expected {
+            Ok(expected) => assert_eq!(inproc.ok(), Some(expected), "{key} = {value:?}"),
+            // git refuses the value; the in-process read must not invent one.
+            Err(()) => assert!(inproc.is_err(), "{key} = {value:?} gave {inproc:?}"),
+        }
+    }
+    // A key from an included file, and the public helper that falls back to git.
+    assert_eq!(ctrlgit_core::git::inproc_state::config_bool(fx.root(), "rerere.enabled").ok(), Some(Some(true)));
+    assert_eq!(ctrlgit_core::ops::config_bool(fx.root(), "rerere.enabled"), Some(true));
+    assert_eq!(ctrlgit_core::ops::config_bool(fx.root(), "commit.gpgSign"), Some(false));
+}

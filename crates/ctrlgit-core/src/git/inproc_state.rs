@@ -121,15 +121,6 @@ impl LogWalk {
             }
             let author = decoded.author().map_err(err)?;
             let parents: Vec<gix::ObjectId> = decoded.parents().collect();
-            let has_sig = decoded
-                .extra_headers
-                .iter()
-                .any(|(k, _)| *k == "gpgsig" || *k == "gpgsig-sha256");
-            let signature_status = if has_sig {
-                crate::types::SignatureStatus::Good
-            } else {
-                crate::types::SignatureStatus::None
-            };
             commits.push(Commit {
                 hash: id.to_string(),
                 parents: parents.iter().map(ToString::to_string).collect(),
@@ -137,7 +128,6 @@ impl LogWalk {
                 email: lossy(author.email),
                 date: author.seconds(),
                 subject: subject(decoded.message),
-                signature_status,
             });
             for parent in parents {
                 self.push(&repo, parent)?;
@@ -499,6 +489,14 @@ pub fn identity_output(root: &str) -> InprocResult<String> {
         }
     }
     Ok(out)
+}
+
+/// `git config --type=bool --get <key>`: the value in effect across the files git reads
+/// (system, global, XDG, local, worktree, includes). A value git would refuse as a boolean is
+/// an error, so the caller asks git and shows what git says.
+pub fn config_bool(root: &str, key: &str) -> InprocResult<Option<bool>> {
+    let repo = open(root)?;
+    repo.config_snapshot().try_boolean(key).map_err(err)
 }
 
 /// `git for-each-ref --format=%(refname) %(objectname) refs/bisect`.

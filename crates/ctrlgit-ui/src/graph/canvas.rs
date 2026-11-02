@@ -372,6 +372,12 @@ pub struct GraphCanvasState {
     pub last_first_hash: String,
     pub last_has_wip: bool,
     pub last_filter_path: Option<String>,
+    /// Signatures of the commits checked so far, by hash, for `signatures_root`.
+    pub signatures: HashMap<String, ctrlgit_core::types::SignatureStatus>,
+    pub signatures_root: String,
+    /// Rows drawn this frame whose signature is not known yet: the app checks them on a thread
+    /// (checking a signature starts gpg or ssh-keygen, so never for the whole history).
+    pub signatures_wanted: Vec<String>,
     pub branches_by_hash: HashMap<String, Vec<Branch>>,
     pub remote_branches_by_hash: HashMap<String, Vec<NamedRef>>,
     pub tags_by_hash: HashMap<String, Vec<NamedRef>>,
@@ -440,6 +446,9 @@ impl Default for GraphCanvasState {
             last_first_hash: String::new(),
             last_has_wip: false,
             last_filter_path: None,
+            signatures: HashMap::new(),
+            signatures_root: String::new(),
+            signatures_wanted: Vec::new(),
             branches_by_hash: HashMap::new(),
             remote_branches_by_hash: HashMap::new(),
             tags_by_hash: HashMap::new(),
@@ -517,7 +526,7 @@ impl GraphCanvasState {
                 let trimmed = path.trim_matches('/');
                 repo.working.staged.iter().chain(repo.working.unstaged.iter()).any(|fc| {
                     let p = fc.path.trim_matches('/');
-                    p == trimmed || p.starts_with(&format!("{}/", trimmed))
+                    p == trimmed || p.strip_prefix(trimmed).is_some_and(|rest| rest.starts_with('/'))
                 })
             }
             _ => repo.changes > 0,
@@ -756,6 +765,12 @@ pub fn render_graph_canvas(
 
     // Cache layouts & hash lookups (zero per-frame allocations)
     state.update_cache(repo);
+    state.signatures_wanted.clear();
+    // A commit's signature only changes with the keys trusted: kept per repository, bounded.
+    if state.signatures_root != repo.root || state.signatures.len() > 20_000 {
+        state.signatures = HashMap::new();
+        state.signatures_root = repo.root.clone();
+    }
 
     let available_w = ui.available_width();
     let lane_width = state.lane_width();
@@ -960,16 +975,8 @@ pub fn render_graph_canvas(
 
     ui.separator();
 
-    let has_wip = match &repo.filter {
-        Some(ctrlgit_core::types::Filter::Path { path, .. }) => {
-            let trimmed = path.trim_matches('/');
-            repo.working.staged.iter().chain(repo.working.unstaged.iter()).any(|fc| {
-                let p = fc.path.trim_matches('/');
-                p == trimmed || p.starts_with(&format!("{}/", trimmed))
-            })
-        }
-        _ => repo.changes > 0,
-    };
+    // Worked out by `update_cache` when the state changed, not per frame over every change.
+    let has_wip = state.last_has_wip;
     let extra_wip_rows = if has_wip { 1 } else { 0 };
     let extra_more_rows = if repo.has_more { 1 } else { 0 };
     let num_rows = repo.rows.len() + extra_wip_rows + extra_more_rows;
@@ -1640,18 +1647,18 @@ pub fn render_graph_canvas(
                         ui.close();
                     }
                     if on_branch {
-                        if repo.changes > 0 {
+                        if !repo.working.staged.is_empty() {
                             if ui
-                                .button("🔨 Create fixup! commit for this")
-                                .on_hover_text("Commit changes targeting this commit with git commit --fixup")
+                                .button("Create fixup! Commit for This")
+                                .on_hover_text("Commit the staged changes as a fixup of this commit (git commit --fixup)")
                                 .clicked()
                             {
                                 requested_action = Some(GraphAction::CreateFixupCommit(row.hash.clone()));
                                 ui.close();
                             }
                             if ui
-                                .button("🔨 Create squash! commit for this...")
-                                .on_hover_text("Commit changes targeting this commit with git commit --squash")
+                                .button("Create squash! Commit for This...")
+                                .on_hover_text("Commit the staged changes as a squash of this commit, with a message (git commit --squash)")
                                 .clicked()
                             {
                                 requested_action = Some(GraphAction::CreateSquashCommit(row.hash.clone()));
@@ -1659,7 +1666,7 @@ pub fn render_graph_canvas(
                             }
                         }
                         if ui
-                            .button("⚡ Autosquash rebase from here...")
+                            .button("Autosquash Rebase from Here...")
                             .on_hover_text("Rebase onto parent with automatic fixup! and squash! melding")
                             .clicked()
                         {
@@ -2618,7 +2625,7 @@ pub fn render_graph_canvas(
                                 ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(purple()));
                                 ui.label(egui::RichText::new(&s.message).font(font_small()).color(text_dim()));
                                 if ui.button(format!("👁 Hide Stash '{}' in Graph (Mute)", s.r#ref)).clicked() {
-                                    requested_action = Some(GraphAction::ToggleMuteStash(s.r#ref.clone()));
+                                    requested_action = Some(GraphAction::ToggleMuteStash(s.hash.clone()));
                                     ui.close();
                                 }
                                 ui.separator();
@@ -2654,14 +2661,31 @@ pub fn render_graph_canvas(
                     }
                 }
 
-                // Signature Badge (GPG / SSH verification chip)
-                if row.signature_status.is_signed() {
-                    let (badge_text, badge_color, icon) = if row.signature_status.is_verified() {
-                        ("Verified", success(), Codicon::Lock)
-                    } else {
-                        ("Unverified", warning(), Codicon::Warning)
+                // Signature Badge (GPG / SSH verification chip), once git checked it.
+                let signature = match state.signatures.get(row.hash.as_str()) {
+                    Some(status) => *status,
+                    None => {
+                        if row.hash != "WORKTREE" {
+                            state.signatures_wanted.push(row.hash.clone());
+                        }
+                        ctrlgit_core::types::SignatureStatus::None
+                    }
+                };
+                if signature.is_signed() {
+                    use ctrlgit_core::types::SignatureStatus;
+                    // As GitHub and GitLab show them: only a trusted key verifies.
+                    let (badge_text, badge_color, icon, hover) = match signature {
+                        SignatureStatus::Good => ("Verified", success(), Codicon::Lock, "Valid signature from a trusted key (GPG / SSH)"),
+                        SignatureStatus::GoodUntrusted => (
+                            "Signed",
+                            text_muted(),
+                            Codicon::Lock,
+                            "Valid signature, but from a key that is not trusted here (unknown or untrusted GPG key, SSH key not in gpg.ssh.allowedSignersFile)",
+                        ),
+                        _ => ("Unverified", warning(), Codicon::Warning, "The signature is bad, expired, revoked or cannot be checked"),
                     };
-                    let chip_width = crate::fit::text_width(ui, badge_text, font_small()) + 24.0;
+                    // A lock before the subject: the word is in its tooltip, the message keeps the room.
+                    let chip_width = chip_h;
                     if content_x + chip_width + 30.0 < max_content_x {
                         let c_rect = Rect::from_min_size(
                             pos2(content_x, y_mid - chip_h / 2.0),
@@ -2671,38 +2695,15 @@ pub fn render_graph_canvas(
                             c_rect,
                             ui.make_persistent_id((row.hash.as_str(), "sig")),
                             Sense::hover(),
-                        ).on_hover_text(if row.signature_status.is_verified() {
-                            "Verified commit signature (GPG / SSH)"
-                        } else {
-                            "Unverified or invalid commit signature"
-                        });
+                        );
+                        let chip_resp = accessible(chip_resp, egui::Role::Image, None, badge_text)
+                            .on_hover_text(format!("{badge_text}: {hover}"));
                         if chip_resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
+                            row_painter.rect_filled(c_rect, CornerRadius::same(3), badge_color.linear_multiply(0.22));
                         }
-                        row_painter.rect_filled(
-                            c_rect,
-                            CornerRadius::same(3),
-                            badge_color.linear_multiply(0.22),
-                        );
-                        row_painter.rect_stroke(
-                            c_rect,
-                            CornerRadius::same(3),
-                            Stroke::new(1.0, badge_color),
-                            egui::epaint::StrokeKind::Inside,
-                        );
-                        let ic_rect = Rect::from_min_size(
-                            pos2(c_rect.left() + 4.0, c_rect.center().y - 6.0),
-                            vec2(12.0, 12.0),
-                        );
+                        let ic_rect = Rect::from_center_size(c_rect.center(), vec2(12.0, 12.0));
                         paint_codicon(&row_painter, ic_rect, icon, badge_color);
-                        row_painter.text(
-                            pos2(c_rect.left() + 18.0, c_rect.center().y),
-                            Align2::LEFT_CENTER,
-                            badge_text,
-                            font_small(),
-                            mix(badge_color, text_bright(), 0.55),
-                        );
-                        content_x += chip_width + 5.0;
+                        content_x += chip_width + 3.0;
                     }
                 }
 
@@ -2941,7 +2942,7 @@ mod tests {
             email: String::new(),
             date: 0,
             subject: String::new(),
-            graph: GraphRow { col: 0, color: 0, top: vec![], bottom: vec![] }, signature_status: ctrlgit_core::types::SignatureStatus::None,
+            graph: GraphRow { col: 0, color: 0, top: vec![], bottom: vec![] },
         };
         // Newest first, as in the graph.
         let rows = [row("new"), row("mid"), row("old")];
@@ -2961,7 +2962,7 @@ mod tests {
             email: String::new(),
             date: 0,
             subject: String::new(),
-            graph: GraphRow { col: 0, color: 0, top: vec![], bottom: vec![] }, signature_status: ctrlgit_core::types::SignatureStatus::None,
+            graph: GraphRow { col: 0, color: 0, top: vec![], bottom: vec![] },
         };
         // main: base - m1 - m2, feature: base - f1 - f2, drawn interleaved.
         let rows = [
@@ -3053,7 +3054,6 @@ mod tests {
                 top: vec![],
                 bottom: vec![],
             },
-            signature_status: ctrlgit_core::types::SignatureStatus::None,
         };
 
         let mut repo = RepoState {

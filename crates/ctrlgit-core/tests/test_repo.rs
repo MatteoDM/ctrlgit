@@ -833,11 +833,12 @@ fn test_commit_search_query_quoted_and_rerere_and_gpgsign_config() {
         .output()
         .unwrap();
 
-    // Verify unrelated section `enabled = true` does not falsely trigger rerere.enabled
+    // Another section's `enabled = true` is not rerere's; the repository's own `false` wins
+    // over whatever the developer's global configuration says, as with git.
     let git_cfg = dir.join(".git").join("config");
     std::fs::write(
         &git_cfg,
-        "[core]\n\trepositoryformatversion = 0\n[fsmonitor]\n\tenabled = true\n",
+        "[core]\n\trepositoryformatversion = 0\n[fsmonitor]\n\tenabled = true\n[rerere]\n\tenabled = false\n[commit]\n\tgpgsign = false\n",
     )
     .unwrap();
     let info0 = ctrlgit_core::ops::get_rerere_info(root);
@@ -865,4 +866,210 @@ fn test_commit_search_query_quoted_and_rerere_and_gpgsign_config() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A throwaway repository under the temp dir, removed when dropped.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_{name}_{}_{nanos}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        run_git(&dir, &["init", "-q", "-b", "main"]);
+        run_git(&dir, &["config", "user.name", "Review Tester"]);
+        run_git(&dir, &["config", "user.email", "review@example.invalid"]);
+        run_git(&dir, &["config", "core.autocrlf", "false"]);
+        run_git(&dir, &["config", "commit.gpgsign", "false"]);
+        Self(dir)
+    }
+    fn root(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+    fn commit(&self, file: &str, content: &str, message: &str) {
+        std::fs::write(self.0.join(file), content).unwrap();
+        run_git(&self.0, &["add", file]);
+        run_git(&self.0, &["commit", "-qm", message]);
+    }
+    fn stdout(&self, args: &[&str]) -> String {
+        let out = Command::new("git").args(args).current_dir(&self.0).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_patch_git_applies_with_warnings_or_three_way_is_reported_applied() {
+    // git writes "Applied patch to 'f' cleanly." (--3way) and whitespace warnings on stderr
+    // while succeeding: those were reported as errors although the patch was applied.
+    let repo = Scratch::new("patch_stderr");
+    repo.commit("f.txt", "a\nb\n", "base");
+    std::fs::write(repo.0.join("f.txt"), "a\nb\nc  \n").unwrap();
+    let patch = repo.0.join("w.patch");
+    run_git(&repo.0, &["diff", &format!("--output={}", patch.display())]);
+    run_git(&repo.0, &["checkout", "-q", "--", "f.txt"]);
+
+    ctrlgit_core::ops::check_patch(repo.root(), &patch).expect("a patch with a whitespace warning applies");
+    ctrlgit_core::ops::apply_patch(repo.root(), &patch, false, false).expect("applied with a warning");
+    assert_eq!(std::fs::read_to_string(repo.0.join("f.txt")).unwrap(), "a\nb\nc  \n");
+
+    run_git(&repo.0, &["checkout", "-q", "--", "f.txt"]);
+    let said = ctrlgit_core::ops::apply_patch(repo.root(), &patch, true, false).expect("applied with --3way");
+    assert!(said.contains("cleanly"), "{said}");
+    assert_eq!(std::fs::read_to_string(repo.0.join("f.txt")).unwrap(), "a\nb\nc  \n");
+
+    // A patch that does not apply is still an error, and changes nothing.
+    std::fs::write(repo.0.join("f.txt"), "x\n").unwrap();
+    run_git(&repo.0, &["commit", "-qam", "rewrite"]);
+    assert!(ctrlgit_core::ops::check_patch(repo.root(), &patch).is_err());
+    assert!(ctrlgit_core::ops::apply_patch(repo.root(), &patch, false, false).is_err());
+    assert_eq!(std::fs::read_to_string(repo.0.join("f.txt")).unwrap(), "x\n");
+}
+
+#[test]
+fn a_fixup_commit_takes_the_staged_changes_and_runs_the_hooks() {
+    let repo = Scratch::new("fixup_hooks");
+    repo.commit("f.txt", "one\n", "feat: one");
+    let target = repo.stdout(&["rev-parse", "HEAD"]);
+    std::fs::write(repo.0.join("f.txt"), "one\ntwo\n").unwrap();
+
+    // Nothing staged: refused, and nothing committed behind the user's back.
+    let error = ctrlgit_core::ops::create_fixup_commit(repo.root(), &target).expect_err("nothing staged");
+    assert!(error.to_string().contains("Nothing is staged"), "{error}");
+    assert_eq!(repo.stdout(&["rev-parse", "HEAD"]), target);
+
+    // A commit-msg hook that refuses is respected, as by `git commit --fixup`.
+    let hooks = repo.0.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("commit-msg");
+    std::fs::write(&hook, "#!/bin/sh\necho refused by hook >&2\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    run_git(&repo.0, &["add", "f.txt"]);
+    if cfg!(unix) {
+        let error = ctrlgit_core::ops::create_fixup_commit(repo.root(), &target).expect_err("the hook refuses");
+        assert!(error.to_string().contains("refused by hook"), "{error}");
+        assert_eq!(repo.stdout(&["rev-parse", "HEAD"]), target);
+    }
+    std::fs::remove_file(&hook).unwrap();
+    ctrlgit_core::ops::create_fixup_commit(repo.root(), &target).expect("fixup of the staged change");
+    assert_eq!(repo.stdout(&["log", "-1", "--format=%s"]), "fixup! feat: one");
+}
+
+#[test]
+fn the_reflog_shows_when_the_reference_moved_not_when_the_commit_was_made() {
+    let repo = Scratch::new("reflog_time");
+    let old = "2001-02-03T04:05:06+00:00";
+    std::fs::write(repo.0.join("f.txt"), "1\n").unwrap();
+    run_git(&repo.0, &["add", "f.txt"]);
+    let status = Command::new("git")
+        .args(["commit", "-qm", "old commit"])
+        .current_dir(&repo.0)
+        .env("GIT_AUTHOR_DATE", old)
+        .env("GIT_COMMITTER_DATE", old)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    run_git(&repo.0, &["checkout", "-q", "-b", "later"]);
+
+    let entries = ctrlgit_core::ops::read_reflog(repo.root(), Some("HEAD"), 10).unwrap();
+    assert_eq!(entries.len(), 2);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    assert!(now - entries[0].timestamp < 600, "the checkout happened now: {}", entries[0].timestamp);
+    assert_eq!(entries[0].selector, "HEAD@{0}");
+    assert_eq!(entries[1].selector, "HEAD@{1}");
+    assert_eq!(entries[0].action, "checkout");
+    assert_eq!(entries[0].author_name, "Review Tester");
+}
+
+#[test]
+fn checking_out_a_pull_request_never_resets_a_local_branch_of_the_same_name() {
+    let remote = Scratch::new("pr_remote");
+    remote.commit("f.txt", "base\n", "base");
+    remote.commit("f.txt", "pr\n", "pull request work");
+    let pr_tip = remote.stdout(&["rev-parse", "HEAD"]);
+    run_git(&remote.0, &["update-ref", "refs/pull/7/head", &pr_tip]);
+    run_git(&remote.0, &["reset", "-q", "--hard", "HEAD~1"]);
+
+    let local = Scratch::new("pr_local");
+    run_git(&local.0, &["remote", "add", "origin", remote.root()]);
+    run_git(&local.0, &["fetch", "-q", "origin"]);
+    run_git(&local.0, &["checkout", "-q", "-b", "main", "origin/main"]);
+
+    // First checkout creates `pr-7` at the pull request's head (no `gh` is configured here,
+    // so the git fallback runs whenever `gh` fails or is missing).
+    let provider = ctrlgit_core::forge::ForgeProvider::GitHub;
+    if ctrlgit_core::forge::is_gh_installed() {
+        return; // `gh` would try the network: the fallback is what this test is about.
+    }
+    ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 7).expect("checkout");
+    assert_eq!(local.stdout(&["rev-parse", "HEAD"]), pr_tip);
+    assert_eq!(local.stdout(&["symbolic-ref", "--short", "HEAD"]), "pr-7");
+
+    // A commit made on `pr-7` here survives checking the pull request out again.
+    local.commit("mine.txt", "mine\n", "my review fix");
+    let mine = local.stdout(&["rev-parse", "HEAD"]);
+    run_git(&local.0, &["checkout", "-q", "main"]);
+    let error = ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 7).expect_err("diverged");
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(local.stdout(&["rev-parse", "pr-7"]), mine, "the local commit is kept");
+}
+
+#[test]
+fn the_graph_badges_come_from_verifying_only_the_signed_commits() {
+    let repo = Scratch::new("signature_badges");
+    repo.commit("a.txt", "a\n", "unsigned");
+    let unsigned = repo.stdout(&["rev-parse", "HEAD"]);
+
+    // Unsigned commits are answered in process: no git, no gpg.
+    ctrlgit_core::clear_git_command_log();
+    let answers = ctrlgit_core::ops::signature_statuses(repo.root(), std::slice::from_ref(&unsigned)).unwrap();
+    assert_eq!(answers, vec![(unsigned.clone(), ctrlgit_core::types::SignatureStatus::None)]);
+    if ctrlgit_core::git::inproc::enabled() {
+        assert!(
+            !ctrlgit_core::get_git_command_log().iter().any(|e| e.command.contains("--no-walk") && e.command.contains(repo.root())),
+            "no git process for unsigned commits"
+        );
+    }
+
+    let key = repo.0.join("key");
+    let Ok(status) = Command::new("ssh-keygen").args(["-t", "ed25519", "-N", "", "-q", "-f", key.to_str().unwrap()]).status() else {
+        return;
+    };
+    if !status.success() {
+        return;
+    }
+    let public = std::fs::read_to_string(repo.0.join("key.pub")).unwrap();
+    let allowed = repo.0.join("allowed_signers");
+    std::fs::write(&allowed, format!("review@example.invalid {public}")).unwrap();
+    run_git(&repo.0, &["config", "gpg.format", "ssh"]);
+    run_git(&repo.0, &["config", "user.signingkey", key.to_str().unwrap()]);
+    run_git(&repo.0, &["config", "gpg.ssh.allowedSignersFile", allowed.to_str().unwrap()]);
+    std::fs::write(repo.0.join("b.txt"), "b\n").unwrap();
+    run_git(&repo.0, &["add", "b.txt"]);
+    run_git(&repo.0, &["commit", "-qS", "-m", "signed"]);
+    let signed = repo.stdout(&["rev-parse", "HEAD"]);
+
+    // What git says, in the order asked; a signature git can't trust is not "Verified".
+    let answers: std::collections::HashMap<_, _> =
+        ctrlgit_core::ops::signature_statuses(repo.root(), &[signed.clone(), unsigned.clone()]).unwrap().into_iter().collect();
+    let expected = repo.stdout(&["log", "-1", "--format=%G?", &signed]);
+    assert_eq!(answers[&signed].to_flag().to_string(), expected);
+    assert_eq!(answers[&unsigned], ctrlgit_core::types::SignatureStatus::None);
+    std::fs::write(&allowed, "").unwrap();
+    let untrusted = ctrlgit_core::ops::signature_statuses(repo.root(), std::slice::from_ref(&signed)).unwrap();
+    assert_ne!(untrusted[0].1, ctrlgit_core::types::SignatureStatus::Good, "an unknown key does not verify");
 }

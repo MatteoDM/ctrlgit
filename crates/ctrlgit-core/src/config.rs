@@ -143,53 +143,62 @@ impl Default for IntegrationsConfig {
     }
 }
 
-impl IntegrationsConfig {
-    pub fn token_for_host(&self, host: &str) -> Option<String> {
-        let clean = host.trim().to_lowercase();
-        let clean_domain = clean
-            .strip_prefix("https://")
-            .or_else(|| clean.strip_prefix("http://"))
-            .unwrap_or(&clean)
-            .trim_matches('/')
-            .split('/')
-            .next()
-            .unwrap_or(&clean);
+/// The server name of a host setting or of a remote's host, lower-cased, without scheme, user,
+/// port or path: `https://me@Git.Corp:8443/tfs` → `git.corp`. Tokens are matched on it exactly:
+/// a token is never sent to a server whose name only contains the configured one
+/// (`github.com.example.net`, `gitlab.attacker.io`).
+pub fn forge_host_name(raw: &str) -> String {
+    let lower = raw.trim().to_lowercase();
+    let rest = lower.split_once("://").map_or(lower.as_str(), |(_, rest)| rest);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or(bracketed)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    host.trim_end_matches('.').to_string()
+}
 
-        let matches_host = |cfg_host: &str| -> bool {
-            let ch = cfg_host.trim().to_lowercase();
-            if ch.is_empty() { return false; }
-            let ch_domain = ch
-                .strip_prefix("https://")
-                .or_else(|| ch.strip_prefix("http://"))
-                .unwrap_or(&ch)
-                .trim_matches('/')
-                .split('/')
-                .next()
-                .unwrap_or(&ch);
-            clean == ch || clean_domain == ch_domain || clean.contains(ch_domain) || ch.contains(clean_domain)
+impl IntegrationsConfig {
+    /// The token saved for the server `host` (a remote's host, with or without a scheme or a
+    /// port): the account whose configured host is that server, or `None`. Azure DevOps cloud
+    /// also answers for its other names (`ssh.dev.azure.com`, `<org>.visualstudio.com`).
+    pub fn token_for_host(&self, host: &str) -> Option<String> {
+        let name = forge_host_name(host);
+        if name.is_empty() {
+            return None;
+        }
+        let configured = |account: &ForgeAccountConfig, default: &str| {
+            let host = forge_host_name(&account.host);
+            if host.is_empty() { default.to_string() } else { host }
+        };
+        let token = |account: &ForgeAccountConfig| {
+            Some(account.token.trim().to_string()).filter(|t| account.enabled && !t.is_empty())
         };
 
-        if self.github.enabled && (clean_domain == "github.com" || matches_host(&self.github.host)) {
-            if !self.github.token.trim().is_empty() {
-                return Some(self.github.token.trim().to_string());
-            }
+        if name == configured(&self.github, "github.com")
+            && let Some(t) = token(&self.github)
+        {
+            return Some(t);
         }
-        if self.gitlab.enabled && (clean_domain == "gitlab.com" || clean_domain.contains("gitlab") || matches_host(&self.gitlab.host)) {
-            if !self.gitlab.token.trim().is_empty() {
-                return Some(self.gitlab.token.trim().to_string());
-            }
+        if name == configured(&self.gitlab, "gitlab.com")
+            && let Some(t) = token(&self.gitlab)
+        {
+            return Some(t);
         }
-        if self.azure_devops.enabled && (clean_domain == "dev.azure.com" || clean_domain.contains("visualstudio.com") || matches_host(&self.azure_devops.host)) {
-            if !self.azure_devops.token.trim().is_empty() {
-                return Some(self.azure_devops.token.trim().to_string());
-            }
+        let azure = configured(&self.azure_devops, "dev.azure.com");
+        let azure_cloud = azure == "dev.azure.com"
+            && (name == "ssh.dev.azure.com" || name == "visualstudio.com" || name.ends_with(".visualstudio.com"));
+        if (name == azure || azure_cloud)
+            && let Some(t) = token(&self.azure_devops)
+        {
+            return Some(t);
         }
-        for custom in &self.custom_hosts {
-            if custom.enabled && matches_host(&custom.host) && !custom.token.trim().is_empty() {
-                return Some(custom.token.trim().to_string());
-            }
-        }
-        None
+        self.custom_hosts
+            .iter()
+            .filter(|custom| forge_host_name(&custom.host) == name)
+            .find_map(token)
     }
 }
 
@@ -1361,6 +1370,46 @@ pub type CtrlGitConfig = AppConfig;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_forge_token_is_given_only_to_the_server_it_was_saved_for() {
+        let mut cfg = IntegrationsConfig::default();
+        cfg.github.token = "gh-secret".into();
+        cfg.gitlab.token = "gl-secret".into();
+        cfg.azure_devops.token = "az-secret".into();
+        cfg.custom_hosts.push(ForgeAccountConfig {
+            host: "https://git.corp.internal:8443/tfs".into(),
+            token: "corp-secret".into(),
+            ..ForgeAccountConfig::default()
+        });
+
+        assert_eq!(cfg.token_for_host("github.com").as_deref(), Some("gh-secret"));
+        assert_eq!(cfg.token_for_host("https://GitHub.com/").as_deref(), Some("gh-secret"));
+        assert_eq!(cfg.token_for_host("gitlab.com").as_deref(), Some("gl-secret"));
+        assert_eq!(cfg.token_for_host("dev.azure.com").as_deref(), Some("az-secret"));
+        assert_eq!(cfg.token_for_host("myorg.visualstudio.com").as_deref(), Some("az-secret"));
+        assert_eq!(cfg.token_for_host("git.corp.internal:8443").as_deref(), Some("corp-secret"));
+
+        // Names that merely contain a configured server are other servers.
+        for stranger in [
+            "github.com.attacker.net",
+            "evil-github.com",
+            "gitlab.attacker.io",
+            "my-gitlab.example",
+            "dev.azure.com.attacker.net",
+            "visualstudio.com.attacker.net",
+            "corp.internal",
+        ] {
+            assert_eq!(cfg.token_for_host(stranger), None, "{stranger} must get no token");
+        }
+
+        // A disabled account gives nothing; an enterprise host replaces github.com.
+        cfg.gitlab.enabled = false;
+        assert_eq!(cfg.token_for_host("gitlab.com"), None);
+        cfg.github.host = "github.mycorp.com".into();
+        assert_eq!(cfg.token_for_host("github.mycorp.com").as_deref(), Some("gh-secret"));
+        assert_eq!(cfg.token_for_host("github.com"), None);
+    }
 
     #[test]
     fn integrations_config_defaults_and_serde_roundtrip() {

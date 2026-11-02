@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use crate::forge::find_cli_binary;
@@ -99,7 +98,7 @@ impl AiProvider {
             AiProvider::Antigravity => "gemini-3.8-flash-medium",
             AiProvider::Ollama => "llama3",
             AiProvider::OpenAi => "gpt-4o-mini",
-            AiProvider::Claude => "claude-3-5-haiku-20241022",
+            AiProvider::Claude => "claude-haiku-5-5",
             AiProvider::Gemini => "gemini-2.5-flash",
             AiProvider::Custom => "default",
         }
@@ -115,11 +114,9 @@ impl AiProvider {
                 "gpt-oss-120b-medium",
             ],
             AiProvider::Claude => &[
-                "sonnet",
-                "haiku",
-                "opus",
-                "claude-3-5-haiku-20241022",
-                "claude-3-7-sonnet-20250219",
+                "claude-haiku-5-5",
+                "claude-sonnet-5-5",
+                "claude-opus-5-5",
             ],
             AiProvider::Gemini => &[
                 "gemini-2.5-flash",
@@ -294,7 +291,8 @@ impl AiConfig {
                 repaired = true;
             }
         }
-        if self.model.trim().is_empty() {
+        // Claude 3 models are retired: the API refuses them.
+        if self.model.trim().is_empty() || (self.provider == AiProvider::Claude && self.model.trim().starts_with("claude-3")) {
             self.model = self.provider.default_model().to_string();
             repaired = true;
         }
@@ -647,11 +645,11 @@ pub fn query_ai(config: &AiConfig, system_prompt: &str, user_prompt: &str) -> Re
                 "temperature": config.temperature,
             });
             let payload_str = payload.to_string();
-            let auth_header = format!("Authorization: Bearer {key}");
+            let bearer = format!("Bearer {key}");
             let headers = if key.is_empty() {
                 vec![]
             } else {
-                vec![auth_header.as_str()]
+                vec![("Authorization", bearer.as_str())]
             };
             let resp_str = execute_curl_post(&url, &payload_str, &headers, 45)?;
             let v: serde_json::Value = serde_json::from_str(&resp_str)
@@ -684,10 +682,9 @@ pub fn query_ai(config: &AiConfig, system_prompt: &str, user_prompt: &str) -> Re
                 ]
             });
             let payload_str = payload.to_string();
-            let key_header = format!("x-api-key: {key}");
             let headers = [
-                key_header.as_str(),
-                "anthropic-version: 2023-06-01",
+                ("x-api-key", key.as_str()),
+                ("anthropic-version", "2023-06-01"),
             ];
             let resp_str = execute_curl_post(&url, &payload_str, &headers, 45)?;
             let v: serde_json::Value = serde_json::from_str(&resp_str)
@@ -712,7 +709,7 @@ pub fn query_ai(config: &AiConfig, system_prompt: &str, user_prompt: &str) -> Re
             } else {
                 config.model.as_str()
             };
-            let url = format!("{endpoint}/models/{api_model}:generateContent?key={key}");
+            let url = format!("{endpoint}/models/{api_model}:generateContent");
             let payload = serde_json::json!({
                 "contents": [
                     {
@@ -727,7 +724,7 @@ pub fn query_ai(config: &AiConfig, system_prompt: &str, user_prompt: &str) -> Re
                 }
             });
             let payload_str = payload.to_string();
-            let resp_str = execute_curl_post(&url, &payload_str, &[], 45)?;
+            let resp_str = execute_curl_post(&url, &payload_str, &[("x-goog-api-key", key.as_str())], 45)?;
             let v: serde_json::Value = serde_json::from_str(&resp_str)
                 .map_err(|e| format!("Invalid JSON from Gemini: {e} (body: {resp_str})"))?;
             if let Some(err) = v.get("error") {
@@ -749,39 +746,23 @@ pub fn query_ai(config: &AiConfig, system_prompt: &str, user_prompt: &str) -> Re
     }
 }
 
+/// POSTs `json_payload` to `url` and returns the response body, whatever its HTTP status: the
+/// providers answer errors with a JSON body the callers read. The key travels in a header,
+/// through curl's standard input ([`crate::forge::curl_request`]), never on a command line.
 fn execute_curl_post(
     url: &str,
     json_payload: &str,
-    extra_headers: &[&str],
+    extra_headers: &[(&str, &str)],
     timeout_secs: u32,
 ) -> Result<String, String> {
-    let curl_bin = find_cli_binary("curl").unwrap_or_else(|| PathBuf::from("curl"));
-    let mut cmd = Command::new(curl_bin);
-    crate::git::exec::hide_console_window(&mut cmd);
-    cmd.stdin(Stdio::null());
-    cmd.args([
-        "-sS",
-        "-X",
-        "POST",
-        "--max-time",
-        &timeout_secs.to_string(),
-        "-H",
-        "Content-Type: application/json",
-    ]);
-    for h in extra_headers {
-        cmd.args(["-H", h]);
+    let mut headers = vec![("Content-Type", "application/json")];
+    headers.extend_from_slice(extra_headers);
+    let (body, status, _) = crate::forge::curl_request(url, &headers, Some(json_payload), false, timeout_secs)?;
+    let body = String::from_utf8_lossy(&body).to_string();
+    if body.trim().is_empty() && status >= 400 {
+        return Err(format!("The AI provider answered HTTP {status}"));
     }
-    cmd.args([url, "-d", json_payload]);
-
-    let output = cmd.output().map_err(|e| format!("Failed to execute curl: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-    if !output.status.success() && stdout.trim().is_empty() {
-        return Err(format!("Curl failed with code {:?}: {}", output.status.code(), stderr.trim()));
-    }
-
-    Ok(stdout)
+    Ok(body)
 }
 
 /// Tests the connection to the configured AI provider.
@@ -870,7 +851,7 @@ mod tests {
             temperature: 5.0,
         };
         assert!(cfg.sanitize());
-        assert_eq!(cfg.model, "claude-3-5-haiku-20241022");
+        assert_eq!(cfg.model, "claude-haiku-5-5");
         assert_eq!(cfg.endpoint, "https://api.anthropic.com/v1");
         assert_eq!(cfg.max_tokens, 50);
         assert_eq!(cfg.temperature, 2.0);

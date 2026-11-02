@@ -57,7 +57,13 @@ pub struct HexDiffResult {
     pub modified_bytes: usize,
     pub added_bytes: usize,
     pub removed_bytes: usize,
+    /// Only the first [`HEX_DIFF_MAX_BYTES`] of each side are compared and shown.
+    pub truncated: bool,
 }
+
+/// How much of each side the hex view compares: every byte becomes two rows' worth of memory
+/// (side by side and unified), so a 100 MB binary would hold gigabytes on the UI thread.
+pub const HEX_DIFF_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 struct Blocks<'a>(&'a [&'a [u8]]);
 
@@ -176,6 +182,9 @@ pub fn format_byte_size(bytes: usize) -> String {
 pub fn compute_hex_diff(old_bytes: Option<&[u8]>, new_bytes: Option<&[u8]>) -> HexDiffResult {
     let old_len = old_bytes.map_or(0, |b| b.len());
     let new_len = new_bytes.map_or(0, |b| b.len());
+    let truncated = old_len > HEX_DIFF_MAX_BYTES || new_len > HEX_DIFF_MAX_BYTES;
+    let old_bytes = old_bytes.map(|b| &b[..b.len().min(HEX_DIFF_MAX_BYTES)]);
+    let new_bytes = new_bytes.map(|b| &b[..b.len().min(HEX_DIFF_MAX_BYTES)]);
 
     let mut split_rows = Vec::new();
     let mut unified_rows = Vec::new();
@@ -476,12 +485,26 @@ pub fn compute_hex_diff(old_bytes: Option<&[u8]>, new_bytes: Option<&[u8]>) -> H
         modified_bytes,
         added_bytes,
         removed_bytes,
+        truncated,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_huge_binary_is_compared_on_its_first_bytes_only() {
+        let old = vec![0u8; HEX_DIFF_MAX_BYTES + 1000];
+        let mut new = old.clone();
+        new[10] = 1;
+        let result = compute_hex_diff(Some(&old), Some(&new));
+        assert!(result.truncated);
+        assert_eq!(result.old_len, old.len(), "the real sizes are reported");
+        assert_eq!(result.split_rows.len(), HEX_DIFF_MAX_BYTES / 16);
+        assert_eq!(result.modified_bytes, 1);
+        assert!(!compute_hex_diff(Some(b"ab"), Some(b"ac")).truncated);
+    }
 
     #[test]
     fn test_format_ascii() {

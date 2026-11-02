@@ -70,6 +70,60 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Removed CLI conflicts between model names and effort flags in Antigravity CLI (`agy`).
 - Prevented header and column text overlap in Reflog explorer, Diff viewer, and Blame view across variable window widths.
 - Centered main navigation tabs on the window regardless of repository path length.
+- *Apply Patch* with *3-way* reported an error although git had applied the patch (git says
+  "Applied patch … cleanly" on its error output), and so did a patch git applied with a
+  whitespace warning: git's exit status decides now.
+- *Force Push (with lease)* from dragging a branch onto a remote branch used a bare
+  `--force-with-lease`, which the background fetch makes pass: it could delete a colleague's
+  commits. It now checks, as the toolbar's push does, that the remote's tip was part of the
+  branch, and names it in an explicit lease.
+- *Create fixup! / squash! Commit* skipped the repository's hooks (`--no-verify`) and, with
+  nothing staged, silently committed every tracked change: it now commits the staged changes,
+  with the hooks, as `git commit --fixup` does, and the menu entries appear when something is
+  staged.
+- Checking out a pull request without `gh`/`glab` reset an existing `pr-<n>` branch
+  (`checkout -B`), losing the commits made on it; the branch is now only created or moved
+  forward, and a diverged one is refused with a sentence.
+- The graph's *Verified* badge was shown for every signed commit without checking it (with
+  in-process reads), while with them off every refresh ran gpg on every signed commit of the
+  history. Signatures are now checked by git only for the signed commits on screen, on a
+  background thread, and a valid signature from a key that is not trusted shows *Signed*, not
+  *Verified*. The badge is a lock before the subject (its word in the tooltip), so it no
+  longer pushes the message out of its column.
+- The Reflog showed the commit's date and author instead of when and by whom the reference
+  moved, re-ran `git reflog` on every frame when the reflog was empty or could not be read, and
+  did not follow a commit or checkout made meanwhile.
+- In the Compare tab, ↑/↓ moved two files per press; in the graph, ↑/↓ over the inspector moved
+  both the file and the selected commit; the arrows also acted behind open dialogs and menus.
+- Hiding a stash from the graph remembered it as `stash@{n}`, which names another stash after
+  the next stash or pop, and the in-process graph did not hide it at all: stashes are hidden by
+  commit id now.
+- Opening a submodule that was not cloned yet cloned it on the UI thread, freezing the window,
+  and ignored a failure; it is cloned in the background and opened when done.
+- *View Git LFS Locks* and the *Git LFS* settings page asked the LFS server (`git lfs locks`) on
+  the UI thread; they read it in the background now.
+- `rerere.enabled` and `commit.gpgSign` are read from the configuration git reads (XDG,
+  system, includes), not only `.git/config` and `~/.gitconfig`.
+- Search filters `since:`/`until:` use the local day, as `git log --since` does, not UTC.
+- The hex viewer compares the first 4 MB of each side of a binary (and says so) instead of
+  building every byte of a large file into memory on the UI thread.
+- *Create Pull Request* opens the forge of the target branch's remote (a fork's `upstream`),
+  with branch names encoded in the URL, and says when the browser can't be opened.
+- *Prune All Remotes* runs one `git remote prune` for all remotes.
+- The default Claude model of the AI assistant is `claude-haiku-5-5` (Claude 3 models, retired,
+  are replaced on load).
+
+### Security
+- A saved forge token was sent to any server whose name *contained* the configured one
+  (`github.com.example.net`, any host with "gitlab" in its name); tokens are now matched to
+  the exact server, and `GITHUB_TOKEN`/`GITLAB_TOKEN` from the environment go only to the
+  server their CLI uses them for (`GH_ENTERPRISE_TOKEN` for other GitHub servers).
+- Forge requests no longer retry with certificate checks off (`curl -k`) when a server's
+  certificate is not trusted: that sent the token to whoever answered.
+- Tokens and AI API keys are no longer passed on curl's command line (readable by other users
+  with `ps`): curl reads the request from its standard input. Gemini's key goes in a header,
+  not in the URL.
+- *Add Submodule* allows git's `file` transport only for a URL that is itself a local path.
 
 ## [0.11.0] - 2026-10-30
 

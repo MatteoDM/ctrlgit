@@ -347,7 +347,6 @@ mod tests {
                     top: Vec::new(),
                     bottom: Vec::new(),
                 },
-                signature_status: ctrlgit_core::types::SignatureStatus::None,
             },
             Row {
                 hash: "c1".into(),
@@ -362,7 +361,6 @@ mod tests {
                     top: Vec::new(),
                     bottom: Vec::new(),
                 },
-                signature_status: ctrlgit_core::types::SignatureStatus::None,
             },
         ];
         let layouts = compute_graph_lanes(&rows, Some("c2"), true, &HashSet::new());
@@ -394,7 +392,6 @@ mod tests {
                 top: Vec::new(),
                 bottom: Vec::new(),
             },
-            signature_status: ctrlgit_core::types::SignatureStatus::None,
         }
     }
 

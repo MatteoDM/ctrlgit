@@ -2,7 +2,7 @@ use crate::types::*;
 use std::collections::{HashMap, HashSet};
 
 pub const FIELD_SEP: char = '\x1f';
-pub const LOG_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%G?%x1f%s";
+pub const LOG_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s";
 pub const DETAIL_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%G?%x1f%GS%x1f%GK%x1f%B";
 pub const STASH_FORMAT: &str = "%H%x1f%gd%x1f%gs%x1f%at%x1f%P";
 pub const REF_FORMAT: &str = "%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream)%1f%(upstream:remotename)%1f%(upstream:remoteref)%1f%(upstream:track)%1f%(HEAD)";
@@ -26,18 +26,7 @@ pub fn parse_log(output: &str) -> Vec<Commit> {
             let author = parts[2].to_string();
             let email = parts[3].to_string();
             let date = parts[4].parse::<i64>().unwrap_or(0);
-            let (signature_status, subject) = if parts.len() >= 7 {
-                let flag = parts[5].chars().next().unwrap_or('N');
-                (
-                    SignatureStatus::from_flag(flag),
-                    parts[6..].join(&FIELD_SEP.to_string()),
-                )
-            } else {
-                (
-                    SignatureStatus::None,
-                    parts.get(5).copied().unwrap_or("").to_string(),
-                )
-            };
+            let subject = parts.get(5).copied().unwrap_or("").to_string();
 
             Some(Commit {
                 hash,
@@ -46,7 +35,6 @@ pub fn parse_log(output: &str) -> Vec<Commit> {
                 email,
                 date,
                 subject,
-                signature_status,
             })
         })
         .collect()
@@ -940,39 +928,40 @@ fn parse_gitlink_hashes(output: &str) -> HashMap<String, String> {
         .collect()
 }
 
-/// Parses reflog output formatted with `%gD%x00%h%x00%H%x00%gs%x00%cr%x00%ci%x00%an%x00`.
-pub fn parse_reflog(stdout: &str) -> Vec<crate::types::ReflogEntry> {
+/// Parses `git reflog show --date=unix --format=%gd%x00%h%x00%H%x00%gs%x00%gn%x00` of `target`.
+/// With `--date=unix` git names each entry by its time (`HEAD@{1730000000}`), which is where the
+/// entry's own time comes from; its selector is given back by position (`HEAD@{3}`), as git
+/// numbers them.
+pub fn parse_reflog(stdout: &str, target: &str) -> Vec<crate::types::ReflogEntry> {
     let mut entries = Vec::new();
     for line in stdout.lines() {
         let parts: Vec<&str> = line.split('\0').collect();
-        if parts.len() >= 7 {
-            let selector = parts[0].trim().to_string();
-            let short_hash = parts[1].trim().to_string();
-            let full_hash = parts[2].trim().to_string();
-            let raw_msg = parts[3].trim();
-            let relative_date = parts[4].trim().to_string();
-            let iso_date = parts[5].trim().to_string();
-            let author_name = parts[6].trim().to_string();
-
-            let (action, message) = if let Some((act, msg)) = raw_msg.split_once(": ") {
-                (act.trim().to_string(), msg.trim().to_string())
-            } else if let Some((act, msg)) = raw_msg.split_once(':') {
-                (act.trim().to_string(), msg.trim().to_string())
-            } else {
-                ("reflog".to_string(), raw_msg.to_string())
-            };
-
-            entries.push(crate::types::ReflogEntry {
-                selector,
-                short_hash,
-                full_hash,
-                action,
-                message,
-                relative_date,
-                iso_date,
-                author_name,
-            });
+        if parts.len() < 5 {
+            continue;
         }
+        let timestamp = parts[0]
+            .trim()
+            .rsplit_once("@{")
+            .and_then(|(_, rest)| rest.strip_suffix('}'))
+            .and_then(|ts| ts.parse::<i64>().ok())
+            .unwrap_or(0);
+        let raw_msg = parts[3].trim();
+        let (action, message) = if let Some((act, msg)) = raw_msg.split_once(": ") {
+            (act.trim().to_string(), msg.trim().to_string())
+        } else if let Some((act, msg)) = raw_msg.split_once(':') {
+            (act.trim().to_string(), msg.trim().to_string())
+        } else {
+            ("reflog".to_string(), raw_msg.to_string())
+        };
+        entries.push(crate::types::ReflogEntry {
+            selector: format!("{target}@{{{}}}", entries.len()),
+            short_hash: parts[1].trim().to_string(),
+            full_hash: parts[2].trim().to_string(),
+            action,
+            message,
+            timestamp,
+            author_name: parts[4].trim().to_string(),
+        });
     }
     entries
 }
@@ -980,23 +969,6 @@ pub fn parse_reflog(stdout: &str) -> Vec<crate::types::ReflogEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_parse_log_with_signatures() {
-        let rec1 = format!("hash1{FIELD_SEP}p1 p2{FIELD_SEP}Alice{FIELD_SEP}alice@example.com{FIELD_SEP}1700000000{FIELD_SEP}G{FIELD_SEP}Signed commit 1");
-        let rec2 = format!("hash2{FIELD_SEP}{FIELD_SEP}Bob{FIELD_SEP}bob@example.com{FIELD_SEP}1700000100{FIELD_SEP}N{FIELD_SEP}Unsigned commit 2");
-        let rec3 = format!("hash3{FIELD_SEP}p1{FIELD_SEP}Eve{FIELD_SEP}eve@example.com{FIELD_SEP}1700000200{FIELD_SEP}B{FIELD_SEP}Bad signature 3");
-        let output = format!("{rec1}\0{rec2}\0{rec3}\0");
-
-        let commits = parse_log(&output);
-        assert_eq!(commits.len(), 3);
-        assert_eq!(commits[0].signature_status, SignatureStatus::Good);
-        assert_eq!(commits[0].subject, "Signed commit 1");
-        assert_eq!(commits[1].signature_status, SignatureStatus::None);
-        assert_eq!(commits[1].subject, "Unsigned commit 2");
-        assert_eq!(commits[2].signature_status, SignatureStatus::Bad);
-        assert_eq!(commits[2].subject, "Bad signature 3");
-    }
 
     #[test]
     fn test_parse_remotes_v() {

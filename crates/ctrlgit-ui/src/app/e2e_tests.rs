@@ -7560,7 +7560,7 @@ fn e2e_add_extension_and_directory_to_gitignore() {
 
 #[test]
 fn e2e_signed_commit_displays_verified_badge_in_graph_and_details() {
-    run_isolated("e2e_signed_commit_displays_verified_badge", |area| {
+    run_isolated("e2e_signed_commit_displays_verified_badge_in_graph_and_details", |area| {
         let repo = fixture_repo(area);
         let key_path = area.join("test_ssh_key");
         let mut keygen = Command::new("ssh-keygen");
@@ -7585,7 +7585,11 @@ fn e2e_signed_commit_displays_verified_badge_in_graph_and_details() {
         let mut d = Driver::open(&repo);
         d.settle();
 
-        // Check that the graph row has the "Verified" badge chip
+        // The graph row gets its "Verified" badge once git checked the signature in the background.
+        d.run_until("the signature badge", |app| {
+            app.graph_state.signatures.get(&head).is_some_and(|s| *s == ctrlgit_core::types::SignatureStatus::Good)
+        });
+        d.settle();
         assert!(d.has("Verified"), "Graph should display 'Verified' badge: {:?}", d.visible_labels());
 
         // Select the signed commit by clicking on its subject
@@ -8757,9 +8761,10 @@ fn e2e_individual_tag_and_stash_muting() {
         assert!(d.app.graph_state.tags_by_hash.values().any(|tags| tags.iter().any(|t| t.name == "v2.0.0")), "v2.0.0 must remain visible");
 
         // 2. Mute stash item
+        let stash_hash = d.app.repo_state.as_ref().unwrap().stashes[0].hash.clone();
         d.app.handle_sidebar_action(&ctx, SidebarAction::ToggleMuteStash("stash@{0}".to_string()));
         d.run_until("stash@{0} to be muted", |app| {
-            !app.is_refreshing && app.muted_stashes.contains("stash@{0}")
+            !app.is_refreshing && app.muted_stashes.contains(&stash_hash)
         });
 
         // Stash must be gone from graph canvas
@@ -8805,7 +8810,7 @@ fn e2e_ai_commit_assistant_config_and_actions() {
         d.click_label("Anthropic Claude");
         d.settle();
         assert_eq!(d.app.config.ai.provider, ctrlgit_core::AiProvider::Claude);
-        assert_eq!(d.app.config.ai.model, "claude-3-5-haiku-20241022");
+        assert_eq!(d.app.config.ai.model, "claude-haiku-5-5");
         assert_eq!(d.app.config.ai.endpoint, "https://api.anthropic.com/v1");
 
         // 3. Return to graph and verify Inspector button
@@ -9094,7 +9099,7 @@ fn e2e_settings_cloud_and_forge_integrations() {
 
 #[test]
 fn e2e_arrow_key_file_and_list_navigation() {
-    run_isolated("arrow_key_navigation", |area| {
+    run_isolated("e2e_arrow_key_file_and_list_navigation", |area| {
         let repo = fixture_repo(area);
         // Add multiple files and commit them to test multi-file stepping
         let f1 = repo.join("alpha.txt");
@@ -9103,8 +9108,9 @@ fn e2e_arrow_key_file_and_list_navigation() {
         std::fs::write(&f1, "alpha content\n").unwrap();
         std::fs::write(&f2, "beta content\n").unwrap();
         std::fs::write(&f3, "gamma content\n").unwrap();
-        git(&repo, &["add", "."]);
-        git(&repo, &["commit", "-m", "add multiple files"]);
+        // The fixture's own working-tree change stays: the driver waits for one.
+        git(&repo, &["add", "alpha.txt", "beta.txt", "gamma.txt"]);
+        git(&repo, &["commit", "-qm", "add multiple files"]);
 
         let mut d = Driver::open(&repo);
         d.settle();
@@ -9139,9 +9145,12 @@ fn e2e_arrow_key_file_and_list_navigation() {
         std::fs::write(&f1, "alpha modified unstaged\n").unwrap();
         std::fs::write(&f2, "beta modified to stage\n").unwrap();
         git(&repo, &["add", "beta.txt"]); // staged
-        // alpha.txt remains unstaged
+        // alpha.txt remains unstaged; the fixture's change is put back so it is the only one
+        git(&repo, &["checkout", "--", "dir/b.txt"]);
         d.app.refresh_state();
-        d.settle();
+        d.run_until("the two working-tree changes", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.working.unstaged.len() == 1 && r.working.staged.len() == 1)
+        });
 
         // Clear commit details selection and test WIP stepping
         d.app.commit_detail = None;
@@ -9197,5 +9206,37 @@ fn e2e_arrow_key_file_and_list_navigation() {
         d.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
         d.settle();
         assert_eq!(d.app.reflog_state.selected_hash.as_deref(), Some(initial_entry.as_str()));
+    });
+}
+
+#[test]
+fn e2e_an_arrow_key_in_compare_steps_one_file() {
+    // The window's shortcut handler and the Compare view both stepped on the same key: every
+    // press skipped a file.
+    run_isolated("e2e_an_arrow_key_in_compare_steps_one_file", |area| {
+        let repo = fixture_repo(area);
+        for name in ["c1.txt", "c2.txt", "c3.txt", "c4.txt"] {
+            fs::write(repo.join(name), format!("{name}\n")).expect("write");
+        }
+        git(&repo, &["add", "c1.txt", "c2.txt", "c3.txt", "c4.txt"]);
+        git(&repo, &["commit", "-qm", "four files"]);
+        let mut d = Driver::open(&repo);
+        d.app.compare_base = "HEAD~2".into();
+        d.app.compare_target = "HEAD".into();
+        open_compare(&mut d);
+        let files: Vec<String> = d.app.compare_files.iter().map(|f| f.path.clone()).collect();
+        assert!(files.len() >= 4, "{files:?}");
+        let index = |d: &Driver| {
+            d.app.compare_selected_file.as_ref().and_then(|f| files.iter().position(|p| *p == f.path))
+        };
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.settle();
+        let first = index(&d).expect("a file is selected");
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.settle();
+        assert_eq!(index(&d), Some((first + 1) % files.len()), "one press, one file");
+        d.key(Key::ArrowUp, Modifiers::NONE);
+        d.settle();
+        assert_eq!(index(&d), Some(first));
     });
 }

@@ -568,7 +568,6 @@ fn commit_row(commit: Commit) -> Row {
             top: Vec::new(),
             bottom: Vec::new(),
         },
-        signature_status: commit.signature_status,
     }
 }
 
@@ -1122,6 +1121,17 @@ pub struct CommitSearchQuery {
     pub regexes: Vec<regex::Regex>,
 }
 
+/// `date` at `h:m:s` on the user's clock, as git reads `--since=2026-01-31`.
+fn local_timestamp(date: chrono::NaiveDate, h: u32, m: u32, s: u32) -> Option<i64> {
+    use chrono::TimeZone;
+    let naive = date.and_hms_opt(h, m, s)?;
+    chrono::Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|t| t.timestamp())
+        .or_else(|| Some(naive.and_utc().timestamp()))
+}
+
 fn split_search_tokens(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
@@ -1161,18 +1171,14 @@ impl CommitSearchQuery {
             } else if let Some(since) = token.strip_prefix("since:").or_else(|| token.strip_prefix("after:")) {
                 let s = since.trim_matches('"');
                 if let Ok(dt) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-                    if let Some(utc) = dt.and_hms_opt(0, 0, 0) {
-                        parsed.since_ts = Some(utc.and_utc().timestamp());
-                    }
+                    parsed.since_ts = local_timestamp(dt, 0, 0, 0);
                 } else if let Ok(ts) = s.parse::<i64>() {
                     parsed.since_ts = Some(ts);
                 }
             } else if let Some(until) = token.strip_prefix("until:").or_else(|| token.strip_prefix("before:")) {
                 let s = until.trim_matches('"');
                 if let Ok(dt) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-                    if let Some(utc) = dt.and_hms_opt(23, 59, 59) {
-                        parsed.until_ts = Some(utc.and_utc().timestamp());
-                    }
+                    parsed.until_ts = local_timestamp(dt, 23, 59, 59);
                 } else if let Ok(ts) = s.parse::<i64>() {
                     parsed.until_ts = Some(ts);
                 }

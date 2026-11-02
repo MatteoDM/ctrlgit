@@ -81,6 +81,8 @@ pub enum SidebarAction {
     // Forge / Pull Request Actions
     CheckoutPullRequest(u64),
     RefreshPullRequests,
+    /// Show one pull request: the pull requests dialog, filtered to it.
+    ShowPullRequest(u64),
     OpenPullRequestsModal,
     ViewPullRequestWeb(String),
     CopyPullRequestUrl(String),
@@ -2061,7 +2063,7 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                             if resp.double_clicked() {
                                 requested_action = Some(SidebarAction::CheckoutPullRequest(pr.number));
                             } else if resp.clicked() {
-                                requested_action = Some(SidebarAction::OpenPullRequestsModal);
+                                requested_action = Some(SidebarAction::ShowPullRequest(pr.number));
                             }
 
                             let tooltip = format!(
@@ -2071,7 +2073,7 @@ Branch: {} → {}
 State: {}{}
 Updated: {}
 
-Double-click to checkout
+Click for details, double-click to check out
 Right-click for options",
                                 pr.number,
                                 pr.title,
@@ -2845,7 +2847,7 @@ Right-click for options",
                         Sense::click(),
                     );
                     if eye_resp.clicked() {
-                        requested_action = Some(SidebarAction::ToggleMuteStash(s.r#ref.clone()));
+                        requested_action = Some(SidebarAction::ToggleMuteStash(s.hash.clone()));
                     }
 
                     if resp.hovered() {
@@ -2894,15 +2896,16 @@ Right-click for options",
                     }
 
                     let stash_ref = s.r#ref.clone();
+                    let stash_hash = s.hash.clone();
                     resp.context_menu(|ui| {
                         ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(purple()));
                         if is_muted {
                             if ui.button(format!("👁 Show Stash '{}' in Graph (Unmute)", stash_ref)).clicked() {
-                                requested_action = Some(SidebarAction::ToggleMuteStash(stash_ref.clone()));
+                                requested_action = Some(SidebarAction::ToggleMuteStash(stash_hash.clone()));
                                 ui.close();
                             }
                         } else if ui.button(format!("👁 Hide Stash '{}' in Graph (Mute)", stash_ref)).clicked() {
-                            requested_action = Some(SidebarAction::ToggleMuteStash(stash_ref.clone()));
+                            requested_action = Some(SidebarAction::ToggleMuteStash(stash_hash.clone()));
                             ui.close();
                         }
                         ui.separator();
