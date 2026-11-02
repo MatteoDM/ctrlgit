@@ -364,14 +364,18 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.mergeTool.command": "code --wait --merge $LOCAL $REMOTE $BASE $MERGED",
   "ctrlgit.confirm.hardReset": true,
   "ctrlgit.confirm.discardAll": true,
-  "ctrlgit.integrations.github": { "enabled": true, "host": "github.com", "token": "", "username": "", "preferred_protocol": "https" },
-  "ctrlgit.integrations.gitlab": { "enabled": true, "host": "gitlab.com", "token": "", "username": "", "preferred_protocol": "https" },
-  "ctrlgit.integrations.azure_devops": { "enabled": true, "host": "dev.azure.com", "token": "", "username": "", "preferred_protocol": "https" },
-  "ctrlgit.integrations.pr_state_filter": "open",
-  "ctrlgit.integrations.pr_sidebar_limit": 25,
-  "ctrlgit.integrations.pr_include_drafts": true
+  "ctrlgit.integrations": {
+    "github": { "enabled": true, "host": "github.com", "username": "", "preferred_protocol": "https" },
+    "gitlab": { "enabled": true, "host": "gitlab.com", "username": "", "preferred_protocol": "https" },
+    "azure_devops": { "enabled": true, "host": "dev.azure.com", "username": "", "preferred_protocol": "https" },
+    "custom_hosts": [],
+    "pr_state_filter": "open",
+    "pr_sidebar_limit": 25,
+    "pr_include_drafts": true
+  }
 }
 ```
+No secret is written to `config.json` (nor to its backups or to exported settings): the forge Personal Access Tokens and the AI assistant's API key typed in Settings are saved in the system's keychain (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows) under the service *CtrlGit*, as `forge:<host>` (the exact server name) and `ai:<provider>`. A `token` or `api_key` left in a `config.json` of an older version is moved there at startup and removed from the file and its backups. When the keychain can't be reached, they are kept in memory for the session only, and Settings says so.
 `ctrlgit.ui.theme` is one of `dark-plus` (default), `github-dark`, `one-dark`, `dracula`, `monokai`, `nord`, `gruvbox-dark`, `catppuccin-mocha`, `tokyo-night`, `solarized-dark`, `matrix`, `minghie`, `github-light`, or `custom` for the colors in `ctrlgit.ui.customTheme` (`#rrggbb` by key: `background` (the graph and other content), `chrome` (the side panels and the toolbar around it; without it, a step off `background`), `panel` (the title bar, status bar and inputs), `raised`, `hover`, `selection`, `border`, `codeBackground`, `text`, `mutedText`, `brightText`, `accent`, `info`, `success`, `warning`, `danger`, `highlight`, `conflict`, `added`, `removed`, and `lanes`: `classic`, `rainbow` or `green` for the graph's lane colors; a missing key keeps the Dark+ value). The theme does not follow the operating system's light or dark mode.
 
 `ctrlgit.git.inProcessReads` reads the history, branches, status, commit details and diffs in process with gitoxide (`false` starts `git` for everything). CtrlGit runs the `git` found on `PATH`, or the executable in `ctrlgit.git.executablePath` when `ctrlgit.git.useCustomExecutable` is `true`. `ctrlgit.git.saveCredentials` saves the user name and password (or token) an HTTPS remote accepted in the system's keychain (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows); `false` keeps them in memory while CtrlGit is open.

@@ -1,0 +1,767 @@
+//! The secrets of the settings — the forge Personal Access Tokens and the AI assistant's API
+//! key — live in the system's keychain ([`SystemKeychain`], service [`KEYCHAIN_SERVICE`]), never in
+//! `config.json`: a token under `forge:<host>` (the exact server name,
+//! [`forge_host_name`]), a key under `ai:<provider>`. The config's fields (`ForgeAccountConfig::token`,
+//! `AiConfig::api_key`) are read from old files but never written; they are the in-memory copy
+//! Settings edits and requests read, filled from here when a config is loaded ([`fill`]) and
+//! written back here when it is saved ([`save`]).
+//!
+//! The keychain is read once, when [`use_keychain`] is called at startup, on a thread of its
+//! own; loading a config waits for it. Writes happen on that thread too, a moment after the last
+//! change (a host typed letter by letter is one write), and only for the values that changed. A
+//! keychain that can't be reached leaves the secrets in memory, for this session only, and
+//! [`status`] says so. Until [`use_keychain`] is called (tests, the credential helper) there is
+//! no keychain at all: the memory only.
+//!
+//! [`SystemKeychain`]: crate::credential_cache::SystemKeychain
+//! [`KEYCHAIN_SERVICE`]: crate::credential_cache::KEYCHAIN_SERVICE
+
+use crate::ai::AiProvider;
+use crate::config::{AppConfig, ForgeAccountConfig, IntegrationsConfig, forge_host_name};
+use crate::credential_cache::Keychain;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// The entry listing the others (no secret in it), read first at startup.
+const SAVED_LIST: &str = "settings:saved";
+/// Quiet time after a change before it is written; a change keeps coming no longer than
+/// [`LONGEST_WAIT`].
+const DEBOUNCE: Duration = Duration::from_millis(400);
+const LONGEST_WAIT: Duration = Duration::from_secs(2);
+/// How long loading a config waits for the keychain before going on without it.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The keychain entry of the token for the server `host` (a host setting or a remote's host,
+/// with or without scheme, user or port); `None` for no server.
+pub fn forge_account(host: &str) -> Option<String> {
+    let name = forge_host_name(host);
+    (!name.is_empty()).then(|| format!("forge:{name}"))
+}
+
+/// The keychain entry of the API key of `provider`.
+pub fn ai_account(provider: AiProvider) -> String {
+    format!("ai:{provider:?}").to_lowercase()
+}
+
+/// Where the secrets of the settings are kept, for Settings to say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretsStatus {
+    /// The keychain is being read.
+    Loading,
+    /// Saved in the system's keychain.
+    Keychain,
+    /// In memory only, until CtrlGit closes; why.
+    SessionOnly(String),
+}
+
+enum Wake {
+    /// A value changed: written after [`DEBOUNCE`].
+    Change,
+    /// Written now ([`SecretStore::flush`], a migration).
+    Now,
+}
+
+type AfterSaved = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+struct State {
+    loading: bool,
+    /// No keychain, or one that can't be reached: the memory only, for the session.
+    problem: Option<String>,
+    /// The secrets, by keychain entry.
+    values: BTreeMap<String, String>,
+    /// Counts the changes the writer has to see; `written` is the last one it saw.
+    generation: u64,
+    written: u64,
+    /// Run once the keychain holds the secrets of an old config file: removes them from it.
+    after_saved: Option<AfterSaved>,
+    writer: Option<crossbeam_channel::Sender<Wake>>,
+}
+
+/// The secrets of this session, and the thread writing them to the keychain.
+pub struct SecretStore {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl SecretStore {
+    /// A store with no keychain: the memory only.
+    pub fn without_keychain() -> Self {
+        Self {
+            state: Mutex::new(State {
+                problem: Some("no keychain in use".into()),
+                ..State::default()
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    /// A store saving in `keychain`, read on a thread started here.
+    pub fn with_keychain(keychain: Box<dyn Keychain + Send>) -> Arc<Self> {
+        let store = Arc::new(Self::without_keychain());
+        store.attach(keychain);
+        store
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Starts reading and writing `keychain`; what is already in memory stays.
+    fn attach(self: &Arc<Self>, keychain: Box<dyn Keychain + Send>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        {
+            let mut state = self.lock();
+            state.loading = true;
+            state.problem = None;
+            state.writer = Some(tx);
+        }
+        let store = Arc::clone(self);
+        let started = std::thread::Builder::new()
+            .name("ctrlgit-secrets".into())
+            .spawn(move || store.run(keychain.as_ref(), &rx));
+        if let Err(error) = started {
+            self.give_up(&mut self.lock(), error.to_string());
+        }
+    }
+
+    /// The memory only from now on; a failure is logged once (never with a secret).
+    fn give_up(&self, state: &mut State, error: String) {
+        log::warn!(
+            "The system keychain can't be used, tokens and keys are kept for this session only: {error}"
+        );
+        state.loading = false;
+        state.problem = Some(error);
+        state.writer = None;
+        state.written = state.generation;
+        self.changed.notify_all();
+    }
+
+    /// The state once the keychain has been read, or given up on after [`LOAD_TIMEOUT`].
+    fn ready(&self) -> MutexGuard<'_, State> {
+        let deadline = Instant::now() + LOAD_TIMEOUT;
+        let mut state = self.lock();
+        while state.loading {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.give_up(&mut state, "the keychain did not answer".into());
+                break;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        state
+    }
+
+    fn run(&self, keychain: &dyn Keychain, wake: &crossbeam_channel::Receiver<Wake>) {
+        let mut saved = match load(keychain) {
+            Ok(saved) => saved,
+            Err(error) => return self.give_up(&mut self.lock(), error),
+        };
+        {
+            let mut state = self.lock();
+            if !state.loading {
+                return; // Given up on: the session goes on without the keychain.
+            }
+            for (account, secret) in &saved {
+                state
+                    .values
+                    .entry(account.clone())
+                    .or_insert_with(|| secret.clone());
+            }
+            state.loading = false;
+            self.changed.notify_all();
+        }
+        while let Ok(first) = wake.recv() {
+            let started = Instant::now();
+            let mut now = matches!(first, Wake::Now);
+            while !now && started.elapsed() < LONGEST_WAIT {
+                match wake.recv_timeout(DEBOUNCE) {
+                    Ok(Wake::Change) => {}
+                    Ok(Wake::Now) => now = true,
+                    Err(_) => break,
+                }
+            }
+            // Taken with the values: the old file loses its secrets only once these are written.
+            let (wanted, generation, after_saved) = {
+                let mut state = self.lock();
+                (
+                    state.values.clone(),
+                    state.generation,
+                    state.after_saved.take(),
+                )
+            };
+            if let Err(error) = write_changes(keychain, &mut saved, &wanted) {
+                return self.give_up(&mut self.lock(), error);
+            }
+            if let Some(after_saved) = after_saved {
+                after_saved();
+            }
+            let mut state = self.lock();
+            state.written = state.written.max(generation);
+            self.changed.notify_all();
+        }
+    }
+
+    /// Gives the forge accounts and the AI provider of `config` that have no secret in memory
+    /// the one saved for their exact server, or provider.
+    pub fn fill(&self, config: &mut AppConfig) {
+        let state = self.ready();
+        for (account, default_host) in accounts_mut(&mut config.integrations) {
+            if account.token.trim().is_empty()
+                && let Some(saved) =
+                    server_account(account, default_host).and_then(|entry| state.values.get(&entry))
+            {
+                account.token = saved.clone();
+            }
+        }
+        if config.ai.api_key.trim().is_empty()
+            && let Some(saved) = state.values.get(&ai_account(config.ai.provider))
+        {
+            config.ai.api_key = saved.clone();
+        }
+    }
+
+    /// Takes the secrets of `config` as they are now: a token per server, the key of the
+    /// selected AI provider (those of the others stay). Returns whether anything changed.
+    pub fn save(&self, config: &AppConfig) -> bool {
+        let mut state = self.ready();
+        let mut values: BTreeMap<String, String> = state
+            .values
+            .iter()
+            .filter(|(entry, _)| !entry.starts_with("forge:"))
+            .map(|(entry, secret)| (entry.clone(), secret.clone()))
+            .collect();
+        for (account, default_host) in accounts(&config.integrations) {
+            let token = account.token.trim();
+            if let Some(entry) = server_account(account, default_host).filter(|_| !token.is_empty())
+            {
+                values.entry(entry).or_insert_with(|| token.to_string());
+            }
+        }
+        let key = config.ai.api_key.trim();
+        let ai = ai_account(config.ai.provider);
+        if key.is_empty() {
+            values.remove(&ai);
+        } else {
+            values.insert(ai, key.to_string());
+        }
+        if values == state.values {
+            return false;
+        }
+        state.values = values;
+        state.generation += 1;
+        if let Some(writer) = &state.writer {
+            let _ = writer.send(Wake::Change);
+        }
+        true
+    }
+
+    /// Takes the secrets an old config file had ([`Self::save`]) and writes them now; once the
+    /// keychain holds them, `after_saved` runs (it removes them from the file). With no keychain
+    /// it never runs: the file keeps them until it is saved again.
+    pub fn migrate(&self, config: &AppConfig, after_saved: impl FnOnce() + Send + 'static) {
+        self.save(config);
+        let mut state = self.ready();
+        if let Some(writer) = state.writer.clone() {
+            state.after_saved = Some(Box::new(after_saved));
+            state.generation += 1;
+            let _ = writer.send(Wake::Now);
+        }
+    }
+
+    /// Writes what changed now and waits for it, at most `timeout` (on exit, in tests).
+    pub fn flush(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        let mut state = self.ready();
+        let target = state.generation;
+        let Some(writer) = state.writer.as_ref().filter(|_| state.written < target) else {
+            return;
+        };
+        let _ = writer.send(Wake::Now);
+        while state.written < target {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// The API key saved for `provider`, empty when none: Settings shows it when the provider
+    /// is chosen.
+    pub fn ai_key(&self, provider: AiProvider) -> String {
+        self.ready()
+            .values
+            .get(&ai_account(provider))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn status(&self) -> SecretsStatus {
+        let state = self.lock();
+        match &state.problem {
+            _ if state.loading => SecretsStatus::Loading,
+            Some(problem) => SecretsStatus::SessionOnly(problem.clone()),
+            None => SecretsStatus::Keychain,
+        }
+    }
+}
+
+/// The forge accounts of the settings, each with the server it stands for when its host is
+/// empty, in the order [`IntegrationsConfig::token_for_host`] tries them.
+fn accounts(
+    integrations: &IntegrationsConfig,
+) -> impl Iterator<Item = (&ForgeAccountConfig, &'static str)> {
+    [
+        (&integrations.github, "github.com"),
+        (&integrations.gitlab, "gitlab.com"),
+        (&integrations.azure_devops, "dev.azure.com"),
+    ]
+    .into_iter()
+    .chain(integrations.custom_hosts.iter().map(|custom| (custom, "")))
+}
+
+fn accounts_mut(
+    integrations: &mut IntegrationsConfig,
+) -> impl Iterator<Item = (&mut ForgeAccountConfig, &'static str)> {
+    [
+        (&mut integrations.github, "github.com"),
+        (&mut integrations.gitlab, "gitlab.com"),
+        (&mut integrations.azure_devops, "dev.azure.com"),
+    ]
+    .into_iter()
+    .chain(
+        integrations
+            .custom_hosts
+            .iter_mut()
+            .map(|custom| (custom, "")),
+    )
+}
+
+/// The keychain entry of an account's server; `None` for a custom host not named yet.
+fn server_account(account: &ForgeAccountConfig, default_host: &str) -> Option<String> {
+    forge_account(&account.host).or_else(|| forge_account(default_host))
+}
+
+/// Everything CtrlGit saved for the settings.
+fn load(keychain: &dyn Keychain) -> Result<BTreeMap<String, String>, String> {
+    let list = keychain.read(SAVED_LIST)?.unwrap_or_default();
+    let mut saved = BTreeMap::new();
+    for entry in list.lines().filter(|line| !line.is_empty()) {
+        if let Some(secret) = keychain.read(entry)? {
+            saved.insert(entry.to_string(), secret);
+        }
+    }
+    Ok(saved)
+}
+
+/// Writes the entries of `wanted` that differ from `saved` (what the keychain holds) and deletes
+/// those gone; `saved` follows each step that succeeded.
+fn write_changes(
+    keychain: &dyn Keychain,
+    saved: &mut BTreeMap<String, String>,
+    wanted: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let mut listed: BTreeSet<String> = saved.keys().cloned().collect();
+    // Listed before it is written: an entry missing from the list is never read again.
+    if wanted.keys().any(|entry| !listed.contains(entry)) {
+        listed.extend(wanted.keys().cloned());
+        write_list(keychain, &listed)?;
+    }
+    for (entry, secret) in wanted {
+        if saved.get(entry) != Some(secret) {
+            keychain.write(entry, secret)?;
+            saved.insert(entry.clone(), secret.clone());
+        }
+    }
+    let gone: Vec<String> = saved
+        .keys()
+        .filter(|entry| !wanted.contains_key(*entry))
+        .cloned()
+        .collect();
+    for entry in gone {
+        keychain.delete(&entry)?;
+        saved.remove(&entry);
+    }
+    if listed.len() != saved.len() {
+        write_list(keychain, &saved.keys().cloned().collect())?;
+    }
+    Ok(())
+}
+
+fn write_list(keychain: &dyn Keychain, listed: &BTreeSet<String>) -> Result<(), String> {
+    if listed.is_empty() {
+        return keychain.delete(SAVED_LIST);
+    }
+    let list: String = listed.iter().map(|entry| format!("{entry}\n")).collect();
+    keychain.write(SAVED_LIST, &list)
+}
+
+/// The secrets of this CtrlGit process.
+static STORE: LazyLock<Arc<SecretStore>> =
+    LazyLock::new(|| Arc::new(SecretStore::without_keychain()));
+
+/// Saves the secrets of the settings in `keychain` from now on, and reads those saved before.
+/// Called once, at startup, by the app only: tests never reach the system's keychain.
+pub fn use_keychain(keychain: Box<dyn Keychain + Send>) {
+    STORE.attach(keychain);
+}
+
+/// See [`SecretStore::fill`].
+pub fn fill(config: &mut AppConfig) {
+    STORE.fill(config);
+}
+
+/// See [`SecretStore::save`].
+pub fn save(config: &AppConfig) -> bool {
+    STORE.save(config)
+}
+
+/// See [`SecretStore::migrate`].
+pub fn migrate(config: &AppConfig, after_saved: impl FnOnce() + Send + 'static) {
+    STORE.migrate(config, after_saved);
+}
+
+/// See [`SecretStore::flush`].
+pub fn flush(timeout: Duration) {
+    STORE.flush(timeout);
+}
+
+/// See [`SecretStore::ai_key`].
+pub fn ai_key(provider: AiProvider) -> String {
+    STORE.ai_key(provider)
+}
+
+/// See [`SecretStore::status`].
+pub fn status() -> SecretsStatus {
+    STORE.status()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{parse_config, remove_secrets_from_files};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A keychain in memory counting its writes; `broken` fails every call, as a locked or
+    /// missing Secret Service. Never the system's: tests don't touch the real keychain.
+    #[derive(Clone, Default)]
+    struct FakeKeychain {
+        entries: Arc<Mutex<BTreeMap<String, String>>>,
+        writes: Arc<AtomicUsize>,
+        broken: bool,
+    }
+
+    impl FakeKeychain {
+        fn get(&self, account: &str) -> Option<String> {
+            self.entries.lock().unwrap().get(account).cloned()
+        }
+        fn store(&self) -> Arc<SecretStore> {
+            SecretStore::with_keychain(Box::new(self.clone()))
+        }
+    }
+
+    impl Keychain for FakeKeychain {
+        fn read(&self, account: &str) -> Result<Option<String>, String> {
+            if self.broken {
+                return Err("locked".into());
+            }
+            Ok(self.get(account))
+        }
+        fn write(&self, account: &str, secret: &str) -> Result<(), String> {
+            if self.broken {
+                return Err("locked".into());
+            }
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            self.entries
+                .lock()
+                .unwrap()
+                .insert(account.into(), secret.into());
+            Ok(())
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            if self.broken {
+                return Err("locked".into());
+            }
+            self.entries.lock().unwrap().remove(account);
+            Ok(())
+        }
+    }
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    fn custom(host: &str, token: &str) -> ForgeAccountConfig {
+        ForgeAccountConfig {
+            host: host.into(),
+            token: token.into(),
+            ..ForgeAccountConfig::default()
+        }
+    }
+
+    fn configured() -> AppConfig {
+        let mut config = AppConfig::default();
+        config.integrations.github.token = "gh-secret".into();
+        config
+            .integrations
+            .custom_hosts
+            .push(custom("https://Git.Corp.Internal:8443/tfs", "corp-secret"));
+        config.ai.provider = AiProvider::OpenAi;
+        config.ai.model = "gpt-4o".into();
+        config.ai.api_key = "sk-secret".into();
+        config
+    }
+
+    /// `configured()` as a later session reads it from config.json: no secret in it.
+    fn as_saved(config: &AppConfig) -> AppConfig {
+        serde_json::from_str(&serde_json::to_string(config).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn tokens_and_keys_are_saved_in_the_keychain_and_never_in_the_config_file() {
+        let keychain = FakeKeychain::default();
+        let store = keychain.store();
+        let config = configured();
+        assert!(store.save(&config));
+        store.flush(WAIT);
+        assert_eq!(store.status(), SecretsStatus::Keychain);
+        assert_eq!(
+            keychain.get("forge:github.com").as_deref(),
+            Some("gh-secret")
+        );
+        assert_eq!(
+            keychain.get("forge:git.corp.internal").as_deref(),
+            Some("corp-secret")
+        );
+        assert_eq!(keychain.get("ai:openai").as_deref(), Some("sk-secret"));
+        assert_eq!(keychain.get("forge:gitlab.com"), None, "no token, no entry");
+
+        let file = crate::config::export_config_to_string(&config).unwrap();
+        for secret in [
+            "gh-secret",
+            "corp-secret",
+            "sk-secret",
+            "\"token\"",
+            "\"api_key\"",
+        ] {
+            assert!(
+                !file.contains(secret),
+                "{secret} written to config.json:\n{file}"
+            );
+        }
+
+        // A later session: the file has no secret, the keychain gives them back.
+        let mut restarted = as_saved(&config);
+        assert!(restarted.integrations.github.token.is_empty());
+        keychain.store().fill(&mut restarted);
+        assert_eq!(restarted.integrations.github.token, "gh-secret");
+        assert_eq!(restarted.integrations.custom_hosts[0].token, "corp-secret");
+        assert_eq!(restarted.ai.api_key, "sk-secret");
+        assert_eq!(restarted.ai.effective_api_key(), "sk-secret");
+        assert_eq!(
+            restarted
+                .integrations
+                .token_for_host("git.corp.internal:8443")
+                .as_deref(),
+            Some("corp-secret")
+        );
+    }
+
+    #[test]
+    fn a_saved_token_is_given_back_only_to_the_server_it_was_saved_for() {
+        let keychain = FakeKeychain::default();
+        let store = keychain.store();
+        store.save(&configured());
+        store.flush(WAIT);
+
+        let mut other = AppConfig::default();
+        other.integrations.github.host = "github.com.attacker.net".into();
+        other.integrations.custom_hosts = vec![
+            custom("git.corp.internal.attacker.net", ""),
+            custom("corp.internal", ""),
+            custom("", ""),
+        ];
+        other.ai.provider = AiProvider::Claude;
+        keychain.store().fill(&mut other);
+        assert!(other.integrations.github.token.is_empty());
+        assert!(
+            other
+                .integrations
+                .custom_hosts
+                .iter()
+                .all(|custom| custom.token.is_empty())
+        );
+        assert!(other.ai.api_key.is_empty(), "OpenAI's key is not Claude's");
+    }
+
+    #[test]
+    fn only_what_changed_is_written() {
+        let keychain = FakeKeychain::default();
+        let store = keychain.store();
+        let mut config = configured();
+        store.save(&config);
+        store.flush(WAIT);
+        let written = keychain.writes.load(Ordering::SeqCst);
+        assert_eq!(written, 4, "three secrets and the list");
+
+        // Saved again (any other setting changed): nothing for the keychain.
+        config.ui_zoom_factor = 1.2;
+        assert!(!store.save(&config));
+        store.flush(WAIT);
+        assert_eq!(keychain.writes.load(Ordering::SeqCst), written);
+
+        // Typed one letter at a time: one write, of the last value.
+        for typed in ["gh-n", "gh-ne", "gh-new"] {
+            config.integrations.github.token = typed.into();
+            store.save(&config);
+        }
+        store.flush(WAIT);
+        assert_eq!(keychain.writes.load(Ordering::SeqCst), written + 1);
+        assert_eq!(keychain.get("forge:github.com").as_deref(), Some("gh-new"));
+
+        // Moved to another server: the token goes with it; a removed host loses its own.
+        config.integrations.github.host = "github.mycorp.com".into();
+        config.integrations.custom_hosts.clear();
+        store.save(&config);
+        store.flush(WAIT);
+        assert_eq!(keychain.get("forge:github.com"), None);
+        assert_eq!(keychain.get("forge:git.corp.internal"), None);
+        assert_eq!(
+            keychain.get("forge:github.mycorp.com").as_deref(),
+            Some("gh-new")
+        );
+        assert_eq!(
+            keychain.get(SAVED_LIST).as_deref(),
+            Some("ai:openai\nforge:github.mycorp.com\n")
+        );
+
+        // Everything cleared: nothing left, not even the list.
+        config.integrations.github.token.clear();
+        config.ai.api_key.clear();
+        store.save(&config);
+        store.flush(WAIT);
+        assert!(
+            keychain.entries.lock().unwrap().is_empty(),
+            "{:?}",
+            keychain.entries
+        );
+    }
+
+    #[test]
+    fn each_ai_provider_keeps_its_own_key() {
+        let keychain = FakeKeychain::default();
+        let store = keychain.store();
+        let mut config = configured();
+        store.save(&config);
+
+        // Settings chose another provider: its own key, none yet.
+        config.ai.provider = AiProvider::Claude;
+        config.ai.api_key = store.ai_key(AiProvider::Claude);
+        assert!(config.ai.api_key.is_empty());
+        config.ai.api_key = "sk-ant".into();
+        store.save(&config);
+        store.flush(WAIT);
+        assert_eq!(keychain.get("ai:claude").as_deref(), Some("sk-ant"));
+        assert_eq!(keychain.get("ai:openai").as_deref(), Some("sk-secret"));
+        assert_eq!(store.ai_key(AiProvider::OpenAi), "sk-secret");
+    }
+
+    #[test]
+    fn an_unreachable_keychain_keeps_the_secrets_for_this_session_only() {
+        let keychain = FakeKeychain {
+            broken: true,
+            ..FakeKeychain::default()
+        };
+        let store = keychain.store();
+        let config = configured();
+        store.save(&config);
+        store.flush(WAIT);
+        assert_eq!(store.status(), SecretsStatus::SessionOnly("locked".into()));
+
+        let mut reloaded = as_saved(&config);
+        store.fill(&mut reloaded);
+        assert_eq!(reloaded.integrations.github.token, "gh-secret");
+        assert_eq!(reloaded.ai.api_key, "sk-secret");
+
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        store.migrate(&config, move || flag.store(true, Ordering::SeqCst));
+        store.flush(WAIT);
+        assert!(
+            !ran.load(Ordering::SeqCst),
+            "the old file keeps what the keychain could not take"
+        );
+        assert!(matches!(
+            SecretStore::without_keychain().status(),
+            SecretsStatus::SessionOnly(_)
+        ));
+    }
+
+    #[test]
+    fn old_config_files_move_their_secrets_to_the_keychain() {
+        let old = r#"{
+            "ctrlgit.configVersion": 3,
+            "ctrlgit.ui.theme": "nord",
+            "ctrlgit.ai": {
+                "provider": "OpenAi", "model": "gpt-4o", "endpoint": "https://api.openai.com/v1",
+                "api_key": "sk-old", "prompt_style": "Standard", "max_tokens": 300, "temperature": 0.2
+            },
+            "ctrlgit.integrations": {
+                "github": { "enabled": true, "host": "github.com", "token": "gh-old", "username": "me", "preferred_protocol": "https" },
+                "gitlab": { "enabled": true, "host": "gitlab.com", "token": "", "username": "", "preferred_protocol": "https" },
+                "custom_hosts": [ { "host": "git.corp", "token": "corp-old" } ]
+            }
+        }"#;
+        let dir = std::env::temp_dir().join(format!(
+            "cg_secrets_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(&path, old).unwrap();
+        std::fs::write(dir.join("config.v2.json.bak"), old).unwrap();
+
+        let (config, _) = parse_config(old);
+        assert_eq!(config.integrations.github.token, "gh-old");
+        assert_eq!(config.ai.api_key, "sk-old");
+
+        let keychain = FakeKeychain::default();
+        let store = keychain.store();
+        let file = path.clone();
+        store.migrate(&config, move || remove_secrets_from_files(&file));
+        store.flush(WAIT);
+        assert_eq!(keychain.get("forge:github.com").as_deref(), Some("gh-old"));
+        assert_eq!(keychain.get("forge:git.corp").as_deref(), Some("corp-old"));
+        assert_eq!(keychain.get("ai:openai").as_deref(), Some("sk-old"));
+
+        for file in [path.clone(), dir.join("config.v2.json.bak")] {
+            let content = std::fs::read_to_string(&file).unwrap();
+            for secret in ["gh-old", "corp-old", "sk-old", "\"token\"", "\"api_key\""] {
+                assert!(
+                    !content.contains(secret),
+                    "{secret} left in {}:\n{content}",
+                    file.display()
+                );
+            }
+            // Everything else is still read: the AI settings without their key, too.
+            let (mut migrated, _) = parse_config(&content);
+            assert_eq!(migrated.ui_theme, "nord");
+            assert_eq!(migrated.ai.provider, AiProvider::OpenAi);
+            assert_eq!(migrated.ai.model, "gpt-4o");
+            assert_eq!(migrated.integrations.github.username, "me");
+            store.fill(&mut migrated);
+            assert_eq!(migrated.integrations.github.token, "gh-old");
+            assert_eq!(migrated.ai.api_key, "sk-old");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

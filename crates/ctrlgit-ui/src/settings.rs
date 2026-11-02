@@ -1633,6 +1633,26 @@ fn setting_status(ui: &mut Ui, ok: bool, text: &str) {
     });
 }
 
+/// Where the tokens and keys typed on this page are kept: the system's keychain, or this
+/// session only when it can't be reached.
+fn secrets_storage_status(ui: &mut Ui) {
+    match ctrlgit_core::secrets::status() {
+        ctrlgit_core::secrets::SecretsStatus::Keychain => setting_status(
+            ui,
+            true,
+            "Saved in the system keychain (Secret Service, Keychain or Credential Manager), never in config.json",
+        ),
+        ctrlgit_core::secrets::SecretsStatus::Loading => {
+            ui.label(egui::RichText::new("Reading the system keychain…").font(font_small()).color(text_dim()));
+        }
+        ctrlgit_core::secrets::SecretsStatus::SessionOnly(why) => setting_status(
+            ui,
+            false,
+            &format!("The system keychain can't be used ({why}): kept in memory for this session only"),
+        ),
+    }
+}
+
 /// Presets with their install status, the editable command, and what it resolves to.
 fn render_merge_tool_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) -> bool {
     let mut changed = false;
@@ -3166,6 +3186,8 @@ fn render_ai_assistant_section(
                     let selected = config.ai.provider == *p;
                     if ui.selectable_label(selected, p.display_name()).clicked() {
                         config.ai.provider = *p;
+                        // Each provider has its own key: a key is never sent to another.
+                        config.ai.api_key = ctrlgit_core::secrets::ai_key(*p);
                         config.ai.model = p.default_model().to_string();
                         config.ai.endpoint = p.default_endpoint().to_string();
                         state.ai_test_status = None;
@@ -3239,6 +3261,7 @@ fn render_ai_assistant_section(
                 {
                     ui.label(egui::RichText::new(format!("✓ Using detected {var} from environment")).font(font_small()).color(success()));
                 }
+                secrets_storage_status(ui);
                 ui.add_space(6.0);
             }
 
@@ -3654,6 +3677,7 @@ fn render_forge_account_form(
             }
         });
     });
+    secrets_storage_status(ui);
     ui.add_space(4.0);
 
     // Link to generate token
@@ -3751,6 +3775,7 @@ fn render_custom_hosts_form(
 
     ui.label(egui::RichText::new("Custom / On-Premises Git Hosts").font(font_heading()).color(text_primary()));
     ui.label(egui::RichText::new("Add custom self-hosted Git enterprise domains (e.g. git.company.com, tfs.internal.corp)").font(font_small()).color(text_dim()));
+    secrets_storage_status(ui);
     ui.add_space(8.0);
 
     // List existing custom hosts

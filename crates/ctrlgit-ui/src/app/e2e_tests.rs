@@ -9033,11 +9033,78 @@ fn e2e_file_view_and_compare_view_built_in_editor_and_context_menus() {
     );
 }
 
+/// A keychain in memory for the isolated app (`ctrlgit_core::secrets::use_keychain`): tests never
+/// reach the system's. `broken` fails every call, as a locked or missing Secret Service.
+#[derive(Clone, Default)]
+struct FakeKeychain {
+    entries: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>,
+    broken: bool,
+}
+
+impl FakeKeychain {
+    fn get(&self, account: &str) -> Option<String> {
+        self.entries.lock().unwrap().get(account).cloned()
+    }
+}
+
+impl ctrlgit_core::credential_cache::Keychain for FakeKeychain {
+    fn read(&self, account: &str) -> Result<Option<String>, String> {
+        if self.broken {
+            return Err("locked".into());
+        }
+        Ok(self.get(account))
+    }
+    fn write(&self, account: &str, secret: &str) -> Result<(), String> {
+        if self.broken {
+            return Err("locked".into());
+        }
+        self.entries.lock().unwrap().insert(account.into(), secret.into());
+        Ok(())
+    }
+    fn delete(&self, account: &str) -> Result<(), String> {
+        if self.broken {
+            return Err("locked".into());
+        }
+        self.entries.lock().unwrap().remove(account);
+        Ok(())
+    }
+}
+
+fn config_file() -> String {
+    fs::read_to_string(ctrlgit_core::config::get_config_path()).unwrap_or_default()
+}
+
 #[test]
 fn e2e_settings_cloud_and_forge_integrations() {
     run_isolated("e2e_settings_cloud_and_forge_integrations", |area| {
         let repo = fixture_repo(area);
-        let mut d = Driver::open(&repo);
+        let keychain = FakeKeychain::default();
+        ctrlgit_core::secrets::use_keychain(Box::new(keychain.clone()));
+
+        // A config.json of an older version, with its token and key in plain text: they move
+        // to the keychain and leave the file.
+        let config_path = ctrlgit_core::config::get_config_path();
+        fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        fs::write(
+            &config_path,
+            r#"{
+                "ctrlgit.configVersion": 3,
+                "ctrlgit.ai": { "provider": "OpenAi", "model": "gpt-4o", "endpoint": "https://api.openai.com/v1",
+                    "api_key": "sk-old-plain", "prompt_style": "Standard", "max_tokens": 300, "temperature": 0.2 },
+                "ctrlgit.integrations": { "github": { "host": "github.com", "token": "gh-old-plain" } }
+            }"#,
+        )
+        .unwrap();
+        let migrated = ctrlgit_core::config::load_config();
+        ctrlgit_core::secrets::flush(Duration::from_secs(10));
+        assert_eq!(keychain.get("forge:github.com").as_deref(), Some("gh-old-plain"));
+        assert_eq!(keychain.get("ai:openai").as_deref(), Some("sk-old-plain"));
+        let file = config_file();
+        assert!(!file.contains("gh-old-plain") && !file.contains("sk-old-plain"), "{file}");
+        assert_eq!(migrated.integrations.github.token, "gh-old-plain");
+        assert_eq!(migrated.ai.effective_api_key(), "sk-old-plain");
+
+        let mut d = Driver::open_with_config(&repo, migrated);
 
         // Open settings modal and navigate to Cloud & Forge Integrations
         d.app.active_tab = AppTab::Settings;
@@ -9050,9 +9117,15 @@ fn e2e_settings_cloud_and_forge_integrations() {
         assert!(d.has("Azure DevOps"), "{:?}", d.visible_labels());
         assert!(d.has("Custom / Enterprise"), "{:?}", d.visible_labels());
 
-        // Default tab is GitHub
+        // Default tab is GitHub, with the token read back from the keychain.
         assert_eq!(d.app.settings_state.forge_active_tab, crate::settings::ForgeTab::GitHub);
         assert!(d.has("GitHub Account & Token"), "{:?}", d.visible_labels());
+        assert!(d.has("✓ Configured"), "{:?}", d.visible_labels());
+        assert!(
+            d.has("Saved in the system keychain (Secret Service, Keychain or Credential Manager), never in config.json"),
+            "{:?}",
+            d.visible_labels()
+        );
 
         // Switch to Azure DevOps tab
         d.click_label("Azure DevOps");
@@ -9094,6 +9167,61 @@ fn e2e_settings_cloud_and_forge_integrations() {
             d.app.config.integrations.token_for_host("git.mycompany.internal"),
             Some("custom-company-pat".to_string())
         );
+
+        // Saved in the keychain under each exact server, never in config.json.
+        ctrlgit_core::secrets::flush(Duration::from_secs(10));
+        assert_eq!(keychain.get("forge:dev.azure.com").as_deref(), Some("az-sample-pat-secret-123"));
+        assert_eq!(keychain.get("forge:git.mycompany.internal").as_deref(), Some("custom-company-pat"));
+        let file = config_file();
+        assert!(file.contains("git.mycompany.internal"), "{file}");
+        for secret in ["az-sample-pat-secret-123", "custom-company-pat", "gh-old-plain", "sk-old-plain", "\"token\""] {
+            assert!(!file.contains(secret), "{secret} written to config.json:\n{file}");
+        }
+
+        // The forge requests read the token for the server they call, and only for it.
+        assert_eq!(
+            ctrlgit_core::forge::get_saved_forge_token(ctrlgit_core::ForgeProvider::GitHub, "git.mycompany.internal:443"),
+            Some("custom-company-pat".to_string())
+        );
+        assert_eq!(
+            ctrlgit_core::config::load_config().integrations.token_for_host("git.mycompany.internal.attacker.net"),
+            None
+        );
+
+        // Clearing a token removes it from the keychain.
+        d.click_label("Azure DevOps");
+        d.settle();
+        d.click_label("🗑 Clear Token");
+        d.settle();
+        ctrlgit_core::secrets::flush(Duration::from_secs(10));
+        assert_eq!(keychain.get("forge:dev.azure.com"), None);
+    });
+}
+
+#[test]
+fn e2e_settings_say_when_the_keychain_cannot_keep_a_token() {
+    run_isolated("e2e_settings_say_when_the_keychain_cannot_keep_a_token", |area| {
+        let repo = fixture_repo(area);
+        ctrlgit_core::secrets::use_keychain(Box::new(FakeKeychain { broken: true, ..FakeKeychain::default() }));
+        let mut d = Driver::open(&repo);
+        d.app.active_tab = AppTab::Settings;
+        d.app.settings_state.active_category = crate::settings::SettingsCategory::Integrations;
+        d.settle();
+        assert!(
+            d.has("The system keychain can't be used (locked): kept in memory for this session only"),
+            "{:?}",
+            d.visible_labels()
+        );
+
+        // Kept for the session: the forge requests still get it, the file still doesn't.
+        d.app.config.integrations.github.token = "gh-session-only".to_string();
+        d.click_label("SSH (with keys)");
+        d.settle();
+        assert_eq!(
+            ctrlgit_core::forge::get_saved_forge_token(ctrlgit_core::ForgeProvider::GitHub, "github.com"),
+            Some("gh-session-only".to_string())
+        );
+        assert!(!config_file().contains("gh-session-only"));
     });
 }
 

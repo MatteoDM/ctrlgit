@@ -9727,6 +9727,8 @@ impl eframe::App for CtrlGitApp {
     /// save (a width still being dragged, say).
     fn on_exit(&mut self) {
         let _ = ctrlgit_core::config::save_config(&self.config);
+        // A token typed just before closing is still to be written to the keychain.
+        ctrlgit_core::secrets::flush(Duration::from_secs(2));
         // Removes the askpass socket and its folder now: a question still open is cancelled.
         self.askpass_dialog = None;
         self.askpass = None;

@@ -49,7 +49,9 @@ pub struct ForgeAccountConfig {
     pub enabled: bool,
     #[serde(default)]
     pub host: String,
-    #[serde(default)]
+    /// The Personal Access Token, kept in the system's keychain ([`crate::secrets`]): read from
+    /// files of older versions to move it there, never written to `config.json`.
+    #[serde(default, skip_serializing)]
     pub token: String,
     #[serde(default)]
     pub username: String,
@@ -1211,7 +1213,7 @@ pub fn parse_config(content: &str) -> (AppConfig, bool) {
     if let Ok(mut config) =
         serde_json::from_value::<AppConfig>(serde_json::Value::Object(file.clone()))
     {
-        let repaired = config.sanitize();
+        let repaired = with_secrets(&mut config);
         return (config, repaired);
     }
 
@@ -1230,9 +1232,76 @@ pub fn parse_config(content: &str) -> (AppConfig, bool) {
         }
     }
     let mut config: AppConfig = serde_json::from_value(merged).unwrap_or_default();
-    let repaired = config.sanitize();
+    let repaired = with_secrets(&mut config);
     (config, dropped || repaired)
 }
+
+/// Gives `config` the secrets saved in the keychain, then sanitizes it (whether it repaired
+/// something): an AI provider whose key is saved is configured. Filled again after, for the
+/// provider sanitizing may have chosen.
+fn with_secrets(config: &mut AppConfig) -> bool {
+    crate::secrets::fill(config);
+    let repaired = config.sanitize();
+    crate::secrets::fill(config);
+    repaired
+}
+
+/// Removes the secrets older versions wrote in a config file (the forge accounts' `token`, the
+/// AI assistant's `api_key`); returns whether one of them held a value.
+fn strip_secrets(file: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+    use serde_json::Value;
+    let mut held = false;
+    let mut take = |object: Option<&mut Value>, key: &str| {
+        if let Some(Value::Object(object)) = object
+            && let Some(value) = object.remove(key)
+        {
+            held |= value.as_str().is_some_and(|value| !value.trim().is_empty());
+        }
+    };
+    if let Some(Value::Object(integrations)) = file.get_mut("ctrlgit.integrations") {
+        for account in ["github", "gitlab", "azure_devops"] {
+            take(integrations.get_mut(account), "token");
+        }
+        if let Some(Value::Array(custom_hosts)) = integrations.get_mut("custom_hosts") {
+            for custom in custom_hosts {
+                take(Some(custom), "token");
+            }
+        }
+    }
+    take(file.get_mut("ctrlgit.ai"), "api_key");
+    held
+}
+
+/// The text of a config file without its secrets, when it had any.
+fn without_secrets(content: &str) -> Option<String> {
+    let serde_json::Value::Object(mut file) = serde_json::from_str(content).ok()? else {
+        return None;
+    };
+    strip_secrets(&mut file).then(|| serde_json::to_string_pretty(&file).ok())?
+}
+
+/// Removes the secrets of an older version from the config file at `path` and from its
+/// backups next to it, once the keychain holds them.
+pub fn remove_secrets_from_files(path: &Path) {
+    let _writing = CONFIG_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let backups = path.parent().and_then(|dir| fs::read_dir(dir).ok()).into_iter().flatten();
+    let backups = backups.filter_map(|entry| entry.ok()).map(|entry| entry.path()).filter(|file| {
+        file.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("config.") && name.ends_with(".json.bak"))
+    });
+    for file in std::iter::once(path.to_path_buf()).chain(backups) {
+        if let Some(stripped) = fs::read_to_string(&file).ok().as_deref().and_then(without_secrets)
+            && write_atomic_json(&file, &stripped).is_err()
+        {
+            log::warn!("could not remove old secrets from {}", file.display());
+        }
+    }
+}
+
+/// Held while `config.json` is written: saving the settings and removing old secrets from the
+/// file don't overwrite each other.
+static CONFIG_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Extracts the `(schema_version, app_version)` recorded in a raw JSON config string.
 /// Legacy files without `ctrlgit.configVersion` return schema version `1`.
@@ -1259,20 +1328,29 @@ pub fn load_config() -> AppConfig {
         if let Ok(content) = fs::read_to_string(&path) {
             let raw_schema = inspect_raw_versions(&content).map(|(v, _)| v).unwrap_or(1);
             let (config, dropped) = parse_config(&content);
+            // Backups never copy a secret: an older version's go to the keychain.
+            let stripped = without_secrets(&content);
+            let backup = stripped.as_deref().unwrap_or(&content);
             if dropped {
                 // The next save rewrites the file: keep the original for the values lost.
-                let _ = fs::write(path.with_extension("json.bak"), &content);
+                let _ = fs::write(path.with_extension("json.bak"), backup);
             } else if raw_schema != CONFIG_SCHEMA_VERSION {
                 // Keep a versioned backup when migrating across schema versions.
                 let backup_ext = format!("v{raw_schema}.json.bak");
-                let _ = fs::write(path.with_extension(backup_ext), &content);
+                let _ = fs::write(path.with_extension(backup_ext), backup);
+            }
+            if stripped.is_some() {
+                let path = path.clone();
+                crate::secrets::migrate(&config, move || remove_secrets_from_files(&path));
             }
             config
         } else {
             AppConfig::default()
         }
     } else {
-        let default = AppConfig::default();
+        let mut default = AppConfig::default();
+        // Settings reset by removing the file keep the tokens saved for their servers.
+        with_secrets(&mut default);
         let _ = save_config(&default);
         default
     };
@@ -1294,9 +1372,12 @@ fn write_atomic_json(path: &Path, json: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Saves `config` in `config.json`, and its secrets in the keychain ([`crate::secrets::save`]).
 pub fn save_config(config: &AppConfig) -> AppResult<()> {
+    crate::secrets::save(config);
     let path = get_config_path();
     let json = export_config_to_string(config)?;
+    let _writing = CONFIG_FILE.lock().unwrap_or_else(|e| e.into_inner());
     write_atomic_json(&path, &json)
 }
 

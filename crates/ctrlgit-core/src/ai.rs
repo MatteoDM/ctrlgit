@@ -224,6 +224,9 @@ pub struct AiConfig {
     pub provider: AiProvider,
     pub model: String,
     pub endpoint: String,
+    /// Kept in the system's keychain under `ai:<provider>` ([`crate::secrets`]): read from files
+    /// of older versions to move it there, never written to `config.json`.
+    #[serde(default, skip_serializing)]
     pub api_key: String,
     pub prompt_style: AiPromptStyle,
     pub max_tokens: u32,

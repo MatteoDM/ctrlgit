@@ -59,6 +59,10 @@ fn main() -> eframe::Result {
 
     env_logger::init();
 
+    // The tokens and keys of Settings live in the system's keychain (ctrlgit_core::secrets),
+    // read while the window opens. Only here: tests never reach the real keychain.
+    ctrlgit_core::secrets::use_keychain(Box::new(ctrlgit_core::credential_cache::SystemKeychain));
+
     let mut viewport = ViewportBuilder::default()
         .with_title("CtrlGit")
         // Matches ctrlgit.desktop, so Wayland/X11 docks show the installed icon for the window.

@@ -337,7 +337,8 @@ fn env_token(names: &[&str]) -> Option<String> {
 }
 
 /// The token to send to the `provider` server `host` (a remote's host, maybe with a port): the
-/// account configured for exactly that server in Settings, then the environment variable the
+/// account configured for exactly that server in Settings (its token comes from the keychain,
+/// [`crate::secrets`], or from memory for this session when the keychain can't be reached), then the environment variable the
 /// provider's own CLI reads for that server, then the password CtrlGit saved for it in the
 /// system keychain. A token meant for one server is never sent to another: the environment's
 /// `GITHUB_TOKEN` goes to github.com only (`GH_ENTERPRISE_TOKEN` to other GitHub servers, as

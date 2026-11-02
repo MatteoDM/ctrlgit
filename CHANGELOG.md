@@ -124,6 +124,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   with `ps`): curl reads the request from its standard input. Gemini's key goes in a header,
   not in the URL.
 - *Add Submodule* allows git's `file` transport only for a URL that is itself a local path.
+- Forge Personal Access Tokens and the AI assistant's API key were saved in plain text in
+  `config.json` (and copied into its backups). They now live in the system's keychain (Secret
+  Service, Keychain or Credential Manager, service *CtrlGit*: `forge:<host>`, `ai:<provider>`),
+  written on a background thread only when they change; those of an older `config.json` are
+  moved there at startup and removed from the file and its backups. Exported settings no longer
+  carry them. When the keychain can't be reached they are kept for the session only, and
+  Settings says so. Each AI provider now has its own key.
 
 ## [0.11.0] - 2026-10-30
 

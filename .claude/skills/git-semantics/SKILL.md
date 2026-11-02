@@ -153,7 +153,11 @@ secret to CtrlGit's own files or logs, and never let a test touch the real keych
 `#[ignore]`d. Tests: `submodules_on_the_same_host_ask_the_password_once`,
 `a_credential_the_remote_accepted_is_not_asked_again_until_it_is_refused`
 (`apps/ctrlgit/tests/askpass.rs`), `a_saved_credential_answers_after_a_restart_until_it_is_refused`
-(`credential_cache.rs`).
+(`credential_cache.rs`). The forge tokens and AI keys of Settings follow the same rule through
+`crate::secrets` (keychain entries `forge:<host>`, `ai:<provider>`; `skip_serializing` in the
+config): tests `tokens_and_keys_are_saved_in_the_keychain_and_never_in_the_config_file`,
+`old_config_files_move_their_secrets_to_the_keychain` (`secrets.rs`),
+`e2e_settings_cloud_and_forge_integrations`.
 
 **Worktrees.** *Add Worktree* works like VS Code's `git.createWorktree`: a reference to start
 from, an optional new branch, a folder defaulting to `<repo>.worktrees/<branch>` next to the
