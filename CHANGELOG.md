@@ -13,6 +13,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- A detached HEAD has its own label in the graph: after checking out a commit or a tag, in a
+  submodule, or during a rebase, a `✓ HEAD` label drawn like the checked-out branch's marks the
+  commit the working tree is on, in the Branch / Tag column (or before the message). Right-click
+  it to create a branch or a tag there.
 - Branch / Tag column in the graph, as in GitKraken: each commit's branches and tags are left of
   the graph, joined to the commit's node, instead of in the commit message column. A commit with
   several labels shows the checked-out branch first and a `+N` counter; hovering lists them all,

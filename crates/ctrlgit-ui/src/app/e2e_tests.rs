@@ -9494,3 +9494,63 @@ fn e2e_an_arrow_key_in_compare_steps_one_file() {
         assert_eq!(index(&d), Some(first));
     });
 }
+
+/// When HEAD is detached (e.g. checked out at a specific commit), the graph displays
+/// a checked-out branch label for HEAD on that commit.
+#[test]
+fn e2e_graph_shows_head_label_when_detached() {
+    run_isolated("e2e_graph_shows_head_label_when_detached", |area| {
+        let repo = fixture_repo(area);
+        let head = head_hash(&repo);
+        git(&repo, &["checkout", "-q", "--detach"]);
+        let mut d = Driver::open(&repo);
+        d.run_until("detached HEAD in repo_state", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.branch.is_none() && r.head.as_deref() == Some(head.as_str()))
+        });
+        d.settle();
+        assert!(d.has("Branch label HEAD"), "HEAD label should be visible on detached commit: {:?}", d.visible_labels());
+    });
+}
+
+/// When opening a submodule repository (which is typically in detached HEAD), its graph
+/// displays a checked-out branch label for HEAD.
+#[test]
+fn e2e_submodule_graph_shows_head_label() {
+    run_isolated("e2e_submodule_graph_shows_head_label", |area| {
+        let upstream = area.join("upstream");
+        fs::create_dir_all(&upstream).expect("create upstream dir");
+        git(&upstream, &["init", "-q", "-b", "main"]);
+        git(&upstream, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&upstream, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&upstream, &["config", "core.autocrlf", "false"]);
+        fs::write(upstream.join("sub.txt"), "hello from sub\n").expect("write sub.txt");
+        git(&upstream, &["add", "sub.txt"]);
+        git(&upstream, &["commit", "-qm", "sub commit"]);
+        let sub_head = head_hash(&upstream);
+
+        let parent = area.join("parent");
+        fs::create_dir_all(&parent).expect("create parent dir");
+        git(&parent, &["init", "-q", "-b", "main"]);
+        git(&parent, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&parent, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&parent, &["config", "core.autocrlf", "false"]);
+        fs::write(parent.join("readme.txt"), "parent repo\n").expect("write readme");
+        git(&parent, &["add", "readme.txt"]);
+        git(&parent, &["commit", "-qm", "parent initial"]);
+
+        git(&parent, &["-c", "protocol.file.allow=always", "submodule", "add", upstream.to_str().unwrap(), "mysub"]);
+        git(&parent, &["commit", "-qm", "add submodule"]);
+
+        let sub_path = canonical_path(&parent.join("mysub")).expect("canonicalize submodule");
+        // Detach HEAD in the submodule, as git submodule update / recursive clones leave them
+        git(&sub_path, &["checkout", "-q", "--detach"]);
+        // With changes, so the HEAD label sits on the commit under the WIP row
+        fs::write(sub_path.join("sub.txt"), "hello changed\n").expect("edit sub.txt");
+        let mut d = Driver::open(&sub_path);
+        d.run_until("submodule repo_state", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.head.as_deref() == Some(sub_head.as_str()))
+        });
+        d.settle();
+        assert!(d.has("Branch label HEAD"), "HEAD label should be visible in submodule: {:?}", d.visible_labels());
+    });
+}

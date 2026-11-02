@@ -107,6 +107,9 @@ enum RefLabel<'a> {
     /// A local branch. `synced` is its upstream when that points at the same commit: a cloud on
     /// the branch's label instead of a label of its own, as GitKraken draws them.
     Local { branch: &'a Branch, synced: Option<&'a str> },
+    /// A detached HEAD (a checked-out commit or tag, a submodule, a rebase in progress): drawn
+    /// like the checked-out branch, so the graph shows where the working tree is.
+    Head { hash: &'a str },
     Remote(&'a NamedRef),
     Tag(&'a NamedRef),
     /// A tag that exists only on a remote.
@@ -119,6 +122,7 @@ impl<'a> RefLabel<'a> {
     fn name(&self) -> std::borrow::Cow<'a, str> {
         match *self {
             RefLabel::Local { branch, .. } => branch.name.as_str().into(),
+            RefLabel::Head { .. } => "HEAD".into(),
             RefLabel::Remote(r) | RefLabel::Tag(r) => r.name.as_str().into(),
             RefLabel::RemoteTag(t) => t.name.as_str().into(),
             RefLabel::Stash(s) => s.r#ref.as_str().into(),
@@ -136,6 +140,7 @@ impl<'a> RefLabel<'a> {
 
     fn icon(&self) -> Codicon {
         match self {
+            RefLabel::Head { .. } => Codicon::Check,
             RefLabel::Local { branch, .. } if branch.current => Codicon::Check,
             RefLabel::Local { .. } => Codicon::GitBranch,
             RefLabel::Remote(_) => Codicon::Cloud,
@@ -148,7 +153,7 @@ impl<'a> RefLabel<'a> {
     /// The name tests and assistive tech find the label by.
     fn accessible_name(&self) -> String {
         let kind = match self {
-            RefLabel::Local { .. } => "Branch label",
+            RefLabel::Head { .. } | RefLabel::Local { .. } => "Branch label",
             RefLabel::Remote(_) => "Remote branch label",
             RefLabel::Tag(_) => "Tag label",
             RefLabel::RemoteTag(_) => "Remote tag label",
@@ -181,6 +186,10 @@ impl<'a> RefLabel<'a> {
         let border = |color: Color32| Stroke::new(if hovered { 1.5 } else { 1.0 }, color);
         let tint = |color: Color32| color.linear_multiply(if hovered { 0.38 } else { 0.2 });
         match self {
+            RefLabel::Head { .. } => {
+                let (fill, stroke, text) = local_branch_chip_colors(lane, true, hovered);
+                (fill, stroke, text, false)
+            }
             RefLabel::Local { branch, .. } => {
                 let (fill, stroke, text) = local_branch_chip_colors(lane, branch.current, hovered);
                 (fill, stroke, text, false)
@@ -211,6 +220,10 @@ impl<'a> RefLabel<'a> {
 
     fn hover_text(&self) -> String {
         match *self {
+            RefLabel::Head { hash } => {
+                let short = &hash[..7.min(hash.len())];
+                format!("Detached HEAD at {short}: no branch is checked out\nRight-click to create a branch or a tag here")
+            }
             RefLabel::Local { branch, synced } => {
                 let mut text = if branch.current {
                     format!("Current branch: '{}'\nRight-click for actions, drag onto another branch to merge or rebase", branch.name)
@@ -235,12 +248,15 @@ impl<'a> RefLabel<'a> {
     }
 }
 
-/// The labels of a commit in the order GitKraken lists them: the checked-out branch, the other
-/// local branches, remote branches (an upstream on its branch's commit is a cloud on that
-/// branch's label), tags, tags only on a remote, worktrees and stashes. The first one is the
-/// one the Branch / Tag column shows; the others are counted next to it.
+/// The labels of a commit in the order GitKraken lists them: the checked-out branch (or the
+/// detached HEAD), the other local branches, remote branches (an upstream on its branch's commit
+/// is a cloud on that branch's label), tags, tags only on a remote, worktrees and stashes. The
+/// first one is the one the Branch / Tag column shows; the others are counted next to it.
 fn commit_ref_labels<'a>(state: &'a GraphCanvasState, hash: &str) -> Vec<RefLabel<'a>> {
     let mut labels = Vec::new();
+    if let Some(detached) = state.detached_head.as_deref().filter(|&d| d == hash) {
+        labels.push(RefLabel::Head { hash: detached });
+    }
     let remotes = state.remote_branches_by_hash.get(hash);
     if let Some(branches) = state.branches_by_hash.get(hash) {
         let current_first = branches.iter().filter(|b| b.current).chain(branches.iter().filter(|b| !b.current));
@@ -322,6 +338,7 @@ fn ref_label_chip(
     let id = ui.make_persistent_id((row.hash.as_str(), salt, label.accessible_name()));
     let resp = ui.interact(rect, id, sense);
     let current = match label {
+        RefLabel::Head { .. } => Some(true),
         RefLabel::Local { branch, .. } => Some(branch.current),
         _ => None,
     };
@@ -371,6 +388,12 @@ fn ref_label_chip(
     }
 
     match label {
+        RefLabel::Head { .. } => {
+            resp.context_menu(|ui| action = action.take().or(head_menu(ui, row)));
+            if resp.clicked() {
+                action = Some(GraphAction::SelectCommit(row.hash.clone()));
+            }
+        }
         RefLabel::Local { branch, .. } => {
             resp.context_menu(|ui| {
                 if let Some(branch_action) = local_branch_menu(ui, repo, branch) {
@@ -585,6 +608,28 @@ fn remote_branch_menu(ui: &mut Ui, rb: &NamedRef, row: &Row, state: &GraphCanvas
                 }
             }
         }
+    }
+    action
+}
+
+/// The right-click menu of a detached HEAD label.
+fn head_menu(ui: &mut Ui, row: &Row) -> Option<GraphAction> {
+    let mut action = None;
+    ui.set_min_width(220.0);
+    ui.horizontal(|ui| {
+        let (icon, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+        paint_codicon(ui.painter(), icon, Codicon::Check, accent());
+        let short_sha = &row.hash[..7.min(row.hash.len())];
+        ui.label(egui::RichText::new(format!("HEAD (detached at {short_sha})")).font(font_heading()));
+    });
+    ui.separator();
+    if ui.button("+ Create Branch Here...").clicked() {
+        action = Some(GraphAction::CreateBranchPrompt(row.hash.clone()));
+        ui.close();
+    }
+    if ui.button("🏷 Create Tag Here...").clicked() {
+        action = Some(GraphAction::CreateTagPrompt(row.hash.clone()));
+        ui.close();
     }
     action
 }
@@ -1023,6 +1068,8 @@ pub struct GraphCanvasState {
     /// Rows drawn this frame whose signature is not known yet: the app checks them on a thread
     /// (checking a signature starts gpg or ssh-keygen, so never for the whole history).
     pub signatures_wanted: Vec<String>,
+    /// The commit HEAD points at when no branch is checked out: it gets a "HEAD" label.
+    pub detached_head: Option<String>,
     pub branches_by_hash: HashMap<String, Vec<Branch>>,
     pub remote_branches_by_hash: HashMap<String, Vec<NamedRef>>,
     pub tags_by_hash: HashMap<String, Vec<NamedRef>>,
@@ -1100,6 +1147,7 @@ impl Default for GraphCanvasState {
             signatures: HashMap::new(),
             signatures_root: String::new(),
             signatures_wanted: Vec::new(),
+            detached_head: None,
             branches_by_hash: HashMap::new(),
             remote_branches_by_hash: HashMap::new(),
             tags_by_hash: HashMap::new(),
@@ -1159,6 +1207,7 @@ impl GraphCanvasState {
         self.last_has_wip = false;
         self.last_filter_path = None;
         self.last_refs_hash = 0;
+        self.detached_head = None;
         self.branches_by_hash.clear();
         self.remote_branches_by_hash.clear();
         self.tags_by_hash.clear();
@@ -1245,6 +1294,8 @@ impl GraphCanvasState {
         // Fast fingerprint over all references to immediately detect new, renamed, or checked-out branches/tags
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         use std::hash::{Hash, Hasher};
+        repo.head.hash(&mut hasher);
+        repo.branch.hash(&mut hasher);
         for b in &repo.branches {
             b.name.hash(&mut hasher);
             b.hash.hash(&mut hasher);
@@ -1284,6 +1335,8 @@ impl GraphCanvasState {
 
         if refs_hash != self.last_refs_hash || self.branches_by_hash.is_empty() {
             self.last_refs_hash = refs_hash;
+            let detached = repo.branch.as_deref().is_none_or(str::is_empty);
+            self.detached_head = repo.head.clone().filter(|_| detached);
             let is_muted = |name: &str| {
                 muted.is_some_and(|list| list.iter().any(|m| m == name))
             };
@@ -2126,8 +2179,12 @@ pub fn render_graph_canvas(
                     let local_branches = state.branches_by_hash.get(row.hash.as_str());
                     let remote_branches = state.remote_branches_by_hash.get(row.hash.as_str());
                     let tags_on_commit = state.tags_by_hash.get(row.hash.as_str());
+                    let is_detached_here = state.detached_head.as_deref() == Some(row.hash.as_str());
 
-                    if local_branches.is_some() || remote_branches.is_some() || tags_on_commit.is_some() {
+                    if is_detached_here || local_branches.is_some() || remote_branches.is_some() || tags_on_commit.is_some() {
+                        if is_detached_here {
+                            ui.label(egui::RichText::new("✓ Current: HEAD (detached)").font(font_body()).color(success()));
+                        }
                         // 1. Local branches section
                         if let Some(branches) = local_branches {
                             let deletable_branches: Vec<String> = branches
@@ -3350,6 +3407,32 @@ mod tests {
         );
         assert_eq!(labels[0].synced(), Some("origin/main"));
         assert!(commit_ref_labels(&state, "other").is_empty());
+    }
+
+    #[test]
+    fn a_detached_head_commit_shows_head_label_first() {
+        let hash = "abc";
+        let mut state = GraphCanvasState {
+            detached_head: Some(hash.into()),
+            ..Default::default()
+        };
+        state.branches_by_hash.insert(
+            hash.into(),
+            vec![Branch { name: "main".into(), hash: hash.into(), current: false, upstream: None }],
+        );
+        let labels = commit_ref_labels(&state, hash);
+        let names: Vec<String> = labels.iter().map(RefLabel::accessible_name).collect();
+        assert_eq!(names, ["Branch label HEAD", "Branch label main"]);
+        assert_eq!(labels[0].name(), "HEAD");
+        assert_eq!(labels[0].icon(), Codicon::Check);
+        assert_eq!(labels[0].accessible_name(), "Branch label HEAD");
+        assert!(labels[0].hover_text().starts_with("Detached HEAD at abc"));
+
+        // When not detached (detached_head is None), no HEAD label appears
+        state.detached_head = None;
+        let attached_labels = commit_ref_labels(&state, hash);
+        let attached_names: Vec<String> = attached_labels.iter().map(RefLabel::accessible_name).collect();
+        assert_eq!(attached_names, ["Branch label main"]);
     }
 
     #[test]
