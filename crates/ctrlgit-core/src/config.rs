@@ -43,6 +43,116 @@ pub struct ConfigIdentity {
     pub signing_key: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ForgeAccountConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default = "default_forge_protocol")]
+    pub preferred_protocol: String,
+}
+
+pub fn default_forge_protocol() -> String {
+    "https".to_string()
+}
+
+impl Default for ForgeAccountConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            host: String::new(),
+            token: String::new(),
+            username: String::new(),
+            preferred_protocol: default_forge_protocol(),
+        }
+    }
+}
+
+pub fn default_github_account() -> ForgeAccountConfig {
+    ForgeAccountConfig {
+        enabled: true,
+        host: "github.com".to_string(),
+        token: String::new(),
+        username: String::new(),
+        preferred_protocol: "https".to_string(),
+    }
+}
+
+pub fn default_gitlab_account() -> ForgeAccountConfig {
+    ForgeAccountConfig {
+        enabled: true,
+        host: "gitlab.com".to_string(),
+        token: String::new(),
+        username: String::new(),
+        preferred_protocol: "https".to_string(),
+    }
+}
+
+pub fn default_azure_devops_account() -> ForgeAccountConfig {
+    ForgeAccountConfig {
+        enabled: true,
+        host: "dev.azure.com".to_string(),
+        token: String::new(),
+        username: String::new(),
+        preferred_protocol: "https".to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IntegrationsConfig {
+    #[serde(default = "default_github_account")]
+    pub github: ForgeAccountConfig,
+    #[serde(default = "default_gitlab_account")]
+    pub gitlab: ForgeAccountConfig,
+    #[serde(default = "default_azure_devops_account")]
+    pub azure_devops: ForgeAccountConfig,
+    #[serde(default)]
+    pub custom_hosts: Vec<ForgeAccountConfig>,
+}
+
+impl Default for IntegrationsConfig {
+    fn default() -> Self {
+        Self {
+            github: default_github_account(),
+            gitlab: default_gitlab_account(),
+            azure_devops: default_azure_devops_account(),
+            custom_hosts: Vec::new(),
+        }
+    }
+}
+
+impl IntegrationsConfig {
+    pub fn token_for_host(&self, host: &str) -> Option<String> {
+        let clean = host.trim().to_lowercase();
+        if self.github.enabled && (clean == "github.com" || clean == self.github.host.to_lowercase()) {
+            if !self.github.token.trim().is_empty() {
+                return Some(self.github.token.trim().to_string());
+            }
+        }
+        if self.gitlab.enabled && (clean == "gitlab.com" || clean == self.gitlab.host.to_lowercase() || clean.contains("gitlab")) {
+            if !self.gitlab.token.trim().is_empty() {
+                return Some(self.gitlab.token.trim().to_string());
+            }
+        }
+        if self.azure_devops.enabled && (clean == "dev.azure.com" || clean.contains("visualstudio.com") || clean == self.azure_devops.host.to_lowercase()) {
+            if !self.azure_devops.token.trim().is_empty() {
+                return Some(self.azure_devops.token.trim().to_string());
+            }
+        }
+        for custom in &self.custom_hosts {
+            if custom.enabled && clean == custom.host.to_lowercase() && !custom.token.trim().is_empty() {
+                return Some(custom.token.trim().to_string());
+            }
+        }
+        None
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     /// Schema version of this configuration file for forward/backward migrations.
@@ -428,6 +538,9 @@ pub struct AppConfig {
 
     #[serde(rename = "ctrlgit.lfs.pruneOlderThanDays", default = "default_lfs_prune_days")]
     pub lfs_prune_older_than_days: u32,
+
+    #[serde(rename = "ctrlgit.integrations", default)]
+    pub integrations: IntegrationsConfig,
 
     /// Unknown settings written by newer versions of CtrlGit, preserved across saves so
     /// downgrading or sharing config files never strips future keys.
@@ -941,6 +1054,7 @@ impl Default for AppConfig {
             lfs_enabled: default_true(),
             lfs_auto_prune: default_false(),
             lfs_prune_older_than_days: default_lfs_prune_days(),
+            integrations: IntegrationsConfig::default(),
             unknown_settings: BTreeMap::new(),
         }
     }

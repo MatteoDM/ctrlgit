@@ -9022,3 +9022,67 @@ fn e2e_file_view_and_compare_view_built_in_editor_and_context_menus() {
         },
     );
 }
+
+#[test]
+fn e2e_settings_cloud_and_forge_integrations() {
+    run_isolated("e2e_settings_cloud_and_forge_integrations", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+
+        // Open settings modal and navigate to Cloud & Forge Integrations
+        d.app.active_tab = AppTab::Settings;
+        d.app.settings_state.active_category = crate::settings::SettingsCategory::Integrations;
+        d.settle();
+
+        assert!(d.has("Cloud & Forge Accounts"), "{:?}", d.visible_labels());
+        assert!(d.has("GitHub"), "{:?}", d.visible_labels());
+        assert!(d.has("GitLab"), "{:?}", d.visible_labels());
+        assert!(d.has("Azure DevOps"), "{:?}", d.visible_labels());
+        assert!(d.has("Custom / Enterprise"), "{:?}", d.visible_labels());
+
+        // Default tab is GitHub
+        assert_eq!(d.app.settings_state.forge_active_tab, crate::settings::ForgeTab::GitHub);
+        assert!(d.has("GitHub Account & Token"), "{:?}", d.visible_labels());
+
+        // Switch to Azure DevOps tab
+        d.click_label("Azure DevOps");
+        d.settle();
+        assert_eq!(d.app.settings_state.forge_active_tab, crate::settings::ForgeTab::AzureDevOps);
+        assert!(d.has("Azure DevOps Account & Token"), "{:?}", d.visible_labels());
+
+        // Configure Azure DevOps token and preferred protocol
+        d.app.config.integrations.azure_devops.token = "az-sample-pat-secret-123".to_string();
+        d.app.config.integrations.azure_devops.username = "corp-org".to_string();
+        d.click_label("SSH (with keys)");
+        d.settle();
+
+        assert_eq!(d.app.config.integrations.azure_devops.preferred_protocol, "ssh");
+        assert_eq!(d.app.config.integrations.azure_devops.token, "az-sample-pat-secret-123");
+        assert_eq!(d.app.config.integrations.token_for_host("dev.azure.com"), Some("az-sample-pat-secret-123".to_string()));
+
+        // Switch to GitLab tab
+        d.click_label("GitLab");
+        d.settle();
+        assert_eq!(d.app.settings_state.forge_active_tab, crate::settings::ForgeTab::GitLab);
+        assert!(d.has("GitLab Account & Token"), "{:?}", d.visible_labels());
+
+        // Switch to Custom / Enterprise tab
+        d.click_label("Custom / Enterprise");
+        d.settle();
+        assert_eq!(d.app.settings_state.forge_active_tab, crate::settings::ForgeTab::Custom);
+        assert!(d.has("Custom / On-Premises Git Hosts"), "{:?}", d.visible_labels());
+
+        // Add a custom host
+        d.app.settings_state.custom_host_input = "git.mycompany.internal".to_string();
+        d.app.settings_state.custom_token_input = "custom-company-pat".to_string();
+        d.click_label("+ Add Host");
+        d.settle();
+
+        assert_eq!(d.app.config.integrations.custom_hosts.len(), 1);
+        assert_eq!(d.app.config.integrations.custom_hosts[0].host, "git.mycompany.internal");
+        assert_eq!(
+            d.app.config.integrations.token_for_host("git.mycompany.internal"),
+            Some("custom-company-pat".to_string())
+        );
+    });
+}

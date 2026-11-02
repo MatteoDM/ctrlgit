@@ -18,6 +18,7 @@ pub enum SettingsCategory {
     General,
     Appearance,
     GitIdentity,
+    Integrations,
     GraphView,
     SubmodulesWorktrees,
     GitLfs,
@@ -34,6 +35,7 @@ impl SettingsCategory {
             SettingsCategory::General,
             SettingsCategory::Appearance,
             SettingsCategory::GitIdentity,
+            SettingsCategory::Integrations,
             SettingsCategory::GraphView,
             SettingsCategory::SubmodulesWorktrees,
             SettingsCategory::GitLfs,
@@ -50,6 +52,7 @@ impl SettingsCategory {
             SettingsCategory::General => "General",
             SettingsCategory::Appearance => "Appearance",
             SettingsCategory::GitIdentity => "Git & Identity",
+            SettingsCategory::Integrations => "Cloud & Forge Integrations",
             SettingsCategory::GraphView => "Graph View",
             SettingsCategory::SubmodulesWorktrees => "Submodules & Worktrees",
             SettingsCategory::GitLfs => "Git LFS",
@@ -71,6 +74,9 @@ impl SettingsCategory {
             }
             SettingsCategory::GitIdentity => {
                 "Git author signatures, email identity, and branch naming conventions"
+            }
+            SettingsCategory::Integrations => {
+                "Connect GitHub, GitLab, and Azure DevOps accounts, manage Personal Access Tokens (PAT), and test connections"
             }
             SettingsCategory::GraphView => {
                 "Commit graph pagination, column visibility, and lane color palette"
@@ -104,6 +110,7 @@ impl SettingsCategory {
             SettingsCategory::General => Codicon::Settings,
             SettingsCategory::Appearance => Codicon::Eye,
             SettingsCategory::GitIdentity => Codicon::Account,
+            SettingsCategory::Integrations => Codicon::GitFork,
             SettingsCategory::GraphView => Codicon::GitCommit,
             SettingsCategory::SubmodulesWorktrees => Codicon::GitBranch,
             SettingsCategory::GitLfs => Codicon::Cloud,
@@ -116,8 +123,24 @@ impl SettingsCategory {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ForgeTab {
+    #[default]
+    GitHub,
+    GitLab,
+    AzureDevOps,
+    Custom,
+}
+
 pub struct SettingsState {
     pub active_category: SettingsCategory,
+    pub forge_active_tab: ForgeTab,
+    pub forge_test_status: Option<Result<String, String>>,
+    pub forge_test_loading: bool,
+    pub forge_test_rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
+    pub forge_show_token: bool,
+    pub custom_host_input: String,
+    pub custom_token_input: String,
     pub search_query: String,
     pub last_saved_time: Option<Instant>,
     pub feedback_message: Option<(String, Instant)>,
@@ -158,6 +181,13 @@ impl Default for SettingsState {
     fn default() -> Self {
         Self {
             active_category: SettingsCategory::General,
+            forge_active_tab: ForgeTab::GitHub,
+            forge_test_status: None,
+            forge_test_loading: false,
+            forge_test_rx: None,
+            forge_show_token: false,
+            custom_host_input: String::new(),
+            custom_token_input: String::new(),
             search_query: String::new(),
             last_saved_time: None,
             feedback_message: None,
@@ -606,6 +636,7 @@ pub fn render_settings_content(
                         repo_root,
                         Some(&filter_str),
                     );
+                    changed |= render_integrations_section(ui, config, state, Some(&filter_str));
                     changed |= render_graph_view_section(ui, config, Some(&filter_str));
                     changed |= render_submodules_worktrees_section(ui, config, Some(&filter_str));
                     changed |= render_git_lfs_section(ui, config, state, repo_root, Some(&filter_str));
@@ -626,6 +657,9 @@ pub fn render_settings_content(
                         SettingsCategory::GitIdentity => {
                             changed |=
                                 render_git_identity_section(ui, config, state, repo_root, None);
+                        }
+                        SettingsCategory::Integrations => {
+                            changed |= render_integrations_section(ui, config, state, None);
                         }
                         SettingsCategory::GraphView => {
                             changed |= render_graph_view_section(ui, config, None);
@@ -3288,7 +3322,8 @@ mod tests {
     #[test]
     fn test_settings_categories_coverage() {
         let all = SettingsCategory::all();
-        assert_eq!(all.len(), 11);
+        assert_eq!(all.len(), 12);
+        assert!(all.contains(&SettingsCategory::Integrations));
         for cat in all {
             assert!(!cat.title().is_empty());
             assert!(!cat.description().is_empty());
@@ -3327,4 +3362,356 @@ mod tests {
         assert_eq!(config.editor_command, "code");
         assert!(!config.auto_open_in_editor);
     }
+}
+
+fn render_integrations_section(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+    filter: Option<&str>,
+) -> bool {
+    let mut changed = false;
+    if !matches_filter(
+        filter,
+        &[
+            "integration", "integrations", "forge", "github", "gitlab", "azure", "devops",
+            "cloud", "token", "pat", "account", "enterprise", "remote",
+        ],
+    ) {
+        return false;
+    }
+
+    // Check for asynchronous test connection response
+    if let Some(ref rx) = state.forge_test_rx {
+        if let Ok(res) = rx.try_recv() {
+            state.forge_test_status = Some(res);
+            state.forge_test_loading = false;
+            state.forge_test_rx = None;
+        }
+    }
+
+    card_frame(
+        ui,
+        "Cloud & Forge Accounts",
+        "Manage credentials, Personal Access Tokens (PAT), and connection endpoints for GitHub, GitLab, and Azure DevOps",
+        |ui| {
+            // Horizontal Tab Selector
+            ui.horizontal_wrapped(|ui| {
+                for (tab, label) in [
+                    (ForgeTab::GitHub, "GitHub"),
+                    (ForgeTab::GitLab, "GitLab"),
+                    (ForgeTab::AzureDevOps, "Azure DevOps"),
+                    (ForgeTab::Custom, "Custom / Enterprise"),
+                ] {
+                    let is_active = state.forge_active_tab == tab;
+                    let resp = ui.selectable_label(is_active, egui::RichText::new(label).strong());
+                    if resp.clicked() && !is_active {
+                        state.forge_active_tab = tab;
+                        state.forge_test_status = None;
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+
+            match state.forge_active_tab {
+                ForgeTab::GitHub => {
+                    let (cfg, test_prov, token_url, scope_info) = (
+                        &mut config.integrations.github,
+                        ctrlgit_core::ForgeProvider::GitHub,
+                        "https://github.com/settings/tokens/new?scopes=repo,read:org,workflow&description=CtrlGit",
+                        "Requires 'repo' (Full control of private repositories) and 'read:org' scopes.",
+                    );
+                    changed |= render_forge_account_form(
+                        ui,
+                        state,
+                        cfg,
+                        test_prov,
+                        "GitHub Account & Token",
+                        "github.com",
+                        token_url,
+                        scope_info,
+                    );
+                }
+                ForgeTab::GitLab => {
+                    let host = if config.integrations.gitlab.host.trim().is_empty() {
+                        "gitlab.com"
+                    } else {
+                        config.integrations.gitlab.host.trim()
+                    };
+                    let token_url = format!("https://{host}/-/user_settings/personal_access_tokens");
+                    let (cfg, test_prov, scope_info) = (
+                        &mut config.integrations.gitlab,
+                        ctrlgit_core::ForgeProvider::GitLab,
+                        "Requires 'api' and 'read_repository' scopes.",
+                    );
+                    changed |= render_forge_account_form(
+                        ui,
+                        state,
+                        cfg,
+                        test_prov,
+                        "GitLab Account & Token",
+                        "gitlab.com",
+                        &token_url,
+                        scope_info,
+                    );
+                }
+                ForgeTab::AzureDevOps => {
+                    let (cfg, test_prov, token_url, scope_info) = (
+                        &mut config.integrations.azure_devops,
+                        ctrlgit_core::ForgeProvider::AzureDevOps,
+                        "https://dev.azure.com",
+                        "Requires 'Code (Read & write)' or Full Access personal access token.",
+                    );
+                    changed |= render_forge_account_form(
+                        ui,
+                        state,
+                        cfg,
+                        test_prov,
+                        "Azure DevOps Account & Token",
+                        "dev.azure.com",
+                        token_url,
+                        scope_info,
+                    );
+                }
+                ForgeTab::Custom => {
+                    changed |= render_custom_hosts_form(ui, config, state);
+                }
+            }
+        },
+    );
+
+    changed
+}
+
+fn render_forge_account_form(
+    ui: &mut Ui,
+    state: &mut SettingsState,
+    account: &mut ctrlgit_core::config::ForgeAccountConfig,
+    provider: ctrlgit_core::ForgeProvider,
+    section_title: &str,
+    default_host: &str,
+    token_url: &str,
+    scope_info: &str,
+) -> bool {
+    let mut changed = false;
+
+    // Header info & status badge
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(section_title).font(font_heading()).color(text_primary()));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if account.enabled && !account.token.trim().is_empty() {
+                ui.label(egui::RichText::new("✓ Configured").font(font_small()).color(success()).strong());
+            } else if !account.enabled {
+                ui.label(egui::RichText::new("Disabled").font(font_small()).color(text_dim()));
+            } else {
+                ui.label(egui::RichText::new("No token set").font(font_small()).color(text_dim()));
+            }
+        });
+    });
+    ui.add_space(4.0);
+
+    // Toggle enabled
+    changed |= setting_toggle_row(
+        ui,
+        "Enable Integration",
+        "Enable Pull Requests, remote repository exploration, and automatic authentication for this provider",
+        &mut account.enabled,
+    );
+    ui.add_space(4.0);
+
+    // Host
+    changed |= setting_text_row(
+        ui,
+        "Host / Server Domain",
+        "Domain of the forge server (default cloud domain or custom on-premises instance)",
+        &mut account.host,
+        default_host,
+    );
+    ui.add_space(4.0);
+
+    // Username
+    changed |= setting_text_row(
+        ui,
+        "Account Username / Organization",
+        "Your account username or organization name on this service (optional)",
+        &mut account.username,
+        "username",
+    );
+    ui.add_space(4.0);
+
+    // Personal Access Token
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(egui::RichText::new("Personal Access Token (PAT)").font(font_body()).color(text_primary()));
+            ui.label(egui::RichText::new(scope_info).font(font_small()).color(text_dim()));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let toggle_btn = if state.forge_show_token { "Hide" } else { "Show" };
+            if ui.small_button(toggle_btn).on_hover_text("Toggle token visibility").clicked() {
+                state.forge_show_token = !state.forge_show_token;
+            }
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut account.token)
+                    .password(!state.forge_show_token)
+                    .hint_text("Paste Personal Access Token...")
+                    .desired_width(280.0),
+            );
+            if response.changed() {
+                state.forge_test_status = None;
+                changed = true;
+            }
+        });
+    });
+    ui.add_space(4.0);
+
+    // Link to generate token
+    ui.horizontal(|ui| {
+        ui.add_space(4.0);
+        if ui.button("🌐 Generate New Token in Browser...").on_hover_text(format!("Open {token_url}")).clicked() {
+            let _ = open::that_detached(token_url);
+        }
+    });
+    ui.add_space(8.0);
+
+    // Preferred protocol
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(egui::RichText::new("Preferred Remote Protocol").font(font_body()).color(text_primary()));
+            ui.label(egui::RichText::new("Protocol used when cloning or setting up new remotes").font(font_small()).color(text_dim()));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let is_ssh = account.preferred_protocol == "ssh";
+            let is_https = !is_ssh;
+            if ui.selectable_label(is_https, "HTTPS (with token)").clicked() && !is_https {
+                account.preferred_protocol = "https".to_string();
+                changed = true;
+            }
+            if ui.selectable_label(is_ssh, "SSH (with keys)").clicked() && !is_ssh {
+                account.preferred_protocol = "ssh".to_string();
+                changed = true;
+            }
+        });
+    });
+    ui.add_space(10.0);
+    ui.separator();
+    ui.add_space(8.0);
+
+    // Test Connection Button & Status Feedback
+    ui.horizontal(|ui| {
+        if state.forge_test_loading {
+            ui.add_enabled(false, egui::Button::new("Testing Connection..."));
+            ui.spinner();
+            ui.label(egui::RichText::new("Connecting to forge API...").font(font_small()).color(text_dim()));
+        } else {
+            let has_token = !account.token.trim().is_empty();
+            let test_btn = ui.add_enabled(
+                has_token,
+                egui::Button::new("⚡ Test Connection"),
+            ).on_hover_text("Send an authenticated ping request to verify token and permissions");
+
+            if test_btn.clicked() {
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                state.forge_test_loading = true;
+                state.forge_test_status = None;
+                state.forge_test_rx = Some(rx);
+                let host = if account.host.trim().is_empty() { default_host.to_string() } else { account.host.clone() };
+                let token = account.token.clone();
+                let ctx = ui.ctx().clone();
+                std::thread::Builder::new()
+                    .name("ctrlgit-forge-test".into())
+                    .spawn(move || {
+                        let res = ctrlgit_core::forge::test_forge_connection(provider, &host, &token);
+                        let _ = tx.send(res);
+                        ctx.request_repaint();
+                    })
+                    .ok();
+            }
+
+            if has_token && ui.button("🗑 Clear Token").on_hover_text("Remove saved token").clicked() {
+                account.token.clear();
+                state.forge_test_status = None;
+                changed = true;
+            }
+        }
+
+        if let Some(res) = &state.forge_test_status {
+            match res {
+                Ok(msg) => {
+                    setting_status(ui, true, msg);
+                }
+                Err(err) => {
+                    setting_status(ui, false, err);
+                }
+            }
+        }
+    });
+
+    changed
+}
+
+fn render_custom_hosts_form(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+) -> bool {
+    let mut changed = false;
+
+    ui.label(egui::RichText::new("Custom / On-Premises Git Hosts").font(font_heading()).color(text_primary()));
+    ui.label(egui::RichText::new("Add custom self-hosted Git enterprise domains (e.g. git.company.com, tfs.internal.corp)").font(font_small()).color(text_dim()));
+    ui.add_space(8.0);
+
+    // List existing custom hosts
+    let mut remove_idx = None;
+    for (idx, host_cfg) in config.integrations.custom_hosts.iter_mut().enumerate() {
+        ui.group(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(&host_cfg.host).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("✕ Remove").clicked() {
+                        remove_idx = Some(idx);
+                    }
+                    let enabled_lbl = if host_cfg.enabled { "Enabled" } else { "Disabled" };
+                    if ui.selectable_label(host_cfg.enabled, enabled_lbl).clicked() {
+                        host_cfg.enabled = !host_cfg.enabled;
+                        changed = true;
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("PAT:").font(font_small()).color(text_dim()));
+                let mut tok = host_cfg.token.clone();
+                if ui.add(egui::TextEdit::singleline(&mut tok).password(true).desired_width(240.0)).changed() {
+                    host_cfg.token = tok;
+                    changed = true;
+                }
+            });
+        });
+        ui.add_space(4.0);
+    }
+    if let Some(idx) = remove_idx {
+        config.integrations.custom_hosts.remove(idx);
+        changed = true;
+    }
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut state.custom_host_input).hint_text("git.company.com").desired_width(180.0));
+        ui.add(egui::TextEdit::singleline(&mut state.custom_token_input).password(true).hint_text("Personal Access Token").desired_width(200.0));
+        if ui.button("+ Add Host").clicked() && !state.custom_host_input.trim().is_empty() {
+            config.integrations.custom_hosts.push(ctrlgit_core::config::ForgeAccountConfig {
+                enabled: true,
+                host: state.custom_host_input.trim().to_string(),
+                token: state.custom_token_input.trim().to_string(),
+                username: String::new(),
+                preferred_protocol: "https".to_string(),
+            });
+            state.custom_host_input.clear();
+            state.custom_token_input.clear();
+            changed = true;
+        }
+    });
+
+    changed
 }

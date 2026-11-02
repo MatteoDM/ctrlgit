@@ -5829,6 +5829,15 @@ impl CtrlGitApp {
                     ctrlgit_core::forge::ForgeProvider::GitLab => {
                         format!("https://{host}/{project}/-/merge_requests/new?merge_request[source_branch]={clean_head}&merge_request[target_branch]={clean_base}")
                     }
+                    ctrlgit_core::forge::ForgeProvider::AzureDevOps => {
+                        let (org, proj, repo) = ctrlgit_core::forge::parse_azure_devops_coords(&project)
+                            .unwrap_or(("".to_string(), "".to_string(), project.clone()));
+                        if !org.is_empty() && !proj.is_empty() {
+                            format!("https://{host}/{org}/{proj}/_git/{repo}/pullrequestcreate?sourceRef={clean_head}&targetRef={clean_base}")
+                        } else {
+                            format!("https://{host}/{project}/pullrequestcreate?sourceRef={clean_head}&targetRef={clean_base}")
+                        }
+                    }
                     ctrlgit_core::forge::ForgeProvider::None => {
                         format!("https://{host}/{project}")
                     }
@@ -9534,6 +9543,7 @@ fn render_prompt_modal(
             PromptModal::PullRequests { provider, .. } => match provider {
                 ctrlgit_core::ForgeProvider::GitLab => "GitLab Merge Requests",
                 ctrlgit_core::ForgeProvider::GitHub => "GitHub Pull Requests",
+                ctrlgit_core::ForgeProvider::AzureDevOps => "Azure DevOps Pull Requests",
                 ctrlgit_core::ForgeProvider::None => "Pull Requests",
             },
             PromptModal::AddSubmodule { .. } => "Add Submodule",

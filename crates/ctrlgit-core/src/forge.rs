@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 pub enum ForgeProvider {
     GitHub,
     GitLab,
+    AzureDevOps,
     None,
 }
 
@@ -17,6 +18,7 @@ impl ForgeProvider {
         match self {
             ForgeProvider::GitHub => "GitHub",
             ForgeProvider::GitLab => "GitLab",
+            ForgeProvider::AzureDevOps => "Azure DevOps",
             ForgeProvider::None => "Git Forge",
         }
     }
@@ -25,6 +27,7 @@ impl ForgeProvider {
         match self {
             ForgeProvider::GitHub => "gh",
             ForgeProvider::GitLab => "glab",
+            ForgeProvider::AzureDevOps => "az",
             ForgeProvider::None => "git",
         }
     }
@@ -33,6 +36,7 @@ impl ForgeProvider {
         match self {
             ForgeProvider::GitHub => "Pull Request",
             ForgeProvider::GitLab => "Merge Request",
+            ForgeProvider::AzureDevOps => "Pull Request",
             ForgeProvider::None => "Pull Request",
         }
     }
@@ -41,6 +45,7 @@ impl ForgeProvider {
         match self {
             ForgeProvider::GitHub => "Pull Requests",
             ForgeProvider::GitLab => "Merge Requests",
+            ForgeProvider::AzureDevOps => "Pull Requests",
             ForgeProvider::None => "Pull Requests",
         }
     }
@@ -119,6 +124,25 @@ pub fn find_cli_binary(name: &str) -> Option<PathBuf> {
     None
 }
 
+pub fn parse_azure_devops_coords(project_path: &str) -> Option<(String, String, String)> {
+    let trimmed = project_path.trim_matches('/');
+    if let Some((left, repo)) = trimmed.split_once("/_git/") {
+        let (org, project) = left.split_once('/')?;
+        return Some((org.to_string(), project.to_string(), repo.to_string()));
+    }
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts.len() >= 4 && parts[0] == "v3" {
+        return Some((parts[1].to_string(), parts[2].to_string(), parts[3].to_string()));
+    }
+    if parts.len() >= 3 {
+        return Some((parts[0].to_string(), parts[1].to_string(), parts[2].to_string()));
+    }
+    if parts.len() == 2 {
+        return Some((parts[0].to_string(), parts[1].to_string(), parts[1].to_string()));
+    }
+    None
+}
+
 pub fn is_gh_installed() -> bool {
     static GH_INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *GH_INSTALLED.get_or_init(|| find_cli_binary("gh").is_some())
@@ -175,6 +199,8 @@ pub fn parse_forge_url(raw_url: &str) -> Option<(ForgeProvider, String, String)>
     let host_lower = host.to_lowercase();
     let provider = if host_lower.contains("gitlab") {
         ForgeProvider::GitLab
+    } else if host_lower.contains("dev.azure.com") || host_lower.contains("visualstudio.com") || clean_path.contains("/_git/") {
+        ForgeProvider::AzureDevOps
     } else if host_lower.contains("github") {
         ForgeProvider::GitHub
     } else {
@@ -195,6 +221,8 @@ pub fn detect_forge_provider(remotes_v: &str) -> ForgeProvider {
     let lower = remotes_v.to_lowercase();
     if lower.contains("gitlab") {
         ForgeProvider::GitLab
+    } else if lower.contains("dev.azure.com") || lower.contains("visualstudio.com") || lower.contains("/_git/") {
+        ForgeProvider::AzureDevOps
     } else if lower.contains("github") {
         ForgeProvider::GitHub
     } else {
@@ -221,6 +249,8 @@ pub fn detect_forge_from_remotes(remote_details: &[crate::types::RemoteDetail]) 
             let lower = url.to_lowercase();
             if lower.contains("gitlab") {
                 return ForgeProvider::GitLab;
+            } else if lower.contains("dev.azure.com") || lower.contains("visualstudio.com") || lower.contains("/_git/") {
+                return ForgeProvider::AzureDevOps;
             } else if lower.contains("github") {
                 return ForgeProvider::GitHub;
             }
@@ -294,7 +324,36 @@ pub fn detect_repo_forge(root: &str) -> ForgeProvider {
 }
 
 /// Retrieves a saved token/password for `host` from CtrlGit's SystemKeychain or active session CredentialCache.
-fn get_saved_forge_token(host: &str) -> Option<String> {
+pub fn get_saved_forge_token(host: &str) -> Option<String> {
+    // 1. Check configured integrations in AppConfig
+    let cfg = crate::config::load_config();
+    if let Some(tok) = cfg.integrations.token_for_host(host) {
+        return Some(tok);
+    }
+
+    // 2. Check environment variables
+    let host_lower = host.to_lowercase();
+    if host_lower.contains("github") {
+        if let Ok(tok) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
+            let t = tok.trim();
+            if !t.is_empty() { return Some(t.to_string()); }
+        }
+    } else if host_lower.contains("gitlab") {
+        if let Ok(tok) = std::env::var("GITLAB_TOKEN").or_else(|_| std::env::var("GLAB_TOKEN")) {
+            let t = tok.trim();
+            if !t.is_empty() { return Some(t.to_string()); }
+        }
+    } else if host_lower.contains("dev.azure.com") || host_lower.contains("visualstudio.com") {
+        if let Ok(tok) = std::env::var("AZURE_DEVOPS_TOKEN")
+            .or_else(|_| std::env::var("AZURE_DEVOPS_EXT_PAT"))
+            .or_else(|_| std::env::var("AZ_TOKEN"))
+        {
+            let t = tok.trim();
+            if !t.is_empty() { return Some(t.to_string()); }
+        }
+    }
+
+    // 3. Fallback to SystemKeychain / session CredentialCache
     let query = format!("protocol=https\nhost={host}\n\n");
     let mut cache = crate::credential_cache::CredentialCache::default();
     if let Some(ans) = cache.handle("get", &query, Some(&crate::credential_cache::SystemKeychain)) {
@@ -457,6 +516,158 @@ fn fetch_gitlab_mrs_via_rest(
     parse_glab_mr_list(&body)
 }
 
+pub fn test_forge_connection(
+    provider: ForgeProvider,
+    host: &str,
+    token: &str,
+) -> Result<String, String> {
+    let clean_token = token.trim();
+    if clean_token.is_empty() {
+        return Err("Personal Access Token cannot be empty".to_string());
+    }
+    let clean_host = host.trim();
+    let curl_bin = find_cli_binary("curl").unwrap_or_else(|| PathBuf::from("curl"));
+
+    match provider {
+        ForgeProvider::GitHub => {
+            let api_base = if clean_host.eq_ignore_ascii_case("github.com") || clean_host.is_empty() {
+                "https://api.github.com".to_string()
+            } else {
+                format!("https://{clean_host}/api/v3")
+            };
+            let url = format!("{api_base}/user");
+            let mut cmd = Command::new(&curl_bin);
+            crate::git::exec::hide_console_window(&mut cmd);
+            cmd.stdin(Stdio::null());
+            cmd.args([
+                "-sS", "-L", "--max-time", "10",
+                "-H", "Accept: application/vnd.github+json",
+                "-H", "User-Agent: CtrlGit",
+                "-H", &format!("Authorization: Bearer {clean_token}"),
+                &url,
+            ]);
+            let output = cmd.output().map_err(|e| format!("Failed to run curl: {e}"))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return Err(if stderr.is_empty() { "HTTP request failed".into() } else { stderr });
+            }
+            let val: serde_json::Value = serde_json::from_slice(&output.stdout)
+                .map_err(|e| format!("Invalid JSON response: {e}"))?;
+            if let Some(msg) = val.get("message").and_then(|m| m.as_str()) {
+                return Err(format!("GitHub error: {msg}"));
+            }
+            let login = val.get("login").and_then(|l| l.as_str()).unwrap_or("authenticated user");
+            let name = val.get("name").and_then(|n| n.as_str());
+            if let Some(display_name) = name {
+                Ok(format!("Connected as @{login} ({display_name})"))
+            } else {
+                Ok(format!("Connected as @{login}"))
+            }
+        }
+        ForgeProvider::GitLab => {
+            let target_host = if clean_host.is_empty() { "gitlab.com" } else { clean_host };
+            let url = format!("https://{target_host}/api/v4/user");
+            let mut cmd = Command::new(&curl_bin);
+            crate::git::exec::hide_console_window(&mut cmd);
+            cmd.stdin(Stdio::null());
+            cmd.args([
+                "-sS", "-L", "--max-time", "10",
+                "-H", "User-Agent: CtrlGit",
+                "-H", &format!("PRIVATE-TOKEN: {clean_token}"),
+                &url,
+            ]);
+            let output = cmd.output().map_err(|e| format!("Failed to run curl: {e}"))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return Err(if stderr.is_empty() { "HTTP request failed".into() } else { stderr });
+            }
+            let val: serde_json::Value = serde_json::from_slice(&output.stdout)
+                .map_err(|e| format!("Invalid JSON response: {e}"))?;
+            if let Some(msg) = val.get("message").or_else(|| val.get("error")).and_then(|m| m.as_str()) {
+                return Err(format!("GitLab error: {msg}"));
+            }
+            let username = val.get("username").and_then(|u| u.as_str()).unwrap_or("authenticated user");
+            let name = val.get("name").and_then(|n| n.as_str());
+            if let Some(display_name) = name {
+                Ok(format!("Connected as @{username} ({display_name})"))
+            } else {
+                Ok(format!("Connected as @{username}"))
+            }
+        }
+        ForgeProvider::AzureDevOps => {
+            let target_host = if clean_host.is_empty() { "dev.azure.com" } else { clean_host };
+            let url = format!("https://{target_host}/_apis/connectionData");
+            let mut cmd = Command::new(&curl_bin);
+            crate::git::exec::hide_console_window(&mut cmd);
+            cmd.stdin(Stdio::null());
+            cmd.args([
+                "-sS", "-L", "--max-time", "10",
+                "-H", "User-Agent: CtrlGit",
+                "-u", &format!(":{clean_token}"),
+                &url,
+            ]);
+            let output = cmd.output().map_err(|e| format!("Failed to run curl: {e}"))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return Err(if stderr.is_empty() { "HTTP request failed".into() } else { stderr });
+            }
+            let val: serde_json::Value = serde_json::from_slice(&output.stdout)
+                .map_err(|e| format!("Invalid JSON response: {e}"))?;
+            if let Some(msg) = val.get("message").and_then(|m| m.as_str()) {
+                return Err(format!("Azure DevOps error: {msg}"));
+            }
+            if let Some(user) = val.get("authenticatedUser") {
+                let name = user.get("providerDisplayName")
+                    .or_else(|| user.get("customDisplayName"))
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("authenticated user");
+                Ok(format!("Connected to Azure DevOps as {name}"))
+            } else {
+                Ok("Connected to Azure DevOps".to_string())
+            }
+        }
+        ForgeProvider::None => Err("No forge provider selected".to_string()),
+    }
+}
+
+fn fetch_azure_devops_prs_via_rest(
+    host: &str,
+    project_path: &str,
+    state_filter: &str,
+) -> Result<Vec<PullRequestItem>, String> {
+    let az_state = match state_filter.to_lowercase().as_str() {
+        "all" => "all",
+        "merged" => "completed",
+        "closed" => "abandoned",
+        _ => "active",
+    };
+    let (org, project, repo) = parse_azure_devops_coords(project_path)
+        .unwrap_or_else(|| ("".to_string(), "".to_string(), project_path.to_string()));
+    if org.is_empty() || project.is_empty() {
+        return Err("Could not determine organization and project for Azure DevOps URL".to_string());
+    }
+    let target_host = if host.is_empty() { "dev.azure.com" } else { host };
+    let url = format!(
+        "https://{target_host}/{org}/{project}/_apis/git/repositories/{repo}/pullrequests?searchCriteria.status={az_state}&api-version=7.0"
+    );
+    let token = get_saved_forge_token(target_host);
+    let curl_bin = find_cli_binary("curl").unwrap_or_else(|| PathBuf::from("curl"));
+    let mut cmd = Command::new(curl_bin);
+    crate::git::exec::hide_console_window(&mut cmd);
+    cmd.stdin(Stdio::null());
+    cmd.args(["-sS", "-L", "--max-time", "15", "-H", "User-Agent: CtrlGit"]);
+    if let Some(ref t) = token {
+        cmd.args(["-u", &format!(":{t}")]);
+    }
+    cmd.arg(&url);
+    let output = cmd.output().map_err(|e| format!("Failed to execute curl: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!("Azure DevOps API request failed: {stderr}"));
+    }
+    parse_azure_devops_pr_list(&output.stdout, target_host, &org, &project, &repo)
+}
+
 /// Lists pull requests / merge requests for the repository using `gh`/`glab` CLI with automatic
 /// fallback to the GitHub REST API v3 / GitLab REST API v4 via `curl`.
 pub fn list_pull_requests(
@@ -583,7 +794,13 @@ pub fn list_pull_requests(
                 "GitLab CLI ('glab') is not installed and no GitLab remote URL could be parsed.".to_string()
             }))
         }
-        ForgeProvider::None => Err("No GitHub or GitLab remote detected for this repository.".to_string()),
+        ForgeProvider::AzureDevOps => {
+            if let Some(info) = remote_info.filter(|i| i.provider == ForgeProvider::AzureDevOps) {
+                return fetch_azure_devops_prs_via_rest(&info.host, &info.project_path, state_filter);
+            }
+            Err("No Azure DevOps remote repository information found".to_string())
+        }
+        ForgeProvider::None => Err("No supported remote detected for this repository.".to_string()),
     }
 }
 
@@ -598,6 +815,7 @@ pub fn checkout_pull_request(
     let cli_bin = match provider {
         ForgeProvider::GitHub => find_cli_binary("gh"),
         ForgeProvider::GitLab => find_cli_binary("glab"),
+        ForgeProvider::AzureDevOps => find_cli_binary("az"),
         ForgeProvider::None => return Err("No supported forge provider".to_string()),
     };
 
@@ -613,6 +831,9 @@ pub fn checkout_pull_request(
             }
             ForgeProvider::GitLab => {
                 cmd.args(["mr", "checkout", &id_str]);
+            }
+            ForgeProvider::AzureDevOps => {
+                cmd.args(["repos", "pr", "checkout", "--id", &id_str]);
             }
             ForgeProvider::None => unreachable!(),
         }
@@ -644,6 +865,10 @@ pub fn checkout_pull_request(
         ForgeProvider::GitLab => (
             format!("refs/merge-requests/{number_or_id}/head"),
             format!("mr-{number_or_id}"),
+        ),
+        ForgeProvider::AzureDevOps => (
+            format!("refs/pull/{number_or_id}/merge"),
+            format!("pr-{number_or_id}"),
         ),
         ForgeProvider::None => return Err("No supported forge provider".to_string()),
     };
@@ -836,6 +1061,79 @@ pub fn parse_glab_mr_list(json_bytes: &[u8]) -> Result<Vec<PullRequestItem>, Str
         .collect())
 }
 
+#[derive(Deserialize)]
+struct AzPrResponse {
+    #[serde(default)]
+    value: Vec<AzPrItemJson>,
+}
+
+#[derive(Deserialize)]
+struct AzPrItemJson {
+    #[serde(rename = "pullRequestId")]
+    pull_request_id: u64,
+    title: String,
+    #[serde(default)]
+    status: String,
+    #[serde(rename = "createdBy", default)]
+    created_by: Option<AzUserJson>,
+    #[serde(rename = "sourceRefName", default)]
+    source_ref_name: String,
+    #[serde(rename = "targetRefName", default)]
+    target_ref_name: String,
+    #[serde(rename = "isDraft", default)]
+    is_draft: bool,
+    #[serde(rename = "creationDate", default)]
+    creation_date: String,
+}
+
+#[derive(Deserialize)]
+struct AzUserJson {
+    #[serde(rename = "displayName", default)]
+    display_name: Option<String>,
+    #[serde(rename = "uniqueName", default)]
+    unique_name: Option<String>,
+}
+
+pub fn parse_azure_devops_pr_list(
+    json_bytes: &[u8],
+    host: &str,
+    org: &str,
+    project: &str,
+    repo: &str,
+) -> Result<Vec<PullRequestItem>, String> {
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(json_bytes)
+        && let Some(msg) = v.get("message").and_then(|m| m.as_str())
+    {
+        return Err(format!("Azure DevOps API: {msg}"));
+    }
+    let resp: AzPrResponse = serde_json::from_slice(json_bytes)
+        .map_err(|e| format!("Failed to parse Azure DevOps PR response: {e}"))?;
+    Ok(resp.value.into_iter().map(|item| {
+        let author = item.created_by
+            .and_then(|u| u.display_name.or(u.unique_name))
+            .unwrap_or_else(|| "unknown".to_string());
+        let head_ref = item.source_ref_name.strip_prefix("refs/heads/").unwrap_or(&item.source_ref_name).to_string();
+        let base_ref = item.target_ref_name.strip_prefix("refs/heads/").unwrap_or(&item.target_ref_name).to_string();
+        let state = match item.status.to_ascii_lowercase().as_str() {
+            "active" => PullRequestState::Open,
+            "completed" => PullRequestState::Merged,
+            _ => PullRequestState::Closed,
+        };
+        let web_url = format!("https://{host}/{org}/{project}/_git/{repo}/pullrequest/{}", item.pull_request_id);
+        PullRequestItem {
+            number: item.pull_request_id,
+            title: item.title,
+            author,
+            head_ref,
+            base_ref,
+            state,
+            is_draft: item.is_draft,
+            url: web_url,
+            updated_at: item.creation_date,
+        }
+    }).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -963,5 +1261,44 @@ mod tests {
         assert_eq!(items[0].base_ref, "master");
         assert_eq!(items[0].state, PullRequestState::Open);
         assert!(!items[0].is_draft);
+    }
+
+    #[test]
+    fn test_azure_devops_parsing() {
+        let (prov, host, path) = parse_forge_url("https://dev.azure.com/myorg/myproject/_git/myrepo").unwrap();
+        assert_eq!(prov, ForgeProvider::AzureDevOps);
+        assert_eq!(host, "dev.azure.com");
+        assert_eq!(path, "myorg/myproject/_git/myrepo");
+
+        let coords = parse_azure_devops_coords(&path).unwrap();
+        assert_eq!(coords, ("myorg".to_string(), "myproject".to_string(), "myrepo".to_string()));
+
+        let json = br#"{
+            "value": [
+                {
+                    "pullRequestId": 305,
+                    "title": "Feature Auth Service",
+                    "status": "active",
+                    "createdBy": {
+                        "displayName": "Jane Engineer",
+                        "uniqueName": "jane@corp.invalid"
+                    },
+                    "sourceRefName": "refs/heads/feature/auth",
+                    "targetRefName": "refs/heads/main",
+                    "isDraft": false,
+                    "creationDate": "2026-10-31T08:00:00Z"
+                }
+            ]
+        }"#;
+
+        let items = parse_azure_devops_pr_list(json, "dev.azure.com", "myorg", "myproject", "myrepo").unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].number, 305);
+        assert_eq!(items[0].title, "Feature Auth Service");
+        assert_eq!(items[0].author, "Jane Engineer");
+        assert_eq!(items[0].head_ref, "feature/auth");
+        assert_eq!(items[0].base_ref, "main");
+        assert_eq!(items[0].state, PullRequestState::Open);
+        assert_eq!(items[0].url, "https://dev.azure.com/myorg/myproject/_git/myrepo/pullrequest/305");
     }
 }
