@@ -8538,7 +8538,8 @@ fn e2e_export_import_patch_and_archive() {
         }
         d.settle();
         d.click_label("Export Patch");
-        d.run_until("patch file exists", |_| target_patch.exists());
+        // git creates the file before writing it: wait for the job, not for the file.
+        d.run_until("the patch is written", |app| app.local_jobs_pending == 0 && target_patch.exists());
         d.settle();
         assert!(target_patch.exists(), "target patch file must have been created on disk");
         let patch_text = fs::read_to_string(&target_patch).unwrap();
@@ -8557,7 +8558,7 @@ fn e2e_export_import_patch_and_archive() {
         }
         d.settle();
         d.click_label("Export Archive");
-        d.run_until("archive file exists", |_| target_archive.exists());
+        d.run_until("the archive is written", |app| app.local_jobs_pending == 0 && target_archive.exists());
         d.settle();
         assert!(target_archive.exists(), "target archive must have been created on disk");
         assert!(fs::metadata(&target_archive).unwrap().len() > 0, "archive must not be empty");
