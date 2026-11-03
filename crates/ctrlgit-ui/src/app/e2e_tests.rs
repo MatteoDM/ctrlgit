@@ -846,6 +846,9 @@ fn e2e_compare_has_the_overview_ruler_and_word_wrap_of_the_diff_view() {
             d.settle();
             d.settle();
             assert!(drawn(&d).start > 10, "scrolled down to {:?}", drawn(&d));
+            // The files scrolled to are read in the background, slower on Windows runners.
+            d.run_until("the diffs scrolled to", |app| app.compare_diff_pending.is_empty());
+            d.settle_until_still();
 
             // Word wrap: the long line takes several rows instead of one.
             let long_rows = |d: &Driver| {
