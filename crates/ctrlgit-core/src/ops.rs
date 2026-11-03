@@ -1288,6 +1288,11 @@ pub fn continue_operation_without_hooks(root: &str, kind: &str, message: Option<
 
 fn continue_operation_with(root: &str, kind: &str, message: Option<&str>, skip_hooks: bool) -> AppResult<()> {
     let no_editor = [("GIT_EDITOR", "true")];
+    if kind == "rebase"
+        && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+    {
+        stop_rescheduled_rebase_step(root, &dirs.git_dir.join("rebase-merge"));
+    }
     if let (Some(message), true) = (
         message.map(str::trim).filter(|message| !message.is_empty()),
         matches!(kind, "rebase" | "cherry-pick" | "revert" | "am"),
@@ -1386,6 +1391,53 @@ fn continue_operation_with(root: &str, kind: &str, message: Option<&str>, skip_h
         }
     }
     Ok(())
+}
+
+/// Git before 2.56 reschedules a rebase step whose commit a hook refused: the step goes back to
+/// the top of the todo list with its changes still staged, but without the `message` and
+/// `stopped-sha` files of a step stopped by a conflict, and `git rebase --continue` then refuses
+/// the staged changes. Such a step becomes the stop git 2.56 makes of it, so continuing commits
+/// those changes with the replayed commit's message and goes on with the next step. A squash or
+/// fixup is left to git: its message depends on the rest of the chain.
+fn stop_rescheduled_rebase_step(root: &str, rebase_dir: &Path) {
+    if rebase_dir.join("message").exists()
+        || rebase_dir.join("stopped-sha").exists()
+        || !rebase_dir.join("author-script").is_file()
+    {
+        return;
+    }
+    let Ok(stopped) = git_exec(root, &["rev-parse", "--verify", "-q", "REBASE_HEAD"]) else {
+        return;
+    };
+    let stopped = stopped.trim();
+    let todo_path = rebase_dir.join("git-rebase-todo");
+    let Ok(todo) = std::fs::read_to_string(&todo_path) else {
+        return;
+    };
+    let Some((offset, line)) = todo
+        .split_inclusive('\n')
+        .scan(0, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        })
+        .find(|(_, line)| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+    else {
+        return;
+    };
+    let mut words = line.split_whitespace();
+    let is_pick = matches!(words.next(), Some("pick" | "p" | "reword" | "r" | "edit" | "e"));
+    let is_stopped = words.next().is_some_and(|hash| hash.len() >= 4 && stopped.starts_with(hash));
+    if !is_pick || !is_stopped || !has_staged_changes(root) {
+        return;
+    }
+    let Ok(message) = git_exec(root, &["log", "-1", "--format=%B", stopped]) else {
+        return;
+    };
+    let rest = format!("{}{}", &todo[..offset], &todo[offset + line.len()..]);
+    let _ = std::fs::write(rebase_dir.join("message"), format!("{}\n", message.trim_end()))
+        .and_then(|_| std::fs::write(rebase_dir.join("stopped-sha"), format!("{stopped}\n")))
+        .and_then(|_| std::fs::write(&todo_path, rest));
 }
 
 /// `kind` as git sees it: a "rebase" whose `rebase-apply` folder was left by `git am` (an

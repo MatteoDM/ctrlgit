@@ -1517,6 +1517,46 @@ fn replaying_commits_runs_the_hooks_as_git_does_and_can_skip_them() {
 }
 
 #[test]
+fn a_rebase_step_rescheduled_by_an_older_git_continues_without_hooks() {
+    use ctrlgit_core::ops::continue_operation_without_hooks;
+    let area = TestArea::new("replay_hooks_rescheduled");
+    let repo = area.repo("repo");
+    commit_file(&repo, "a.txt", "a\n", "base");
+    git(&repo, &["checkout", "-q", "-b", "feature/GEN-1"]);
+    commit_file(&repo, "b.txt", "b\n", "GEN-1: first\n\nwith a body");
+    commit_file(&repo, "c.txt", "c\n", "GEN-1: second");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "m.txt", "m\n", "main moves on");
+    git(&repo, &["checkout", "-q", "feature/GEN-1"]);
+    install_jira_hooks(&repo);
+    rebase(root(&repo), "main", None).expect_err("the hook stops the rebase");
+
+    // Git before 2.56 puts the refused step back on the todo list and writes neither its message
+    // nor stopped-sha; the changes stay staged. A newer git's stop is turned into that state.
+    let dir = repo.join(".git/rebase-merge");
+    if dir.join("stopped-sha").exists() {
+        let done = fs::read_to_string(dir.join("done")).unwrap();
+        let step = done.lines().last().unwrap();
+        let todo = fs::read_to_string(dir.join("git-rebase-todo")).unwrap();
+        fs::write(dir.join("git-rebase-todo"), format!("{step}\n{todo}")).unwrap();
+        for file in ["message", "stopped-sha", "patch"] {
+            let _ = fs::remove_file(dir.join(file));
+        }
+    }
+    assert_ne!(status(&repo), "", "the step's changes are staged");
+
+    continue_operation_without_hooks(root(&repo), "rebase", None).expect("continue without the hooks");
+    assert!(ctrlgit_core::git::gitdir::detect_operation(&repo).is_none(), "the rebase finished");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "feature/GEN-1");
+    assert_eq!(
+        git(&repo, &["log", "--format=%s", "main~1..HEAD"]),
+        "GEN-1: second\nGEN-1: first\nmain moves on"
+    );
+    assert_eq!(git(&repo, &["log", "-1", "--format=%b", "HEAD~1"]), "with a body");
+    assert_eq!(status(&repo), "");
+}
+
+#[test]
 fn history_shows_commits_replayed_on_a_detached_head() {
     let area = TestArea::new("detached_history");
     let repo = area.repo("repo");
