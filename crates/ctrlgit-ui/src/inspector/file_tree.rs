@@ -100,6 +100,59 @@ impl TreeNode {
     }
 }
 
+/// Which folders of a changed-files tree show open: every folder but the `toggled` ones, or
+/// only those once Collapse All made them closed by default. Kept by folder path, so it lasts
+/// from one commit to the next like the folders' own clicks.
+#[derive(Debug, Clone, Default)]
+pub struct FolderFold {
+    collapsed_by_default: bool,
+    toggled: HashSet<String>,
+}
+
+impl FolderFold {
+    pub fn is_open(&self, path: &str) -> bool {
+        self.collapsed_by_default == self.toggled.contains(path)
+    }
+
+    pub fn set_open(&mut self, path: &str, open: bool) {
+        if self.is_open(path) != open && !self.toggled.remove(path) {
+            self.toggled.insert(path.to_owned());
+        }
+    }
+
+    /// Opens (expand all) or closes (collapse all) every folder.
+    pub fn set_all(&mut self, open: bool) {
+        self.collapsed_by_default = !open;
+        self.toggled.clear();
+    }
+
+    /// Whether the header offers Expand All rather than Collapse All.
+    pub fn collapsed_by_default(&self) -> bool {
+        self.collapsed_by_default
+    }
+}
+
+/// Whether `file` is inside the folder at `folder`.
+fn in_folder(file: &str, folder: &str) -> bool {
+    file.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The Collapse All / Expand All button of a changed-files header, for trees drawn with
+/// `folds`: it collapses while their folders are open by default and expands once they are not.
+pub fn fold_all_button(ui: &mut Ui, folds: &mut [&mut FolderFold]) {
+    let collapsed = folds.first().is_some_and(|f| f.collapsed_by_default());
+    let (icon, tip) = if collapsed {
+        (Codicon::ExpandAll, "Expand All Folders")
+    } else {
+        (Codicon::CollapseAll, "Collapse All Folders")
+    };
+    if codicon_icon_button(ui, icon, 14.0, tip).clicked() {
+        for fold in folds {
+            fold.set_all(collapsed);
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RepoTreeAction {
     OpenFile(String),
@@ -416,18 +469,21 @@ pub fn render_tree_node(
     selected_file_path: Option<&str>,
 ) -> Option<FileChange> {
     let mut scroll = false;
-    match render_commit_tree_node(ui, node, selected_file_path, false, &mut scroll) {
+    let mut fold = FolderFold::default();
+    match render_commit_tree_node(ui, node, selected_file_path, false, &mut fold, &mut scroll) {
         Some(FileRowAction::Open(file)) => Some(file),
         _ => None,
     }
 }
 
-/// [`render_tree_node`] for a commit's files, `stash` when the commit is a stash.
+/// [`render_tree_node`] for a commit's files, `stash` when the commit is a stash, its folders
+/// open as `fold` says.
 pub fn render_commit_tree_node(
     ui: &mut Ui,
     node: &TreeNode,
     selected_file_path: Option<&str>,
     stash: bool,
+    fold: &mut FolderFold,
     scroll_to_selected: &mut bool,
 ) -> Option<FileRowAction> {
     let mut selected = None;
@@ -446,12 +502,12 @@ pub fn render_commit_tree_node(
                     id,
                     true,
                 );
-                if let Some(target) = selected_file_path {
-                    if target.starts_with(path.as_str()) {
-                        state.set_open(true);
-                    }
+                // The file stepped to with the arrows shows, whatever folder it is in.
+                if *scroll_to_selected && selected_file_path.is_some_and(|f| in_folder(f, path)) {
+                    fold.set_open(path, true);
                 }
-                let is_open = state.is_open();
+                let is_open = fold.is_open(path);
+                state.set_open(is_open);
 
                 let mut clicked = false;
                 let mut collapsing_resp = state.show_header(ui, |ui| {
@@ -507,12 +563,13 @@ pub fn render_commit_tree_node(
                 });
 
                 if clicked {
+                    fold.set_open(path, !is_open);
                     collapsing_resp.toggle();
                 }
 
                 collapsing_resp.body(|ui| {
                     for child in children.values() {
-                        if let Some(f) = render_commit_tree_node(ui, child, selected_file_path, stash, scroll_to_selected) {
+                        if let Some(f) = render_commit_tree_node(ui, child, selected_file_path, stash, fold, scroll_to_selected) {
                             selected = Some(f);
                         }
                     }
@@ -598,6 +655,7 @@ pub fn render_working_tree_node(
     is_staged: bool,
     assume_unchanged: &[String],
     skip_worktree: &[String],
+    fold: &mut FolderFold,
     scroll_to_selected: &mut bool,
 ) -> (Option<FileChange>, Option<InspectorAction>) {
     let mut selected_file = None;
@@ -621,12 +679,12 @@ pub fn render_working_tree_node(
                     id,
                     true,
                 );
-                if let Some(target) = selected_path {
-                    if target.starts_with(path.as_str()) {
-                        state.set_open(true);
-                    }
+                // The file stepped to with the arrows shows, whatever folder it is in.
+                if *scroll_to_selected && selected_path.is_some_and(|f| in_folder(f, path)) {
+                    fold.set_open(path, true);
                 }
-                let is_open = state.is_open();
+                let is_open = fold.is_open(path);
+                state.set_open(is_open);
 
                 let mut clicked = false;
                 let mut collapsing_resp = state.show_header(ui, |ui| {
@@ -692,6 +750,7 @@ pub fn render_working_tree_node(
                 });
 
                 if clicked {
+                    fold.set_open(path, !is_open);
                     collapsing_resp.toggle();
                 }
 
@@ -707,6 +766,7 @@ pub fn render_working_tree_node(
                             is_staged,
                             assume_unchanged,
                             skip_worktree,
+                            fold,
                             scroll_to_selected,
                         );
                         if child_file.is_some() {
@@ -1040,6 +1100,35 @@ mod tests {
             }
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn folder_fold_opens_and_closes_folders_and_all_of_them() {
+        let mut fold = FolderFold::default();
+        assert!(fold.is_open("src") && fold.is_open("src/app"));
+        fold.set_open("src", false);
+        assert!(!fold.is_open("src") && fold.is_open("src/app"));
+
+        fold.set_all(false);
+        assert!(!fold.is_open("src") && !fold.is_open("docs"));
+        assert!(fold.collapsed_by_default());
+        fold.set_open("docs", true);
+        fold.set_open("docs", true);
+        assert!(fold.is_open("docs") && !fold.is_open("src"));
+        fold.set_open("docs", false);
+        assert!(!fold.is_open("docs"));
+
+        fold.set_open("src", true);
+        fold.set_all(true);
+        assert!(fold.is_open("src") && fold.is_open("docs") && !fold.collapsed_by_default());
+    }
+
+    #[test]
+    fn in_folder_needs_a_whole_folder_name() {
+        assert!(in_folder("src/main.rs", "src"));
+        assert!(in_folder("src/app/x.rs", "src/app"));
+        assert!(!in_folder("src2/main.rs", "src"));
+        assert!(!in_folder("src", "src"));
     }
 
     #[test]

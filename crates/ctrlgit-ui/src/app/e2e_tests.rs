@@ -518,6 +518,18 @@ impl Driver {
         self.target(label).is_some()
     }
 
+    /// A commit's row in the graph: its hash, or the start of its message where the window is
+    /// too narrow for the Commit Hash column.
+    fn commit_row(&self, short_sha: &str, subject: &str) -> Option<Pos2> {
+        self.text_center(short_sha).or_else(|| {
+            self.texts
+                .iter()
+                .rev()
+                .find(|hit| hit.text == subject && hit.clip.intersects(hit.rect))
+                .map(|hit| pos2(hit.rect.left().max(hit.clip.left()) + 6.0, hit.center.y))
+        })
+    }
+
     fn count_text(&self, label: &str) -> usize {
         self.texts
             .iter()
@@ -1916,6 +1928,53 @@ fn e2e_discard_one_file_from_its_context_menu_after_confirmation() {
             );
         },
     );
+}
+
+#[test]
+fn e2e_changed_files_collapse_and_expand_all_folders() {
+    run_isolated("e2e_changed_files_collapse_and_expand_all_folders", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+
+        // The working changes: dir/b.txt is edited.
+        d.click_label("Changes");
+        d.run_until("the edit of dir/b.txt", |app| {
+            app.repo_state.as_ref().is_some_and(|r| !r.working.unstaged.is_empty())
+        });
+        d.settle();
+        assert!(d.has("b.txt"), "labels: {:?}", d.visible_labels());
+        d.click_label("Collapse All Folders");
+        d.settle();
+        assert!(d.has("dir"));
+        assert!(!d.has("b.txt"), "its folder is closed: {:?}", d.visible_labels());
+        d.click_label("Expand All Folders");
+        d.settle();
+        assert!(d.has("b.txt"));
+
+        // A commit's changed files: a.txt and dir/c.txt.
+        let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        d.app.select_commit(head.clone());
+        d.run_until("the commit detail to load", |app| {
+            app.commit_detail.as_ref().is_some_and(|detail| detail.hash == head)
+        });
+        d.settle();
+        assert!(d.has("c.txt"), "labels: {:?}", d.visible_labels());
+        d.click_label("Collapse All Folders");
+        d.settle();
+        assert!(d.has("dir") && d.has("a.txt"));
+        assert!(!d.has("c.txt"), "its folder is closed: {:?}", d.visible_labels());
+
+        // Opening the folder by hand leaves the others closed by default.
+        d.click_label("dir");
+        d.settle();
+        assert!(d.has("c.txt"));
+        assert!(d.has("Expand All Folders"));
+
+        // No folders in the flat list, so no button.
+        d.click_label("Flat View");
+        d.settle();
+        assert!(!d.has("Expand All Folders") && !d.has("Collapse All Folders"));
+    });
 }
 
 #[test]
@@ -5029,6 +5088,7 @@ fn e2e_layout_survives_very_long_names() {
     run_isolated("e2e_layout_survives_very_long_names", |area| {
         let repo = long_names_repo(area);
         let head_short = git_stdout(&repo, &["rev-parse", "--short=7", "HEAD"]).trim().to_string();
+        let head_subject = git_stdout(&repo, &["log", "-1", "--format=%s", "HEAD"]).trim().to_string();
         let mut problems = Vec::new();
         // The default fonts at three window sizes, and the smaller interface font of earlier
         // versions (13 / 12) once: rows and columns follow the font both ways.
@@ -5067,12 +5127,18 @@ fn e2e_layout_survives_very_long_names() {
             if !branch_shown {
                 problems.push(format!("[{}x{}] the status bar has no room left for the branch", size.x, size.y));
             }
-            if let Some(pos) = d.text_center(&head_short) {
+            if size.x < 900.0 { let mut v: Vec<_> = d.texts.iter().filter(|t| t.center.y > 130.0 && t.center.y < 215.0).map(|t| (t.text.chars().take(20).collect::<String>(), t.center.x as i32, t.center.y as i32, t.clip.min.x as i32, t.clip.max.x as i32)).collect();
+                v.sort_by_key(|t| (t.2, t.1));
+                eprintln!("DBGA {v:?}"); }
+            if let Some(pos) = d.commit_row(&head_short, &head_subject) {
                 d.click(pos);
                 d.run_until("the commit detail to load", |app| app.commit_detail.is_some());
                 d.settle();
                 check(&d, "commit card", &mut problems);
             } else {
+                let mut v: Vec<_> = d.texts.iter().filter(|t| t.center.y > 120.0 && t.center.y < 260.0).map(|t| (t.text.clone(), t.center.x as i32, t.center.y as i32, t.clip.min.x as i32, t.clip.max.x as i32)).collect();
+                v.sort_by_key(|t| (t.2, t.1));
+                eprintln!("DBGT {v:?}");
                 problems.push(format!("[{}x{}] commit {head_short} not visible", size.x, size.y));
             }
             d.click_label("Changes");
@@ -5186,7 +5252,7 @@ fn e2e_menus_dialogs_and_settings_survive_very_long_names() {
             d.settle();
             assert!(d.app.prompt_modal.is_none(), "the delete dialog closes");
             overlay(&mut d, "commit menu", &|d| {
-                let pos = d.text_center(&fix_short).expect("commit row visible");
+                let pos = d.commit_row(&fix_short, "Hotfix for the customer escalation").expect("commit row visible");
                 d.click_with(pos, PointerButton::Secondary);
             });
             d.key(Key::Escape, Modifiers::NONE);
@@ -7891,9 +7957,13 @@ fn e2e_graph_path_filter_isolates_commits_and_renders_dashed_lines() {
         // 1. Initially all 4 commits are shown
         let initial_rows = d.app.repo_state.as_ref().unwrap().rows.len();
         assert_eq!(initial_rows, 4, "Initial commit count should be 4");
-        // Layout lines in unfiltered graph should NOT be dashed
+        // Layout lines in unfiltered graph should NOT be dashed, but for the working changes'
+        // line down to HEAD (the fixture edits dir/b.txt).
+        let layouts = &d.app.graph_state.layouts;
+        assert!(d.app.graph_state.last_has_wip);
+        assert!(layouts[0].bottom.iter().all(|line| line.is_dashed), "the working changes' line is dashed");
         assert!(
-            d.app.graph_state.layouts.iter().all(|l| l.bottom.iter().all(|line| !line.is_dashed)),
+            layouts[1..].iter().all(|l| l.bottom.iter().all(|line| !line.is_dashed)),
             "Unfiltered commits should have solid lines"
         );
 
@@ -7941,7 +8011,7 @@ fn e2e_graph_path_filter_isolates_commits_and_renders_dashed_lines() {
         assert!(d.app.graph_path_filter.is_none());
         assert_eq!(d.app.repo_state.as_ref().unwrap().rows.len(), 4, "All 4 commits should be restored");
         assert!(
-            d.app.graph_state.layouts.iter().all(|l| l.bottom.iter().all(|line| !line.is_dashed)),
+            d.app.graph_state.layouts[1..].iter().all(|l| l.bottom.iter().all(|line| !line.is_dashed)),
             "Restored graph must have solid lines again"
         );
     });

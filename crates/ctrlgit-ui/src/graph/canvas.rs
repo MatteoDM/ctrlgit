@@ -915,11 +915,38 @@ pub fn paint_dashed_vertical_line(
     let dash = 3.5;
     let gap = 2.5;
     let step = dash + gap;
-    let mut y = y_start;
+    // On a grid from the top of the canvas, not from `y_start`: a line drawn in pieces, one
+    // for each row, keeps one pattern instead of two dashes meeting at every row's edge.
+    let mut y = (y_start / step).floor() * step;
     while y < y_end {
-        let next_y = (y + dash).min(y_end);
-        painter.line_segment([pos2(x, y), pos2(x, next_y)], stroke);
+        let (from, to) = (y.max(y_start), (y + dash).min(y_end));
+        if to > from {
+            painter.line_segment([pos2(x, from), pos2(x, to)], stroke);
+        }
         y += step;
+    }
+}
+
+/// A circle drawn as dashes of about the same length as [`paint_dashed_vertical_line`]'s, a
+/// whole number of them so the first and last don't run into each other.
+pub fn paint_dashed_circle(painter: &egui::Painter, center: egui::Pos2, radius: f32, stroke: Stroke) {
+    let dash = 3.5;
+    let gap = 2.5;
+    let circumference = std::f32::consts::TAU * radius;
+    let count = ((circumference / (dash + gap)).round() as usize).max(4);
+    let step = std::f32::consts::TAU / count as f32;
+    let sweep = step * dash / (dash + gap);
+    const POINTS: usize = 4;
+    for i in 0..count {
+        // Starts at the top, so the gaps sit the same way at every size.
+        let start = i as f32 * step - std::f32::consts::FRAC_PI_2;
+        let points = (0..=POINTS)
+            .map(|k| {
+                let a = start + sweep * k as f32 / POINTS as f32;
+                center + radius * egui::vec2(a.cos(), a.sin())
+            })
+            .collect();
+        painter.add(egui::Shape::line(points, stroke));
     }
 }
 
@@ -2013,25 +2040,24 @@ pub fn render_graph_canvas(
                             }
                         }
 
+                        // Dashed, in the colour of the checked-out branch's lane it leads to:
+                        // the changes are not a commit of that branch yet.
+                        let wip_color = lane_color(layout.bottom.first().map_or(layout.color, |line| line.color));
+
                         // Outgoing line to HEAD commit below
                         for line in &layout.bottom {
                             let from_x = lane_x(line.from);
                             let to_x = lane_x(line.to);
-                            let stroke = Stroke::new(2.0, success());
+                            let stroke = Stroke::new(2.0, wip_color);
 
                             if line.from == line.to {
-                                graph_painter.line_segment([pos2(from_x, y_mid - 0.5), pos2(to_x, y_bottom + 0.5)], stroke);
+                                paint_dashed_vertical_line(&graph_painter, from_x, y_mid, y_bottom + 0.5, stroke);
                             } else {
                                 let p1 = pos2(from_x, y_mid - 0.5);
                                 let p2 = pos2(from_x, y_bottom);
                                 let p3 = pos2(to_x, y_mid);
                                 let p4 = pos2(to_x, y_bottom + 0.5);
-                                graph_painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                                    [p1, p2, p3, p4],
-                                    false,
-                                    Color32::TRANSPARENT,
-                                    stroke,
-                                ));
+                                paint_dashed_bezier(&graph_painter, p1, p2, p3, p4, stroke);
                             }
                         }
 
@@ -2040,7 +2066,7 @@ pub fn render_graph_canvas(
                         let dot_center = pos2(dot_x, y_mid);
                         let wip_radius = if show_avatars { AVATAR_RADIUS } else { DOT_RADIUS + 1.0 };
                         graph_painter.circle_filled(dot_center, wip_radius, bg_primary());
-                        graph_painter.circle_stroke(dot_center, wip_radius, Stroke::new(2.0, success()));
+                        paint_dashed_circle(&graph_painter, dot_center, wip_radius, Stroke::new(2.0, wip_color));
                     }
 
                     // WIP badge & label

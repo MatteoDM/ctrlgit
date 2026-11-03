@@ -17,7 +17,8 @@ use crate::icons::*;
 use crate::inspector::conflict_merge::ConflictEditorState;
 use crate::inspector::diff_view::{DiffMode, DiffSelectionState};
 use crate::inspector::file_tree::{
-    FileRowAction, TreeNode, render_commit_tree_node, render_working_tree_node,
+    FileRowAction, FolderFold, TreeNode, fold_all_button, render_commit_tree_node,
+    render_working_tree_node,
 };
 use crate::buttons::*;
 use crate::theme::*;
@@ -116,6 +117,13 @@ pub struct InspectorState {
     /// The files `cached_staged_tree` was built from.
     pub cached_staged_files: Vec<FileChange>,
     pub cached_staged_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
+    /// Which folders show open in the trees of a commit's (or a stash's, or two commits')
+    /// changed files.
+    pub commit_folders: FolderFold,
+    /// The same for a stash's untracked files, whose folders can share paths with its changes.
+    pub untracked_folders: FolderFold,
+    pub unstaged_folders: FolderFold,
+    pub staged_folders: FolderFold,
     /// The merge commit message edited in the conflicts panel.
     pub operation_summary: String,
     pub operation_description: String,
@@ -164,6 +172,10 @@ impl Default for InspectorState {
             cached_unstaged_tree: None,
             cached_staged_files: Vec::new(),
             cached_staged_tree: None,
+            commit_folders: FolderFold::default(),
+            untracked_folders: FolderFold::default(),
+            unstaged_folders: FolderFold::default(),
+            staged_folders: FolderFold::default(),
             operation_summary: String::new(),
             operation_description: String::new(),
             operation_message_key: None,
@@ -226,7 +238,7 @@ pub fn render_inspector(
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
                 let right_w = ui_px(120.0);
-                let left_w = (avail_w - right_w - 4.0).max(10.0);
+                let left_w = (avail_w - right_w - ui.spacing().item_spacing.x).max(10.0);
 
                 ui.allocate_ui_with_layout(
                     vec2(left_w, ui_px(24.0)),
@@ -298,12 +310,15 @@ pub fn render_inspector(
                 let avail_w = ui.available_width();
                 let has_files = !md.files.is_empty();
                 let show_compact_diff = avail_w < ui_px(260.0);
-                let right_w = if has_files {
+                let buttons_w = if has_files {
                     if show_compact_diff { ui_px(74.0) } else { ui_px(108.0) }
                 } else {
                     ui_px(48.0)
                 };
-                let left_w = (avail_w - right_w - 4.0).max(10.0);
+                // Only where it leaves the title some room: the panel must not grow for it.
+                let show_fold = has_files && state.tree_mode && avail_w - buttons_w >= ui_px(90.0);
+                let right_w = buttons_w + if show_fold { ui_px(26.0) } else { 0.0 };
+                let left_w = (avail_w - right_w - ui.spacing().item_spacing.x).max(10.0);
 
                 ui.allocate_ui_with_layout(
                     vec2(left_w, ui_px(24.0)),
@@ -350,6 +365,9 @@ pub fn render_inspector(
                         .clicked()
                         {
                             state.tree_mode = false;
+                        }
+                        if show_fold {
+                            fold_all_button(ui, &mut [&mut state.commit_folders]);
                         }
                         if has_files {
                             if show_compact_diff {
@@ -403,7 +421,7 @@ pub fn render_inspector(
                         }
                         if let Some(ref tree) = state.cached_multi_tree {
                             for node in tree.values() {
-                                if let Some(act) = render_commit_tree_node(ui, node, selected_path, false, &mut state.scroll_to_selected) {
+                                if let Some(act) = render_commit_tree_node(ui, node, selected_path, false, &mut state.commit_folders, &mut state.scroll_to_selected) {
                                     requested_action = Some(act.into());
                                 }
                             }
@@ -563,12 +581,15 @@ pub fn render_inspector(
                     .or_else(|| d.untracked.as_ref().and_then(|u| u.files.first()));
                 let has_files = first_file.is_some();
                 let show_compact_diff = avail_w < ui_px(260.0);
-                let right_w = if has_files {
+                let buttons_w = if has_files {
                     if show_compact_diff { ui_px(74.0) } else { ui_px(108.0) }
                 } else {
                     ui_px(48.0)
                 };
-                let left_w = (avail_w - right_w - 4.0).max(10.0);
+                // Only where it leaves the title some room: the panel must not grow for it.
+                let show_fold = has_files && state.tree_mode && avail_w - buttons_w >= ui_px(90.0);
+                let right_w = buttons_w + if show_fold { ui_px(26.0) } else { 0.0 };
+                let left_w = (avail_w - right_w - ui.spacing().item_spacing.x).max(10.0);
 
                 ui.allocate_ui_with_layout(
                     vec2(left_w, ui_px(24.0)),
@@ -618,6 +639,9 @@ pub fn render_inspector(
                         .clicked()
                         {
                             state.tree_mode = false;
+                        }
+                        if show_fold {
+                            fold_all_button(ui, &mut [&mut state.commit_folders, &mut state.untracked_folders]);
                         }
                         if has_files {
                             if show_compact_diff {
@@ -670,7 +694,7 @@ pub fn render_inspector(
                         }
                         if let Some(ref tree) = state.cached_commit_tree {
                             for node in tree.values() {
-                                if let Some(action) = render_commit_tree_node(ui, node, selected_path, is_stash, &mut state.scroll_to_selected) {
+                                if let Some(action) = render_commit_tree_node(ui, node, selected_path, is_stash, &mut state.commit_folders, &mut state.scroll_to_selected) {
                                     requested_action = Some(action.into());
                                 }
                             }
@@ -680,7 +704,7 @@ pub fn render_inspector(
                             // Its folders can share names with the changed files' ones.
                             ui.push_id("stash_untracked_tree", |ui| {
                                 for node in tree.values() {
-                                    if let Some(action) = render_commit_tree_node(ui, node, selected_path, is_stash, &mut state.scroll_to_selected) {
+                                    if let Some(action) = render_commit_tree_node(ui, node, selected_path, is_stash, &mut state.untracked_folders, &mut state.scroll_to_selected) {
                                         requested_action = Some(action.into());
                                     }
                                 }
@@ -714,10 +738,13 @@ pub fn render_inspector(
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
                 let is_compact = avail_w < ui_px(270.0);
-                let right_w = if is_compact { ui_px(52.0) } else { ui_px(116.0) };
-                let left_w = (avail_w - right_w - 4.0).max(10.0);
-
                 let total_changes = repo.working.unstaged.len() + repo.working.staged.len();
+                let buttons_w = if is_compact { ui_px(52.0) } else { ui_px(116.0) };
+                // Only where it leaves the title some room: the panel must not grow for it.
+                let show_fold = state.tree_mode && total_changes > 0 && avail_w - buttons_w >= ui_px(90.0);
+                let right_w = buttons_w + if show_fold { ui_px(26.0) } else { 0.0 };
+                let left_w = (avail_w - right_w - ui.spacing().item_spacing.x).max(10.0);
+
                 let branch_name = repo.branch.as_deref().unwrap_or("HEAD");
 
                 ui.allocate_ui_with_layout(
@@ -809,6 +836,12 @@ pub fn render_inspector(
                             if list_btn.clicked() {
                                 state.tree_mode = false;
                             }
+                        }
+                        if show_fold {
+                            fold_all_button(
+                                ui,
+                                &mut [&mut state.unstaged_folders, &mut state.staged_folders],
+                            );
                         }
                     },
                 );
@@ -977,7 +1010,7 @@ pub fn render_inspector(
 
                         let min_title_w = if has_multi_selection { 44.0 } else { 70.0 };
                         let right_w = needed_right_w.min(avail_w - min_title_w);
-                        let left_w = (avail_w - right_w - 4.0).max(10.0);
+                        let left_w = (avail_w - right_w - ui.spacing().item_spacing.x).max(10.0);
 
                         ui.allocate_ui_with_layout(
                             vec2(left_w, ui_px(22.0)),
@@ -1094,6 +1127,7 @@ pub fn render_inspector(
                                     false,
                                     &repo.working.assume_unchanged,
                                     &repo.working.skip_worktree,
+                                    &mut state.unstaged_folders,
                                     &mut state.scroll_to_selected,
                                 );
                                 if let Some(a) = act {
@@ -1406,7 +1440,7 @@ pub fn render_inspector(
                         }
 
                         let right_w = needed_staged_right_w.min(avail_w - 70.0);
-                        let left_w = (avail_w - right_w - 4.0).max(10.0);
+                        let left_w = (avail_w - right_w - ui.spacing().item_spacing.x).max(10.0);
 
                         ui.allocate_ui_with_layout(
                             vec2(left_w, ui_px(22.0)),
@@ -1505,6 +1539,7 @@ pub fn render_inspector(
                                     true,
                                     &repo.working.assume_unchanged,
                                     &repo.working.skip_worktree,
+                                    &mut state.staged_folders,
                                     &mut state.scroll_to_selected,
                                 );
                                 if let Some(a) = act {

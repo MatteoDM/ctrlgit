@@ -26,8 +26,21 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   `ctrlgit.fetch.autoPrune`, on by default): every fetch and pull passes `--prune`, removing the
   remote branches deleted on the remote. Off, git's own `fetch.prune` decides; pulls used to never
   prune and a remote's *Fetch* in the sidebar never did.
+- *Collapse All Folders* / *Expand All Folders* button in the *Changed Files* header of a commit,
+  a stash and two commits compared, and in the working changes' header, in tree view. After
+  *Collapse All* the folders of the next commit shown open closed too, until *Expand All*.
+
+### Changed
+- The working changes' node at the top of the graph and its line down to `HEAD` are dashed, in
+  the colour of the checked-out branch's lane instead of green, through every row in between
+  when newer commits come before `HEAD`. A dashed line drawn across rows keeps one pattern
+  instead of two dashes meeting at each row's edge.
+- A changed-files folder holding the selected file can be closed: only stepping to a file with
+  the arrow keys opens its folders.
 
 ### Fixed
+- The inspector stuck out a few pixels past the right edge of the window, cutting off its right
+  edge: the headers of the changed files and of the working changes were wider than the panel.
 - With a branch, tag or stash hidden, deleting a branch emptied the graph (only the uncommitted
   changes stayed) until *Show All*: the graph walked the branches loaded before the deletion, and
   git refused the deleted one. It now walks the branches there are when it is read, so a branch

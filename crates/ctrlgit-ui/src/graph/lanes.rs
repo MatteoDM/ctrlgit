@@ -29,6 +29,8 @@ pub struct GraphLayout {
     lanes: Vec<Option<String>>,
     colors: Vec<usize>,
     stash_lanes: Vec<bool>,
+    /// Lanes drawn dashed in their own colour: the working tree's line down to HEAD.
+    wip_lanes: Vec<bool>,
     next_color: usize,
     pub is_path_filtered: bool,
 }
@@ -49,6 +51,7 @@ impl GraphLayout {
             lanes: Vec::new(),
             colors: Vec::new(),
             stash_lanes: Vec::new(),
+            wip_lanes: Vec::new(),
             next_color: 0,
             is_path_filtered,
         }
@@ -83,7 +86,7 @@ impl GraphLayout {
             }
 
             let is_stash_lane = self.stash_lanes[lane];
-            let is_dashed = is_stash_lane || self.is_path_filtered;
+            let is_dashed = is_stash_lane || self.wip_lanes[lane] || self.is_path_filtered;
             let line = GraphLine {
                 from: lane,
                 to: lane,
@@ -103,6 +106,7 @@ impl GraphLayout {
                 });
                 self.lanes[lane] = None;
                 self.stash_lanes[lane] = false;
+                self.wip_lanes[lane] = false;
             } else {
                 // Pass-through lane continues straight through this row
                 top.push(line);
@@ -122,6 +126,7 @@ impl GraphLayout {
                 // First parent continues straight down in the same column
                 self.lanes[col] = Some(parent.clone());
                 self.stash_lanes[col] = is_stash;
+                self.wip_lanes[col] = false;
                 bottom.push(GraphLine {
                     from: col,
                     to: col,
@@ -152,6 +157,7 @@ impl GraphLayout {
             self.lanes.pop();
             self.colors.pop();
             self.stash_lanes.pop();
+            self.wip_lanes.pop();
         }
 
         GraphRowLayout {
@@ -163,12 +169,26 @@ impl GraphLayout {
         }
     }
 
+    /// The working-tree row on top, its line down to `parents` (HEAD) dashed in the colour of
+    /// the lane it continues, through every row until HEAD.
+    pub fn next_working_tree(&mut self, parents: &[String]) -> GraphRowLayout {
+        let mut layout = self.next("WORKTREE", parents, false);
+        if !parents.is_empty() {
+            self.wip_lanes[layout.col] = true;
+            for line in &mut layout.bottom {
+                line.is_dashed = true;
+            }
+        }
+        layout
+    }
+
     fn alloc(&mut self, hash: &str, is_stash: bool) -> usize {
         let lane = match self.lanes.iter().position(|l| l.is_none()) {
             Some(idx) => {
                 self.lanes[idx] = Some(hash.to_string());
                 self.colors[idx] = self.next_color;
                 self.stash_lanes[idx] = is_stash;
+                self.wip_lanes[idx] = false;
                 idx
             }
             None => {
@@ -176,6 +196,7 @@ impl GraphLayout {
                 self.lanes.push(Some(hash.to_string()));
                 self.colors.push(self.next_color);
                 self.stash_lanes.push(is_stash);
+                self.wip_lanes.push(false);
                 idx
             }
         };
@@ -236,7 +257,7 @@ impl GraphLanes {
                 }
                 None => Vec::new(),
             };
-            layouts.push(lanes.layout.next("WORKTREE", &parents, false));
+            layouts.push(lanes.layout.next_working_tree(&parents));
         }
         layouts.extend(lanes.next_rows(rows, stash_hashes));
         (lanes, layouts)
@@ -436,6 +457,23 @@ mod tests {
         assert!(lanes.extend(&rows[1..], &HashSet::new()).is_some());
         let (mut lanes, _) = GraphLanes::lay_out(&rows[..1], Some("c3"), true, &HashSet::new());
         assert!(lanes.extend(&rows[1..], &HashSet::new()).is_some());
+    }
+
+    #[test]
+    fn the_working_tree_line_is_dashed_down_to_head_in_its_lane_colour() {
+        // A newer branch tip comes before HEAD (c2): the line passes through its row.
+        let rows = [row("t1", &["c1"]), row("c2", &["c1"]), row("c1", &[])];
+        let (_, layouts) = GraphLanes::lay_out(&rows, Some("c2"), true, &HashSet::new());
+        let wip = &layouts[0];
+        assert!(wip.bottom.iter().all(|l| l.is_dashed && !l.is_stash));
+        let through = layouts[1].top.iter().find(|l| l.from == wip.col).expect("the line passes t1");
+        assert!(through.is_dashed);
+        let into_head = layouts[2].top.iter().find(|l| l.from == wip.col).expect("the line reaches c2");
+        assert!(into_head.is_dashed && !into_head.is_stash);
+        assert_eq!(into_head.color, wip.color);
+        assert_eq!(layouts[2].color, wip.color, "HEAD continues the working tree's colour");
+        // Below HEAD its own line is solid again.
+        assert!(layouts[2].bottom.iter().all(|l| !l.is_dashed));
     }
 
     #[test]

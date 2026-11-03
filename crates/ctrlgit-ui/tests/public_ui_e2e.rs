@@ -23,7 +23,7 @@ use ctrlgit_ui::inspector::diff_view::{
     render_diff_content, render_diff_viewer,
 };
 use ctrlgit_ui::inspector::file_tree::{
-    TreeNode, render_repo_tree_node, render_tree_node, render_working_tree_node,
+    FolderFold, TreeNode, render_repo_tree_node, render_tree_node, render_working_tree_node,
 };
 use ctrlgit_ui::inspector::{InspectorState, MultiCommitDetail, render_inspector};
 use ctrlgit_ui::rebase_editor::{
@@ -303,6 +303,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                 false,
                 &[],
                 &[],
+                &mut FolderFold::default(),
                 &mut scroll,
             );
         }

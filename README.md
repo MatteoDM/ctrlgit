@@ -28,7 +28,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
 - **16-Lane Color Palette**: Beautiful high-contrast palette adapted from VS Code Dark+ for crystal-clear branch tracking.
 - **Topological Merge Routing**: Automatic convergence detection, curved cubic Bézier connectors, pass-through routing, and trailing empty lane trimming.
 - **Dedicated Stash Lanes**: Stashes visually branch off their parent base commit via distinct dashed purple curves and hollow purple commit dots.
-- **Top WIP (Working Copy) Node**: Direct real-time visual connection from actual staged, unstaged, and conflict entries to `HEAD`; Git's synthetic stash snapshot commits are filtered out of normal graph history.
+- **Top WIP (Working Copy) Node**: Direct real-time visual connection from actual staged, unstaged, and conflict entries to `HEAD`, drawn as a dashed node and line in the checked-out branch's colour; Git's synthetic stash snapshot commits are filtered out of normal graph history.
 - **Branch / Tag Column**: As in GitKraken, each commit's branches and tags have their own column left of the graph, joined to the commit's node by a line in its lane's colour, instead of crowding the commit message. A commit with several labels shows the checked-out branch first (then local branches, remote branches, tags) with a `+N` counter; hovering opens the whole list, every label with its own menu, double-click and drag and drop. Narrowed, the first name is shortened, then only its icon shows; collapsed (double-click the column's edge), only the number of labels.
 - **Full-Height Column Splitters**: Drag interactive column dividers to customize widths for Branch / Tag, Commit Graph, Author, Date, and SHA with automatic persistent layout.
 - **Smooth Animated Scrolling**: Click any reference or search result to trigger smooth animated navigation to the target commit.
@@ -53,7 +53,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
 - **Stage & Discard Selected Changes**:
   - Right-click menu on the selection: **Stage Selected Lines**, **Discard Selected Lines** (or **Unstage Selected Lines** in a staged diff), and the same buttons in the diff header.
   - Generates unified patches applied via `git apply --cached` (for staging) or `git apply --reverse` (for discarding) directly to the working directory.
-- **Hierarchical File Tree & Flat File List**: Toggle between directory tree structure and flat file list in the stage inspector, with whole-row directory expanding and collapse/expand all shortcuts.
+- **Hierarchical File Tree & Flat File List**: Toggle between directory tree structure and flat file list in the stage inspector, with whole-row directory expanding and a *Collapse All* / *Expand All Folders* button in the header of a commit's, a comparison's and the working changes' files.
 - **Multi-Commit Selection Inspector**: `Ctrl + Click` two commits on any branch to compare them, or more to view their aggregated diff; `Shift + Click` selects a range along the history of a branch, as in GitKraken.
 - **File Blame Tab**: Line-by-line blame viewer displaying author, date, commit SHA, and quick navigation to ancestral commits.
 
