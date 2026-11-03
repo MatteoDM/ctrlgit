@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-03
+
 ### Added
 - A detached HEAD has its own label in the graph: after checking out a commit or a tag, in a
   submodule, or during a rebase, a `✓ HEAD` label drawn like the checked-out branch's marks the
@@ -65,6 +67,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   through git's proxy, and kept for a week; offline the initials stay. *Settings → Graph View →
   Author Avatars* turns the avatars (`ctrlgit.graph.avatars`) or the downloads
   (`ctrlgit.avatars.download`) off.
+- Stage, unstage or discard a single hunk with one click from the buttons on its diff banner.
+- *Add to .gitignore* in the right-click menu of working changes: the file, its extension or
+  its folder.
+- Filter the graph by a file or folder (*Filter Graph by this File*, or the path filter box):
+  only the commits that touch it are shown, joined by dashed connectors where commits are
+  skipped; Esc or ✕ clears it.
+- *Sign-off* and *GPG Sign* toggles in the commit box, also in the Command Palette.
+- Annotated (with a message) and signed tags from *Create Tag*, and *Tag Details* to read a
+  tag's message, tagger and signature.
+- Stash only the selected files, edit a file in place from the File and Compare views, and
+  reveal a file in the file manager from its right-click menu.
 
 ### Changed
 - Settings categories expanded with dedicated *Git LFS*, *AI Assistant*, and *Cloud & Forge Integrations* sections, with cached state, asynchronous connection testing, and zero OS calls per frame.
@@ -73,6 +86,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Reflog and Command Palette results lists now use `show_rows` virtualization and cached filter indices for smooth 60 FPS scrolling and instantaneous response.
 
 ### Fixed
+- The integrated terminal can no longer be dragged taller than the console drawer.
+- A long commit subject or message scrolls within its own area in the inspector, so the
+  authors, parents and changed files stay in view.
 - The submodule status badges (`synced`, `↑1`, …) are no longer cut at the sidebar's edge under
   a long pull request list: the *Show N more / Browse All…* row, and the other button rows in
   the sidebar, wrap instead of widening it.
@@ -904,7 +920,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.3...v0.10.0
 [0.9.3]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.2...v0.9.3
