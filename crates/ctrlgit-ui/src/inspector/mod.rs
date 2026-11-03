@@ -305,6 +305,9 @@ pub fn render_inspector(
             ui.add_space(8.0);
             ui.separator();
 
+            // The tree of these files as last built; until it is, the button shows.
+            let multi_has_folders = state.cached_multi_key.as_ref() != Some(&(md.base.clone(), md.target.clone(), md.files.len()))
+                || state.cached_multi_tree.as_ref().is_none_or(TreeNode::has_folders);
             // Changed Files Header with Layout Toggle (Flat List vs Tree View)
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
@@ -316,7 +319,7 @@ pub fn render_inspector(
                     ui_px(48.0)
                 };
                 // Only where it leaves the title some room: the panel must not grow for it.
-                let show_fold = has_files && state.tree_mode && avail_w - buttons_w >= ui_px(90.0);
+                let show_fold = has_files && state.tree_mode && avail_w - buttons_w >= ui_px(90.0) && multi_has_folders;
                 let right_w = buttons_w + if show_fold { ui_px(26.0) } else { 0.0 };
                 let left_w = (avail_w - right_w - ui.spacing().item_spacing.x).max(10.0);
 
@@ -572,6 +575,10 @@ pub fn render_inspector(
             ui.add_space(8.0);
             ui.separator();
 
+            // The trees of these files as last built; until they are, the button shows.
+            let commit_has_folders = state.cached_commit_hash.as_deref() != Some(d.hash.as_str())
+                || state.cached_commit_tree.as_ref().is_none_or(TreeNode::has_folders)
+                || state.cached_untracked_tree.as_ref().is_some_and(TreeNode::has_folders);
             // Changed Files Header with Layout Toggle (Flat List vs Tree View)
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
@@ -587,7 +594,7 @@ pub fn render_inspector(
                     ui_px(48.0)
                 };
                 // Only where it leaves the title some room: the panel must not grow for it.
-                let show_fold = has_files && state.tree_mode && avail_w - buttons_w >= ui_px(90.0);
+                let show_fold = has_files && state.tree_mode && avail_w - buttons_w >= ui_px(90.0) && commit_has_folders;
                 let right_w = buttons_w + if show_fold { ui_px(26.0) } else { 0.0 };
                 let left_w = (avail_w - right_w - ui.spacing().item_spacing.x).max(10.0);
 
@@ -734,6 +741,13 @@ pub fn render_inspector(
     } else {
         // Working Directory / WIP changes mode (right toolbar)
         ui.vertical(|ui| {
+            // The trees as last built; until they are, the Collapse All button shows.
+            let wip_has_folders = [
+                (&repo.working.unstaged, &state.cached_unstaged_tree),
+                (&repo.working.staged, &state.cached_staged_tree),
+            ]
+            .iter()
+            .any(|(files, tree)| !files.is_empty() && tree.as_ref().is_none_or(TreeNode::has_folders));
             // Header Bar ("3 file changes on b-6" + view switcher)
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
@@ -741,7 +755,7 @@ pub fn render_inspector(
                 let total_changes = repo.working.unstaged.len() + repo.working.staged.len();
                 let buttons_w = if is_compact { ui_px(52.0) } else { ui_px(116.0) };
                 // Only where it leaves the title some room: the panel must not grow for it.
-                let show_fold = state.tree_mode && total_changes > 0 && avail_w - buttons_w >= ui_px(90.0);
+                let show_fold = state.tree_mode && total_changes > 0 && avail_w - buttons_w >= ui_px(90.0) && wip_has_folders;
                 let right_w = buttons_w + if show_fold { ui_px(26.0) } else { 0.0 };
                 let left_w = (avail_w - right_w - ui.spacing().item_spacing.x).max(10.0);
 

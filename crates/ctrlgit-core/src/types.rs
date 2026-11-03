@@ -302,8 +302,11 @@ pub enum Scope {
         #[serde(default)]
         visible_refs: Vec<String>,
         muted_branches: Vec<String>,
+        /// The tags hidden one by one; with `hide_tags`, the ones shown again instead.
         #[serde(default)]
         muted_tags: Vec<String>,
+        /// The stashes hidden one by one (by `stash@{n}` or commit); with `hide_stashes`, the
+        /// ones shown again instead.
         #[serde(default)]
         muted_stashes: Vec<String>,
         #[serde(default)]

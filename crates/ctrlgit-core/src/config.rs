@@ -42,8 +42,10 @@ pub struct RepoGroup {
 pub struct HiddenRefs {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub branches: Vec<String>,
+    /// Hidden one by one; with `all_tags`, the tags shown again instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Hidden one by one; with `all_stashes`, the stashes shown again instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stashes: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

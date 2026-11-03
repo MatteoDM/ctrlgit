@@ -203,8 +203,20 @@ pub struct DrawnChanges {
     pub marks: Box<[RulerMark]>,
 }
 
+/// The sideways scrolling the Compare stream shares between its side-by-side diffs, so one
+/// slide bar fixed under the view moves them all, wherever the view is in a long file:
+/// `offset`, which its slide bar and the wheel set, and how far the widest diff drawn this
+/// frame can go (`max`), which the diffs raise as they are drawn.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SharedScrollX {
+    pub offset: f32,
+    pub max: f32,
+}
+
 /// A diff drawn into the surrounding layout (the Compare tab's stream), which scrolls it, with
 /// `options` as in the diff view. Returns its change marks when its layout is not `known`.
+/// Side by side and unwrapped, it scrolls sideways with `shared` when given one, else with a
+/// slide bar of its own under it.
 pub fn render_diff_content(
     ui: &mut Ui,
     diff_text: &Arc<str>,
@@ -212,6 +224,7 @@ pub fn render_diff_content(
     mode: DiffMode,
     options: DiffViewOptions,
     known: Option<u64>,
+    shared: Option<&mut SharedScrollX>,
 ) -> Option<DrawnChanges> {
     if diff_text.trim().is_empty() {
         ui.vertical_centered(|ui| {
@@ -226,7 +239,7 @@ pub fn render_diff_content(
     }
     let layout = match mode {
         DiffMode::Unified => render_unified_embedded(ui, diff_text, file_path, options),
-        DiffMode::SideBySide => render_side_by_side_embedded(ui, diff_text, file_path, options),
+        DiffMode::SideBySide => render_side_by_side_embedded(ui, diff_text, file_path, options, shared),
     };
     (known != Some(layout.serial)).then(|| DrawnChanges {
         serial: layout.serial,
@@ -2581,13 +2594,14 @@ fn embedded_layout_id(text: &Arc<str>, split: bool) -> Id {
 }
 
 /// A side-by-side diff drawn into the surrounding layout (the Compare tab's stream), with a
-/// slide bar under it when a side is wider than its column; with word wrap, lines wrap at
-/// their column's width instead.
+/// slide bar under it when a side is wider than its column, or scrolled with the stream's
+/// `shared` offset; with word wrap, lines wrap at their column's width instead.
 fn render_side_by_side_embedded(
     ui: &mut Ui,
     text: &Arc<str>,
     file_path: &str,
     options: DiffViewOptions,
+    mut shared: Option<&mut SharedScrollX>,
 ) -> Arc<DiffLayout> {
     let avail_w = ui.available_width().max(300.0);
     let row_h = editor_row_height();
@@ -2640,17 +2654,24 @@ fn render_side_by_side_embedded(
             columns[0].left..=columns[1].left + columns[1].width,
             ui.clip_rect().y_range(),
         );
-        let shared_id = ui.make_persistent_id(("diff_scroll_x_shared", "embedded", file_path));
         let max_scroll = columns.iter().map(|c| (c.content_w - c.view_w).max(0.0)).fold(0.0, f32::max);
-        let mut scroll_x: f32 = ui.data(|d| d.get_temp(shared_id))
-            .or_else(|| ui.data(|d| d.get_temp(ui.make_persistent_id(("diff_scroll_x", "embedded", 0usize, file_path)))))
-            .unwrap_or(0.0);
-        scroll_x = (scroll_x - wheel_scroll_x(ui, total_area)).clamp(0.0, max_scroll);
-        ui.data_mut(|d| d.insert_temp(shared_id, scroll_x));
-        for (index, column) in columns.iter_mut().enumerate() {
-            column.scroll_x = scroll_x;
-            let id = ui.make_persistent_id(("diff_scroll_x", "embedded", index, file_path));
-            ui.data_mut(|d| d.insert_temp(id, scroll_x));
+        if let Some(shared) = shared.as_deref_mut() {
+            shared.max = shared.max.max(max_scroll);
+            for column in columns.iter_mut() {
+                column.scroll_x = shared.offset.clamp(0.0, max_scroll);
+            }
+        } else {
+            let shared_id = ui.make_persistent_id(("diff_scroll_x_shared", "embedded", file_path));
+            let mut scroll_x: f32 = ui.data(|d| d.get_temp(shared_id))
+                .or_else(|| ui.data(|d| d.get_temp(ui.make_persistent_id(("diff_scroll_x", "embedded", 0usize, file_path)))))
+                .unwrap_or(0.0);
+            scroll_x = (scroll_x - wheel_scroll_x(ui, total_area)).clamp(0.0, max_scroll);
+            ui.data_mut(|d| d.insert_temp(shared_id, scroll_x));
+            for (index, column) in columns.iter_mut().enumerate() {
+                column.scroll_x = scroll_x;
+                let id = ui.make_persistent_id(("diff_scroll_x", "embedded", index, file_path));
+                ui.data_mut(|d| d.insert_temp(id, scroll_x));
+            }
         }
     }
 
@@ -2673,7 +2694,7 @@ fn render_side_by_side_embedded(
     };
     let _ = paint_rows(ui, &rows, &mut dummy_sel);
 
-    if columns.iter().any(|c| c.content_w > c.view_w) {
+    if shared.is_none() && columns.iter().any(|c| c.content_w > c.view_w) {
         let (bar, _) = ui.allocate_exact_size(vec2(avail_w, SLIDE_BAR_H), Sense::hover());
         paint_slide_bars(ui, bar, &mut columns, file_path, "embedded");
     }
@@ -2870,7 +2891,7 @@ mod tests {
             let ctx = egui::Context::default();
             let options = DiffViewOptions { ignore_trim_whitespace, ..Default::default() };
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                render_diff_content(ui, &diff, "f.rs", mode, options, None);
+                render_diff_content(ui, &diff, "f.rs", mode, options, None, None);
             });
             output.textures_delta.clear();
             filled_rects(&output.shapes)
@@ -3569,7 +3590,7 @@ index 1234567..89abcdef 100644
             shared_id = ui.make_persistent_id(("diff_scroll_x_shared", "embedded", file_path));
             left_id = ui.make_persistent_id(("diff_scroll_x", "embedded", 0usize, file_path));
             right_id = ui.make_persistent_id(("diff_scroll_x", "embedded", 1usize, file_path));
-            render_diff_content(ui, &diff, file_path, DiffMode::SideBySide, DiffViewOptions::default(), None);
+            render_diff_content(ui, &diff, file_path, DiffMode::SideBySide, DiffViewOptions::default(), None, None);
         });
         output.textures_delta.clear();
 
@@ -3577,7 +3598,7 @@ index 1234567..89abcdef 100644
         ctx.data_mut(|d| d.insert_temp(shared_id, target_scroll));
 
         let mut output = ctx.run_ui(input, |ui| {
-            render_diff_content(ui, &diff, file_path, DiffMode::SideBySide, DiffViewOptions::default(), None);
+            render_diff_content(ui, &diff, file_path, DiffMode::SideBySide, DiffViewOptions::default(), None, None);
         });
         output.textures_delta.clear();
 

@@ -808,6 +808,78 @@ fn e2e_compare_steps_files_and_toggles_whole_file_and_whitespace() {
         d.context_click_label("dir");
         d.click_label("Expand Folder");
         assert!(!d.app.compare_closed_folders.contains("dir"));
+
+        // Every folder at once, from the list's header.
+        d.click_label("Collapse All Folders");
+        assert!(d.app.compare_closed_folders.contains("dir"));
+        assert!(!d.has("ws.txt"), "{:?}", d.visible_labels());
+        d.click_label("Expand All Folders");
+        assert!(d.app.compare_closed_folders.is_empty());
+        assert!(d.has("ws.txt"));
+    });
+}
+
+/// Side by side, the Compare stream scrolls its diffs sideways from one slide bar fixed under
+/// the view, as unified does, instead of a bar at the end of each file: in the middle of a
+/// file taller than the view, its long lines can still be read.
+#[test]
+fn e2e_compare_side_by_side_scrolls_sideways_from_a_bar_under_the_view() {
+    run_isolated("e2e_compare_side_by_side_scrolls_sideways_from_a_bar_under_the_view", |area| {
+        let repo = fixture_repo(area);
+        let wide = |edited: bool| -> String {
+            (0..300)
+                .map(|l| {
+                    let tail = if edited && l % 3 == 0 { format!(" CHANGED {}", "y".repeat(120)) } else { String::new() };
+                    format!("line {l:04} {}{tail}\n", "long text ".repeat(if l % 7 == 0 { 30 } else { 1 }))
+                })
+                .collect()
+        };
+        fs::write(repo.join("wide.txt"), wide(false)).expect("write wide.txt");
+        git(&repo, &["add", "wide.txt"]);
+        git(&repo, &["commit", "-qm", "wide"]);
+        fs::write(repo.join("wide.txt"), wide(true)).expect("edit wide.txt");
+        // Only wide.txt: the fixture's edit of dir/b.txt stays in the working tree.
+        git(&repo, &["add", "wide.txt"]);
+        git(&repo, &["commit", "-qm", "wide edits"]);
+
+        let mut d = Driver::open(&repo);
+        d.app.config.diff_style = diff_style_of(DiffMode::SideBySide).into();
+        d.app.compare_base = "HEAD~1".into();
+        d.app.compare_target = "HEAD".into();
+        d.click_label("Compare");
+        d.run_until("the wide diff", |app| {
+            !app.compare_files_loading && app.compare_diff_cache.contains_key("wide.txt")
+        });
+        d.settle();
+        assert_eq!(d.app.inspector_state.diff_mode, DiffMode::SideBySide);
+        assert!(!d.has("line 0299"), "the file goes on below the view");
+        assert!(d.app.compare_stream.split_x.max > 0.0, "the long lines are wider than the sides");
+        let bar = d.app.compare_stream.slide_rect.expect("a slide bar under the view");
+        assert!(bar.bottom() <= d.viewport.y && bar.width() > 200.0, "{bar:?}");
+
+        d.drag(pos2(bar.left() + 10.0, bar.center().y), pos2(bar.center().x, bar.center().y));
+        let dragged = d.app.compare_stream.split_x.offset;
+        assert!(dragged > 0.0, "the bar scrolls the sides");
+        assert!(d.app.compare_stream.split_x.offset <= d.app.compare_stream.split_x.max);
+
+        // The wheel sideways, over the diff, scrolls them back.
+        let over = pos2(bar.center().x, bar.top() - 100.0);
+        d.step(vec![Event::PointerMoved(over)]);
+        d.step(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(dragged + 50.0, 0.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        d.settle();
+        assert!(d.app.compare_stream.split_x.offset < dragged, "{}", d.app.compare_stream.split_x.offset);
+
+        // Unified keeps its own bar, over the whole stream.
+        d.app.config.diff_style = diff_style_of(DiffMode::Unified).into();
+        d.settle();
+        assert_eq!(d.app.inspector_state.diff_mode, DiffMode::Unified);
+        assert!(d.app.compare_stream.slide_rect.is_some());
     });
 }
 
@@ -1951,8 +2023,24 @@ fn e2e_changed_files_collapse_and_expand_all_folders() {
         d.settle();
         assert!(d.has("b.txt"));
 
+        // A commit of only files at the top: nothing to collapse, so no button.
+        let second = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        fs::write(repo.join("top.txt"), "top\n").expect("write top.txt");
+        git(&repo, &["add", "top.txt"]);
+        git(&repo, &["commit", "-qm", "top only"]);
+        d.app.refresh_state();
+        let top_only = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        d.run_until("the new commit", |app| app.repo_state.as_ref().is_some_and(|r| r.rows.iter().any(|row| row.hash == top_only)));
+        d.app.select_commit(top_only.clone());
+        d.run_until("the top-only commit", |app| {
+            app.commit_detail.as_ref().is_some_and(|detail| detail.hash == top_only)
+        });
+        d.settle();
+        assert!(d.has("top.txt"), "labels: {:?}", d.visible_labels());
+        assert!(!d.has("Collapse All Folders") && !d.has("Expand All Folders"));
+
         // A commit's changed files: a.txt and dir/c.txt.
-        let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        let head = second;
         d.app.select_commit(head.clone());
         d.run_until("the commit detail to load", |app| {
             app.commit_detail.as_ref().is_some_and(|detail| detail.hash == head)
@@ -9060,6 +9148,83 @@ fn e2e_individual_tag_and_stash_muting() {
             !app.is_refreshing && app.muted_stashes.is_empty() && app.muted_tags.is_empty()
         });
         assert!(!d.app.graph_state.stashes_by_hash.is_empty(), "stash must reappear after unmute all");
+    });
+}
+
+/// As with branches, after *Hide all* a single tag or stash can be shown again from its eye,
+/// while the others, and tags made later, stay hidden.
+#[test]
+fn e2e_single_tags_and_stashes_show_again_after_hide_all() {
+    run_isolated("e2e_single_tags_and_stashes_show_again_after_hide_all", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Hide All E2E"]);
+        git(&repo, &["config", "user.email", "hide-all-e2e@example.invalid"]);
+        fs::write(repo.join("file1.txt"), "first\n").unwrap();
+        git(&repo, &["add", "file1.txt"]);
+        git(&repo, &["commit", "-qm", "First commit"]);
+        git(&repo, &["tag", "v1.0.0"]);
+        // A commit only a tag leads to: shown again, its history is walked again too.
+        git(&repo, &["checkout", "-qb", "gone"]);
+        fs::write(repo.join("tagged.txt"), "tagged\n").unwrap();
+        git(&repo, &["add", "tagged.txt"]);
+        git(&repo, &["commit", "-qm", "Commit only a tag leads to"]);
+        git(&repo, &["tag", "v-only"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        git(&repo, &["branch", "-qD", "gone"]);
+        fs::write(repo.join("file1.txt"), "stash one\n").unwrap();
+        git(&repo, &["stash", "push", "-qm", "stash one"]);
+        fs::write(repo.join("file1.txt"), "stash two\n").unwrap();
+        git(&repo, &["stash", "push", "-qm", "stash two"]);
+        fs::write(repo.join("wip.txt"), "wip\n").unwrap();
+
+        let mut d = Driver::open(&repo);
+        let ctx = d.ctx.clone();
+        let tag_shown = |d: &Driver, name: &str| d.app.graph_state.tags_by_hash.values().any(|tags| tags.iter().any(|t| t.name == name));
+        let tagged_walked = |d: &Driver| d.app.repo_state.as_ref().unwrap().rows.iter().any(|r| r.subject == "Commit only a tag leads to");
+        assert!(tag_shown(&d, "v1.0.0") && tag_shown(&d, "v-only") && tagged_walked(&d));
+        assert_eq!(d.app.graph_state.stashes_by_hash.len(), 2);
+
+        d.app.handle_sidebar_action(&ctx, SidebarAction::ToggleHideTags);
+        d.app.handle_sidebar_action(&ctx, SidebarAction::ToggleHideStashes);
+        d.run_until("tags and stashes hidden", |app| !app.is_refreshing && app.hide_tags && app.hide_stashes);
+        d.settle();
+        assert!(d.app.graph_state.tags_by_hash.is_empty() && d.app.graph_state.stashes_by_hash.is_empty());
+        assert!(!tagged_walked(&d), "with its tag hidden, nothing leads to the commit");
+
+        // One tag and one stash shown again, from their eyes.
+        d.app.handle_sidebar_action(&ctx, SidebarAction::ToggleMuteTag("v-only".to_string()));
+        d.run_until("v-only shown again", |app| !app.is_refreshing && app.muted_tags.contains("v-only"));
+        let stash_one = d.app.repo_state.as_ref().unwrap().stashes.iter().find(|s| s.message.contains("stash one")).unwrap().clone();
+        d.app.handle_sidebar_action(&ctx, SidebarAction::ToggleMuteStash(stash_one.r#ref.clone()));
+        d.run_until("stash one shown again", |app| !app.is_refreshing && app.muted_stashes.contains(&stash_one.hash));
+        d.settle();
+        assert!(d.app.hide_tags && d.app.hide_stashes, "the others stay hidden");
+        assert!(tag_shown(&d, "v-only") && !tag_shown(&d, "v1.0.0"));
+        assert!(tagged_walked(&d), "the tag shown again is walked");
+        let stashes: Vec<&String> = d.app.graph_state.stashes_by_hash.keys().collect();
+        assert_eq!(stashes, [&stash_one.hash], "only the stash shown again");
+        assert!(
+            d.has("👁 Elements hidden in graph: all tags but 1, all stashes but 1"),
+            "{:?}",
+            d.visible_labels()
+        );
+
+        // A tag made later stays hidden, as all tags are.
+        git(&repo, &["tag", "v3.0.0"]);
+        d.app.refresh_state();
+        d.run_until("v3.0.0 read", |app| !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.tags.iter().any(|t| t.name == "v3.0.0")));
+        d.settle();
+        assert!(!tag_shown(&d, "v3.0.0") && tag_shown(&d, "v-only"));
+
+        // Hidden again from its eye, then Show all brings back everything.
+        d.app.handle_sidebar_action(&ctx, SidebarAction::ToggleMuteTag("v-only".to_string()));
+        d.run_until("v-only hidden again", |app| !app.is_refreshing && !app.muted_tags.contains("v-only"));
+        assert!(!tag_shown(&d, "v-only"));
+        d.app.handle_sidebar_action(&ctx, SidebarAction::ToggleHideTags);
+        d.run_until("all tags shown", |app| !app.is_refreshing && !app.hide_tags && app.muted_tags.is_empty());
+        assert!(tag_shown(&d, "v1.0.0") && tag_shown(&d, "v-only") && tag_shown(&d, "v3.0.0"));
     });
 }
 

@@ -623,7 +623,10 @@ pub struct CtrlGitApp {
     /// `refs/remotes/origin/topic`).
     pub solo_ref: Option<String>,
     pub muted_branches: HashSet<String>,
+    /// The tags hidden one by one; with `hide_tags` (all hidden, as new ones will be), the
+    /// ones shown again one by one instead.
     pub muted_tags: HashSet<String>,
+    /// The stashes hidden one by one, by commit; with `hide_stashes`, the ones shown again.
     pub muted_stashes: HashSet<String>,
     pub hide_tags: bool,
     pub hide_stashes: bool,
@@ -4546,6 +4549,31 @@ impl CtrlGitApp {
         }
     }
 
+    /// Hides the tag in the graph, or shows it again, also while all tags are hidden: then it
+    /// is listed as shown instead.
+    fn toggle_mute_tag(&mut self, tag: String) {
+        let listed = !self.muted_tags.remove(&tag) && self.muted_tags.insert(tag.clone());
+        if self.hide_tags != listed {
+            self.set_status(format!("Hiding tag '{tag}' from graph"));
+        } else {
+            self.set_status(format!("Showing tag '{tag}' in graph"));
+        }
+        self.sidebar_state.muted_tags = self.muted_tags.clone();
+        self.refresh_state();
+    }
+
+    /// [`Self::toggle_mute_tag`] for the stash with commit `hash`, called `name`.
+    fn toggle_mute_stash(&mut self, hash: String, name: &str) {
+        let listed = !self.muted_stashes.remove(&hash) && self.muted_stashes.insert(hash);
+        if self.hide_stashes != listed {
+            self.set_status(format!("Hiding stash '{name}' from graph"));
+        } else {
+            self.set_status(format!("Showing stash '{name}' in graph"));
+        }
+        self.sidebar_state.muted_stashes = self.muted_stashes.clone();
+        self.refresh_state();
+    }
+
     pub fn refresh_state(&mut self) {
         self.refresh_state_with_status(true);
     }
@@ -5523,15 +5551,7 @@ impl CtrlGitApp {
                                 }
                             }
                             SidebarAction::ToggleMuteTag(tag) => {
-                                if self.muted_tags.contains(&tag) {
-                                    self.muted_tags.remove(&tag);
-                                    self.set_status(format!("Showing tag '{tag}' in graph"));
-                                } else {
-                                    self.muted_tags.insert(tag.clone());
-                                    self.set_status(format!("Hiding tag '{tag}' from graph"));
-                                }
-                                self.sidebar_state.muted_tags = self.muted_tags.clone();
-                                self.refresh_state();
+                                self.toggle_mute_tag(tag);
                             }
                             SidebarAction::ToggleMuteStash(stash) => {
                                 // Kept by commit id: `stash@{n}` names another stash after the
@@ -5547,14 +5567,7 @@ impl CtrlGitApp {
                                     .as_ref()
                                     .and_then(|r| r.stashes.iter().find(|s| s.r#ref == stash).map(|s| s.hash.clone()))
                                     .unwrap_or(stash);
-                                if self.muted_stashes.remove(&hash) {
-                                    self.set_status(format!("Showing stash '{name}' in graph"));
-                                } else {
-                                    self.muted_stashes.insert(hash);
-                                    self.set_status(format!("Hiding stash '{name}' from graph"));
-                                }
-                                self.sidebar_state.muted_stashes = self.muted_stashes.clone();
-                                self.refresh_state();
+                                self.toggle_mute_stash(hash, &name);
                             }
                             SidebarAction::ToggleHideTags => {
                                 let any_muted = self.hide_tags || !self.muted_tags.is_empty();
@@ -7849,13 +7862,19 @@ impl eframe::App for CtrlGitApp {
                     parts.push(format!("{count} branch(es)"));
                 }
                 if self.hide_tags {
-                    parts.push("all tags".to_string());
+                    parts.push(match self.muted_tags.len() {
+                        0 => "all tags".to_string(),
+                        shown => format!("all tags but {shown}"),
+                    });
                 } else if !self.muted_tags.is_empty() {
                     let count = self.muted_tags.len();
                     parts.push(format!("{count} tag(s)"));
                 }
                 if self.hide_stashes {
-                    parts.push("all stashes".to_string());
+                    parts.push(match self.muted_stashes.len() {
+                        0 => "all stashes".to_string(),
+                        shown => format!("all stashes but {shown}"),
+                    });
                 } else if !self.muted_stashes.is_empty() {
                     let count = self.muted_stashes.len();
                     parts.push(format!("{count} stash(es)"));
@@ -9415,15 +9434,7 @@ impl eframe::App for CtrlGitApp {
                                     });
                                 }
                                 GraphAction::ToggleMuteTag(tag) => {
-                                    if self.muted_tags.contains(&tag) {
-                                        self.muted_tags.remove(&tag);
-                                        self.set_status(format!("Showing tag '{tag}' in graph"));
-                                    } else {
-                                        self.muted_tags.insert(tag.clone());
-                                        self.set_status(format!("Hiding tag '{tag}' from graph"));
-                                    }
-                                    self.sidebar_state.muted_tags = self.muted_tags.clone();
-                                    self.refresh_state();
+                                    self.toggle_mute_tag(tag);
                                 }
                                 GraphAction::ToggleMuteStash(stash) => {
                                     // By commit id, as from the sidebar.
@@ -9433,14 +9444,7 @@ impl eframe::App for CtrlGitApp {
                                         .find(|s| s.hash == stash)
                                         .map(|s| s.r#ref.clone())
                                         .unwrap_or_else(|| stash.clone());
-                                    if self.muted_stashes.remove(&stash) {
-                                        self.set_status(format!("Showing stash '{name}' in graph"));
-                                    } else {
-                                        self.muted_stashes.insert(stash);
-                                        self.set_status(format!("Hiding stash '{name}' from graph"));
-                                    }
-                                    self.sidebar_state.muted_stashes = self.muted_stashes.clone();
-                                    self.refresh_state();
+                                    self.toggle_mute_stash(stash, &name);
                                 }
                                 GraphAction::DeleteRemoteTagPrompt(tag) => {
                                     self.confirm_delete_remote_tag(tag);

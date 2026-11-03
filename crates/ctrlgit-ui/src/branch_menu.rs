@@ -668,7 +668,8 @@ pub fn muted_scope_branches(repo: &RepoState) -> Option<&[String]> {
     }
 }
 
-/// The tags currently muted in the loaded graph; `None` when no individual tags are muted.
+/// The tags muted one by one in the loaded graph (shown again one by one when all are
+/// hidden); `None` when nothing is hidden.
 pub fn muted_scope_tags(repo: &RepoState) -> Option<&[String]> {
     match &repo.scope {
         Some(Scope::Muted { muted_tags, .. }) => Some(muted_tags),
@@ -676,7 +677,8 @@ pub fn muted_scope_tags(repo: &RepoState) -> Option<&[String]> {
     }
 }
 
-/// The stashes currently muted in the loaded graph; `None` when no individual stashes are muted.
+/// The stashes muted one by one in the loaded graph (shown again one by one when all are
+/// hidden); `None` when nothing is hidden.
 pub fn muted_scope_stashes(repo: &RepoState) -> Option<&[String]> {
     match &repo.scope {
         Some(Scope::Muted { muted_stashes, .. }) => Some(muted_stashes),
@@ -697,9 +699,9 @@ pub fn is_tags_hidden(repo: &RepoState) -> bool {
     }
 }
 
-/// Whether the tag is muted in the graph.
+/// Whether the tag is muted in the graph: listed, or all tags hidden and not listed.
 pub fn is_tag_muted(repo: &RepoState, name: &str) -> bool {
-    is_tags_hidden(repo) || muted_scope_tags(repo).is_some_and(|tags| tags.iter().any(|t| t == name))
+    is_tags_hidden(repo) != muted_scope_tags(repo).is_some_and(|tags| tags.iter().any(|t| t == name))
 }
 
 /// Whether stashes are hidden in the loaded graph scope.
@@ -710,10 +712,10 @@ pub fn is_stashes_hidden(repo: &RepoState) -> bool {
     }
 }
 
-/// Whether the stash is muted in the graph.
+/// Whether the stash is muted in the graph: listed, or all stashes hidden and not listed.
 pub fn is_stash_muted(repo: &RepoState, stash_ref: &str, stash_hash: &str) -> bool {
     is_stashes_hidden(repo)
-        || muted_scope_stashes(repo).is_some_and(|stashes| {
+        != muted_scope_stashes(repo).is_some_and(|stashes| {
             stashes.iter().any(|s| s == stash_ref || s == stash_hash)
         })
 }

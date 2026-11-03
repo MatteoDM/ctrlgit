@@ -27,8 +27,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   remote branches deleted on the remote. Off, git's own `fetch.prune` decides; pulls used to never
   prune and a remote's *Fetch* in the sidebar never did.
 - *Collapse All Folders* / *Expand All Folders* button in the *Changed Files* header of a commit,
-  a stash and two commits compared, and in the working changes' header, in tree view. After
-  *Collapse All* the folders of the next commit shown open closed too, until *Expand All*.
+  a stash and two commits compared, in the working changes' header and in the Compare tab's
+  *Changed Files* list, in tree view when there are folders. After *Collapse All* the folders of
+  the next commit shown open closed too, until *Expand All*.
 
 ### Changed
 - The working changes' node at the top of the graph and its line down to `HEAD` are dashed, in
@@ -37,8 +38,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   instead of two dashes meeting at each row's edge.
 - A changed-files folder holding the selected file can be closed: only stepping to a file with
   the arrow keys opens its folders.
+- After *Hide all* on `TAGS` or `STASHES`, a single tag or stash can be shown again from its eye,
+  as with branches; the others, and tags made later, stay hidden. The banner says "all tags but
+  N".
 
 ### Fixed
+- Side by side, the Compare tab had a slide bar at the end of each file only, so reading the end
+  of long lines in the middle of a long file meant scrolling to its end and back. One slide bar
+  fixed under the view now moves every file's two sides, as in unified, and so does the wheel
+  sideways.
 - The inspector stuck out a few pixels past the right edge of the window, cutting off its right
   edge: the headers of the changed files and of the working changes were wider than the panel.
 - With a branch, tag or stash hidden, deleting a branch emptied the graph (only the uncommitted

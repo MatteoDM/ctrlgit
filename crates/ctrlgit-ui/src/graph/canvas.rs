@@ -1368,10 +1368,10 @@ impl GraphCanvasState {
                 muted.is_some_and(|list| list.iter().any(|m| m == name))
             };
             let is_tag_muted = |name: &str| {
-                hide_tags || muted_tags.is_some_and(|list| list.iter().any(|m| m == name))
+                hide_tags != muted_tags.is_some_and(|list| list.iter().any(|m| m == name))
             };
             let is_stash_muted = |s_ref: &str, s_hash: &str| {
-                hide_stashes || muted_stashes.is_some_and(|list| list.iter().any(|m| m == s_ref || m == s_hash))
+                hide_stashes != muted_stashes.is_some_and(|list| list.iter().any(|m| m == s_ref || m == s_hash))
             };
             // In solo mode only the soloed branch and its counterpart are labelled: another
             // branch pointing into that history is not part of what was asked to be shown.

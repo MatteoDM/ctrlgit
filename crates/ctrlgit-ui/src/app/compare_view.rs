@@ -15,7 +15,8 @@ use super::*;
 use crate::inspector::code_view::{
     RULER_W, RulerContent, RulerMark, RulerView, SLIDE_BAR_H, overview_ruler, push_mark, slide_bar,
 };
-use crate::inspector::diff_view::{DrawnChanges, diff_content_heights};
+use crate::inspector::code_view::wheel_scroll_x;
+use crate::inspector::diff_view::{DrawnChanges, SharedScrollX, diff_content_heights};
 use crossbeam_channel::Sender;
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -204,6 +205,11 @@ pub(super) struct Stream {
     /// The stream's width last frame, and a sideways offset its slide bar asked for.
     content_w: f32,
     scroll_x: Option<f32>,
+    /// Side by side, each diff is as wide as the view and scrolls its sides by this offset,
+    /// moved by the slide bar under the view, wherever the view is in a long file.
+    pub(super) split_x: SharedScrollX,
+    /// Where the slide bar under the view was drawn last frame, when there was one.
+    pub(super) slide_rect: Option<Rect>,
     /// Where each file's block starts; one more entry for the end of the stream.
     tops: Vec<f32>,
     /// A file and how far below the top of the view it started (negative: above it) when the
@@ -968,9 +974,11 @@ impl CtrlGitApp {
         // The stream, the overview ruler on its right (as in the diff view) and, unified and
         // unwrapped, a slide bar under it for lines wider than the view.
         let full = ui.available_rect_before_wrap();
-        let slide = mode == DiffMode::Unified
-            && !wrap
-            && self.compare_stream.content_w > full.width() - RULER_W;
+        let split_slide = mode == DiffMode::SideBySide && !wrap && self.compare_stream.split_x.max > 0.0;
+        let slide = split_slide
+            || (mode == DiffMode::Unified
+                && !wrap
+                && self.compare_stream.content_w > full.width() - RULER_W);
         let stream_rect = Rect::from_min_max(
             full.min,
             pos2(
@@ -987,7 +995,9 @@ impl CtrlGitApp {
             .collect();
         let forced = self.compare_stream.layout(heights.into_iter());
 
-        let mut area = egui::ScrollArea::new([!wrap, true])
+        // Side by side scrolls sideways with `split_x` instead: the stream itself is as wide as
+        // the view.
+        let mut area = egui::ScrollArea::new([!wrap && mode == DiffMode::Unified, true])
             .id_salt("compare_consecutive_diffs_scroll")
             .auto_shrink([false, false])
             .scroll_bar_visibility(
@@ -999,6 +1009,16 @@ impl CtrlGitApp {
         if let Some(x) = self.compare_stream.scroll_x.take() {
             area = area.horizontal_scroll_offset(x);
         }
+        let shown_max = self.compare_stream.split_x.max;
+        if mode == DiffMode::SideBySide && !wrap {
+            let wheel = wheel_scroll_x(ui, stream_rect);
+            if wheel != 0.0 {
+                let split_x = &mut self.compare_stream.split_x;
+                split_x.offset = (split_x.offset.min(shown_max) - wheel).clamp(0.0, shown_max);
+            }
+        }
+        // Raised again by the side-by-side diffs drawn below.
+        self.compare_stream.split_x.max = 0.0;
         let mut stream_ui = ui.new_child(egui::UiBuilder::new().max_rect(stream_rect));
         // An offset set past where the stream ended last frame (it grew since) would otherwise
         // spring back as if dragged past the edge.
@@ -1066,11 +1086,13 @@ impl CtrlGitApp {
             self.compare_stream.scroll_to = Some(offset);
             ui.ctx().request_repaint();
         }
+        self.compare_stream.slide_rect = None;
         if slide {
             let bar = Rect::from_min_max(
                 pos2(full.left(), stream_rect.bottom()),
                 pos2(stream_rect.right(), full.bottom()),
             );
+            self.compare_stream.slide_rect = Some(bar);
             ui.painter()
                 .rect_filled(bar, CornerRadius::ZERO, diff_empty_bg());
             ui.painter().rect_filled(
@@ -1078,18 +1100,29 @@ impl CtrlGitApp {
                 CornerRadius::ZERO,
                 diff_gutter_bg(),
             );
-            let mut x = output.state.clamped_offset().x;
             let id = ui.make_persistent_id("compare_slide");
-            if slide_bar(
-                ui,
-                id,
-                bar,
-                stream_rect.width(),
-                self.compare_stream.content_w,
-                &mut x,
-            ) {
-                self.compare_stream.scroll_x = Some(x);
-                ui.ctx().request_repaint();
+            if split_slide {
+                // Kept past a narrower file's end, so the wider ones below are where they were.
+                let split_x = &mut self.compare_stream.split_x;
+                let mut x = split_x.offset.min(split_x.max);
+                let content_w = stream_rect.width() + split_x.max;
+                if slide_bar(ui, id, bar, stream_rect.width(), content_w, &mut x) {
+                    split_x.offset = x;
+                    ui.ctx().request_repaint();
+                }
+            } else {
+                let mut x = output.state.clamped_offset().x;
+                if slide_bar(
+                    ui,
+                    id,
+                    bar,
+                    stream_rect.width(),
+                    self.compare_stream.content_w,
+                    &mut x,
+                ) {
+                    self.compare_stream.scroll_x = Some(x);
+                    ui.ctx().request_repaint();
+                }
             }
         }
         ui.advance_cursor_after_rect(full);
@@ -1232,8 +1265,10 @@ impl CtrlGitApp {
                         .get(idx)
                         .and_then(|c| c.as_ref())
                         .map(|c| c.serial);
+                    let shared = (mode == DiffMode::SideBySide && !options.word_wrap)
+                        .then_some(&mut self.compare_stream.split_x);
                     if let Some(drawn) =
-                        render_diff_content(ui, diff, file_path, mode, options, known)
+                        render_diff_content(ui, diff, file_path, mode, options, known, shared)
                         && let Some(slot) = self.compare_stream.changes.get_mut(idx)
                     {
                         *slot = Some(drawn);
@@ -1281,6 +1316,8 @@ impl CtrlGitApp {
             self.compare_list = Some(FileList::build(&self.compare_files, self.compare_epoch, &filter));
         }
         let matched = self.compare_list.as_ref().map_or(0, |list| list.matched.len());
+        let has_folders = self.compare_list.as_ref().is_some_and(|list| TreeNode::has_folders(&list.tree));
+        let mut fold_all = None;
 
         ui.horizontal(|ui| {
             ui.label(
@@ -1307,8 +1344,30 @@ impl CtrlGitApp {
                 {
                     self.inspector_state.tree_mode = false;
                 }
+                if is_tree && has_folders {
+                    // Expands once something is folded, as the inspector's trees do once
+                    // collapsed.
+                    let collapsed = !self.compare_closed_folders.is_empty();
+                    let (icon, tip) = if collapsed {
+                        (Codicon::ExpandAll, "Expand All Folders")
+                    } else {
+                        (Codicon::CollapseAll, "Collapse All Folders")
+                    };
+                    if codicon_icon_button(ui, icon, 14.0, tip).clicked() {
+                        fold_all = Some(collapsed);
+                    }
+                }
             });
         });
+        if let Some(open) = fold_all {
+            self.compare_closed_folders.clear();
+            if let Some(list) = self.compare_list.as_mut() {
+                if !open {
+                    self.compare_closed_folders.extend(TreeNode::collect_all_folder_paths(&list.tree));
+                }
+                list.rows = None;
+            }
+        }
 
         ui.add_space(4.0);
         ui.add(

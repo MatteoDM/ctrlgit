@@ -439,23 +439,20 @@ fn assemble_repo_state_with_status(
                         for r in visible_refs {
                             log_args.push(r.clone());
                         }
-                        if !*hide_tags {
-                            if muted_tags.is_empty() {
-                                log_args.push("--tags".to_string());
-                            } else {
-                                for t in &parsed_refs.tags {
-                                    if !muted_tags.contains(&t.name) {
-                                        log_args.push(format!("refs/tags/{}", t.name));
-                                    }
+                        if !*hide_tags && muted_tags.is_empty() {
+                            log_args.push("--tags".to_string());
+                        } else if !*hide_tags || !muted_tags.is_empty() {
+                            for t in &parsed_refs.tags {
+                                if tag_shown(*hide_tags, muted_tags, &t.name) {
+                                    log_args.push(format!("refs/tags/{}", t.name));
                                 }
                             }
                         }
                         log_args.push("HEAD".to_string());
-                        if !*hide_stashes {
-                            for s in stashes.iter().take(25) {
-                                if !muted_stashes.contains(&s.r#ref) && !muted_stashes.contains(&s.hash) {
-                                    log_args.push(s.hash.clone());
-                                }
+                        for s in stashes.iter().take(25) {
+                            let listed = muted_stashes.contains(&s.r#ref) || muted_stashes.contains(&s.hash);
+                            if *hide_stashes == listed {
+                                log_args.push(s.hash.clone());
                             }
                         }
                     }
@@ -915,23 +912,19 @@ fn graph_walk_inproc(
             ..
         })) => {
             let mut tips: Vec<LogTip<'_>> = visible_refs.iter().map(|r| LogTip::Required(r.as_str())).collect();
-            if !*hide_tags {
-                if muted_tags.is_empty() {
-                    tips.push(LogTip::Prefix("refs/tags/"));
-                } else {
-                    for t in tags {
-                        if !muted_tags.contains(&t.name) {
-                            tips.push(LogTip::Rev(&t.hash));
-                        }
+            if !*hide_tags && muted_tags.is_empty() {
+                tips.push(LogTip::Prefix("refs/tags/"));
+            } else if !*hide_tags || !muted_tags.is_empty() {
+                for t in tags {
+                    if tag_shown(*hide_tags, muted_tags, &t.name) {
+                        tips.push(LogTip::Rev(&t.hash));
                     }
                 }
             }
             tips.push(LogTip::Rev("HEAD"));
-            if !*hide_stashes {
-                for s in stashes {
-                    if !muted_stashes.iter().any(|m| m == s) {
-                        tips.push(LogTip::Rev(s));
-                    }
+            for s in stashes {
+                if *hide_stashes == muted_stashes.iter().any(|m| m == s) {
+                    tips.push(LogTip::Rev(s));
                 }
             }
             tips
@@ -944,6 +937,12 @@ fn graph_walk_inproc(
             None
         }
     }
+}
+
+/// Whether a muted scope walks the tag `name`: every tag but the listed ones, or with all tags
+/// hidden (`hide_all`) only the listed ones, shown again one by one.
+fn tag_shown(hide_all: bool, listed: &[String], name: &str) -> bool {
+    hide_all == listed.iter().any(|t| t == name)
 }
 
 fn add_user_history_refs(args: &mut Vec<String>, stashes: &[Stash]) {
@@ -1357,14 +1356,12 @@ fn search_commits_universal(
                 for r in visible_refs {
                     scope_args.push(r.clone());
                 }
-                if !*hide_tags {
-                    if muted_tags.is_empty() {
-                        scope_args.push("--tags".to_string());
-                    } else {
-                        for t in &parsed_refs.tags {
-                            if !muted_tags.contains(&t.name) {
-                                scope_args.push(format!("refs/tags/{}", t.name));
-                            }
+                if !*hide_tags && muted_tags.is_empty() {
+                    scope_args.push("--tags".to_string());
+                } else if !*hide_tags || !muted_tags.is_empty() {
+                    for t in &parsed_refs.tags {
+                        if tag_shown(*hide_tags, muted_tags, &t.name) {
+                            scope_args.push(format!("refs/tags/{}", t.name));
                         }
                     }
                 }
@@ -1497,14 +1494,12 @@ fn search_commits_universal(
             for r in visible_refs {
                 scope_args.push(r.clone());
             }
-            if !*hide_tags {
-                if muted_tags.is_empty() {
-                    scope_args.push("--tags".to_string());
-                } else {
-                    for t in &parsed_refs.tags {
-                        if !muted_tags.contains(&t.name) {
-                            scope_args.push(format!("refs/tags/{}", t.name));
-                        }
+            if !*hide_tags && muted_tags.is_empty() {
+                scope_args.push("--tags".to_string());
+            } else if !*hide_tags || !muted_tags.is_empty() {
+                for t in &parsed_refs.tags {
+                    if tag_shown(*hide_tags, muted_tags, &t.name) {
+                        scope_args.push(format!("refs/tags/{}", t.name));
                     }
                 }
             }

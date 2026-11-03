@@ -2532,7 +2532,7 @@ Right-click for options",
                         continue;
                     }
 
-                    let is_muted = state.hide_tags || state.muted_tags.contains(&t.name);
+                    let is_muted = state.hide_tags != state.muted_tags.contains(&t.name);
 
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
                     let eye_rect = Rect::from_center_size(
@@ -2651,7 +2651,7 @@ Right-click for options",
                         continue;
                     }
 
-                    let is_muted = state.hide_tags || state.muted_tags.contains(&t.name);
+                    let is_muted = state.hide_tags != state.muted_tags.contains(&t.name);
 
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
                     let remotes = t.remotes.join(", ");
@@ -2928,8 +2928,9 @@ Right-click for options",
         }
         let mut add_stash_clicked = false;
         let mut stashes_title_clicked = false;
+        let any_stash_muted = state.hide_stashes || !state.muted_stashes.is_empty();
         let eye_state = Some((
-            state.hide_stashes,
+            any_stash_muted,
             "Hide all stashes in graph",
             "Show all stashes in graph",
         ));
@@ -2956,7 +2957,7 @@ Right-click for options",
                 ui.label(egui::RichText::new("No stashes").font(font_small()).color(text_muted()));
             } else {
                 for s in &repo.stashes {
-                    let is_muted = state.hide_stashes || state.muted_stashes.contains(&s.r#ref) || state.muted_stashes.contains(&s.hash);
+                    let is_muted = state.hide_stashes != (state.muted_stashes.contains(&s.r#ref) || state.muted_stashes.contains(&s.hash));
 
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
                     let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Stash {}", s.r#ref));

@@ -88,6 +88,11 @@ impl TreeNode {
         Self::build_tree(&files)
     }
 
+    /// Whether the tree has a folder, so that Collapse / Expand All would do something.
+    pub fn has_folders(tree: &BTreeMap<String, TreeNode>) -> bool {
+        tree.values().any(|node| matches!(node, TreeNode::Folder { .. }))
+    }
+
     pub fn collect_all_folder_paths(tree: &BTreeMap<String, TreeNode>) -> Vec<String> {
         let mut paths = Vec::new();
         for node in tree.values() {

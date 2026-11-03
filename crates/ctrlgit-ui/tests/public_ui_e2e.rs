@@ -19,7 +19,7 @@ use ctrlgit_ui::inspector::blame_view::{
 };
 use ctrlgit_ui::inspector::conflict_merge::{ConflictEditorState, render_conflict_merge};
 use ctrlgit_ui::inspector::diff_view::{
-    DiffMode, DiffSelectionState, DiffViewOptions, diff_content_heights, parse_diff,
+    DiffMode, DiffSelectionState, DiffViewOptions, SharedScrollX, diff_content_heights, parse_diff,
     render_diff_content, render_diff_viewer,
 };
 use ctrlgit_ui::inspector::file_tree::{
@@ -199,6 +199,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             DiffMode::Unified,
             DiffViewOptions::default(),
             None,
+            None,
         );
         let serial = drawn.as_ref().map(|drawn| drawn.serial);
         assert!(
@@ -212,7 +213,8 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                 "src/file.rs",
                 DiffMode::Unified,
                 DiffViewOptions::default(),
-                serial
+                serial,
+                None,
             )
             .is_none(),
             "not again for the same layout"
@@ -227,6 +229,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             "src/file.rs",
             DiffMode::Unified,
             wrapped,
+            None,
             None,
         );
         assert!(
@@ -249,6 +252,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             DiffMode::SideBySide,
             DiffViewOptions::default(),
             None,
+            None,
         );
         render_diff_content(
             ui,
@@ -257,6 +261,18 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             DiffMode::SideBySide,
             wrapped,
             None,
+            None,
+        );
+        // Side by side in a stream that scrolls its diffs sideways together.
+        let mut shared = SharedScrollX { offset: 30.0, max: 0.0 };
+        render_diff_content(
+            ui,
+            &diff_text,
+            "src/file.rs",
+            DiffMode::SideBySide,
+            DiffViewOptions::default(),
+            None,
+            Some(&mut shared),
         );
         render_clean_code(ui, "src/file.rs", &file_text, false, &mut CodeViewState::default());
         let heat = BlameHeat::from_config(&CtrlGitConfig::default());
