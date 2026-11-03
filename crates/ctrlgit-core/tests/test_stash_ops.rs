@@ -126,7 +126,7 @@ fn repo_with_stash() -> (TestRepo, String) {
     std::fs::write(repo.path().join("other.txt"), "other stashed\n").expect("modify other file");
     std::fs::write(repo.path().join("added.txt"), "added\n").expect("write added file");
     git(repo.path(), &["add", "added.txt"]);
-    std::fs::write(repo.path().join("[u]*.txt"), "untracked\n").expect("write untracked file");
+    std::fs::write(repo.path().join("[u].txt"), "untracked\n").expect("write untracked file");
     git(repo.path(), &["stash", "push", "-u", "-q", "-m", "work"]);
     let stash = git(repo.path(), &["rev-parse", "stash@{0}"]).trim().to_string();
     (repo, stash)
@@ -184,16 +184,16 @@ fn stash_apply_file_restores_added_and_untracked_files() {
 
     stash_apply_file(root, &stash, &change("A", "added.txt"), false).expect("apply added file");
     // A name with glob characters names that file only.
-    stash_apply_file(root, &stash, &change("A", "[u]*.txt"), true).expect("apply untracked file");
+    stash_apply_file(root, &stash, &change("A", "[u].txt"), true).expect("apply untracked file");
 
     let status = git(repo.path(), &["status", "--porcelain"]);
     assert!(status.contains("A  added.txt"), "{status}");
-    assert!(status.contains("?? \"[u]*.txt\"") || status.contains("?? [u]*.txt"), "{status}");
-    assert_eq!(std::fs::read_to_string(repo.path().join("[u]*.txt")).unwrap(), "untracked\n");
+    assert!(status.contains("?? \"[u].txt\"") || status.contains("?? [u].txt"), "{status}");
+    assert_eq!(std::fs::read_to_string(repo.path().join("[u].txt")).unwrap(), "untracked\n");
     assert!(!status.contains("tracked.txt\n") && !status.contains("other.txt"), "{status}");
 
     // Already there: git refuses to overwrite it.
-    assert!(stash_apply_file(root, &stash, &change("A", "[u]*.txt"), true).is_err());
+    assert!(stash_apply_file(root, &stash, &change("A", "[u].txt"), true).is_err());
 }
 
 #[test]

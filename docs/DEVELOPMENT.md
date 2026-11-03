@@ -103,7 +103,7 @@ what changed.
 
 | Task | Command | What it covers |
 | :--- | :--- | :--- |
-| **Test everything (as CI)** | `cargo test --workspace --locked` | All the tests, exactly as CI runs them. |
+| **Test everything (as CI)** | `cargo test --workspace --locked --no-fail-fast` | All the tests, exactly as CI runs them. |
 | **Test core** | `cargo test -p ctrlgit-core --locked` | Git operations and parsers. |
 | **Test UI end-to-end** | `cargo test -p ctrlgit-ui --lib --locked app::e2e_tests` | The whole app driven with synthetic clicks and keys, with no window. |
 | **Test matching a name…** | `cargo test --workspace --locked <text>` | Only the tests whose name contains the text you type, such as `rebase_editor` or `stash`. |

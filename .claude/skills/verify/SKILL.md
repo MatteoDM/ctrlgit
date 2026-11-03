@@ -5,7 +5,7 @@ description: Check a CtrlGit change before committing or opening a PR — build,
 
 # Verify a change
 
-CI (`.github/workflows/release.yml`) runs exactly `cargo test --workspace --locked` on Ubuntu,
+CI (`.github/workflows/release.yml`) runs exactly `cargo test --workspace --locked --no-fail-fast` on Ubuntu,
 Windows and macOS. Nothing is released unless it passes on all three. Mirror that locally.
 
 ## 1. Fast loop while iterating

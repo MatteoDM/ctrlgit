@@ -114,7 +114,7 @@ ranking) get plain unit tests in the module's `mod tests`.
 ## Running
 
 ```bash
-cargo test --workspace --locked                     # what CI runs (Linux, Windows, macOS)
+cargo test --workspace --locked --no-fail-fast      # what CI runs (Linux, Windows, macOS)
 cargo test -p ctrlgit-core --test test_conflict_ops # one core integration file
 cargo test -p ctrlgit-ui --lib app::e2e_tests       # all app e2e tests
 cargo test -p ctrlgit-ui --lib app::e2e_tests::e2e_toolbar_stash_then_pop_restores_the_change

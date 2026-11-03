@@ -49,7 +49,9 @@ jobs:
             libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev
 
       - name: Run tests
-        run: cargo test --workspace --locked
+        # --no-fail-fast: one failing test binary must not hide the ones after it (the UI tests
+        # come last), so a single run shows every failure on every platform.
+        run: cargo test --workspace --locked --no-fail-fast
 
   # Stage 2: the version in Cargo.toml must match the tag being released.
   prepare:
