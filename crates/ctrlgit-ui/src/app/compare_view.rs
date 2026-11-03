@@ -227,6 +227,8 @@ pub(super) struct Stream {
     jumped: Option<usize>,
     /// The files drawn last frame.
     pub(super) shown: Range<usize>,
+    /// The file whose header was pinned to the top of the view last frame.
+    pub(super) pinned: Option<usize>,
 }
 
 impl Stream {
@@ -1029,7 +1031,10 @@ impl CtrlGitApp {
             let tops = &self.compare_stream.tops;
             let (before, end) = (tops[files.start], tops[tops.len() - 1]);
             let origin = ui.cursor().min.y;
+            let header_left = ui.cursor().min.x;
+            let header_w = ui.available_width().max(640.0);
             ui.add_space(before);
+            let mut pinned = None;
             for idx in files.clone() {
                 let start = ui.cursor().min.y;
                 self.render_compare_file(ui, idx, mode);
@@ -1037,8 +1042,30 @@ impl CtrlGitApp {
                 let path = &self.compare_files[idx].path;
                 if !self.compare_collapsed_files.contains(path) {
                     self.compare_stream.measured[idx] = Some(height);
+                    let diff_end = ui.cursor().min.y - EXPANDED_GAP;
+                    if let Some(top) = pinned_header_top(start, diff_end, ui.clip_rect().top()) {
+                        pinned = Some((idx, top));
+                    }
                 }
             }
+            // The header of the file running under the top of the view stays there, over its
+            // diff (drawn and hit-tested after it), so a long diff never loses its file's name.
+            if let Some((idx, top)) = pinned {
+                let file = self.compare_files[idx].clone();
+                let rect = Rect::from_min_size(pos2(header_left, top), vec2(header_w, HEADER_H));
+                let clicked = ui.push_id(("pinned_header", &file.path), |ui| {
+                    file_header(ui, rect, &file, false, true)
+                });
+                if let Some(click) = clicked.inner {
+                    // Collapsed, the file is one row: bring it to the top rather than leave the
+                    // view as far below its start as it was.
+                    if click == HeaderClick::Toggle {
+                        self.compare_stream.jump = Some(idx);
+                    }
+                    self.apply_header_click(idx, click);
+                }
+            }
+            self.compare_stream.pinned = pinned.map(|(idx, _)| idx);
             // The whole stream's height even where a file just drawn came out shorter than laid
             // out, so the scroll area never pulls the view back on its own.
             ui.add_space((origin + end - ui.cursor().min.y).max(0.0));
@@ -1145,109 +1172,13 @@ impl CtrlGitApp {
         let file = self.compare_files[idx].clone();
         let file_path = file.path.as_str();
         let is_collapsed = self.compare_collapsed_files.contains(file_path);
-        let mut toggle = false;
-        let mut action_edit: Option<String> = None;
-        let mut action_reveal: Option<String> = None;
-        let mut action_filter: Option<String> = None;
+        let mut clicked = None;
         ui.push_id(file_path, |ui| {
-            let (h_rect, h_resp) = ui.allocate_exact_size(
+            let (h_rect, _) = ui.allocate_exact_size(
                 vec2(ui.available_width().max(640.0), HEADER_H),
-                Sense::click(),
+                Sense::hover(),
             );
-            let bg_color = if h_resp.hovered() { bg_hover() } else { bg_tertiary() };
-            ui.painter().rect_filled(h_rect, CornerRadius::same(3), bg_color);
-            ui.painter().rect_stroke(
-                h_rect,
-                CornerRadius::same(3),
-                Stroke::new(1.0, border()),
-                egui::epaint::StrokeKind::Inside,
-            );
-            let ic_r = Rect::from_min_size(
-                pos2(h_rect.left() + 8.0, h_rect.center().y - 6.0),
-                vec2(12.0, 12.0),
-            );
-            paint_codicon(
-                ui.painter(),
-                ic_r,
-                if is_collapsed {
-                    Codicon::ChevronRight
-                } else {
-                    Codicon::ChevronDown
-                },
-                text_muted(),
-            );
-            let b_r = Rect::from_min_size(
-                pos2(h_rect.left() + 26.0, h_rect.center().y - 8.0),
-                vec2(16.0, 16.0),
-            );
-            paint_file_status(ui.painter(), b_r, &file.status);
-            let right_edge = h_rect.right().min(ui.clip_rect().right());
-            // File path, shortened to the header's width leaving room for quick action icons
-            crate::fit::paint_elided(
-                ui.painter(),
-                pos2(h_rect.left() + 48.0, h_rect.center().y),
-                egui::Align::Min,
-                &file.display_path(),
-                font_body(),
-                text_bright(),
-                (right_edge - 76.0 - (h_rect.left() + 48.0)).max(24.0),
-            );
-            let edit_r = Rect::from_center_size(pos2(right_edge - 14.0, h_rect.center().y), vec2(20.0, 20.0));
-            let reveal_r = Rect::from_center_size(pos2(right_edge - 36.0, h_rect.center().y), vec2(20.0, 20.0));
-            let filter_r = Rect::from_center_size(pos2(right_edge - 58.0, h_rect.center().y), vec2(20.0, 20.0));
-            let edit_resp = ui.interact(edit_r, ui.scope_id().with("hdr_edit"), Sense::click()).on_hover_text(format!("Edit '{}' in Editor", file.display_path()));
-            let reveal_resp = ui.interact(reveal_r, ui.scope_id().with("hdr_reveal"), Sense::click()).on_hover_text(format!("Reveal '{}' in Folder", file.display_path()));
-            let filter_resp = ui.interact(filter_r, ui.scope_id().with("hdr_filter"), Sense::click()).on_hover_text(format!("Filter Graph by '{}'", file.display_path()));
-            for (r, resp, icon) in [
-                (edit_r, &edit_resp, Codicon::Edit),
-                (reveal_r, &reveal_resp, Codicon::FolderOpen),
-                (filter_r, &filter_resp, Codicon::Filter),
-            ] {
-                if resp.hovered() {
-                    ui.painter().rect_filled(r, CornerRadius::same(3), bg_hover());
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                paint_codicon(
-                    ui.painter(),
-                    Rect::from_center_size(r.center(), vec2(13.0, 13.0)),
-                    icon,
-                    if resp.hovered() { text_bright() } else { text_muted() },
-                );
-            }
-            if edit_resp.clicked() {
-                action_edit = Some(file_path.to_string());
-            } else if reveal_resp.clicked() {
-                action_reveal = Some(file_path.to_string());
-            } else if filter_resp.clicked() {
-                action_filter = Some(file_path.to_string());
-            } else if h_resp.clicked() {
-                toggle = true;
-            }
-            h_resp.context_menu(|ui| {
-                if ui.button(if is_collapsed { "Expand File" } else { "Collapse File" }).clicked() {
-                    toggle = true;
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Open in Editor").clicked() {
-                    action_edit = Some(file_path.to_string());
-                    ui.close();
-                }
-                if ui.button("Open in Folder").clicked() {
-                    action_reveal = Some(file_path.to_string());
-                    ui.close();
-                }
-                if ui.button(format!("Filter Graph by '{}'", file_path)).clicked() {
-                    action_filter = Some(file_path.to_string());
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Copy File Path").clicked() {
-                    ui.ctx().copy_text(file_path.to_string());
-                    ui.close();
-                }
-            });
-
+            clicked = file_header(ui, h_rect, &file, is_collapsed, false);
             if is_collapsed {
                 ui.add_space(COLLAPSED_GAP);
                 return;
@@ -1287,21 +1218,26 @@ impl CtrlGitApp {
             }
             ui.add_space(EXPANDED_GAP);
         });
-        if toggle {
-            let path = self.compare_files[idx].path.clone();
-            if !self.compare_collapsed_files.remove(&path) {
-                self.compare_collapsed_files.insert(path);
+        if let Some(click) = clicked {
+            self.apply_header_click(idx, click);
+        }
+    }
+
+    /// Acts on a click in a file's header, in the stream or pinned above it.
+    fn apply_header_click(&mut self, idx: usize, click: HeaderClick) {
+        let path = self.compare_files[idx].path.clone();
+        match click {
+            HeaderClick::Toggle => {
+                if !self.compare_collapsed_files.remove(&path) {
+                    self.compare_collapsed_files.insert(path);
+                }
             }
-        }
-        if let Some(path) = action_edit {
-            self.open_file_in_editor(path);
-        }
-        if let Some(path) = action_reveal {
-            self.reveal_path_in_folder(&path);
-        }
-        if let Some(path) = action_filter {
-            self.set_graph_path_filter(Some(path));
-            self.active_tab = AppTab::Graph;
+            HeaderClick::Edit => self.open_file_in_editor(path),
+            HeaderClick::Reveal => self.reveal_path_in_folder(&path),
+            HeaderClick::Filter => {
+                self.set_graph_path_filter(Some(path));
+                self.active_tab = AppTab::Graph;
+            }
         }
     }
 
@@ -1506,6 +1442,148 @@ impl CtrlGitApp {
 }
 
 /// A folder row of the changed files tree.
+/// What a click in a file's header asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HeaderClick {
+    Toggle,
+    Edit,
+    Reveal,
+    Filter,
+}
+
+/// Where a file's header is pinned while its diff scrolls under the top of the view: at the
+/// top, until the end of the file pushes it up and out. `None` while the header is in view
+/// where it is in the stream.
+fn pinned_header_top(file_top: f32, diff_end: f32, view_top: f32) -> Option<f32> {
+    let top = view_top.min(diff_end - HEADER_H);
+    (top > file_top + 0.5).then_some(top)
+}
+
+/// Paints a file's header at `rect`: the chevron, its status, its path and the quick actions,
+/// with the context menu. `pinned` casts a shadow on the diff scrolling under it.
+fn file_header(
+    ui: &mut egui::Ui,
+    h_rect: Rect,
+    file: &FileChange,
+    is_collapsed: bool,
+    pinned: bool,
+) -> Option<HeaderClick> {
+    let file_path = file.path.as_str();
+    let mut clicked = None;
+    let h_resp = ui.interact(h_rect, ui.scope_id().with("hdr"), Sense::click());
+    if pinned {
+        for (i, alpha) in [40u8, 24, 12].into_iter().enumerate() {
+            let y = h_rect.bottom() + i as f32;
+            ui.painter().hline(
+                h_rect.x_range(),
+                y + 0.5,
+                Stroke::new(1.0, egui::Color32::from_black_alpha(alpha)),
+            );
+        }
+    }
+    let bg_color = if h_resp.hovered() { bg_hover() } else { bg_tertiary() };
+    // Pinned, it covers the diff under it, whatever the theme's surfaces are.
+    let radius = if pinned {
+        ui.painter().rect_filled(h_rect, CornerRadius::ZERO, bg_primary());
+        CornerRadius::ZERO
+    } else {
+        CornerRadius::same(3)
+    };
+    ui.painter().rect_filled(h_rect, radius, bg_color);
+    ui.painter().rect_stroke(
+        h_rect,
+        radius,
+        Stroke::new(1.0, border()),
+        egui::epaint::StrokeKind::Inside,
+    );
+    let ic_r = Rect::from_min_size(
+        pos2(h_rect.left() + 8.0, h_rect.center().y - 6.0),
+        vec2(12.0, 12.0),
+    );
+    paint_codicon(
+        ui.painter(),
+        ic_r,
+        if is_collapsed {
+            Codicon::ChevronRight
+        } else {
+            Codicon::ChevronDown
+        },
+        text_muted(),
+    );
+    let b_r = Rect::from_min_size(
+        pos2(h_rect.left() + 26.0, h_rect.center().y - 8.0),
+        vec2(16.0, 16.0),
+    );
+    paint_file_status(ui.painter(), b_r, &file.status);
+    let right_edge = h_rect.right().min(ui.clip_rect().right());
+    // File path, shortened to the header's width leaving room for quick action icons
+    crate::fit::paint_elided(
+        ui.painter(),
+        pos2(h_rect.left() + 48.0, h_rect.center().y),
+        egui::Align::Min,
+        &file.display_path(),
+        font_body(),
+        text_bright(),
+        (right_edge - 76.0 - (h_rect.left() + 48.0)).max(24.0),
+    );
+    let edit_r = Rect::from_center_size(pos2(right_edge - 14.0, h_rect.center().y), vec2(20.0, 20.0));
+    let reveal_r = Rect::from_center_size(pos2(right_edge - 36.0, h_rect.center().y), vec2(20.0, 20.0));
+    let filter_r = Rect::from_center_size(pos2(right_edge - 58.0, h_rect.center().y), vec2(20.0, 20.0));
+    let edit_resp = ui.interact(edit_r, ui.scope_id().with("hdr_edit"), Sense::click()).on_hover_text(format!("Edit '{}' in Editor", file.display_path()));
+    let reveal_resp = ui.interact(reveal_r, ui.scope_id().with("hdr_reveal"), Sense::click()).on_hover_text(format!("Reveal '{}' in Folder", file.display_path()));
+    let filter_resp = ui.interact(filter_r, ui.scope_id().with("hdr_filter"), Sense::click()).on_hover_text(format!("Filter Graph by '{}'", file.display_path()));
+    for (r, resp, icon) in [
+        (edit_r, &edit_resp, Codicon::Edit),
+        (reveal_r, &reveal_resp, Codicon::FolderOpen),
+        (filter_r, &filter_resp, Codicon::Filter),
+    ] {
+        if resp.hovered() {
+            ui.painter().rect_filled(r, CornerRadius::same(3), bg_hover());
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        paint_codicon(
+            ui.painter(),
+            Rect::from_center_size(r.center(), vec2(13.0, 13.0)),
+            icon,
+            if resp.hovered() { text_bright() } else { text_muted() },
+        );
+    }
+    if edit_resp.clicked() {
+        clicked = Some(HeaderClick::Edit);
+    } else if reveal_resp.clicked() {
+        clicked = Some(HeaderClick::Reveal);
+    } else if filter_resp.clicked() {
+        clicked = Some(HeaderClick::Filter);
+    } else if h_resp.clicked() {
+        clicked = Some(HeaderClick::Toggle);
+    }
+    h_resp.context_menu(|ui| {
+        if ui.button(if is_collapsed { "Expand File" } else { "Collapse File" }).clicked() {
+            clicked = Some(HeaderClick::Toggle);
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Open in Editor").clicked() {
+            clicked = Some(HeaderClick::Edit);
+            ui.close();
+        }
+        if ui.button("Open in Folder").clicked() {
+            clicked = Some(HeaderClick::Reveal);
+            ui.close();
+        }
+        if ui.button(format!("Filter Graph by '{}'", file_path)).clicked() {
+            clicked = Some(HeaderClick::Filter);
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Copy File Path").clicked() {
+            ui.ctx().copy_text(file_path.to_string());
+            ui.close();
+        }
+    });
+    clicked
+}
+
 fn paint_folder_row(ui: &mut egui::Ui, name: &str, files: usize, depth: usize, open: bool) -> egui::Response {
     let (row_rect, resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW_H), Sense::click());
@@ -1650,5 +1728,18 @@ mod tests {
         stream.layout([400.0; 3].into_iter());
         stream.finish(686.0, 600.0, 514.0, 1..3);
         assert_eq!(stream.jumped, None);
+    }
+
+    #[test]
+    fn a_file_header_stays_at_the_top_of_the_view_until_the_end_of_its_diff_pushes_it_out() {
+        // In view where it is: not pinned.
+        assert_eq!(pinned_header_top(100.0, 2000.0, 100.0), None);
+        assert_eq!(pinned_header_top(100.0, 2000.0, 50.0), None);
+        // Scrolled past it, with the diff still running under the top of the view.
+        assert_eq!(pinned_header_top(100.0, 2000.0, 900.0), Some(900.0));
+        // The diff ends within a header's height of the top: the header goes up with it.
+        assert_eq!(pinned_header_top(100.0, 2000.0, 1990.0), Some(2000.0 - HEADER_H));
+        // A diff no taller than the header has nothing to pin it over.
+        assert_eq!(pinned_header_top(100.0, 100.0 + HEADER_H, 110.0), None);
     }
 }

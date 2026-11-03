@@ -819,6 +819,63 @@ fn e2e_compare_steps_files_and_toggles_whole_file_and_whitespace() {
     });
 }
 
+/// Scrolled into a diff longer than the view, the file's header stays pinned at the top of
+/// the stream, so the file being read is always named; it still collapses the file, which then
+/// comes to the top of the view.
+#[test]
+fn e2e_compare_pins_the_header_of_the_file_scrolled_through() {
+    run_isolated("e2e_compare_pins_the_header_of_the_file_scrolled_through", |area| {
+        let repo = fixture_repo(area);
+        let lines = |tag: &str| -> String { (0..400).map(|l| format!("line {l:04} {tag}\n")).collect() };
+        fs::write(repo.join("long.txt"), lines("old")).expect("write long.txt");
+        fs::write(repo.join("zz.txt"), "zz\n").expect("write zz.txt");
+        git(&repo, &["add", "long.txt", "zz.txt"]);
+        git(&repo, &["commit", "-qm", "long"]);
+        fs::write(repo.join("long.txt"), lines("new")).expect("edit long.txt");
+        fs::write(repo.join("zz.txt"), "zz changed\n").expect("edit zz.txt");
+        git(&repo, &["add", "long.txt", "zz.txt"]);
+        git(&repo, &["commit", "-qm", "long edits"]);
+
+        let mut d = Driver::open(&repo);
+        d.app.compare_base = "HEAD~1".into();
+        d.app.compare_target = "HEAD".into();
+        open_compare(&mut d);
+        let long = d.app.compare_index["long.txt"];
+        assert_eq!(d.app.compare_stream.pinned, None, "at the top, the header is in its place");
+
+        let ruler = d.app.compare_stream.ruler_rect.expect("the stream was drawn");
+        d.step(vec![Event::PointerMoved(pos2(ruler.left() - 200.0, ruler.center().y))]);
+        d.step(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -1500.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        d.settle_until_still();
+        assert!(d.app.compare_stream.offset > 1000.0, "{}", d.app.compare_stream.offset);
+        assert_eq!(d.app.compare_stream.pinned, Some(long));
+        let name = d
+            .texts
+            .iter()
+            .rev()
+            .find(|t| t.text == "long.txt" && t.center.x < ruler.left())
+            .expect("the file's name is drawn");
+        assert!(
+            (name.center.y - (ruler.top() + 14.0)).abs() < 4.0,
+            "pinned to the top of the stream: {:?} in {ruler:?}",
+            name.center
+        );
+
+        // A click on the pinned header collapses the file and brings it to the top.
+        d.click(pos2(ruler.left() - 300.0, ruler.top() + 14.0));
+        d.settle_until_still();
+        assert!(d.app.compare_collapsed_files.contains("long.txt"));
+        assert_eq!(d.app.compare_stream.pinned, None);
+        assert!(d.app.compare_stream.offset < 1.0, "{}", d.app.compare_stream.offset);
+    });
+}
+
 /// Side by side, the Compare stream scrolls its diffs sideways from one slide bar fixed under
 /// the view, as unified does, instead of a bar at the end of each file: in the middle of a
 /// file taller than the view, its long lines can still be read.

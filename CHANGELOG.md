@@ -13,6 +13,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- The Compare stream pins the header of the file being scrolled through to the top of the
+  view, so a diff pages long always shows which file it is; the next file's header pushes it out,
+  and its chevron, quick actions and menu work there too.
 - Branch folders in the sidebar, as in GitKraken: every `/` in a branch name is a folder
   (`fix/ui/a` is `a` in `ui` in `fix`), under `LOCAL` and under each remote. Folders close and
   open with a click, show how many branches they hold, and have an eye that hides or shows all of
