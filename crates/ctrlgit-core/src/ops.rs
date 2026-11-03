@@ -4,8 +4,15 @@ use crate::git::parse::*;
 use crate::types::*;
 use std::path::{Path, PathBuf};
 
-pub fn fetch(root: &str) -> AppResult<()> {
-    git_exec(root, &["fetch", "--all", "--prune"])?;
+/// `git fetch --all`; with `prune` (the Auto-Prune setting) `--prune` too, removing the
+/// remote-tracking branches whose branch is gone from the remote. Without it git's own
+/// `fetch.prune` / `remote.<name>.prune` decide.
+pub fn fetch(root: &str, prune: bool) -> AppResult<()> {
+    let mut args = vec!["fetch", "--all"];
+    if prune {
+        args.push("--prune");
+    }
+    git_exec(root, &args)?;
     // Tags removed locally are not fetched again; list what the remotes still have.
     let _ = crate::remote_tags::refresh_remote_tags(root);
     Ok(())
@@ -16,11 +23,13 @@ pub fn fetch(root: &str) -> AppResult<()> {
 /// Nothing may ask the user — not CtrlGit's dialog, not ssh, not a credential manager: a remote
 /// that needs an answer fails instead, and the user's next fetch or pull asks. `FETCH_HEAD` is not written, so a fetch that brings nothing new leaves the
 /// repository untouched and does not trigger a refresh.
-pub fn fetch_in_background(root: &str) -> AppResult<()> {
-    crate::git::exec::git_exec_without_prompts(
-        root,
-        &["fetch", "--all", "--prune", "--no-write-fetch-head", "--quiet"],
-    )?;
+/// `prune` as for [`fetch`].
+pub fn fetch_in_background(root: &str, prune: bool) -> AppResult<()> {
+    let mut args = vec!["fetch", "--all", "--no-write-fetch-head", "--quiet"];
+    if prune {
+        args.push("--prune");
+    }
+    crate::git::exec::git_exec_without_prompts(root, &args)?;
     crate::remote_tags::refresh_remote_tags(root)
 }
 
@@ -71,9 +80,19 @@ impl PullMode {
     }
 }
 
+/// What every pull takes from the settings besides its mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PullOptions {
+    /// `--autostash`: uncommitted changes are stashed before and applied again after.
+    pub autostash: bool,
+    /// `--prune` (the Auto-Prune setting): the fetch removes the remote-tracking branches
+    /// whose branch is gone from the remote.
+    pub prune: bool,
+}
+
 /// The `git pull` arguments for `mode`, reading the user's git configuration (one
 /// `git config --list`) where the mode depends on it.
-pub fn pull_args(root: &str, mode: PullMode, autostash: bool) -> Vec<String> {
+pub fn pull_args(root: &str, mode: PullMode, options: PullOptions) -> Vec<String> {
     // (the rebase setting that applies, whether pull.ff is set). Later entries win, as in git,
     // and the branch's own branch.<name>.rebase beats pull.rebase.
     let config = || {
@@ -105,14 +124,17 @@ pub fn pull_args(root: &str, mode: PullMode, autostash: bool) -> Vec<String> {
         }
         PullMode::FastForwardOnly => args.push("--ff-only".into()),
     }
-    if autostash {
+    if options.autostash {
         args.push("--autostash".into());
+    }
+    if options.prune {
+        args.push("--prune".into());
     }
     args
 }
 
-pub fn pull(root: &str, mode: PullMode, autostash: bool) -> AppResult<()> {
-    let args = pull_args(root, mode, autostash);
+pub fn pull(root: &str, mode: PullMode, options: PullOptions) -> AppResult<()> {
+    let args = pull_args(root, mode, options);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     git_exec(root, &args)?;
     Ok(())
@@ -123,7 +145,7 @@ pub fn pull(root: &str, mode: PullMode, autostash: bool) -> AppResult<()> {
 pub fn pull_from(
     root: &str,
     mode: PullMode,
-    autostash: bool,
+    options: PullOptions,
     remote: &str,
     branch: &str,
 ) -> AppResult<()> {
@@ -134,7 +156,7 @@ pub fn pull_from(
     if remote.starts_with('-') || branch.starts_with('-') {
         return Err(AppError::General(format!("'{remote} {branch}' is not a remote branch.")));
     }
-    let mut args = pull_args(root, mode, autostash);
+    let mut args = pull_args(root, mode, options);
     args.push(remote.to_string());
     args.push(branch.to_string());
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -487,6 +509,75 @@ pub fn create_branch(root: &str, name: &str, at: &str, checkout_after: bool) -> 
         git_exec(root, &["branch", name, at])?;
     }
     Ok(())
+}
+
+/// Whether git refused to switch branches because uncommitted changes, or untracked files,
+/// would be overwritten. Messages are in English (`git::exec::english_messages`).
+pub fn is_checkout_blocked_by_changes(error: &str) -> bool {
+    error.contains("would be overwritten by checkout")
+}
+
+/// Runs `checkout`, a step that switches to `target`, and when git refuses because uncommitted
+/// changes would be overwritten does what GitKraken does: stashes them (untracked files too),
+/// runs the step again and applies them back on the branch it switched to, the staged ones
+/// staged. A step that still fails gets the changes back where they were.
+///
+/// Returns the step's result and, when the changes went through a stash, what happened to
+/// them for the status line: applying them can conflict with the new branch, and then they are
+/// left with conflict markers and kept in the stash too, as `git stash pop` leaves them.
+pub fn checkout_with_autostash<T>(
+    root: &str,
+    target: &str,
+    checkout: impl Fn() -> AppResult<T>,
+) -> AppResult<(T, Option<String>)> {
+    let refused = match checkout() {
+        Ok(done) => return Ok((done, None)),
+        Err(error) if is_checkout_blocked_by_changes(&error.to_string()) => error,
+        Err(error) => return Err(error),
+    };
+    // `for-each-ref`, not `rev-parse --verify`: no stash yet is an empty answer, not a failed
+    // command in the Git Console.
+    let stash_tip = || git_exec(root, &["for-each-ref", "--format=%(objectname)", "refs/stash"]).ok();
+    let before = stash_tip();
+    let message = format!("CtrlGit autostash before checking out '{target}'");
+    git_exec(root, &["stash", "push", "--include-untracked", "-m", &message])
+        .map_err(|e| AppError::General(format!("{refused}\nStashing the changes failed: {e}")))?;
+    if stash_tip() == before {
+        // Nothing was stashed: popping now would apply a stash of the user's.
+        return Err(refused);
+    }
+    match checkout() {
+        Ok(done) => {
+            let note = match pop_autostash(root) {
+                Ok(()) => "your uncommitted changes were stashed and applied again".to_string(),
+                Err(_) if git_exec(root, &["ls-files", "--unmerged"]).is_ok_and(|out| !out.trim().is_empty()) => format!(
+                    "your uncommitted changes conflict with it: resolve the conflicts (they are also kept in the stash '{message}')"
+                ),
+                Err(e) => format!(
+                    "your uncommitted changes could not be applied again and are kept in the stash '{message}': {e}"
+                ),
+            };
+            Ok((done, Some(note)))
+        }
+        Err(error) => Err(match pop_autostash(root) {
+            Ok(()) => error,
+            Err(e) => AppError::General(format!(
+                "{error}\nYour uncommitted changes are kept in the stash '{message}': {e}"
+            )),
+        }),
+    }
+}
+
+/// `git stash pop --index`, or without `--index` when the staged changes cannot be staged again
+/// (git then applies nothing and says so).
+fn pop_autostash(root: &str) -> Result<(), String> {
+    match git_exec(root, &["stash", "pop", "--index"]) {
+        Ok(_) => Ok(()),
+        Err(e) if e.to_string().contains("Try without --index") => {
+            git_exec(root, &["stash", "pop"]).map(|_| ()).map_err(|e| e.to_string())
+        }
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 pub fn delete_branch(root: &str, name: &str, force: bool) -> AppResult<()> {

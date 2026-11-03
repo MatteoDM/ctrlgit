@@ -12,6 +12,37 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- Branch folders in the sidebar, as in GitKraken: every `/` in a branch name is a folder
+  (`fix/ui/a` is `a` in `ui` in `fix`), under `LOCAL` and under each remote. Folders close and
+  open with a click, show how many branches they hold, and have an eye that hides or shows all of
+  them in the graph.
+- Checkout with autostash, as in GitKraken: a checkout, or a branch created and checked out at a
+  commit, that git refuses because uncommitted changes would be overwritten stashes them, checks
+  out and applies them back on the branch, staged changes staged. A conflict leaves the files to
+  resolve and the changes kept in the stash too. *Settings → General → Checkout*
+  (`ctrlgit.checkout.autostash`, on by default).
+- *Auto-Prune* setting, as in GitKraken (*Settings → General → Remote Updates*,
+  `ctrlgit.fetch.autoPrune`, on by default): every fetch and pull passes `--prune`, removing the
+  remote branches deleted on the remote. Off, git's own `fetch.prune` decides; pulls used to never
+  prune and a remote's *Fetch* in the sidebar never did.
+
+### Fixed
+- With a branch, tag or stash hidden, deleting a branch emptied the graph (only the uncommitted
+  changes stayed) until *Show All*: the graph walked the branches loaded before the deletion, and
+  git refused the deleted one. It now walks the branches there are when it is read, so a branch
+  created or fetched since is shown as well, and a soloed branch's pruned upstream no longer
+  empties the solo view.
+- A hidden branch renamed stays hidden under its new name, as do the hidden branches of a remote
+  renamed, and hidden branches, tags and stashes that no longer exist are forgotten instead of
+  being counted in the *Elements hidden* banner.
+- A hidden branch checked out lost its label in the graph while its commits were shown: the
+  checked-out branch is now always labelled.
+- What a repository hides in the graph is kept per repository (`ctrlgit.graph.hiddenRefs`), as in
+  GitKraken: switching tabs or repositories used to show everything again — and a graph cached
+  while something was hidden came back still missing those commits, with no banner and no
+  *Show All* to bring them back — and a restart forgot it.
+
 ## [0.12.0] - 2026-11-03
 
 ### Added

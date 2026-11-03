@@ -2879,7 +2879,7 @@ fn e2e_tag_deleted_locally_is_listed_as_remote_tag_and_can_be_restored() {
             git(&repo, &["config", "remote.origin.tagOpt", "--no-tags"]);
             git(&repo, &["tag", "release-1"]);
             git(&repo, &["push", "-q", "origin", "main", "--tags"]);
-            ctrlgit_core::ops::fetch(&repo.to_string_lossy()).expect("fetch remote tag list");
+            ctrlgit_core::ops::fetch(&repo.to_string_lossy(), true).expect("fetch remote tag list");
             git(&repo, &["tag", "-d", "release-1"]);
 
             // The TAGS section starts collapsed.
@@ -3697,7 +3697,7 @@ fn e2e_remote_branch_labels_never_vanish_in_a_narrow_graph() {
         git(&repo, &["push", "-q", "-u", "origin", "main"]);
         // A second name for main's commit on the remote, tracked by no branch.
         git(&repo, &["push", "-q", "origin", "main:refs/heads/a-rather-long-release-branch"]);
-        ctrlgit_core::ops::fetch(&repo.to_string_lossy()).expect("fetch remote branches");
+        ctrlgit_core::ops::fetch(&repo.to_string_lossy(), true).expect("fetch remote branches");
 
         let mut d = Driver::open(&repo);
         d.settle();
@@ -9633,5 +9633,305 @@ fn e2e_submodule_graph_shows_head_label() {
         });
         d.settle();
         assert!(d.has("Branch label HEAD"), "HEAD label should be visible in submodule: {:?}", d.visible_labels());
+    });
+}
+
+#[test]
+fn e2e_a_branch_deleted_while_another_is_hidden_leaves_the_graph_whole() {
+    run_isolated("e2e_a_branch_deleted_while_another_is_hidden_leaves_the_graph_whole", |area| {
+        let repo = fixture_repo(area);
+        commit_on_branch(&repo, "topic", "topic.txt");
+        commit_on_branch(&repo, "hidden", "hidden.txt");
+        let mut d = Driver::open(&repo);
+        let ctx = d.ctx.clone();
+        d.app.handle_branch_action(&ctx, BranchAction::ToggleMute("hidden".to_string()));
+        d.run_until("the branch to be hidden", |app| {
+            !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| !r.rows.iter().any(|row| row.subject == "hidden work"))
+        });
+
+        // Deleted elsewhere (a terminal, another tool): the graph is read on the refs there are now.
+        git(&repo, &["branch", "-q", "-D", "topic"]);
+        d.app.refresh_state();
+        d.run_until("the deleted branch to be gone", |app| {
+            !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.branches.iter().all(|b| b.name != "topic"))
+        });
+        let subjects: Vec<String> = d.app.repo_state.as_ref().unwrap().rows.iter().map(|r| r.subject.clone()).collect();
+        assert!(subjects.contains(&"second".to_string()) && subjects.contains(&"base".to_string()), "{subjects:?}");
+        assert!(!subjects.contains(&"hidden work".to_string()), "still hidden: {subjects:?}");
+
+        // A branch made since is shown, the hidden one deleted is forgotten.
+        commit_on_branch(&repo, "fresh", "fresh.txt");
+        git(&repo, &["branch", "-q", "-D", "hidden"]);
+        d.app.refresh_state();
+        d.run_until("the new branch", |app| {
+            !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.rows.iter().any(|row| row.subject == "fresh work"))
+        });
+        assert!(d.app.muted_branches.is_empty(), "{:?}", d.app.muted_branches);
+        assert!(d.app.sidebar_state.muted_branches.is_empty());
+    });
+}
+
+#[test]
+fn e2e_a_hidden_branch_renamed_stays_hidden() {
+    run_isolated("e2e_a_hidden_branch_renamed_stays_hidden", |area| {
+        let repo = fixture_repo(area);
+        commit_on_branch(&repo, "hidden", "hidden.txt");
+        let mut d = Driver::open(&repo);
+        let ctx = d.ctx.clone();
+        d.app.handle_branch_action(&ctx, BranchAction::ToggleMute("hidden".to_string()));
+        d.run_until("the branch to be hidden", |app| !app.is_refreshing && app.muted_branches.contains("hidden"));
+
+        d.context_click_label("Local branch hidden");
+        d.click_label("✏ Rename Branch...");
+        d.type_text("renamed");
+        d.click_label("Rename Branch");
+        d.run_until("the rename", |app| {
+            !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.branches.iter().any(|b| b.name == "renamed"))
+        });
+        assert!(d.app.muted_branches.contains("renamed") && !d.app.muted_branches.contains("hidden"));
+        let rows = &d.app.repo_state.as_ref().unwrap().rows;
+        assert!(!rows.iter().any(|r| r.subject == "hidden work"), "still hidden in the graph");
+    });
+}
+
+#[test]
+fn e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along() {
+    run_isolated("e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("lines.txt"), "1\n2\n3\n4\n5\n").expect("write lines");
+        git(&repo, &["add", "lines.txt"]);
+        git(&repo, &["commit", "-qm", "five lines"]);
+        let five = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        fs::write(repo.join("lines.txt"), "one\n2\n3\n4\n5\n").expect("change the first line");
+        git(&repo, &["add", "lines.txt"]);
+        git(&repo, &["commit", "-qm", "first line"]);
+        // The last line changed here, the first one differs between the commits: git refuses.
+        fs::write(repo.join("lines.txt"), "one\n2\n3\n4\nmine\n").expect("change the last line");
+        let mut d = Driver::open(&repo);
+
+        d.context_click_label("five lines");
+        d.click_label("+ Create Branch Here...");
+        d.type_text("feature/carried");
+        d.click_label("Create & Checkout");
+        d.run_until("the branch to be checked out", |app| {
+            app.prompt_modal.is_none()
+                && !app.is_refreshing
+                && app.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some("feature/carried")
+        });
+        assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]).trim(), five);
+        assert_eq!(fs::read_to_string(repo.join("lines.txt")).unwrap(), "1\n2\n3\n4\nmine\n");
+        assert_eq!(fs::read_to_string(repo.join("dir/b.txt")).unwrap(), "bee changed\n");
+        assert!(git_stdout(&repo, &["stash", "list"]).is_empty());
+        let status = d.app.status_message.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+        assert!(status.contains("stashed and applied again"), "{status}");
+    });
+}
+
+#[test]
+fn e2e_with_checkout_autostash_off_git_refuses_as_it_would() {
+    run_isolated("e2e_with_checkout_autostash_off_git_refuses_as_it_would", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("a.txt"), "one\ntwo\nmine\n").expect("change a.txt");
+        let mut d = Driver::open(&repo);
+        d.app.config.checkout_autostash = false;
+
+        d.context_click_label("base");
+        d.click_label("+ Create Branch Here...");
+        d.type_text("refused");
+        d.click_label("Create & Checkout");
+        d.run_until("git to refuse", |app| {
+            app.local_jobs_pending == 0
+                && app.status_message.as_ref().is_some_and(|(m, _)| m.contains("would be overwritten"))
+        });
+        assert_eq!(git_stdout(&repo, &["branch", "--show-current"]).trim(), "main");
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "one\ntwo\nmine\n");
+    });
+}
+
+#[test]
+fn e2e_branches_with_slashes_sit_in_folders_that_close_and_hide_together() {
+    run_isolated("e2e_branches_with_slashes_sit_in_folders_that_close_and_hide_together", |area| {
+        let repo = fixture_repo(area);
+        for name in ["fix/one", "fix/ui/two", "fix/ui/three"] {
+            git(&repo, &["branch", name]);
+        }
+        let mut d = Driver::open(&repo);
+        d.settle();
+        assert!(d.target("Branch folder fix").is_some());
+        assert!(d.target("Branch folder fix/ui").is_some());
+        assert!(d.target("Local branch fix/ui/two").is_some());
+        // The rows show the last part of the name.
+        assert!(d.texts.iter().any(|hit| hit.text == "two"));
+
+        d.click_label("Branch folder fix/ui");
+        assert!(d.target("Local branch fix/ui/two").is_none(), "closed");
+        assert!(d.target("Local branch fix/one").is_some(), "its parent stays open");
+        d.click_label("Branch folder fix");
+        assert!(d.target("Branch folder fix/ui").is_none());
+        d.click_label("Branch folder fix");
+        d.click_label("Branch folder fix/ui");
+        assert!(d.target("Local branch fix/ui/three").is_some(), "open again");
+
+        let ctx = d.ctx.clone();
+        d.app.handle_sidebar_action(
+            &ctx,
+            SidebarAction::ToggleMuteBranchFolder {
+                folder: "fix/ui".to_string(),
+                branches: vec!["fix/ui/two".to_string(), "fix/ui/three".to_string()],
+            },
+        );
+        let hidden: HashSet<String> = ["fix/ui/two", "fix/ui/three"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(d.app.muted_branches, hidden);
+        d.app.handle_sidebar_action(
+            &ctx,
+            SidebarAction::ToggleMuteBranchFolder {
+                folder: "fix/ui".to_string(),
+                branches: vec!["fix/ui/two".to_string(), "fix/ui/three".to_string()],
+            },
+        );
+        assert!(d.app.muted_branches.is_empty(), "all hidden: shown again");
+    });
+}
+
+#[test]
+fn e2e_settings_turn_auto_prune_and_checkout_autostash_off() {
+    run_isolated("e2e_settings_turn_auto_prune_and_checkout_autostash_off", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        assert!(d.app.config.fetch_auto_prune && d.app.config.checkout_autostash, "on by default");
+
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.click_label("General");
+        d.click_label("Checkout with autostash");
+        assert!(!d.app.config.checkout_autostash);
+        d.click_label("🔍 Filter settings...");
+        d.type_text("prune");
+        d.click_label("Auto-Prune");
+        assert!(!d.app.config.fetch_auto_prune);
+        assert!(!d.app.config.checkout_autostash);
+        assert!(d.app.config.pull_autostash, "the pull's autostash is another setting");
+    });
+}
+
+#[test]
+fn e2e_what_a_repository_hides_comes_back_with_it_in_another_tab_and_after_a_restart() {
+    run_isolated("e2e_what_a_repository_hides_comes_back_with_it_in_another_tab_and_after_a_restart", |area| {
+        let repo = fixture_repo(area);
+        commit_on_branch(&repo, "hidden", "hidden.txt");
+        let other = area.join("other");
+        fs::create_dir_all(&other).expect("create second repository");
+        git(&other, &["init", "-q", "-b", "main"]);
+        git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&other, &["commit", "-q", "--allow-empty", "-m", "other base"]);
+        let other = canonical_path(&other).expect("canonicalize second repository");
+        let shows = |subject: &'static str| {
+            move |app: &CtrlGitApp| app.repo_state.as_ref().is_some_and(|r| r.rows.iter().any(|row| row.subject == subject))
+        };
+
+        let mut d = Driver::open(&repo);
+        let ctx = d.ctx.clone();
+        d.app.handle_branch_action(&ctx, BranchAction::ToggleMute("hidden".to_string()));
+        d.run_until("the branch to be hidden", |app| !app.is_refreshing && !shows("hidden work")(app));
+        // The app's own spelling of the folder: on Windows it can differ from the fixture's.
+        let root = d.app.repo_root.clone();
+        assert_eq!(d.app.config.graph_hidden_refs[&root].branches, ["hidden"]);
+
+        d.app.open_repository(other.to_string_lossy().into_owned());
+        d.run_until("the second repository", |app| !app.is_refreshing && shows("other base")(app));
+        assert!(d.app.muted_branches.is_empty(), "the other repository hides nothing");
+
+        // Back from the cache: still hidden, and the banner says so.
+        d.app.open_repository(root.clone());
+        assert!(d.app.muted_branches.contains("hidden"));
+        d.run_until("the first repository", |app| !app.is_refreshing && shows("second")(app));
+        assert!(!shows("hidden work")(&d.app));
+        d.settle();
+        assert!(d.texts.iter().any(|hit| hit.text.contains("Elements hidden in graph: 1 branch(es)")));
+
+        // Shown again and saved: a restart shows it.
+        d.click_label("👁 Show All (Unmute All)");
+        d.run_until("everything shown", |app| !app.is_refreshing && shows("hidden work")(app));
+        assert!(!d.app.config.graph_hidden_refs.contains_key(&root));
+
+        // Hidden again, then a restart with the saved configuration.
+        d.app.handle_branch_action(&ctx, BranchAction::ToggleMute("hidden".to_string()));
+        d.run_until("hidden again", |app| !app.is_refreshing && !shows("hidden work")(app));
+        let config = d.app.config.clone();
+        let mut d = Driver::open_with_config(&repo, config);
+        d.run_until("the restart", |app| !app.is_refreshing && shows("second")(app));
+        assert!(d.app.muted_branches.contains("hidden"));
+        assert!(!shows("hidden work")(&d.app), "hidden from the first read");
+    });
+}
+
+#[test]
+fn e2e_a_returning_repository_whose_cache_hid_other_refs_is_read_again() {
+    run_isolated("e2e_a_returning_repository_whose_cache_hid_other_refs_is_read_again", |area| {
+        let repo = fixture_repo(area);
+        commit_on_branch(&repo, "hidden", "hidden.txt");
+        let other = area.join("other");
+        fs::create_dir_all(&other).expect("create second repository");
+        git(&other, &["init", "-q", "-b", "main"]);
+        git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&other, &["commit", "-q", "--allow-empty", "-m", "other base"]);
+        let other = canonical_path(&other).expect("canonicalize second repository");
+
+        let mut d = Driver::open(&repo);
+        let root = d.app.repo_root.clone();
+        let ctx = d.ctx.clone();
+        d.app.handle_branch_action(&ctx, BranchAction::ToggleMute("hidden".to_string()));
+        d.run_until("the branch to be hidden", |app| !app.is_refreshing && app.muted_branches.contains("hidden"));
+        d.app.open_repository(other.to_string_lossy().into_owned());
+        d.run_until("the second repository", |app| !app.is_refreshing);
+        // Unhidden meanwhile (another window, the file edited): the cached rows lack its commits.
+        d.app.config.graph_hidden_refs.remove(&root);
+        d.app.open_repository(root);
+        d.run_until("the first repository read again", |app| {
+            !app.is_refreshing
+                && app.repo_state.as_ref().is_some_and(|r| r.rows.iter().any(|row| row.subject == "hidden work"))
+        });
+        assert!(d.app.muted_branches.is_empty());
+    });
+}
+
+#[test]
+fn e2e_a_renamed_remote_keeps_its_hidden_branches_hidden() {
+    run_isolated("e2e_a_renamed_remote_keeps_its_hidden_branches_hidden", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.app.muted_branches = ["origin/topic", "origin/fix/a", "main"].iter().map(|s| s.to_string()).collect();
+        d.app.after_local_job(JobFollowUp::RenameRemote { old: "origin".to_string(), new: "upstream".to_string() });
+        let expected: HashSet<String> = ["upstream/topic", "upstream/fix/a", "main"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(d.app.muted_branches, expected);
+        assert_eq!(d.app.sidebar_state.muted_branches, expected);
+    });
+}
+
+#[test]
+fn e2e_a_hidden_branch_checked_out_keeps_its_label_in_the_graph() {
+    run_isolated("e2e_a_hidden_branch_checked_out_keeps_its_label_in_the_graph", |area| {
+        let repo = fixture_repo(area);
+        commit_on_branch(&repo, "hidden", "hidden.txt");
+        let mut d = Driver::open(&repo);
+        let ctx = d.ctx.clone();
+        d.app.handle_branch_action(&ctx, BranchAction::ToggleMute("hidden".to_string()));
+        d.run_until("the branch to be hidden", |app| !app.is_refreshing && app.muted_branches.contains("hidden"));
+        d.settle();
+        let labelled = |app: &CtrlGitApp| {
+            app.graph_state.branches_by_hash.values().any(|branches| branches.iter().any(|b| b.name == "hidden"))
+        };
+        assert!(!labelled(&d.app));
+
+        d.app.checkout_branch("hidden");
+        d.run_until("the checkout", |app| {
+            !app.is_refreshing && app.local_jobs_pending == 0 && current_branch_is("hidden")(app)
+        });
+        d.settle();
+        assert!(labelled(&d.app), "the working tree's branch is labelled");
+        assert!(d.app.muted_branches.contains("hidden"), "and still hidden once left");
+        let rows = &d.app.repo_state.as_ref().unwrap().rows;
+        assert!(rows.iter().any(|r| r.subject == "hidden work"), "its commits are shown");
     });
 }

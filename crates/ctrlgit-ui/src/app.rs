@@ -1,5 +1,5 @@
 use crossbeam_channel::{Receiver, unbounded};
-use ctrlgit_core::config::{CtrlGitConfig, load_config};
+use ctrlgit_core::config::{CtrlGitConfig, HiddenRefs, load_config};
 use ctrlgit_core::git::discover::canonical_path;
 use ctrlgit_core::git_exec;
 use ctrlgit_core::interactive_rebase::{RebaseOutcome, branch_rebase_plan, cherry_pick_plan, run_interactive_rebase};
@@ -197,10 +197,10 @@ pub enum PromptModal {
     },
     /// A push the remote refused because it has commits the branch doesn't: offers Pull first,
     /// force push only as a second, explicit choice. `pull` is the configured pull mode and
-    /// autostash.
+    /// options.
     PushRejected {
         branch: String,
-        pull: (PullMode, bool),
+        pull: (PullMode, PullOptions),
     },
     /// The current branch pushed to a remote branch the user names (`git push <remote>
     /// <branch>:<target>`). `upstream` is the upstream's branch when git refused a plain push
@@ -220,7 +220,7 @@ pub enum PromptModal {
         branches: Vec<String>,
         remote: String,
         branch: String,
-        pull: (PullMode, bool),
+        pull: (PullMode, PullOptions),
     },
     AbortOperationConfirm {
         operation: String,
@@ -323,6 +323,10 @@ pub enum JobFollowUp {
     ReloadDiff { file: FileChange, source: DiffSource },
     /// A `git branch -d` that fails because the branch isn't merged asks again, offering `-D`.
     DeleteBranch { name: String },
+    /// A branch renamed: hidden in the graph, it stays hidden under its new name.
+    RenameBranch { old: String, new: String },
+    /// A remote renamed: its branches hidden in the graph stay hidden under the new name.
+    RenameRemote { old: String, new: String },
     /// An undo that worked can be redone.
     Undone,
     /// A commit: the message box was emptied on click, so a commit git refuses (a hook, no
@@ -340,6 +344,8 @@ enum DialogRun {
     /// A confirmed destructive action, queued like the others.
     Destructive(DestructiveAction),
     Job(QueuedJob),
+    /// Create branch `name` at `at` and check it out, with the configured autostash.
+    CreateBranch { name: String, at: String },
     /// Leave the repository or quit, confirmed; `wait` quits once the running Git command ends.
     Leave { target: LeaveTarget, wait: bool },
     /// Stage these conflicted files although conflict markers remain in them.
@@ -373,6 +379,23 @@ pub struct QueuedJob {
     job: LocalJob,
 }
 
+/// Whether a state read with `read` hides what `wanted` hides: neither hides anything, or both
+/// hide the same branches, tags and stashes.
+fn same_hidden_refs(read: Option<&Scope>, wanted: Option<&Scope>) -> bool {
+    let hidden = |scope: Option<&Scope>| match scope {
+        Some(Scope::Muted { muted_branches, muted_tags, muted_stashes, hide_tags, hide_stashes, .. }) => {
+            let set = |names: &Vec<String>| names.iter().cloned().collect::<HashSet<String>>();
+            Some((set(muted_branches), set(muted_tags), set(muted_stashes), *hide_tags, *hide_stashes))
+        }
+        _ => None,
+    };
+    match (read, wanted) {
+        (None, None) => true,
+        (Some(_), Some(_)) => hidden(read).is_some() && hidden(read) == hidden(wanted),
+        _ => false,
+    }
+}
+
 fn queue(
     label: impl Into<String>,
     follow_up: Option<JobFollowUp>,
@@ -385,13 +408,24 @@ fn queue(
     })
 }
 
-/// Creates a branch at `at` and checks it out, then updates submodules if configured.
-fn create_branch_job(name: &str, at: &str) -> Option<QueuedJob> {
+/// Creates a branch at `at` and checks it out, then updates submodules if configured. With
+/// `autostash`, uncommitted changes that would be overwritten move to the new branch through a
+/// stash ([`checkout_with_autostash`]).
+fn create_branch_job(name: &str, at: &str, autostash: bool) -> Option<QueuedJob> {
     let (name, at) = (name.trim().to_string(), at.to_string());
     let follow_up = Some(JobFollowUp::Checkout { target: name.clone() });
     queue(format!("Creating '{name}'"), follow_up, move |root| {
-        create_branch(root, &name, &at, true).map_err(|e| format!("Error: {e}"))?;
-        Ok(format!("Created and checked out '{name}'"))
+        let create = || create_branch(root, &name, &at, true);
+        let note = if autostash {
+            checkout_with_autostash(root, &name, create).map(|((), note)| note)
+        } else {
+            create().map(|()| None)
+        }
+        .map_err(|e| format!("Error: {e}"))?;
+        Ok(match note {
+            Some(note) => format!("Created and checked out '{name}'; {note}"),
+            None => format!("Created and checked out '{name}'"),
+        })
     })
 }
 
@@ -1210,6 +1244,7 @@ impl CtrlGitApp {
         if !root_str.is_empty() {
             app.inspector_state.gpg_sign = ctrlgit_core::ops::is_commit_gpgsign_enabled(&root_str);
             app.inspector_state.gpg_sign_toggled = false;
+            app.restore_hidden_refs();
             app.refresh_state();
         }
 
@@ -1297,10 +1332,14 @@ impl CtrlGitApp {
         self.status_message = Some((msg.into(), Instant::now()));
     }
 
-    /// The pull mode and autostash chosen in Settings, used by every Pull but the toolbar's
-    /// explicit choices.
-    fn configured_pull(&self) -> (PullMode, bool) {
-        (PullMode::from_setting(&self.config.pull_mode), self.config.pull_autostash)
+    /// The pull mode, autostash and Auto-Prune chosen in Settings, used by every Pull but the
+    /// toolbar's explicit choices of mode.
+    fn configured_pull(&self) -> (PullMode, PullOptions) {
+        let options = PullOptions {
+            autostash: self.config.pull_autostash,
+            prune: self.config.fetch_auto_prune,
+        };
+        (PullMode::from_setting(&self.config.pull_mode), options)
     }
 
     /// The File mode of the diff: the working-tree file in the editor, or the file as the
@@ -1996,6 +2035,73 @@ impl CtrlGitApp {
         self.inspector_state.is_working_tree = true;
         self.inspector_state.is_staged = false;
         self.graph_state.scroll_to_hash = Some("WORKTREE".to_string());
+    }
+
+    /// What the graph hides now, as the configuration keeps it.
+    fn hidden_refs(&self) -> HiddenRefs {
+        let sorted = |set: &HashSet<String>| {
+            let mut names: Vec<String> = set.iter().cloned().collect();
+            names.sort();
+            names
+        };
+        HiddenRefs {
+            branches: sorted(&self.muted_branches),
+            tags: sorted(&self.muted_tags),
+            stashes: sorted(&self.muted_stashes),
+            all_tags: self.hide_tags,
+            all_stashes: self.hide_stashes,
+        }
+    }
+
+    /// Keeps what the open repository's graph hides in the configuration, saved when it changed,
+    /// for its next opening: in another tab, or after a restart.
+    fn remember_hidden_refs(&mut self) {
+        if self.repo_root.is_empty() {
+            return;
+        }
+        let hidden = self.hidden_refs();
+        let kept = self.config.graph_hidden_refs.get(&self.repo_root);
+        if kept.unwrap_or(&HiddenRefs::default()) == &hidden {
+            return;
+        }
+        if hidden.is_empty() {
+            self.config.graph_hidden_refs.remove(&self.repo_root);
+        } else {
+            self.config.graph_hidden_refs.insert(self.repo_root.clone(), hidden);
+        }
+        let _ = ctrlgit_core::config::save_config(&self.config);
+    }
+
+    /// Hides in the graph what the open repository hid when it was last shown.
+    fn restore_hidden_refs(&mut self) {
+        let hidden = self.config.graph_hidden_refs.get(&self.repo_root).cloned().unwrap_or_default();
+        self.muted_branches = hidden.branches.into_iter().collect();
+        self.muted_tags = hidden.tags.into_iter().collect();
+        self.muted_stashes = hidden.stashes.into_iter().collect();
+        self.hide_tags = hidden.all_tags;
+        self.hide_stashes = hidden.all_stashes;
+        self.sidebar_state.muted_branches = self.muted_branches.clone();
+        self.sidebar_state.muted_tags = self.muted_tags.clone();
+        self.sidebar_state.muted_stashes = self.muted_stashes.clone();
+        self.sidebar_state.hide_tags = self.hide_tags;
+        self.sidebar_state.hide_stashes = self.hide_stashes;
+    }
+
+    /// Forgets the hidden branches, tags and stashes `repo` no longer has (deleted, pruned,
+    /// dropped): the banner would go on counting them, and a branch created later under the
+    /// same name would start out hidden.
+    fn forget_vanished_mutes(&mut self, repo: &RepoState) {
+        let before = (self.muted_branches.len(), self.muted_tags.len(), self.muted_stashes.len());
+        self.muted_branches.retain(|name| {
+            repo.branches.iter().any(|b| &b.name == name) || repo.remote_branches.iter().any(|b| &b.name == name)
+        });
+        self.muted_tags.retain(|name| repo.tags.iter().any(|t| &t.name == name));
+        self.muted_stashes.retain(|hash| repo.stashes.iter().any(|s| &s.hash == hash));
+        if before != (self.muted_branches.len(), self.muted_tags.len(), self.muted_stashes.len()) {
+            self.sidebar_state.muted_branches = self.muted_branches.clone();
+            self.sidebar_state.muted_tags = self.muted_tags.clone();
+            self.sidebar_state.muted_stashes = self.muted_stashes.clone();
+        }
     }
 
     /// Keeps the selection on something `new_state` still shows. Committing or stashing every
@@ -2912,9 +3018,9 @@ impl CtrlGitApp {
                 self.run_toolbar_fetch(ToolbarFetchMode::FetchAll);
             }
             PaletteCommand::Pull => {
-                let (configured, autostash) = self.configured_pull();
+                let (configured, options) = self.configured_pull();
                 self.run_git_action_async(configured.label(), move |root| {
-                    pull(&root, configured, autostash).map_err(|error| error.to_string())
+                    pull(&root, configured, options).map_err(|error| error.to_string())
                 });
             }
             PaletteCommand::Push => {
@@ -3164,11 +3270,12 @@ impl CtrlGitApp {
 
     /// Runs what the toolbar's Fetch button is set to.
     fn run_toolbar_fetch(&mut self, mode: ToolbarFetchMode) {
-        let (configured, autostash) = self.configured_pull();
+        let (configured, options) = self.configured_pull();
         let pull_mode = match mode {
             ToolbarFetchMode::FetchAll => {
-                self.run_git_action_async("Fetch all remotes", |root| {
-                    fetch(&root).map_err(|error| error.to_string())
+                let prune = self.config.fetch_auto_prune;
+                self.run_git_action_async("Fetch all remotes", move |root| {
+                    fetch(&root, prune).map_err(|error| error.to_string())
                 });
                 return;
             }
@@ -3177,7 +3284,7 @@ impl CtrlGitApp {
             ToolbarFetchMode::PullRebase => PullMode::Rebase,
         };
         self.run_git_action_async(pull_mode.label(), move |root| {
-            pull(&root, pull_mode, autostash).map_err(|error| error.to_string())
+            pull(&root, pull_mode, options).map_err(|error| error.to_string())
         });
     }
 
@@ -3979,6 +4086,22 @@ impl CtrlGitApp {
         match follow_up {
             JobFollowUp::Checkout { target } => self.update_submodules_after_checkout(&target),
             JobFollowUp::DeleteBranch { .. } => {}
+            JobFollowUp::RenameBranch { old, new } => {
+                if self.muted_branches.remove(&old) {
+                    self.muted_branches.insert(new);
+                    self.sidebar_state.muted_branches = self.muted_branches.clone();
+                }
+            }
+            JobFollowUp::RenameRemote { old, new } => {
+                let prefix = format!("{old}/");
+                let renamed: Vec<String> =
+                    self.muted_branches.iter().filter(|name| name.starts_with(&prefix)).cloned().collect();
+                for name in renamed {
+                    self.muted_branches.remove(&name);
+                    self.muted_branches.insert(format!("{new}/{}", &name[prefix.len()..]));
+                }
+                self.sidebar_state.muted_branches = self.muted_branches.clone();
+            }
             JobFollowUp::OpenRepository { path } => self.open_repository(path),
             JobFollowUp::Undone => self.redo_available = true,
             JobFollowUp::LfsSettings(_) => {}
@@ -4444,6 +4567,8 @@ impl CtrlGitApp {
         if self.repo_root.is_empty() {
             return;
         }
+        // Every change of what is hidden reads the graph again: it is kept from here.
+        self.remember_hidden_refs();
         if self.is_refreshing {
             // Don't drop an explicit refresh: its filter or commit limit may have changed.
             self.pending_full_refresh |= full;
@@ -4578,33 +4703,16 @@ impl CtrlGitApp {
             || self.hide_tags
             || self.hide_stashes
         {
-            if let Some(repo) = &self.repo_state {
-                let mut visible_refs = Vec::new();
-                for b in &repo.branches {
-                    if !self.muted_branches.contains(&b.name) {
-                        visible_refs.push(format!("refs/heads/{}", b.name));
-                    }
-                }
-                for rb in &repo.remote_branches {
-                    if !self.muted_branches.contains(&rb.name) {
-                        visible_refs.push(format!("refs/remotes/{}", rb.name));
-                    }
-                }
-                if visible_refs.is_empty() {
-                    visible_refs.push("HEAD".to_string());
-                }
-                let muted_branches = self.muted_branches.iter().cloned().collect();
-                let muted_tags = self.muted_tags.iter().cloned().collect();
-                let muted_stashes = self.muted_stashes.iter().cloned().collect();
-                return Some(Scope::Muted {
-                    visible_refs,
-                    muted_branches,
-                    muted_tags,
-                    muted_stashes,
-                    hide_tags: self.hide_tags,
-                    hide_stashes: self.hide_stashes,
-                });
-            }
+            // The branches walked are the ones the refresh reads, not the loaded ones: a branch
+            // deleted, created or fetched since then is left out or walked as it should be.
+            return Some(Scope::Muted {
+                visible_refs: Vec::new(),
+                muted_branches: self.muted_branches.iter().cloned().collect(),
+                muted_tags: self.muted_tags.iter().cloned().collect(),
+                muted_stashes: self.muted_stashes.iter().cloned().collect(),
+                hide_tags: self.hide_tags,
+                hide_stashes: self.hide_stashes,
+            });
         }
         None
     }
@@ -4633,12 +4741,13 @@ impl CtrlGitApp {
         self.auto_fetch_running = true;
         self.next_auto_fetch = Instant::now() + Duration::from_secs(u64::from(minutes) * 60);
         let root = self.repo_root.clone();
+        let prune = self.config.fetch_auto_prune;
         let tx = self.auto_fetch_tx.clone();
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new()
             .name("ctrlgit-auto-fetch".into())
             .spawn(move || {
-                let result = fetch_in_background(&root).map_err(|error| error.to_string());
+                let result = fetch_in_background(&root, prune).map_err(|error| error.to_string());
                 let _ = tx.send((root, result));
                 ctx.request_repaint();
             });
@@ -5106,6 +5215,8 @@ impl CtrlGitApp {
             );
         }
 
+        self.remember_hidden_refs();
+
         // Keep the repository being left, unfiltered and at the default depth, for a quick return.
         let initial_limit = self.config.initial_load_commits as usize;
         let previous_state = self.repo_state.take();
@@ -5147,16 +5258,8 @@ impl CtrlGitApp {
         self.rebase_editor = None;
         self.last_periodic_refresh = Instant::now();
         self.solo_ref = None; // a branch filter from another repository would hide everything
-        self.muted_branches.clear();
-        self.muted_tags.clear();
-        self.muted_stashes.clear();
-        self.hide_tags = false;
-        self.hide_stashes = false;
-        self.sidebar_state.muted_branches.clear();
-        self.sidebar_state.muted_tags.clear();
-        self.sidebar_state.muted_stashes.clear();
-        self.sidebar_state.hide_tags = false;
-        self.sidebar_state.hide_stashes = false;
+        // What this repository hides, as it was left (here, in another tab, before a restart).
+        self.restore_hidden_refs();
         self.graph_path_filter = None;
         self.reflog_state = reflog_view::ReflogState::default();
         self.active_diff_source = None;
@@ -5228,6 +5331,9 @@ impl CtrlGitApp {
         self.watcher_tx = tx;
         self.watcher_rx = rx;
 
+        // A state read hiding other references than this repository hides now is read again.
+        let scope = self.solo_scope();
+        let cached = cached.filter(|cached| same_hidden_refs(cached.state.scope.as_ref(), scope.as_ref()));
         if let Some(cached) = cached {
             // Show the last known state at once, then revalidate it: the cursor's fingerprints
             // rebuild history if refs moved while the repository was not shown, and re-read the
@@ -5251,7 +5357,7 @@ impl CtrlGitApp {
             std::thread::Builder::new()
                 .name("ctrlgit-bg-refresh".into())
                 .spawn(move || {
-                    let res = refresh_repo_state(&root, limit, None, None, &config, None);
+                    let res = refresh_repo_state(&root, limit, None, scope.as_ref(), &config, None);
                     let _ = refresh_tx.send((epoch, root, res.ok(), true));
                 })
                 .ok();
@@ -5375,6 +5481,20 @@ impl CtrlGitApp {
                                     self.sidebar_state.muted_branches = self.muted_branches.clone();
                                     self.refresh_state();
                                 }
+                            }
+                            SidebarAction::ToggleMuteBranchFolder { folder, branches } => {
+                                let all_muted = branches.iter().all(|name| self.muted_branches.contains(name));
+                                if all_muted {
+                                    for name in &branches {
+                                        self.muted_branches.remove(name);
+                                    }
+                                    self.set_status(format!("Showing the branches in '{folder}' in graph"));
+                                } else {
+                                    self.muted_branches.extend(branches);
+                                    self.set_status(format!("Hiding the branches in '{folder}' from graph"));
+                                }
+                                self.sidebar_state.muted_branches = self.muted_branches.clone();
+                                self.refresh_state();
                             }
                             SidebarAction::ToggleMuteRemoteGroup(remote_name) => {
                                 if let Some(repo) = &self.repo_state {
@@ -5637,7 +5757,7 @@ impl CtrlGitApp {
                             SidebarAction::RenameRemotePrompt(name) => self.open_rename_remote(&name),
                             SidebarAction::RemoveRemotePrompt(name) => self.open_remove_remote(&name),
                             SidebarAction::PruneRemote(name) => self.prune_remote_named(&name),
-                            SidebarAction::FetchRemote(name) => self.fetch_remote_named(&name, false),
+                            SidebarAction::FetchRemote(name) => self.fetch_remote_named(&name, self.config.fetch_auto_prune),
                             SidebarAction::PruneAllRemotes => self.prune_all_remotes(),
                             SidebarAction::ExportArchive(tree_ish) => {
                                 self.open_export_archive_prompt(&tree_ish);
@@ -5741,9 +5861,9 @@ impl CtrlGitApp {
         match action {
             BranchAction::Checkout(name) => self.checkout_branch(&name),
             BranchAction::Pull => {
-                let (mode, autostash) = self.configured_pull();
+                let (mode, options) = self.configured_pull();
                 self.run_git_action_async(mode.label(), move |root| {
-                    pull(&root, mode, autostash).map_err(|e| e.to_string())
+                    pull(&root, mode, options).map_err(|e| e.to_string())
                 });
             }
             BranchAction::Push => {
@@ -5960,12 +6080,21 @@ impl CtrlGitApp {
     pub fn checkout_branch(&mut self, branch_or_ref: &str) {
         let target = branch_or_ref.to_string();
         let job_target = target.clone();
+        let autostash = self.config.checkout_autostash;
         self.queue_local_job(
             &format!("Checking out '{}'", target),
             Some(JobFollowUp::Checkout { target }),
             move |root| {
-                checkout(root, &job_target)
-                    .map_err(|e| format!("Checkout failed: {}", e))
+                let run = || checkout(root, &job_target);
+                let done = if autostash {
+                    checkout_with_autostash(root, &job_target, run).map(|(message, note)| match note {
+                        Some(note) => format!("{message}; {note}"),
+                        None => message,
+                    })
+                } else {
+                    run()
+                };
+                done.map_err(|e| format!("Checkout failed: {}", e))
             },
         );
     }
@@ -6792,6 +6921,7 @@ impl eframe::App for CtrlGitApp {
                     None
                 };
                 self.follow_vanished_selection(&new_state);
+                self.forget_vanished_mutes(&new_state);
                 let selected_diff_error = self.refresh_selected_working_diff(&new_state);
                 let detected_forge = ctrlgit_core::detect_forge_from_remotes(&new_state.remote_details);
                 let prev_forge = self.sidebar_state.forge_provider;
@@ -7475,12 +7605,13 @@ impl eframe::App for CtrlGitApp {
                             let has_repo = self.repo_state.is_some();
                             ui.add_enabled_ui(has_repo, |ui| {
                                 if ui.button("Fetch All Remotes").clicked() {
-                                    self.run_git_action_async("Fetch all remotes", |root| fetch(&root).map_err(|e| e.to_string()));
+                                    let prune = self.config.fetch_auto_prune;
+                                    self.run_git_action_async("Fetch all remotes", move |root| fetch(&root, prune).map_err(|e| e.to_string()));
                                     ui.close();
                                 }
-                                let (pull_mode, autostash) = self.configured_pull();
+                                let (pull_mode, options) = self.configured_pull();
                                 if ui.button(pull_mode.label()).clicked() {
-                                    self.run_git_action_async(pull_mode.label(), move |root| pull(&root, pull_mode, autostash).map_err(|e| e.to_string()));
+                                    self.run_git_action_async(pull_mode.label(), move |root| pull(&root, pull_mode, options).map_err(|e| e.to_string()));
                                     ui.close();
                                 }
                                 if ui.button("Push").clicked() {
@@ -9560,6 +9691,13 @@ impl eframe::App for CtrlGitApp {
                 self.queue_local_job(&label, follow_up, job);
             }
             Some(DialogRun::Destructive(action)) => self.queue_destructive(action),
+            Some(DialogRun::CreateBranch { name, at }) => {
+                if let Some(QueuedJob { label, follow_up, job }) =
+                    create_branch_job(&name, &at, self.config.checkout_autostash)
+                {
+                    self.queue_local_job(&label, follow_up, job);
+                }
+            }
             Some(DialogRun::MarkResolvedWithMarkers(paths)) => {
                 self.mark_conflicts_resolved(paths, true);
                 self.refresh_after_git_action();
@@ -10278,7 +10416,7 @@ fn render_prompt_modal(
                             text_resp.request_focus();
                         }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty() {
-                            *run = DialogRun::job(create_branch_job(name, at));
+                            *run = Some(DialogRun::CreateBranch { name: name.trim().to_string(), at: at.clone() });
                             close = true;
                         }
                         ui.add_space(10.0);
@@ -10289,7 +10427,7 @@ fn render_prompt_modal(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let valid = !name.trim().is_empty();
                                 if ui.add_enabled(valid, egui::Button::new("Create & Checkout")).clicked() {
-                                    *run = DialogRun::job(create_branch_job(name, at));
+                                    *run = Some(DialogRun::CreateBranch { name: name.trim().to_string(), at: at.clone() });
                                     close = true;
                                 }
                             });
@@ -10559,7 +10697,8 @@ fn render_prompt_modal(
                         let valid = !new.trim().is_empty() && new.trim() != old;
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid {
                             let (old, new) = (old.clone(), new.trim().to_string());
-                            *run = DialogRun::job(queue(format!("Renaming remote '{old}'"), None, move |root| {
+                            let follow_up = Some(JobFollowUp::RenameRemote { old: old.clone(), new: new.clone() });
+                            *run = DialogRun::job(queue(format!("Renaming remote '{old}'"), follow_up, move |root| {
                                 ctrlgit_core::ops::rename_remote(root, &old, &new)
                                     .map(|_| format!("Renamed remote '{old}' to '{new}'"))
                                     .map_err(|e| format!("Error renaming remote: {e}"))
@@ -10575,7 +10714,8 @@ fn render_prompt_modal(
                                 let btn = egui::Button::new("Rename Remote");
                                 if ui.add_enabled(valid, btn).clicked() {
                                     let (old, new) = (old.clone(), new.trim().to_string());
-                                    *run = DialogRun::job(queue(format!("Renaming remote '{old}'"), None, move |root| {
+                                    let follow_up = Some(JobFollowUp::RenameRemote { old: old.clone(), new: new.clone() });
+                                    *run = DialogRun::job(queue(format!("Renaming remote '{old}'"), follow_up, move |root| {
                                         ctrlgit_core::ops::rename_remote(root, &old, &new)
                                             .map(|_| format!("Renamed remote '{old}' to '{new}'"))
                                             .map_err(|e| format!("Error renaming remote: {e}"))
@@ -10633,7 +10773,8 @@ Commits on your local branches will not be affected."
                         }
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !new.trim().is_empty() {
                             let (old, new) = (old.clone(), new.trim().to_string());
-                            *run = DialogRun::job(queue(format!("Renaming '{old}'"), None, move |root| {
+                            let follow_up = Some(JobFollowUp::RenameBranch { old: old.clone(), new: new.clone() });
+                            *run = DialogRun::job(queue(format!("Renaming '{old}'"), follow_up, move |root| {
                                 rename_branch(root, &old, &new)
                                     .map(|_| format!("Renamed '{old}' to '{new}'"))
                                     .map_err(|e| format!("Error: {e}"))
@@ -10649,7 +10790,8 @@ Commits on your local branches will not be affected."
                                 let valid = !new.trim().is_empty();
                                 if ui.add_enabled(valid, egui::Button::new("Rename Branch")).clicked() {
                                     let (old, new) = (old.clone(), new.trim().to_string());
-                                    *run = DialogRun::job(queue(format!("Renaming '{old}'"), None, move |root| {
+                                    let follow_up = Some(JobFollowUp::RenameBranch { old: old.clone(), new: new.clone() });
+                                    *run = DialogRun::job(queue(format!("Renaming '{old}'"), follow_up, move |root| {
                                         rename_branch(root, &old, &new)
                                             .map(|_| format!("Renamed '{old}' to '{new}'"))
                                             .map_err(|e| format!("Error: {e}"))
@@ -10771,7 +10913,7 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::PushRejected { branch, pull: (pull_mode, autostash) } => {
+                    PromptModal::PushRejected { branch, pull: (pull_mode, options) } => {
                         ui.set_min_width(400.0);
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             close = true;
@@ -10796,9 +10938,9 @@ Commits on your local branches will not be affected."
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.add(solid_button("Pull", Tone::Accent)).on_hover_text("Bring the remote's commits into your branch").clicked() {
-                                    let (pull_mode, autostash) = (*pull_mode, *autostash);
+                                    let (pull_mode, options) = (*pull_mode, *options);
                                     *run = DialogRun::job(queue("Pulling", None, move |root| {
-                                        pull(root, pull_mode, autostash)
+                                        pull(root, pull_mode, options)
                                             .map(|_| "Pulled: push again to publish your commits".to_string())
                                             .map_err(|e| format!("Pull failed: {e}"))
                                     }));
@@ -10886,7 +11028,7 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::PullFrom { remotes, branches, remote, branch, pull: (pull_mode, autostash) } => {
+                    PromptModal::PullFrom { remotes, branches, remote, branch, pull: (pull_mode, options) } => {
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             close = true;
                         }
@@ -10936,9 +11078,9 @@ Commits on your local branches will not be affected."
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let pull_label = format!("Pull from {}/{}", remote, branch.trim());
                                 if ui.add_enabled(ready, solid_button(pull_label.clone(), Tone::Accent)).clicked() || enter {
-                                    let (remote, branch, mode, autostash) = (remote.clone(), branch.trim().to_string(), *pull_mode, *autostash);
+                                    let (remote, branch, mode, options) = (remote.clone(), branch.trim().to_string(), *pull_mode, *options);
                                     *run = DialogRun::job(queue(pull_label, None, move |root| {
-                                        pull_from(root, mode, autostash, &remote, &branch)
+                                        pull_from(root, mode, options, &remote, &branch)
                                             .map(|()| format!("Pulled {remote}/{branch}"))
                                             .map_err(|e| format!("Pull from {remote}/{branch} failed: {e}"))
                                     }));

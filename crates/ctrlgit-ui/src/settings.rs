@@ -1165,6 +1165,25 @@ fn render_general_section(
 
     if matches_filter(
         filter,
+        &["checkout", "switch", "branch", "create branch", "autostash", "stash", "uncommitted", "changes"],
+    ) {
+        card_frame(
+            ui,
+            "Checkout",
+            "What switching branches does with uncommitted changes",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Checkout with autostash",
+                    "When uncommitted changes would be overwritten, stash them, check out (or create) the branch and apply them back there. Off, the checkout is refused as with git",
+                    &mut config.checkout_autostash,
+                );
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
         &["refresh", "repository", "working tree", "diff", "interval"],
     ) {
         card_frame(
@@ -1186,7 +1205,7 @@ fn render_general_section(
 
     if matches_filter(
         filter,
-        &["fetch", "remote", "background", "auto", "interval", "origin"],
+        &["fetch", "remote", "background", "auto", "interval", "origin", "prune", "auto-prune", "stale", "deleted"],
     ) {
         card_frame(
             ui,
@@ -1196,10 +1215,16 @@ fn render_general_section(
                 changed |= setting_u32_slider_row(
                     ui,
                     "Automatic fetch interval",
-                    "Minutes between background fetches (git fetch --all --prune); 0 turns them off. Remotes that need a password are skipped",
+                    "Minutes between background fetches of every remote; 0 turns them off. Remotes that need a password are skipped",
                     &mut config.auto_fetch_interval_minutes,
                     0..=60,
                     " min",
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Auto-Prune",
+                    "Every fetch and pull removes the remote branches deleted on the remote (--prune). Off, git's fetch.prune decides",
+                    &mut config.fetch_auto_prune,
                 );
             },
         );

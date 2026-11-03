@@ -1352,7 +1352,9 @@ impl GraphCanvasState {
 
             self.branches_by_hash.clear();
             for b in &repo.branches {
-                if is_muted(&b.name) || !shown(crate::branch_menu::local_solo_ref(&b.name)) {
+                // The checked-out branch keeps its label when hidden: its commits are always
+                // walked (HEAD), and without it nothing would say where the working tree is.
+                if (is_muted(&b.name) && !b.current) || !shown(crate::branch_menu::local_solo_ref(&b.name)) {
                     continue;
                 }
                 self.branches_by_hash

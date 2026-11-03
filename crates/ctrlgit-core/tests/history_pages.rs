@@ -334,3 +334,51 @@ fn a_message_search_has_no_cursor_and_the_end_of_the_history_none_either() {
     assert!(!all.has_more);
     assert!(all.history.is_none());
 }
+
+#[test]
+fn a_muted_scope_walks_the_branches_there_are_now_not_the_ones_it_was_chosen_on() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let repo = branchy_history("muted_refs");
+    let only_on_b = repo.git(&["rev-parse", "feature/b"]);
+    repo.git(&["branch", "fresh", "feature/b~2"]);
+    repo.git(&["checkout", "-q", "fresh"]);
+    repo.commit("fresh.txt", "only on fresh", 1_800_000_000);
+    let only_on_fresh = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "-q", "main"]);
+    // Chosen while `gone` existed and before `fresh` did: `gone` was deleted since.
+    let muted = Scope::Muted {
+        visible_refs: vec![
+            "refs/heads/main".to_string(),
+            "refs/heads/feature/a".to_string(),
+            "refs/heads/gone".to_string(),
+        ],
+        muted_branches: vec!["feature/b".to_string()],
+        muted_tags: Vec::new(),
+        muted_stashes: Vec::new(),
+        hide_tags: false,
+        hide_stashes: false,
+    };
+    // Solo on a branch whose upstream was pruned meanwhile.
+    let solo = Scope::Refs {
+        refs: vec![
+            "refs/heads/main".to_string(),
+            "refs/remotes/origin/main".to_string(),
+        ],
+    };
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        let state = full_read(&repo, 200, None, Some(&muted));
+        let hashes: Vec<&str> = state.rows.iter().map(|r| r.hash.as_str()).collect();
+        assert!(hashes.len() > 20, "in process {in_process}: {hashes:?}");
+        assert!(hashes.contains(&only_on_fresh.as_str()), "a branch made since is walked");
+        assert!(!hashes.contains(&only_on_b.as_str()), "the muted branch is not");
+        let search = Filter::Message {
+            query: "main".to_string(),
+        };
+        let found = full_read(&repo, 200, Some(&search), Some(&muted));
+        assert!(!found.rows.is_empty(), "in process {in_process}");
+        let state = full_read(&repo, 200, None, Some(&solo));
+        assert!(state.rows.len() > 20, "in process {in_process}");
+    }
+    inproc::set_enabled(true);
+}

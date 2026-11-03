@@ -223,3 +223,75 @@ fn solo_mode_shows_the_stashes_made_on_its_history() {
     assert!(!hashes.contains(&on_main.as_str()), "stash on another branch only");
     assert_eq!(hashes.len(), 3, "base, topic work, its stash; not main work: {hashes:?}");
 }
+
+/// `tracked.txt` is "base" then "v2" plus four lines on the checked-out branch; `old` points
+/// at "base".
+fn repo_with_an_older_commit() -> TestRepo {
+    let repo = initialized_repo();
+    git(repo.path(), &["branch", "old"]);
+    std::fs::write(repo.path().join("tracked.txt"), "v2\n1\n2\n3\n4\n").expect("write v2");
+    git(repo.path(), &["commit", "-qam", "v2"]);
+    repo
+}
+
+#[test]
+fn a_checkout_refused_for_uncommitted_changes_carries_them_through_a_stash() {
+    use ctrlgit_core::ops::{checkout_with_autostash, create_branch, is_checkout_blocked_by_changes};
+    let repo = repo_with_an_older_commit();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+    // `old` changes the first line, the local change is on the last one.
+    git(repo.path(), &["checkout", "-q", "old"]);
+    std::fs::write(repo.path().join("tracked.txt"), "base\n1\n2\n3\n4\n").expect("write lines on old");
+    git(repo.path(), &["commit", "-qam", "lines on old"]);
+    git(repo.path(), &["checkout", "-q", "-"]);
+    std::fs::write(repo.path().join("staged.txt"), "staged\n").expect("write staged file");
+    git(repo.path(), &["add", "staged.txt"]);
+    std::fs::write(repo.path().join("other.txt"), "untracked\n").expect("write untracked file");
+    std::fs::write(repo.path().join("tracked.txt"), "v2\n1\n2\n3\nmine\n").expect("edit tracked file");
+
+    let refused = create_branch(root, "topic", "old", true).expect_err("git refuses");
+    assert!(is_checkout_blocked_by_changes(&refused.to_string()), "{refused}");
+
+    let ((), note) = checkout_with_autostash(root, "topic", || create_branch(root, "topic", "old", true))
+        .expect("created through a stash");
+    let note = note.expect("a note");
+    assert!(note.contains("stashed and applied again"), "{note}");
+    assert_eq!(git(repo.path(), &["branch", "--show-current"]).trim(), "topic");
+    assert_eq!(std::fs::read_to_string(repo.path().join("tracked.txt")).unwrap(), "base\n1\n2\n3\nmine\n");
+    let status = git(repo.path(), &["status", "--porcelain"]);
+    assert!(status.contains("A  staged.txt"), "staged stays staged: {status}");
+    assert!(status.contains("?? other.txt"), "{status}");
+    assert!(git(repo.path(), &["stash", "list"]).is_empty(), "the stash was applied and dropped");
+}
+
+#[test]
+fn an_autostash_that_conflicts_with_the_branch_is_left_in_conflict_and_kept() {
+    use ctrlgit_core::ops::{checkout, checkout_with_autostash};
+    let repo = repo_with_an_older_commit();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+    std::fs::write(repo.path().join("tracked.txt"), "mine\n1\n2\n3\n4\n").expect("edit tracked file");
+
+    let (_, note) = checkout_with_autostash(root, "old", || checkout(root, "old")).expect("checked out");
+    let note = note.expect("a note");
+    assert!(note.contains("conflict"), "{note}");
+    assert_eq!(git(repo.path(), &["branch", "--show-current"]).trim(), "old");
+    assert!(git(repo.path(), &["status", "--porcelain"]).contains("UU tracked.txt"));
+    assert!(git(repo.path(), &["stash", "list"]).contains("CtrlGit autostash before checking out 'old'"));
+}
+
+#[test]
+fn an_autostash_never_pops_a_stash_of_the_user() {
+    use ctrlgit_core::ops::checkout_with_autostash;
+    use ctrlgit_core::error::AppError;
+    let repo = repo_with_an_older_commit();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+    std::fs::write(repo.path().join("tracked.txt"), "kept\n").expect("edit tracked file");
+    git(repo.path(), &["stash", "push", "-qm", "mine"]);
+    // A refusal with nothing to stash (here made up): the user's stash stays where it is.
+    let refused = || -> Result<(), AppError> {
+        Err(AppError::General("Your local changes would be overwritten by checkout".into()))
+    };
+    checkout_with_autostash(root, "old", refused).expect_err("still refused");
+    assert!(git(repo.path(), &["stash", "list"]).contains("mine"));
+    assert_eq!(std::fs::read_to_string(repo.path().join("tracked.txt")).unwrap(), "v2\n1\n2\n3\n4\n");
+}

@@ -2,7 +2,7 @@
 //! of its own: the test points `GIT_CONFIG_GLOBAL` at an empty file so the developer's own
 //! `pull.rebase` does not leak in, which other tests in the same binary would see.
 
-use ctrlgit_core::ops::{PullMode, pull_args};
+use ctrlgit_core::ops::{PullMode, PullOptions, pull_args};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -28,7 +28,7 @@ fn pull_follows_the_git_configuration_unless_a_mode_is_chosen() {
     }
     git(&repo, &["init", "-q", "-b", "main"]);
     let root = repo.to_str().expect("UTF-8 path");
-    let args = |mode, autostash| pull_args(root, mode, autostash).join(" ");
+    let args = |mode, autostash| pull_args(root, mode, PullOptions { autostash, prune: false }).join(" ");
 
     // Nothing configured: git's own default, a merge, said explicitly so git >= 2.33 does not
     // refuse divergent branches.
@@ -36,6 +36,8 @@ fn pull_follows_the_git_configuration_unless_a_mode_is_chosen() {
     assert_eq!(args(PullMode::Merge, true), "pull --no-rebase --autostash");
     assert_eq!(args(PullMode::FastForwardOnly, false), "pull --ff-only");
     assert_eq!(args(PullMode::Rebase, false), "pull --rebase");
+    let pruning = PullOptions { autostash: true, prune: true };
+    assert_eq!(pull_args(root, PullMode::Merge, pruning).join(" "), "pull --no-rebase --autostash --prune");
 
     // Configured in git: left to git. `--rebase` used to turn pull.rebase=merges into a rebase
     // that flattens the local merges (docs/GIT_SEMANTICS_AUDIT.md, 8).

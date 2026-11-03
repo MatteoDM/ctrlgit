@@ -363,6 +363,9 @@ fn assemble_repo_state_with_status(
     });
 
     let internal_stash_hashes = internal_stash_commit_hashes(&stashes);
+    let chosen_scope = scope;
+    let current_scope = scope_on_current_refs(scope, &parsed_refs);
+    let scope = current_scope.as_ref();
     let (commits, has_more, history) = if let Some(Filter::Message { query }) = filter {
         let search_cap = limit.max(2000);
         let mut matched =
@@ -541,7 +544,7 @@ fn assemble_repo_state_with_status(
         bisect,
         identity,
         filter: filter.cloned(),
-        scope: scope.cloned(),
+        scope: chosen_scope.cloned(),
         favorites: Vec::new(),
         default_pull: config.pull_mode.clone(),
         repos: Vec::new(),
@@ -825,6 +828,56 @@ fn internal_stash_commit_hashes(stashes: &[Stash]) -> HashSet<String> {
 /// HEAD is walked too: during a rebase or cherry-pick it is detached, and the commits replayed so
 /// far belong to no branch until the operation ends. `--ignore-missing` keeps an unborn HEAD from
 /// failing the log.
+/// `scope` on the refs just read rather than the ones it was chosen on: a muted scope walks
+/// every branch that is not muted — one created, fetched or deleted since is walked or left
+/// out, where `git log` would refuse a deleted one and the graph would come back empty — and a
+/// solo scope leaves out a soloed branch that is gone (all gone: `HEAD`).
+fn scope_on_current_refs(scope: Option<&Scope>, refs: &ParsedRefs) -> Option<Scope> {
+    let exists = |r: &str| {
+        if let Some(name) = r.strip_prefix("refs/heads/") {
+            refs.branches.iter().any(|b| b.name == name)
+        } else if let Some(name) = r.strip_prefix("refs/remotes/") {
+            refs.remote_branches.iter().any(|b| b.name == name)
+        } else {
+            true
+        }
+    };
+    match scope? {
+        Scope::Refs { refs: tips } => {
+            let mut tips: Vec<String> = tips.iter().filter(|r| exists(r)).cloned().collect();
+            if tips.is_empty() {
+                tips.push("HEAD".to_string());
+            }
+            Some(Scope::Refs { refs: tips })
+        }
+        Scope::Muted {
+            muted_branches,
+            muted_tags,
+            muted_stashes,
+            hide_tags,
+            hide_stashes,
+            ..
+        } => {
+            let shown = |name: &String| !muted_branches.contains(name);
+            let local = refs.branches.iter().map(|b| &b.name).filter(|n| shown(n));
+            let remote = refs.remote_branches.iter().map(|b| &b.name).filter(|n| shown(n));
+            let visible_refs = local
+                .map(|n| format!("refs/heads/{n}"))
+                .chain(remote.map(|n| format!("refs/remotes/{n}")))
+                .collect();
+            Some(Scope::Muted {
+                visible_refs,
+                muted_branches: muted_branches.clone(),
+                muted_tags: muted_tags.clone(),
+                muted_stashes: muted_stashes.clone(),
+                hide_tags: *hide_tags,
+                hide_stashes: *hide_stashes,
+            })
+        }
+        other => Some(other.clone()),
+    }
+}
+
 /// The graph's `git log` walked in process, for the filters and scopes it reproduces: the same
 /// start points as the arguments built in [`assemble_repo_state`]. `None` runs git.
 fn graph_walk_inproc(

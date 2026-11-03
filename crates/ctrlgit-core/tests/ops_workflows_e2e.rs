@@ -200,11 +200,12 @@ fn branch_tag_remote_and_pull_workflows_use_local_remotes() {
     );
     commit_file(&clone_dir, "remote.txt", "remote change\n", "remote update");
     git_exec(root(&clone_dir), &["push"]).expect("push remote update");
-    fetch(root(&local)).expect("fetch local remote");
+    fetch(root(&local), true).expect("fetch local remote");
     use ctrlgit_core::ops::PullMode;
     for mode in [PullMode::GitConfig, PullMode::Merge, PullMode::Rebase, PullMode::FastForwardOnly] {
         for autostash in [false, true] {
-            ctrlgit_core::ops::pull(root(&local), mode, autostash).expect("pull without additional changes");
+            let options = ctrlgit_core::ops::PullOptions { autostash, prune: true };
+            ctrlgit_core::ops::pull(root(&local), mode, options).expect("pull without additional changes");
         }
     }
     assert_eq!(

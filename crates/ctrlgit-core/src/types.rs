@@ -297,6 +297,9 @@ pub enum Scope {
     Refs { refs: Vec<String> },
     #[serde(rename = "muted")]
     Muted {
+        /// The branches walked; the refresh fills it from the refs it reads, every branch
+        /// but the muted ones.
+        #[serde(default)]
         visible_refs: Vec<String>,
         muted_branches: Vec<String>,
         #[serde(default)]

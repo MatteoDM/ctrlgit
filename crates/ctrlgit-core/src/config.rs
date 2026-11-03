@@ -35,6 +35,29 @@ pub struct RepoGroup {
     pub repos: Vec<String>,
 }
 
+/// What a repository's graph hides (*Hide* in the sidebar, an eye), kept per repository as
+/// GitKraken keeps it: branches by name (`topic`, `origin/topic`), tags by name, stashes by
+/// commit hash.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct HiddenRefs {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stashes: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_tags: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_stashes: bool,
+}
+
+impl HiddenRefs {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConfigIdentity {
     pub name: String,
@@ -283,6 +306,12 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.pull.autostash", default = "default_true")]
     pub pull_autostash: bool,
 
+    /// A checkout (of a branch, or of a branch just created) that git refuses because
+    /// uncommitted changes would be overwritten stashes them, checks out and applies them
+    /// again, as GitKraken does. Off, the checkout fails as with git.
+    #[serde(rename = "ctrlgit.checkout.autostash", default = "default_true")]
+    pub checkout_autostash: bool,
+
     /// No longer read: on by default, it made every pull a `--rebase`, overriding the git
     /// configuration (`pull.rebase=merges` included). See `pull_mode`.
     #[serde(rename = "ctrlgit.pull.rebase", default = "default_true")]
@@ -304,6 +333,12 @@ pub struct AppConfig {
         default = "default_auto_fetch_interval_minutes"
     )]
     pub auto_fetch_interval_minutes: u32,
+
+    /// Auto-Prune: every fetch (the toolbar's, the background one, a pull's) passes `--prune`,
+    /// removing the remote-tracking branches whose branch was deleted on the remote. Off, git's
+    /// own `fetch.prune` decides.
+    #[serde(rename = "ctrlgit.fetch.autoPrune", default = "default_true")]
+    pub fetch_auto_prune: bool,
 
     /// No longer read: it defaulted to on and ran `submodule update --init` after every
     /// checkout, which git does not do. Kept so the key still loads; see
@@ -516,6 +551,11 @@ pub struct AppConfig {
     /// `tags`, `worktrees`, `stashes`). Missing keys use each section's default.
     #[serde(rename = "ctrlgit.sidebar.openSections", default)]
     pub sidebar_open_sections: BTreeMap<String, bool>,
+
+    /// What each repository's graph hides, by repository folder; a repository with nothing
+    /// hidden has no entry.
+    #[serde(rename = "ctrlgit.graph.hiddenRefs", default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub graph_hidden_refs: BTreeMap<String, HiddenRefs>,
 
     #[serde(rename = "ctrlgit.inspectorWidth", default = "default_inspector_width")]
     pub inspector_width: f32,
@@ -1047,10 +1087,12 @@ impl Default for AppConfig {
             confirm_drop_stash: default_true(),
             confirm_clear_stashes: default_true(),
             pull_autostash: default_true(),
+            checkout_autostash: default_true(),
             pull_rebase: default_true(),
             pull_mode: default_pull_mode(),
             toolbar_fetch_action: default_toolbar_fetch_action(),
             auto_fetch_interval_minutes: default_auto_fetch_interval_minutes(),
+            fetch_auto_prune: default_true(),
             submodules_update_on_checkout: default_true(),
             submodules_update_after_checkout: default_false(),
             git_skip_hooks_when_replaying: default_false(),
@@ -1097,6 +1139,7 @@ impl Default for AppConfig {
             custom_theme_3: Default::default(),
             show_sidebar: default_true(),
             sidebar_open_sections: BTreeMap::new(),
+            graph_hidden_refs: BTreeMap::new(),
             inspector_width: default_inspector_width(),
             commit_message_height: default_commit_message_height(),
             show_inspector: default_true(),
@@ -1663,6 +1706,34 @@ mod tests {
         assert!(config.lfs_enabled);
         assert!(!config.lfs_auto_prune);
         assert_eq!(config.lfs_prune_older_than_days, 30);
+    }
+
+    #[test]
+    fn older_config_files_prune_on_fetch_as_they_always_did_until_turned_off() {
+        let (config, _) = parse_config(r#"{"ctrlgit.fetch.autoIntervalMinutes": 5}"#);
+        assert!(config.fetch_auto_prune);
+        let (config, _) = parse_config(r#"{"ctrlgit.fetch.autoPrune": false}"#);
+        assert!(!config.fetch_auto_prune);
+        assert!(config.checkout_autostash);
+        assert!(config.graph_hidden_refs.is_empty());
+    }
+
+    #[test]
+    fn hidden_refs_are_kept_per_repository_and_written_only_when_there_are_some() {
+        let mut config = CtrlGitConfig::default();
+        let hidden = HiddenRefs {
+            branches: vec!["origin/old".to_string()],
+            all_tags: true,
+            ..HiddenRefs::default()
+        };
+        config.graph_hidden_refs.insert("/work/repo".to_string(), hidden.clone());
+        let json = serde_json::to_string(&config).expect("serialize");
+        assert!(json.contains(r#""ctrlgit.graph.hiddenRefs":{"/work/repo":{"branches":["origin/old"],"all_tags":true}}"#), "{json}");
+        let (read, _) = parse_config(&json);
+        assert_eq!(read.graph_hidden_refs.get("/work/repo"), Some(&hidden));
+
+        let json = serde_json::to_string(&CtrlGitConfig::default()).expect("serialize");
+        assert!(!json.contains("hiddenRefs"), "no entry, no key");
     }
 
     #[test]

@@ -191,7 +191,7 @@ fn force_with_lease_refuses_after_a_background_fetch() {
     let team = team("lease_fetch");
     colleague_pushes(&team, "colleague.txt");
     amend_my_commit(&team);
-    ctrlgit_core::ops::fetch_in_background(team.me.to_str().unwrap()).expect("background fetch");
+    ctrlgit_core::ops::fetch_in_background(team.me.to_str().unwrap(), true).expect("background fetch");
 
     push(team.me.to_str().unwrap(), None).expect_err("a plain push is rejected");
     let error = push(team.me.to_str().unwrap(), Some("forceWithLease"))
@@ -218,7 +218,7 @@ fn force_with_lease_refuses_when_the_remote_moved_since_the_last_fetch() {
 fn force_with_lease_pushes_a_rewritten_branch_nobody_else_touched() {
     let team = team("lease_ok");
     amend_my_commit(&team);
-    ctrlgit_core::ops::fetch_in_background(team.me.to_str().unwrap()).expect("background fetch");
+    ctrlgit_core::ops::fetch_in_background(team.me.to_str().unwrap(), true).expect("background fetch");
     push(team.me.to_str().unwrap(), Some("forceWithLease")).expect("safe force push");
     assert_eq!(git(&team.origin, &["rev-parse", "main"]), git(&team.me, &["rev-parse", "HEAD"]));
 
@@ -286,11 +286,11 @@ fn pull_from_brings_the_branch_the_user_picks() {
     git(&team.other, &["commit", "-qm", "topic work"]);
     git(&team.other, &["push", "-q", "origin", "topic"]);
 
-    ctrlgit_core::ops::pull_from(me, ctrlgit_core::ops::PullMode::Merge, false, "origin", "topic")
+    ctrlgit_core::ops::pull_from(me, ctrlgit_core::ops::PullMode::Merge, Default::default(), "origin", "topic")
         .expect("pull another branch");
     assert_eq!(git(&team.me, &["log", "--format=%s", "-1"]), "topic work");
     assert_eq!(git(&team.me, &["rev-parse", "--abbrev-ref", "@{upstream}"]), "origin/main", "the upstream stays");
-    ctrlgit_core::ops::pull_from(me, ctrlgit_core::ops::PullMode::Merge, false, "origin", "--all")
+    ctrlgit_core::ops::pull_from(me, ctrlgit_core::ops::PullMode::Merge, Default::default(), "origin", "--all")
         .expect_err("an option is not a branch");
 }
 
@@ -305,7 +305,7 @@ fn a_branch_dragged_onto_a_remote_branch_is_force_pushed_only_over_what_it_conta
     colleague_pushes(&team, "colleague.txt");
     amend_my_commit(&team);
     git(&team.me, &["checkout", "-q", "other"]);
-    ctrlgit_core::ops::fetch_in_background(me).expect("background fetch");
+    ctrlgit_core::ops::fetch_in_background(me, true).expect("background fetch");
 
     let error = ctrlgit_core::ops::push_branch_to(me, "main", "origin", "main", false, Some("forceWithLease"))
         .expect_err("the safe force push refuses");
@@ -326,4 +326,33 @@ fn a_branch_dragged_onto_a_remote_branch_is_force_pushed_only_over_what_it_conta
     ctrlgit_core::ops::push_branch_to(me, "main", "origin", "main", false, Some("forceWithLease"))
         .expect("safe force push");
     assert_eq!(git(&team.origin, &["rev-parse", "main"]), git(&team.me, &["rev-parse", "main"]));
+}
+
+#[test]
+fn auto_prune_removes_the_remote_branches_deleted_on_the_remote_and_only_when_asked() {
+    use ctrlgit_core::ops::{PullMode, PullOptions, fetch, fetch_in_background, pull};
+    let team = team("auto_prune");
+    let me = team.me.to_str().unwrap();
+    git(&team.other, &["push", "-q", "origin", "HEAD:refs/heads/gone-a", "HEAD:refs/heads/gone-b", "HEAD:refs/heads/gone-c"]);
+    fetch(me, true).expect("fetch the branches");
+    let tracked = |name: &str| !git(&team.me, &["branch", "-r", "--list", &format!("origin/{name}")]).is_empty();
+    let delete = |name: &str| git(&team.other, &["push", "-q", "origin", "--delete", name]);
+
+    delete("gone-a");
+    fetch(me, false).expect("fetch without prune");
+    assert!(tracked("gone-a"), "left for git's own fetch.prune to decide");
+    fetch(me, true).expect("fetch with prune");
+    assert!(!tracked("gone-a"));
+
+    delete("gone-b");
+    fetch_in_background(me, false).expect("background fetch without prune");
+    assert!(tracked("gone-b"));
+    fetch_in_background(me, true).expect("background fetch with prune");
+    assert!(!tracked("gone-b"));
+
+    delete("gone-c");
+    pull(me, PullMode::Merge, PullOptions { autostash: false, prune: false }).expect("pull");
+    assert!(tracked("gone-c"));
+    pull(me, PullMode::Merge, PullOptions { autostash: false, prune: true }).expect("pull with prune");
+    assert!(!tracked("gone-c"));
 }

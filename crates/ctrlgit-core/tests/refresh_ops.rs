@@ -292,7 +292,7 @@ fn background_fetch_updates_remote_branches_without_writing_fetch_head() {
     commit_file(&upstream, "file.txt", "two\n", "two");
     git(&upstream, &["push", "-q", "origin", "main"]);
 
-    fetch_in_background(root(&local)).expect("background fetch");
+    fetch_in_background(root(&local), true).expect("background fetch");
     assert!(
         !local.join(".git/FETCH_HEAD").exists(),
         "an unchanged FETCH_HEAD would wake the watcher on every fetch"
@@ -325,12 +325,12 @@ fn tags_deleted_locally_stay_visible_as_remote_tags_until_restored() {
     git(&area.0, &["clone", "-q", root(&remote), "local"]);
     let local = area.0.join("local");
     configure(&local);
-    fetch_in_background(root(&local)).expect("background fetch lists remote tags");
+    fetch_in_background(root(&local), true).expect("background fetch lists remote tags");
     let (state, cursor) = full_state(&local);
     assert!(state.remote_only_tags.is_empty(), "every remote tag exists locally");
 
     // A fetch that finds nothing new must not force a history rebuild.
-    fetch_in_background(root(&local)).expect("second fetch");
+    fetch_in_background(root(&local), true).expect("second fetch");
     let (outcome, cursor) = refresh(&local, Some(&cursor));
     assert!(matches!(outcome, RefreshOutcome::Unchanged), "got {outcome:?}");
 

@@ -7,6 +7,8 @@ use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::types::RepoState;
 use std::collections::HashSet;
 
+mod branch_tree;
+
 pub enum SidebarAction {
     SelectCommit(String),
     CheckoutBranch(String),
@@ -19,6 +21,9 @@ pub enum SidebarAction {
     ToggleMuteAllLocalBranches,
     ToggleMuteAllRemoteBranches,
     ToggleMuteRemoteGroup(String),
+    /// The eye of a branch folder (`feature/` in LOCAL, `origin/feature/` in REMOTE): hides
+    /// `branches`, or shows them when all are hidden.
+    ToggleMuteBranchFolder { folder: String, branches: Vec<String> },
     ToggleHideTags,
     ToggleHideStashes,
     ToggleMuteTag(String),
@@ -266,6 +271,117 @@ struct SectionHeaderResponse {
     title_clicked: bool,
     eye_clicked: bool,
     dropped_payload: Option<crate::branch_menu::BranchDragPayload>,
+}
+
+/// Remote branch `name` (`origin/fix/a`) without its remote `remote`: `fix/a`.
+fn name_in_remote<'a>(remote: &str, name: &'a str) -> &'a str {
+    match name.strip_prefix(remote).and_then(|rest| rest.strip_prefix('/')) {
+        Some(rest) => rest,
+        None => name.split_once('/').map_or(name, |(_, rest)| rest),
+    }
+}
+
+/// How far each level of a branch tree is indented.
+const TREE_INDENT: f32 = 14.0;
+
+/// Draws a branch tree, `branch` drawing each branch's row with its label and indent. Folders
+/// are rows of their own, open until clicked, with how many branches they hold and an eye that
+/// hides or shows all of them in the graph. `open` opens or closes every folder (expand or
+/// collapse all); while `filtering` every folder with a match shows open. Returns the path of
+/// the folder whose eye was clicked, with its branches' full names.
+#[allow(clippy::too_many_arguments)]
+fn show_branch_tree<'a, T>(
+    ui: &mut Ui,
+    nodes: &[branch_tree::Node<'a, T>],
+    depth: usize,
+    id_scope: &str,
+    open: Option<bool>,
+    filtering: bool,
+    muted: &HashSet<String>,
+    full_name: &dyn Fn(&T) -> String,
+    branch: &mut dyn FnMut(&mut Ui, &'a T, &'a str, f32),
+) -> Option<(String, Vec<String>)> {
+    let indent = depth as f32 * TREE_INDENT;
+    let mut eye_clicked = None;
+    for node in nodes {
+        let (name, path, children) = match node {
+            branch_tree::Node::Branch { label, item } => {
+                branch(ui, item, label, indent);
+                continue;
+            }
+            branch_tree::Node::Folder { name, path, children } => (name, path, children),
+        };
+        let id = ui.make_persistent_id(("sidebar_branch_folder", id_scope, path.as_str()));
+        let mut is_open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, true));
+        if let Some(open) = open {
+            is_open = open;
+        }
+        let names: Vec<String> = node.branches().into_iter().map(full_name).collect();
+        let all_muted = names.iter().all(|n| muted.contains(n));
+
+        let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
+        let resp = crate::icons::accessible(resp, egui::Role::Button, Some(is_open), &format!("Branch folder {path}"));
+        let eye_rect = Rect::from_min_size(pos2(row_rect.right() - 22.0, row_rect.top()), vec2(22.0, row_rect.height()));
+        let eye_resp = ui.interact(eye_rect, id.with("eye"), Sense::click());
+        if eye_resp.clicked() {
+            eye_clicked = Some((path.clone(), names.clone()));
+        } else if resp.clicked() && !eye_resp.hovered() {
+            is_open = !is_open;
+        }
+        ui.ctx().data_mut(|d| d.insert_persisted(id, is_open));
+        if resp.hovered() {
+            ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+
+        let shown_open = is_open || filtering;
+        let painter = ui.painter();
+        let left = row_rect.left() + indent;
+        let chevron_rect = Rect::from_min_size(pos2(left + 2.0, row_rect.center().y - 6.0), vec2(12.0, 12.0));
+        let chevron = if shown_open { Codicon::ChevronDown } else { Codicon::ChevronRight };
+        paint_codicon(painter, chevron_rect, chevron, text_dim());
+        let icon_rect = Rect::from_min_size(pos2(left + 16.0, row_rect.center().y - 7.0), vec2(14.0, 14.0));
+        let folder = if shown_open { Codicon::FolderOpen } else { Codicon::Folder };
+        let color = if all_muted { text_muted() } else { text_secondary() };
+        paint_codicon(painter, icon_rect, folder, color);
+
+        let count_text = names.len().to_string();
+        let count_w = crate::fit::text_width(ui, &count_text, font_small()) + 4.0;
+        painter.text(pos2(row_rect.right() - 26.0, row_rect.center().y), Align2::RIGHT_CENTER, &count_text, font_small(), text_dim());
+        let label_left = left + 34.0;
+        let label_right = row_rect.right() - 26.0 - count_w - 4.0;
+        crate::fit::paint_elided(
+            &painter.with_clip_rect(Rect::from_min_max(pos2(label_left, row_rect.top()), pos2(label_right, row_rect.bottom()))),
+            pos2(label_left, row_rect.center().y),
+            egui::Align::Min,
+            name,
+            font_body(),
+            if all_muted { text_muted() } else { text_primary() },
+            (label_right - label_left).max(0.0),
+        );
+
+        if all_muted || resp.hovered() || eye_resp.hovered() {
+            let (eye_icon, eye_color, tooltip) = if all_muted {
+                (Codicon::EyeClosed, warning(), format!("The branches in '{path}' are hidden in graph. Click to show them."))
+            } else {
+                (Codicon::Eye, text_muted(), format!("Click to hide the branches in '{path}' from graph"))
+            };
+            if eye_resp.hovered() {
+                painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(3), bg_hover());
+            }
+            let eye_icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
+            paint_codicon(painter, eye_icon_rect, eye_icon, if eye_resp.hovered() { warning() } else { eye_color });
+            eye_resp.on_hover_text(tooltip);
+        }
+        resp.on_hover_text(format!("{path}/ — {} branch(es)", names.len()));
+
+        if shown_open
+            && let Some(clicked) = show_branch_tree(ui, children, depth + 1, id_scope, open, filtering, muted, full_name, branch)
+        {
+            eye_clicked = Some(clicked);
+        }
+    }
+    eye_clicked
 }
 
 fn render_collapsing_section_header(
@@ -1315,11 +1431,9 @@ pub fn render_sidebar(
             branches_header.toggle();
         }
         let (_, _, body_opt) = branches_header.body(|ui| {
-            for b in &repo.branches {
-                if !filter_lower.is_empty() && !b.name.to_lowercase().contains(&filter_lower) {
-                    continue;
-                }
-
+            let shown = repo.branches.iter().filter(|b| filter_lower.is_empty() || b.name.to_lowercase().contains(&filter_lower));
+            let tree = branch_tree::build(shown, |b| b.name.as_str());
+            let folder_eye = show_branch_tree(ui, &tree, 0, "local", toggle_all, !filter_lower.is_empty(), &state.muted_branches, &|b| b.name.clone(), &mut |ui, b, label, indent| {
                 let is_current = b.current;
                 let is_muted = state.muted_branches.contains(&b.name);
                 let text_color = if is_muted {
@@ -1373,7 +1487,7 @@ pub fn render_sidebar(
                 // Render row content
                 let painter = ui.painter();
                 let icon_rect = Rect::from_min_size(
-                    pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
+                    pos2(row_rect.left() + 4.0 + indent, row_rect.center().y - 7.0),
                     vec2(14.0, 14.0),
                 );
                 if is_current {
@@ -1432,9 +1546,9 @@ pub fn render_sidebar(
                 // Reserve 24.0px so badges NEVER overlap the eye button!
                 paint_row_label_and_badges(
                     painter,
-                    row_rect,
+                    row_rect.with_min_x(row_rect.left() + indent),
                     24.0,
-                    &branch_name,
+                    label,
                     font_body(),
                     text_color,
                     &[RowBadge::new(tracking_label, tracking_compact, if is_muted { text_muted() } else { tracking_color })],
@@ -1460,6 +1574,9 @@ pub fn render_sidebar(
                         requested_action = Some(SidebarAction::Branch(action));
                     }
                 });
+            });
+            if let Some((folder, branches)) = folder_eye {
+                requested_action = Some(SidebarAction::ToggleMuteBranchFolder { folder, branches });
             }
         });
         state.branches_open = body_opt.is_some();
@@ -1715,11 +1832,13 @@ Push:  {push}"));
                                     }
                                 });
                             } else {
-                                for rb in remote_branches {
-                                    if !filter_lower.is_empty() && !rb.name.to_lowercase().contains(&filter_lower) {
-                                        continue;
-                                    }
-
+                                let shown = remote_branches
+                                    .iter()
+                                    .copied()
+                                    .filter(|rb| filter_lower.is_empty() || rb.name.to_lowercase().contains(&filter_lower));
+                                let tree = branch_tree::build(shown, |rb| name_in_remote(r_name, &rb.name));
+                                let scope = format!("remote/{r_name}");
+                                let folder_eye = show_branch_tree(ui, &tree, 0, &scope, toggle_all, !filter_lower.is_empty(), &state.muted_branches, &|rb| rb.name.clone(), &mut |ui, rb, label, indent| {
                                     let rb_name = rb.name.clone();
                                     let current_branch = repo.branch.clone();
 
@@ -1761,29 +1880,24 @@ Push:  {push}"));
 
                                     let painter = ui.painter();
                                     let icon_rect = Rect::from_min_size(
-                                        pos2(row_rect.left() + 16.0, row_rect.center().y - 7.0),
+                                        pos2(row_rect.left() + 16.0 + indent, row_rect.center().y - 7.0),
                                         vec2(14.0, 14.0),
                                     );
                                     paint_codicon(painter, icon_rect, Codicon::Cloud, if is_muted { text_muted() } else { text_secondary() });
 
-                                    let display_name = if let Some(idx) = rb_name.find('/') {
-                                        &rb_name[idx + 1..]
-                                    } else {
-                                        &rb_name
-                                    };
-
+                                    let label_left = row_rect.left() + 34.0 + indent;
                                     let text_clip = painter.with_clip_rect(Rect::from_min_max(
-                                        pos2(row_rect.left() + 34.0, row_rect.top()),
+                                        pos2(label_left, row_rect.top()),
                                         pos2(row_rect.right() - 24.0, row_rect.bottom()),
                                     ));
                                     crate::fit::paint_elided(
                                         &text_clip,
-                                        pos2(row_rect.left() + 34.0, row_rect.center().y),
+                                        pos2(label_left, row_rect.center().y),
                                         egui::Align::Min,
-                                        display_name,
+                                        label,
                                         font_small(),
                                         if is_muted { text_muted() } else { text_secondary() },
-                                        row_rect.right() - 24.0 - (row_rect.left() + 34.0),
+                                        row_rect.right() - 24.0 - label_left,
                                     );
 
                                     let show_eye = is_muted || resp.hovered() || eye_resp.hovered();
@@ -1860,6 +1974,9 @@ Push:  {push}"));
                                             ui.close();
                                         }
                                     });
+                                });
+                                if let Some((folder, branches)) = folder_eye {
+                                    requested_action = Some(SidebarAction::ToggleMuteBranchFolder { folder: format!("{r_name}/{folder}"), branches });
                                 }
                             }
                         });
