@@ -2986,7 +2986,7 @@ pub fn render_graph_canvas(
                             Codicon::Lock,
                             "Valid signature, but from a key that is not trusted here (unknown or untrusted GPG key, SSH key not in gpg.ssh.allowedSignersFile)",
                         ),
-                        _ => ("Unverified", warning(), Codicon::Warning, "The signature is bad, expired, revoked or cannot be checked"),
+                        _ => ("Unverified", warning(), Codicon::Warning, "The signature is bad, expired, revoked or cannot be checked (a GPG key not imported, or no gpg.ssh.allowedSignersFile for SSH signatures): see the commit's details"),
                     };
                     // A lock before the subject: the word is in its tooltip, the message keeps the room.
                     let chip_width = chip_h;

@@ -21,6 +21,23 @@ pub struct GitCommandLogEntry {
     pub stderr: String,
 }
 
+impl GitCommandLogEntry {
+    /// A command that worked but said `warning:` (or `error:`) on stderr. Most commands write
+    /// their news there too (`To origin`, `Switched to branch`), which is no warning.
+    pub fn has_warning(&self) -> bool {
+        self.success
+            && self.stderr.lines().any(|line| {
+                let line = line.trim_start();
+                ["warning:", "error:", "fatal:"].iter().any(|start| line.starts_with(start))
+            })
+    }
+
+    /// What the console's *Errors & Warnings* lists and counts.
+    pub fn needs_attention(&self) -> bool {
+        !self.success || self.has_warning()
+    }
+}
+
 static NEXT_CMD_ID: AtomicU64 = AtomicU64::new(1);
 static COMMAND_LOG: RwLock<Option<VecDeque<GitCommandLogEntry>>> = RwLock::new(None);
 const MAX_LOG_ENTRIES: usize = 120;
@@ -124,7 +141,7 @@ pub fn get_git_command_log_summary() -> (usize, usize) {
             let total = queue.len();
             let err_count = queue
                 .iter()
-                .filter(|e| !e.success || !e.stderr.trim().is_empty())
+                .filter(|e| e.needs_attention())
                 .count();
             return (total, err_count);
         }
@@ -390,7 +407,11 @@ fn git_exec_raw<S: AsRef<str>>(
         drop(stdout);
         Ok((output.stdout, output.stderr))
     } else {
-        let err_msg = if !stderr.trim().is_empty() {
+        let err_msg = if str_args.first() == Some(&"push") && !stdout.trim().is_empty() && !stderr.trim().is_empty() {
+            // A pre-push hook writes to stdout: Git LFS lists there the files someone else
+            // locked, which is why the push was stopped.
+            format!("{}\n{}", stdout.trim(), stderr.trim())
+        } else if !stderr.trim().is_empty() {
             stderr.trim().to_string()
         } else if !stdout.trim().is_empty() {
             stdout.trim().to_string()
@@ -509,6 +530,27 @@ mod tests {
         assert!(!is_negative_answer(&["config", "--get", "x"], Some(1), "error: bad config"));
         assert!(!is_negative_answer(&["merge", "topic"], Some(1), ""));
         assert!(!is_negative_answer(&["config", "--get", "x"], Some(128), ""));
+    }
+
+    #[test]
+    fn only_warnings_of_commands_that_worked_need_attention() {
+        let entry = |success: bool, stderr: &str| GitCommandLogEntry {
+            id: 0,
+            timestamp_str: String::new(),
+            repo_path: String::new(),
+            command: "git push".into(),
+            duration_ms: 0,
+            success,
+            exit_code: Some(if success { 0 } else { 1 }),
+            stdout: String::new(),
+            stderr: stderr.into(),
+        };
+        let pushed = entry(true, "To /srv/origin.git\n * [new branch]      main -> main\n");
+        assert!(!pushed.has_warning() && !pushed.needs_attention());
+        let warned = entry(true, "warning: in the working copy of 'a.txt', LF will be replaced by CRLF\n");
+        assert!(warned.has_warning() && warned.needs_attention());
+        let failed = entry(false, "error: failed to push some refs");
+        assert!(!failed.has_warning() && failed.needs_attention());
     }
 
     #[test]

@@ -535,6 +535,26 @@ pub fn extract_html_title(body: &[u8]) -> Option<String> {
     None
 }
 
+/// Who Azure DevOps' `connectionData` says the token belongs to. A public organization answers
+/// a token it doesn't accept as an anonymous visitor (`System:PublicAccess`), not with 401.
+fn azure_connection_user(val: &serde_json::Value) -> Result<String, String> {
+    let user = val.get("authenticatedUser").or_else(|| val.get("authorizedUser"));
+    let anonymous = user
+        .and_then(|u| u.get("descriptor"))
+        .and_then(|d| d.as_str())
+        .is_some_and(|d| d.starts_with("System:PublicAccess"));
+    if anonymous {
+        return Err("Azure DevOps: the Personal Access Token was not accepted (the organization answered as to an anonymous visitor). Check that it is valid, not expired, made for this organization, and has the 'Code: Read' scope.".to_string());
+    }
+    let name = user
+        .and_then(|u| u.get("providerDisplayName").or_else(|| u.get("customDisplayName")).or_else(|| u.get("uniqueName")))
+        .and_then(|n| n.as_str());
+    Ok(match name {
+        Some(name) => format!("Connected to Azure DevOps as {name}"),
+        None => "Connected to Azure DevOps successfully".to_string(),
+    })
+}
+
 pub fn format_http_or_html_error(
     provider_name: &str,
     status_code: u16,
@@ -547,8 +567,14 @@ pub fn format_http_or_html_error(
         || title.as_deref().is_some_and(|t| t.to_lowercase().contains("sign in") || t.to_lowercase().contains("login"));
 
     if is_signin || status_code == 203 || status_code == 401 {
+        let scopes = match provider_name {
+            "GitHub" => "'repo' for a classic token, or 'Pull requests: Read' for a fine-grained one",
+            "GitLab" => "'read_api' (or 'api')",
+            _ => "'Code: Read'",
+        };
+        let answer = if is_signin { " and returned a login page" } else { "" };
         format!(
-            "{provider_name}: Authentication failed (HTTP {status_code}). The server rejected the Personal Access Token and returned a login page. Please verify your token is valid, active, and has required scopes ('Code: Read & write')."
+            "{provider_name}: Authentication failed (HTTP {status_code}). The server rejected the Personal Access Token{answer}. Check that it is valid, not expired, and has the scope it needs: {scopes}."
         )
     } else if status_code == 404 {
         format!(
@@ -872,9 +898,9 @@ pub fn test_forge_connection(
             let mut candidates: Vec<String> = Vec::new();
             if host_port.eq_ignore_ascii_case("dev.azure.com") {
                 if !path.is_empty() {
-                    candidates.push(format!("{base_url}/_apis/connectionData?api-version=6.0"));
+                    candidates.push(format!("{base_url}/_apis/connectionData"));
                 } else if !clean_user.is_empty() {
-                    candidates.push(format!("https://dev.azure.com/{clean_user}/_apis/connectionData?api-version=6.0"));
+                    candidates.push(format!("https://dev.azure.com/{clean_user}/_apis/connectionData"));
                 } else {
                     return Err(
                         "Azure DevOps (dev.azure.com) requires your organization name. Enter it in 'Host / Server Domain' (e.g. dev.azure.com/your-org) or in 'Account Username / Organization'.".to_string()
@@ -883,21 +909,21 @@ pub fn test_forge_connection(
             } else {
                 // Azure DevOps Server (on-premises) or visualstudio.com
                 if !path.is_empty() {
-                    candidates.push(format!("{base_url}/_apis/connectionData?api-version=6.0"));
+                    candidates.push(format!("{base_url}/_apis/connectionData"));
                     if !clean_user.is_empty() && !path.ends_with(clean_user) {
-                        candidates.push(format!("{base_url}/{clean_user}/_apis/connectionData?api-version=6.0"));
+                        candidates.push(format!("{base_url}/{clean_user}/_apis/connectionData"));
                     }
                     if path.eq_ignore_ascii_case("tfs") {
-                        candidates.push(format!("{base_url}/DefaultCollection/_apis/connectionData?api-version=6.0"));
+                        candidates.push(format!("{base_url}/DefaultCollection/_apis/connectionData"));
                     }
                 } else {
                     if !clean_user.is_empty() {
-                        candidates.push(format!("{base_url}/{clean_user}/_apis/connectionData?api-version=6.0"));
+                        candidates.push(format!("{base_url}/{clean_user}/_apis/connectionData"));
                     }
-                    candidates.push(format!("{base_url}/_apis/connectionData?api-version=6.0"));
-                    candidates.push(format!("{base_url}/tfs/_apis/connectionData?api-version=6.0"));
-                    candidates.push(format!("{base_url}/tfs/DefaultCollection/_apis/connectionData?api-version=6.0"));
-                    candidates.push(format!("{base_url}/DefaultCollection/_apis/connectionData?api-version=6.0"));
+                    candidates.push(format!("{base_url}/_apis/connectionData"));
+                    candidates.push(format!("{base_url}/tfs/_apis/connectionData"));
+                    candidates.push(format!("{base_url}/tfs/DefaultCollection/_apis/connectionData"));
+                    candidates.push(format!("{base_url}/DefaultCollection/_apis/connectionData"));
                 }
             }
 
@@ -933,20 +959,7 @@ pub fn test_forge_connection(
                         last_err = Some(format!("Azure DevOps error: {msg}"));
                         continue;
                     }
-                    let user_name = val.get("authenticatedUser")
-                        .or_else(|| val.get("authorizedUser"))
-                        .and_then(|u| {
-                            u.get("providerDisplayName")
-                                .or_else(|| u.get("customDisplayName"))
-                                .or_else(|| u.get("uniqueName"))
-                        })
-                        .and_then(|n| n.as_str());
-
-                            if let Some(name) = user_name {
-                        return Ok(format!("Connected to Azure DevOps as {name}"));
-                    } else {
-                        return Ok(format!("Connected to Azure DevOps successfully"));
-                    }
+                    return azure_connection_user(&val);
                 } else {
                     last_err = Some("Azure DevOps returned an unparseable response".to_string());
                 }
@@ -1143,12 +1156,15 @@ pub fn list_pull_requests(
     }
 }
 
-/// Checks out a pull request / merge request branch locally via `gh`/`glab` CLI,
+/// Checks out a pull request / merge request branch locally via `gh`/`glab`/`az` CLI,
 /// falling back to native `git fetch <remote> pull/<id>/head` or `merge-requests/<id>/head`.
+/// Azure DevOps has no ref for a pull request's own commits: its `source_branch` is checked out
+/// instead, tracking the remote one, as `az repos pr checkout` does.
 pub fn checkout_pull_request(
     root: &str,
     provider: ForgeProvider,
     number_or_id: u64,
+    source_branch: Option<&str>,
 ) -> Result<String, String> {
     let id_str = number_or_id.to_string();
     let cli_bin = match provider {
@@ -1196,6 +1212,18 @@ pub fn checkout_pull_request(
     let remote_name = detect_repo_forge_info(root)
         .map(|i| i.remote_name)
         .unwrap_or_else(|| "origin".to_string());
+    if provider == ForgeProvider::AzureDevOps
+        && let Some(branch) = source_branch.map(|b| b.trim_start_matches("refs/heads/")).filter(|b| !b.is_empty())
+    {
+        let tracking = format!("{remote_name}/{branch}");
+        let refspec = format!("+refs/heads/{branch}:refs/remotes/{tracking}");
+        if crate::git::exec::git_exec(root, &["fetch", &remote_name, &refspec]).is_err() {
+            return Err(format!(
+                "The pull request's branch '{branch}' is no longer on '{remote_name}' (it is deleted once a pull request is completed), so there is nothing to check out"
+            ));
+        }
+        return crate::ops::checkout(root, &tracking).map_err(|e| format!("Failed to checkout '{branch}': {e}"));
+    }
     let (refspec, local_branch) = match provider {
         ForgeProvider::GitHub => (
             format!("refs/pull/{number_or_id}/head"),
@@ -1642,6 +1670,14 @@ mod tests {
         assert_eq!(items[0].base_ref, "master");
         assert_eq!(items[0].state, PullRequestState::Open);
         assert!(!items[0].is_draft);
+    }
+
+    #[test]
+    fn an_azure_token_answered_as_anonymous_is_not_accepted() {
+        let anonymous = serde_json::json!({"authenticatedUser": {"descriptor": "System:PublicAccess;aaaa", "providerDisplayName": "Anonymous"}});
+        assert!(super::azure_connection_user(&anonymous).unwrap_err().contains("was not accepted"));
+        let user = serde_json::json!({"authenticatedUser": {"descriptor": "Microsoft.IdentityModel.Claims.ClaimsIdentity;x", "providerDisplayName": "Ada"}});
+        assert_eq!(super::azure_connection_user(&user).unwrap(), "Connected to Azure DevOps as Ada");
     }
 
     #[test]

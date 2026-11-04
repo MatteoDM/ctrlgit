@@ -55,7 +55,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
     let all_logs = get_git_command_log();
     let error_count = all_logs
         .iter()
-        .filter(|e| !e.success || !e.stderr.trim().is_empty())
+        .filter(|e| e.needs_attention())
         .count();
 
     // Top Resize Drag Handle
@@ -249,7 +249,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
             .into_iter()
             .filter(|entry| match state.active_tab {
                 ConsoleTab::All => true,
-                ConsoleTab::Errors => !entry.success || !entry.stderr.trim().is_empty(),
+                ConsoleTab::Errors => entry.needs_attention(),
             })
             .filter(|entry| {
                 if filter_lower.is_empty() {
@@ -395,7 +395,9 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                     pos2(row_rect.left() + 4.0, row_rect.center().y - 6.0),
                                     vec2(12.0, 12.0),
                                 );
-                                if entry.success {
+                                if entry.has_warning() {
+                                    paint_codicon(ui.painter(), icon_r, Codicon::Warning, warning());
+                                } else if entry.success {
                                     paint_codicon(
                                         ui.painter(),
                                         icon_r,
@@ -627,14 +629,20 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                 .id_salt("console_output_scroll")
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
+                                    // A command that worked writes its news on stderr too: not in red.
+                                    let (stderr_title, stderr_tone) = if entry.has_warning() {
+                                        ("STDERR (Warnings):", warning())
+                                    } else if entry.success {
+                                        ("STDERR (Messages):", text_muted())
+                                    } else {
+                                        ("STDERR (Errors & Diagnostics):", danger())
+                                    };
                                     if !entry.stderr.trim().is_empty() {
                                         ui.horizontal(|ui| {
                                             ui.label(
-                                                egui::RichText::new(
-                                                    "STDERR (Errors & Diagnostics):",
-                                                )
+                                                egui::RichText::new(stderr_title)
                                                 .font(font_small())
-                                                .color(danger())
+                                                .color(stderr_tone)
                                                 .strong(),
                                             );
                                             ui.with_layout(
@@ -654,8 +662,8 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                         });
                                         ui.add_space(2.0);
                                         egui::Frame::new()
-                                            .fill(mix(diff_code_bg(), danger(), 0.05))
-                                            .stroke(Stroke::new(1.0, mix(diff_code_bg(), danger(), 0.3)))
+                                            .fill(mix(diff_code_bg(), stderr_tone, 0.05))
+                                            .stroke(Stroke::new(1.0, mix(diff_code_bg(), stderr_tone, 0.3)))
                                             .corner_radius(CornerRadius::same(3))
                                             .inner_margin(egui::Margin::same(6))
                                             .show(ui, |ui| {
@@ -665,7 +673,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                                     )
                                                     .id_salt("console_stderr_text")
                                                     .font(font_code())
-                                                    .text_color(danger())
+                                                    .text_color(if entry.success && !entry.has_warning() { text_primary() } else { stderr_tone })
                                                     .desired_width(ui.available_width()),
                                                 );
                                             });

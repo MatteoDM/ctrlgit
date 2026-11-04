@@ -58,6 +58,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   a stash and two commits compared, in the working changes' header and in the Compare tab's
   *Changed Files* list, in tree view when there are folders. After *Collapse All* the folders of
   the next commit shown open closed too, until *Expand All*.
+- Git LFS locks say whose they are (yours, or someone else's, and since when). Your own locks
+  are released with *Unlock*; someone else's with *Force Unlock…*, after a confirmation, in the
+  locks dialog and in *Settings → Git LFS*. *Lock (Git LFS)* / *Unlock (Git LFS)* in the Files
+  tab's file menu lock a file before you change it.
+- *Settings → Git LFS* says how many LFS files the checked-out commit has and how many are only
+  pointers (never downloaded), with *Download Them*; and when git doesn't run the LFS filter in
+  the repository (`git lfs install` never run), with *Initialize*. The page reads the server's
+  locks again each time it opens, and on *Refresh*.
 
 ### Changed
 - Files are listed in the order people read names, `f2` before `f10`, in every file list and
@@ -71,6 +79,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   instead of two dashes meeting at each row's edge.
 - A changed-files folder holding the selected file can be closed: only stepping to a file with
   the arrow keys opens its folders.
+- A failure in the status bar is shown in red and stays 15 seconds (as long as the pointer is on
+  it); hovering shows the whole message, and a click opens the Git Console. The console's
+  *Errors & Warnings* counts the commands that failed or said `warning:`, no longer every
+  command that wrote its news on stderr (`git push`, `git checkout` always do).
 - After *Hide all* on `TAGS` or `STASHES`, a single tag or stash can be shown again from its eye,
   as with branches; the others, and tags made later, stay hidden. The banner says "all tags but
   N".
@@ -103,6 +115,30 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   of the panel, which hid the Max Response Tokens and Temperature sliders. Slider values read
   "300 tokens", "30 days".
 - *Settings → Git LFS*: without git-lfs installed its buttons are off instead of failing.
+- The LFS *Prune retention period* is used: pruning (by hand, from the palette, or Auto-prune)
+  keeps the objects of the commits of that many days, where it ran `git lfs prune --recent`,
+  which ignores any retention. Auto-prune also runs after a pull or a fetch, as its setting says,
+  and only in repositories that use LFS.
+- A push stopped by Git LFS locks names the locked files and who holds them ("Push stopped by Git
+  LFS locks: art/hero.psd - Alice…"); the files were only in git's standard output, which the
+  message left out.
+- Checking out an Azure DevOps pull request without the `az` CLI checks out its source branch,
+  tracking the remote one, as `az repos pr checkout` does; it fetched the `refs/pull/<n>/merge`
+  preview of the merge, which is not the pull request's own commits and is gone once the pull
+  request is completed. A completed pull request whose branch was deleted says so.
+- *Test Connection* for Azure DevOps works: it asked for a version of the API that Azure only
+  serves as a preview, so it failed with HTTP 400 even with a valid token. A token a public
+  organization doesn't accept is reported as such, not as "Connected as Anonymous". A rejected
+  token's message names the scope each service needs (GitHub `repo` or *Pull requests: Read*,
+  GitLab `read_api`, Azure DevOps *Code: Read*) and no longer mentions a login page that wasn't
+  there.
+- On GitLab, the merge requests' menus, dialog and messages say *Merge Request* and number them
+  `!12`, as GitLab does, where they said *Pull Request* and `#12`.
+- A signature git can't check (a GPG key not imported, or no `gpg.ssh.allowedSignersFile` for SSH
+  signatures) says how to make it checkable, in the commit details, the graph and the tag
+  dialog, which called it a verification error in red.
+- A file stored in Git LFS is compared as itself, read from the local LFS cache: images show in
+  the image diff, other files in the hex view, where the LFS pointers git stores were shown.
 - The Clone dialog no longer warns that the destination is not empty before a folder name is
   given.
 - The external editor is named by its program in menus, the toolbar and messages ("Open in

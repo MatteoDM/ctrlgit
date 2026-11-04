@@ -11,6 +11,8 @@ mod branch_tree;
 
 pub enum SidebarAction {
     SelectCommit(String),
+    /// Lock (`lock`) or unlock a file on the Git LFS server.
+    LfsLock { path: String, lock: bool },
     CheckoutBranch(String),
     CreateBranchPrompt(String),
     CreateTagPrompt(String),
@@ -84,7 +86,8 @@ pub enum SidebarAction {
     UnlockWorktree(String),
     PruneWorktrees,
     // Forge / Pull Request Actions
-    CheckoutPullRequest(u64),
+    /// A pull request's number and its source branch.
+    CheckoutPullRequest(u64, String),
     RefreshPullRequests,
     /// Show one pull request: the pull requests dialog, filtered to it.
     ShowPullRequest(u64),
@@ -1526,6 +1529,8 @@ pub fn render_sidebar(
                             );
                         });
                     } else {
+                        let lfs = ctrlgit_core::ops::is_lfs_installed()
+                            && crate::inspector::lfs_local_state_cached(ui.ctx(), &state.last_repo_root).has_lfs_attributes;
                         for node in tree.values() {
                             if let Some(action) = render_repo_tree_node_actions(
                                 ui,
@@ -1533,6 +1538,7 @@ pub fn render_sidebar(
                                 state.selected_file.as_deref(),
                                 &mut state.expanded_folders,
                                 0,
+                                lfs,
                             ) {
                                 match action {
                                     RepoTreeAction::OpenFile(path) => {
@@ -1548,6 +1554,9 @@ pub fn render_sidebar(
                                     }
                                     RepoTreeAction::FilterGraph(path) => {
                                         requested_action = Some(SidebarAction::FilterGraphByPath(path));
+                                    }
+                                    RepoTreeAction::LfsLock(path, lock) => {
+                                        requested_action = Some(SidebarAction::LfsLock { path, lock });
                                     }
                                 }
                             }
@@ -2321,6 +2330,8 @@ Push:  {push}"));
             let is_gitlab = state.forge_provider == ctrlgit_core::forge::ForgeProvider::GitLab;
             let section_title = if is_gitlab { "MERGE REQUESTS" } else { "PULL REQUESTS" };
             let item_label = if is_gitlab { "merge requests" } else { "pull requests" };
+            // GitLab's words: merge requests, numbered `!12`.
+            let (request_term, number_sign) = if is_gitlab { ("Merge Request", "!") } else { ("Pull Request", "#") };
 
             let mut prs_header = prs_collapsing.show_header(ui, |ui| {
                 let header = render_collapsing_section_header(
@@ -2463,7 +2474,7 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                             }
 
                             if resp.double_clicked() {
-                                requested_action = Some(SidebarAction::CheckoutPullRequest(pr.number));
+                                requested_action = Some(SidebarAction::CheckoutPullRequest(pr.number, pr.head_ref.clone()));
                             } else if resp.clicked() {
                                 requested_action = Some(SidebarAction::ShowPullRequest(pr.number));
                             }
@@ -2508,9 +2519,9 @@ Right-click for options",
                                 pos2(row_rect.right() - 4.0, row_rect.bottom()),
                             );
                             let pr_text = if pr.is_draft {
-                                format!("#{}: {} (draft)", pr.number, pr.title)
+                                format!("{number_sign}{}: {} (draft)", pr.number, pr.title)
                             } else {
-                                format!("#{}: {}", pr.number, pr.title)
+                                format!("{number_sign}{}: {}", pr.number, pr.title)
                             };
                             crate::fit::paint_elided(
                                 &ui.painter().with_clip_rect(label_rect),
@@ -2528,15 +2539,15 @@ Right-click for options",
                             let pr_title = pr.title.clone();
                             resp.context_menu(|ui| {
                                 ui.set_min_width(220.0);
-                                if ui.button(format!("✓ Checkout Pull Request (#{pr_num})")).clicked() {
-                                    requested_action = Some(SidebarAction::CheckoutPullRequest(pr_num));
+                                if ui.button(format!("✓ Checkout {request_term} ({number_sign}{pr_num})")).clicked() {
+                                    requested_action = Some(SidebarAction::CheckoutPullRequest(pr_num, pr_head.clone()));
                                     ui.close();
                                 }
-                                if ui.button("🔍 Browse All Pull Requests...").clicked() {
+                                if ui.button(format!("🔍 Browse All {request_term}s...")).clicked() {
                                     requested_action = Some(SidebarAction::OpenPullRequestsModal);
                                     ui.close();
                                 }
-                                if ui.button("↻ Refresh Pull Requests").clicked() {
+                                if ui.button(format!("↻ Refresh {request_term}s")).clicked() {
                                     requested_action = Some(SidebarAction::RefreshPullRequests);
                                     ui.close();
                                 }
@@ -2546,7 +2557,7 @@ Right-click for options",
                                         ui.close();
                                     }
                                     ui.separator();
-                                    if ui.button("📋 Copy Pull Request URL").clicked() {
+                                    if ui.button(format!("📋 Copy {request_term} URL")).clicked() {
                                         requested_action = Some(SidebarAction::CopyPullRequestUrl(pr_url.clone()));
                                         ui.close();
                                     }
@@ -2560,7 +2571,7 @@ Right-click for options",
                                     ui.close();
                                 }
                                 ui.separator();
-                                if ui.button("⚙ Pull Request & Cloud Settings...").clicked() {
+                                if ui.button(format!("⚙ {request_term} & Cloud Settings...")).clicked() {
                                     requested_action = Some(SidebarAction::OpenIntegrationsSettings);
                                     ui.close();
                                 }

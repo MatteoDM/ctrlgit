@@ -234,7 +234,7 @@ pub fn render_commit_info(
                 "Unverified",
                 warning(),
                 Codicon::Warning,
-                "The signature could not be verified (e.g. missing public key).",
+                "The signature could not be checked. A GPG signature needs the signer's public key in your keyring (import it with gpg --import); an SSH signature needs gpg.ssh.allowedSignersFile set to a file listing the SSH keys you trust.",
             ),
             ctrlgit_core::types::SignatureStatus::None => ("", text_muted(), Codicon::Lock, ""),
         };

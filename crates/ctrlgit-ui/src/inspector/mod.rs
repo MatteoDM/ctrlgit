@@ -2095,6 +2095,25 @@ fn untracked_files_heading(ui: &mut Ui, d: &CommitDetail) {
     ui.add_space(2.0);
 }
 
+/// The repository's LFS patterns (`.gitattributes`), read again at most every 2 seconds: menus
+/// and lists drawn every frame ask for them.
+pub fn lfs_local_state_cached(ctx: &egui::Context, root: &str) -> ctrlgit_core::ops::LfsState {
+    let cache_id = egui::Id::unique("ctrlgit_lfs_local_cache");
+    let now = std::time::Instant::now();
+    ctx.data_mut(|d| {
+        if let Some((cached_root, ts, state)) =
+            d.get_temp::<(String, std::time::Instant, ctrlgit_core::ops::LfsState)>(cache_id)
+            && cached_root == root
+            && now.duration_since(ts) < std::time::Duration::from_secs(2)
+        {
+            return state;
+        }
+        let fresh = ctrlgit_core::ops::get_lfs_local_state(root);
+        d.insert_temp(cache_id, (root.to_string(), now, fresh.clone()));
+        fresh
+    })
+}
+
 /// Context submenu for Git LFS file locking and pattern tracking.
 pub fn render_lfs_menu(
     ui: &mut Ui,
@@ -2106,19 +2125,7 @@ pub fn render_lfs_menu(
         return;
     }
     let cache_id = egui::Id::unique("ctrlgit_lfs_local_cache");
-    let now = std::time::Instant::now();
-    let lfs = ui.ctx().data_mut(|d| {
-        if let Some((cached_root, ts, state)) =
-            d.get_temp::<(String, std::time::Instant, ctrlgit_core::ops::LfsState)>(cache_id)
-            && cached_root == root
-            && now.duration_since(ts) < std::time::Duration::from_secs(2)
-        {
-            return state;
-        }
-        let fresh = ctrlgit_core::ops::get_lfs_local_state(root);
-        d.insert_temp(cache_id, (root.to_string(), now, fresh.clone()));
-        fresh
-    });
+    let lfs = lfs_local_state_cached(ui.ctx(), root);
     if lfs.installed || lfs.has_lfs_attributes {
         ui.menu_button("Git LFS...", |ui| {
             if ui.button("🔒 Lock LFS File").clicked() {

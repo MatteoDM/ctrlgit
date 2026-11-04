@@ -36,11 +36,12 @@ Legenda: **OK** nessun problema trovato · **Corretto** problema trovato e risol
 | 7 | Push e force push con lease | push con upstream, rifiuto, force | OK (coperto dai test `test_push_ops`) |
 | 8 | Worktree | dialog Add Worktree, cartella, submodule | **Aggiunto**: file da copiare e cartelle da collegare nei nuovi worktree (`worktrees.copyFiles/linkFolders`, prima chiavi morte). |
 | 9 | Submodule | sezione, menu, sync/update, badge | OK |
-| 10 | Git Console | elenco, filtro errori, dettaglio | **Corretto**: le risposte "no" di git (chiave config non impostata, non antenato) erano contate come errori. |
+| 10 | Git Console | elenco, filtro errori, dettaglio | **Corretto**: le risposte "no" di git (chiave config non impostata, non antenato) erano contate come errori, e ogni comando riuscito che scrive su stderr (push, checkout) come avviso. |
+| 1 | Status bar | messaggi | **Corretto**: un errore spariva dopo 5 s, tagliato e nello stesso colore delle notizie; ora rosso, 15 s, testo intero al passaggio del mouse e clic che apre la Git Console. |
 | 11 | Settings | tutte le categorie (sotto) | vedi tabella Settings |
 | 12 | Tab multi-repository | Ctrl+T/W/Tab | OK (il selettore di cartelle nativo non è verificabile su schermo virtuale) |
 | 13 | AI Commit Assistant | provider, modello, endpoint, chiave, convenzione, token, temperatura, test | **Corretto** il layout (vedi Settings). |
-| 14 | Git LFS | stato, cache, pattern | **Corretto**: senza git-lfs i pulsanti restavano attivi e fallivano. |
+| 14 | Git LFS | con git-lfs 3.8.1 reale e un server LFS locale (batch + lock): track, commit, push, clone senza download, pull, fetch, prune, lock/unlock, push bloccato da un lock | **Corretto**: senza git-lfs i pulsanti restavano attivi; il periodo di conservazione del prune non era mai usato (`--recent` lo ignora); l'auto-prune non partiva dopo un pull; un push bloccato da un lock non diceva quale file né di chi; un lock altrui non si poteva togliere; il diff di un file LFS mostrava il puntatore. **Aggiunto**: proprietario e data dei lock, *Force Unlock…* con conferma, *Lock (Git LFS)* nella scheda Files, file non scaricati con *Download Them*, filtro LFS non attivo con *Initialize*, *Refresh*. |
 | 15 | Command palette e Quick Open | comandi, scorciatoie, apertura file | **Aggiunto** *Compare Branches, Tags or Commits*; etichetta Pull fedele alla modalità scelta. **Corretto**: Quick Open e Files mostravano i nomi non ASCII tra virgolette (inapribili) e i submodule come file. |
 | 16 | Reflog | selezione, frecce, menu, aggiornamento | **Corretto** (vedi osservazioni) |
 | 17 | Diff di immagini ed hex | 2-Up/Swipe/Onion Skin, hex | OK |
@@ -58,7 +59,7 @@ Legenda: **OK** nessun problema trovato · **Corretto** problema trovato e risol
 | Cloud & Forge Integrations | OK |
 | Graph View (storia, colonne, formato data) | OK |
 | Submodules & Worktrees | **Aggiunto** *Files for New Worktrees*. |
-| Git LFS | **Corretto** pulsanti senza git-lfs; "30 days". |
+| Git LFS | **Corretto** pulsanti senza git-lfs; "30 days"; periodo di conservazione ora applicato. **Aggiunto** stato dei file scaricati, filtro LFS, lock con proprietario e sblocco forzato. |
 | Diff & Blame | OK |
 | Editor & Line Endings | OK |
 | Confirmations | Chiarito cosa chiede sempre conferma (tag, più branch, branch remoto). |
@@ -84,14 +85,33 @@ riscrive intatte.
   passano il percorso giusto. Ne è uscita una correzione: l'editor era chiamato con il suo
   comando intero (percorso compreso) invece che con il nome del programma.
 
+- Git LFS (git-lfs 3.8.1 dalla release ufficiale, checksum verificato, in una cartella di prova;
+  configurazione git isolata): un server LFS locale (batch API e API dei lock) con un lock di
+  un'altra persona. Push bloccato dal lock → messaggio con file e proprietario; *View Locked
+  Files* → *Force Unlock…* → conferma → sbloccato sul server → push riuscito; dalla pagina
+  Settings *Refresh*, *Force Unlock* (conferma in linea) e *Unlock* del proprio lock; clone senza
+  download → "2 not downloaded" → *Download Them* → file veri; diff di un'immagine PNG in LFS e
+  di un binario in LFS con il contenuto vero. Il prune con 5 e 30 giorni toglie e tiene
+  l'oggetto atteso (anche nei test, che girano con git-lfs reale dove è installato).
+
+- GitLab e Azure DevOps dal vivo, senza account, con le API REST pubbliche: un repository con
+  remote `gitlab.com/gitlab-org/cli` (32 merge request aperte, filtri Open/Merged, bozze
+  attenuate, menu, *Checkout* della MR → branch `mr-4314`; fetch automatico di 527 branch
+  remoti) e uno con remote `dev.azure.com/dnceng-public/public/_git/dotnet-public-wiki` (nessuna
+  PR aperta, *Show all (2)*, menu, *Checkout*). Ne sono uscite tre correzioni: il checkout di
+  una PR Azure senza `az` prendeva l'anteprima del merge (`refs/pull/N/merge`), che non è il
+  branch della PR e sparisce a PR completata (ora il branch sorgente, come `az`, e un messaggio
+  chiaro se è stato cancellato); su GitLab menu e messaggi dicevano *Pull Request* e `#N` (ora
+  *Merge Request* e `!N`); le firme SSH non verificabili (`gpg.ssh.allowedSignersFile` non
+  impostato, comune nei repository reali) erano un "errore di verifica" rosso senza spiegazione.
+- *Test Connection* dal vivo con un token non valido (chiamando la funzione del core, per non
+  scrivere token finti nel portachiavi): su Azure DevOps falliva sempre con HTTP 400 (versione
+  dell'API solo in anteprima) anche con un token valido, e su un'organizzazione pubblica un
+  token sbagliato sarebbe risultato "Connected as Anonymous"; i messaggi 401 di GitHub e GitLab
+  parlavano di una pagina di login inesistente e dei permessi di Azure. Tutto corretto, con test.
+
 ## Non verificabile qui
 
-- Git LFS reale (oggetti scaricati da un server LFS): git-lfs non è installato e scaricarlo non
-  era consentito. Verificati il caso senza git-lfs (pulsanti disattivati, messaggio
-  d'installazione) e, con un `git-lfs` fittizio che registra i comandi, ogni pulsante della
-  pagina: *Initialize* (`install --local`), *Track Pattern* (`track`, il pattern compare con
-  *Untrack*), *Prune* (`prune --recent`), *Pull* (`pull`), *Fetch All* (`fetch --all`).
-- GitLab e Azure DevOps dal vivo: richiedono account. Le risposte (`glab mr list`, API di Azure
-  cloud e on-premise), il riconoscimento del provider dai remote e gli errori HTML sono coperti
-  dai test unitari di `forge.rs`.
+- GitLab e Azure DevOps con account: progetti privati, *Test Connection* con un token valido, i
+  CLI `glab` e `az` (non installati). Le loro risposte sono coperte dai test unitari di `forge.rs`.
 - Windows e macOS: i test girano in CI su tutti e tre i sistemi; qui solo Linux.

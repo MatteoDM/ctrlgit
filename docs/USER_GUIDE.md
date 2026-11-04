@@ -47,7 +47,8 @@ CtrlGit's layout is structured for maximum productivity without clutter:
     - **Pop**: Pops latest stash (`stash@{0}`). Right-click opens pop menu for all stashes. Stash and Pop are dimmed when there is nothing to stash or pop.
     - **Terminal** (a system terminal in the repository root), **Editor** (opens the repository in your configured editor), **Folder** (the system file manager) and **Search** (Ctrl+F; the search field opens in the bar) follow the Git actions, in the same style.
   - **Panel toggles**: the two buttons at the top right show or hide the sidebar (Ctrl+Shift+B) and the inspector (Ctrl+B).
-  - **Console Toggle (`>_`)** in the status bar opens the bottom diagnostic command log drawer.
+  - **Console Toggle (`>_`)** in the status bar opens the bottom diagnostic command log drawer. Its *Errors & Warnings* tab lists the commands that failed or printed a `warning:`.
+  - **Status messages** appear in the middle of the status bar. A failure is shown in red and stays 15 seconds (longer while the pointer is on it); hover it to read the whole message, click it to open the Git Console with the command's output.
 - **Left Sidebar**:
   - Dual tabs: **Refs** (Git branches, remotes, tags, worktrees, stashes, submodules) and **File Explorer** (repo file tree).
   - Click a section title to expand or collapse it; the state is remembered across repositories, submodules and restarts.
@@ -384,11 +385,12 @@ Generate Conventional Commit messages automatically from staged (or working tree
 ## 14. Git LFS Management & Auto-Prune
 
 Git Large File Storage (LFS) integration provides GitKraken parity:
-- **Dedicated Settings**: Access *Settings → Git LFS* to view system binary status and repository configuration.
-- **Auto-Prune**: Enable `ctrlgit.lfs.autoPrune` to automatically run `git lfs prune --recent` after background fetches or pulls.
-- **Retention Threshold**: Set `ctrlgit.lfs.pruneOlderThanDays` (default 30 days) to keep recent binaries while reclaiming disk space.
+- **Dedicated Settings**: Access *Settings → Git LFS* to view system binary status and repository configuration: how many LFS files the checked-out commit has, how many were never downloaded (only their pointers are in the working tree; *Download Them* runs `git lfs pull`), and whether git runs the LFS filter in the repository (*Initialize* runs `git lfs install --local` when it doesn't).
+- **Auto-Prune**: Enable `ctrlgit.lfs.autoPrune` to prune the local LFS cache in the background after a background fetch, a fetch or a pull, in repositories that use LFS.
+- **Retention Threshold**: Set `ctrlgit.lfs.pruneOlderThanDays` (default 30 days) to keep recent binaries while reclaiming disk space. Pruning (Auto-Prune, *Prune LFS Cache Now*, or the palette) keeps the objects of the checked-out commit, of commits not pushed yet, and of the commits of that many days before each branch's latest one, on branches changed in that time (`lfs.fetchrecentrefsdays` and `lfs.fetchrecentcommitsdays` for that prune).
 - **Track & Untrack**: Add or remove glob patterns (`*.psd`, `*.onnx`, `*.zip`) directly modifying `.gitattributes`.
-- **Lock Management**: Inspect active file locks across team members and release/unlock locks.
+- **Lock Management**: The locks dialog (*Git LFS: View Locked Files…* in the palette, or *Manage LFS Locks…* in a file's *Git LFS…* menu) and *Settings → Git LFS* list the files locked on the server, who holds each lock and since when. *Unlock* releases your own locks; *Force Unlock…* takes someone else's away, after a confirmation. Lock a file before changing it from its menu in the Files tab (*Lock (Git LFS)*) or in the working changes (*Git LFS… → Lock LFS File*). A push that changes a file someone else locked is stopped: the status bar names the files and who holds them.
+- **Diffs**: A file stored in LFS is compared as itself, read from the local LFS cache (nothing is downloaded): images in the image diff, other files in the hex view. A version not in the cache shows as its pointer.
 
 ---
 
@@ -456,7 +458,7 @@ Manage remote forge authentication and code review credentials under *Settings �
 - **Personal Access Tokens (PAT)**: Save a token per host, with password masking. A token is sent only to the server it was saved for (the exact host name: never to `github.com.example.net`), and `GITHUB_TOKEN` / `GH_TOKEN` from the environment only to github.com (`GH_ENTERPRISE_TOKEN` to other GitHub servers), as `gh` does. Without one, the password CtrlGit saved in the system keychain for the server's HTTPS remotes is used. Tokens never appear on a command line: curl reads the request from its standard input. Saved tokens are kept in the system's keychain (Secret Service, Keychain or Credential Manager, under *CtrlGit* as `forge:<host>`), never in `config.json`; one an older version left in `config.json` is moved there at startup. When the keychain can't be reached (no Secret Service running, a locked keyring), the page says so and tokens are kept in memory until CtrlGit closes: use the environment variables above instead.
 - **Asynchronous Connection Test**: Click `⚡ Test Connection` on any provider tab to run an authenticated ping (`/user`, `/_apis/connectionData`) that validates scopes and displays your authenticated username with live feedback.
 - **Enterprise servers and certificates**: Supports custom HTTP ports (e.g. `:8080`), IIS virtual directories and TFS collections. The server's certificate is always checked, so a token is never sent to a server pretending to be yours: for a company certificate authority, add it to the system's trusted certificates (or point `CURL_CA_BUNDLE` to it).
-- **Pull requests in the sidebar**: a click shows the pull request in the *Pull Requests* dialog, a double click checks it out. Without `gh`/`glab`, the checkout fetches `refs/pull/<n>/head` into a `pr-<n>` branch, which is only created or moved forward: commits you made on it are never reset.
+- **Pull requests in the sidebar**: a click shows the pull request in the *Pull Requests* dialog, a double click checks it out. Without `gh`/`glab`, the checkout fetches `refs/pull/<n>/head` (GitLab: `refs/merge-requests/<n>/head`) into a `pr-<n>` (`mr-<n>`) branch, which is only created or moved forward: commits you made on it are never reset. Azure DevOps keeps no ref for a pull request's own commits: without `az`, its source branch is checked out, tracking the remote one, as `az repos pr checkout` does; when a completed pull request's branch was deleted, the status bar says so. On GitLab the section, menus and messages say *merge request* and number them `!<n>`. Public projects are listed without a token (GitLab and Azure DevOps REST APIs).
 
 ---
 

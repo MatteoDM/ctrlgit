@@ -167,7 +167,7 @@ impl PaletteCommand {
             PaletteCommand::RefreshPullRequests => "Git: Refresh Pull Requests (gh / glab)",
             PaletteCommand::UnmuteAllBranches => "Git: Unmute All Branches in Graph",
             PaletteCommand::ViewLfsLocks => "Git LFS: View Locked Files...",
-            PaletteCommand::LfsPrune => "Git LFS: Prune Local LFS Objects (git lfs prune --recent)",
+            PaletteCommand::LfsPrune => "Git LFS: Prune Local LFS Objects (keeps the retention period of Settings)",
             PaletteCommand::LfsPull => "Git LFS: Pull LFS Files for Current Branch (git lfs pull)",
             PaletteCommand::LfsFetchAll => "Git LFS: Fetch All LFS Objects (git lfs fetch --all)",
             PaletteCommand::LfsOpenSettings => "Git LFS: Open Git LFS Settings...",

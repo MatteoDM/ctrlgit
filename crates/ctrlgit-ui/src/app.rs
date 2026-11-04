@@ -98,6 +98,8 @@ pub enum DestructiveAction {
     DeleteTags { names: Vec<String> },
     /// Branches deleted on their remote (`origin/topic`), for everyone who fetches it.
     DeleteRemoteBranches { names: Vec<String> },
+    /// Someone else's Git LFS lock taken away (`git lfs unlock --force`).
+    ForceUnlockLfs { path: String, owner: String },
 }
 
 #[derive(Debug, Clone)]
@@ -1501,7 +1503,7 @@ impl CtrlGitApp {
         if let Some(forced) = self.hex_diff_override {
             return forced;
         }
-        ctrlgit_core::is_binary_path(path) || ctrlgit_core::is_binary_diff_text(diff)
+        ctrlgit_core::is_binary_path(path) || ctrlgit_core::is_binary_diff_text(diff) || ctrlgit_core::is_lfs_pointer_diff(diff)
     }
 
     /// Hex dump diffing for binary files (and text files when Hex view is forced).
@@ -1643,6 +1645,42 @@ impl CtrlGitApp {
         {
             self.load_pull_requests_async();
         }
+    }
+
+    /// Locks (`lock`) or unlocks a file on the Git LFS server, on the job queue (a network
+    /// request); the status bar says how it went.
+    fn lfs_lock(&mut self, path: String, lock: bool) {
+        let label = if lock { format!("Locking LFS file '{path}'") } else { format!("Unlocking LFS file '{path}'") };
+        self.queue_local_job(&label, None, move |root| {
+            if lock {
+                ctrlgit_core::ops::lfs_lock(root, &path)
+                    .map(|_| format!("Locked LFS file '{path}'"))
+                    .map_err(|e| format!("Failed to lock '{path}': {e}"))
+            } else {
+                ctrlgit_core::ops::lfs_unlock(root, &path, false)
+                    .map(|_| format!("Unlocked LFS file '{path}'"))
+                    .map_err(|e| format!("Failed to unlock '{path}': {e}"))
+            }
+        });
+    }
+
+    /// With Auto-prune on in Settings → Git LFS, deletes in the background the local LFS objects
+    /// the retention period no longer keeps: after a background fetch, or a pull.
+    fn lfs_auto_prune(&self) {
+        if !self.config.lfs_auto_prune
+            || self.repo_root.is_empty()
+            || !ctrlgit_core::ops::is_lfs_installed()
+            || !ctrlgit_core::ops::get_lfs_local_state(&self.repo_root).has_lfs_attributes
+        {
+            return;
+        }
+        let (root, keep_days) = (self.repo_root.clone(), self.config.lfs_prune_older_than_days);
+        std::thread::Builder::new()
+            .name("ctrlgit-lfs-auto-prune".into())
+            .spawn(move || {
+                let _ = ctrlgit_core::ops::lfs_prune(&root, keep_days);
+            })
+            .ok();
     }
 
     /// Opens the Git LFS locks dialog once the server answered: `git lfs locks` is a network
@@ -2274,7 +2312,8 @@ impl CtrlGitApp {
             // Several refs at once, or a branch others share: always asked.
             DestructiveAction::DeleteBranches { .. }
             | DestructiveAction::DeleteTags { .. }
-            | DestructiveAction::DeleteRemoteBranches { .. } => true,
+            | DestructiveAction::DeleteRemoteBranches { .. }
+            | DestructiveAction::ForceUnlockLfs { .. } => true,
         };
         if confirm {
             self.prompt_modal = Some(PromptModal::DestructiveConfirm { action });
@@ -2292,6 +2331,8 @@ impl CtrlGitApp {
                 file: file.clone(),
                 source: DiffSource::Unstaged,
             }),
+            // On the server: nothing shown here changes.
+            DestructiveAction::ForceUnlockLfs { .. } => None,
             _ => {
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
@@ -3244,7 +3285,9 @@ impl CtrlGitApp {
             PaletteCommand::ViewLfsLocks => {
                 self.open_lfs_locks();
             }
-            PaletteCommand::LfsPrune => self.queue_lfs_action(crate::settings::LfsAction::Prune, None),
+            PaletteCommand::LfsPrune => {
+                self.queue_lfs_action(crate::settings::LfsAction::Prune(self.config.lfs_prune_older_than_days), None)
+            }
             PaletteCommand::LfsPull => self.queue_lfs_action(crate::settings::LfsAction::Pull, None),
             PaletteCommand::LfsFetchAll => self.queue_lfs_action(crate::settings::LfsAction::FetchAll, None),
             PaletteCommand::LfsOpenSettings => {
@@ -5905,19 +5948,25 @@ impl CtrlGitApp {
                             SidebarAction::EditFile(path) => {
                                 self.open_file_in_editor(path);
                             }
+                            SidebarAction::LfsLock { path, lock } => self.lfs_lock(path, lock),
                             SidebarAction::FilterGraphByPath(path) => {
                                 self.set_graph_path_filter(Some(path));
                                 self.active_tab = AppTab::Graph;
                             }
-                            SidebarAction::CheckoutPullRequest(number) => {
+                            SidebarAction::CheckoutPullRequest(number, head) => {
                                 let provider = self.sidebar_state.forge_provider;
+                                let request = if provider == ctrlgit_core::ForgeProvider::GitLab {
+                                    format!("MR !{number}")
+                                } else {
+                                    format!("PR #{number}")
+                                };
                                 self.queue_local_job(
-                                    &format!("Checking out PR #{}", number),
+                                    &format!("Checking out {request}"),
                                     None,
                                     move |root| {
-                                        ctrlgit_core::checkout_pull_request(root, provider, number)
-                                            .map(|msg| format!("Checked out PR #{}: {}", number, msg))
-                                            .map_err(|e| format!("Failed to checkout PR #{}: {}", number, e))
+                                        ctrlgit_core::checkout_pull_request(root, provider, number, Some(&head))
+                                            .map(|msg| format!("Checked out {request}: {msg}"))
+                                            .map_err(|e| format!("Failed to checkout {request}: {e}"))
                                     },
                                 );
                             }
@@ -6684,15 +6733,7 @@ impl eframe::App for CtrlGitApp {
                         self.set_status("Background fetch is working again");
                     }
                     self.auto_fetch_failing = false;
-                    if self.config.lfs_auto_prune && ctrlgit_core::ops::is_lfs_installed() {
-                        let prune_root = root.clone();
-                        std::thread::Builder::new()
-                            .name("ctrlgit-lfs-auto-prune".into())
-                            .spawn(move || {
-                                let _ = ctrlgit_core::ops::lfs_prune(&prune_root, true);
-                            })
-                            .ok();
-                    }
+                    self.lfs_auto_prune();
                 }
                 Err(error) => {
                     if !self.auto_fetch_failing {
@@ -7096,7 +7137,15 @@ impl eframe::App for CtrlGitApp {
             // Discard any repository snapshot started while the Git action was
             // in progress, then start a fresh one from the completed state.
             let status = match result {
-                Ok(()) => Some(format!("{} completed", label)),
+                Ok(()) => {
+                    if label.starts_with("Pull") || label.starts_with("Fetch") {
+                        self.lfs_auto_prune();
+                    }
+                    Some(format!("{} completed", label))
+                }
+                Err(error) if label == "Push" && lfs_locked_push_message(&error).is_some() => {
+                    lfs_locked_push_message(&error)
+                }
                 Err(error) if label == "Push" && is_push_rejection(&error) => {
                     let branch = self
                         .repo_state
@@ -8062,7 +8111,10 @@ impl eframe::App for CtrlGitApp {
                     .filter(|operation| matches!(*operation, "merge" | "rebase" | "am"))
                     .map(str::to_string);
                 let editor_name = ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
-                let has_status_msg = self.status_message.as_ref().map_or(false, |(_, time)| time.elapsed() < Duration::from_secs(5));
+                // A failure stays longer than other news, and as long as the pointer is on it.
+                let has_status_msg = self.status_message.as_ref().is_some_and(|(msg, time)| {
+                    time.elapsed() < Duration::from_secs(if is_failure_status(msg) { 15 } else { 5 })
+                });
 
                 // 1. Calculate space for Right Tools (Console, Terminal, Editor)
                 let mut tools_w = 0.0;
@@ -8123,27 +8175,48 @@ impl eframe::App for CtrlGitApp {
                 // Zone B: Center Notification Badge (Dedicated isolated rect, no overlap with repo root or tools)
                 if has_status_msg {
                     if let Some((ref msg, _)) = self.status_message {
-                        ui.allocate_ui_with_layout(vec2(badge_w, ui_px(20.0)), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
+                        let failure = is_failure_status(msg);
+                        let (icon, tone) = if failure { (Codicon::Error, danger()) } else { (Codicon::Info, info()) };
+                        let one_line = msg.split('\n').map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" · ");
+                        let badge = ui.allocate_ui_with_layout(vec2(badge_w, ui_px(20.0)), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
                             ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                             egui::Frame::new()
-                                .fill(mix(bg_primary(), accent(), 0.12))
-                                .stroke(Stroke::new(1.0, accent().linear_multiply(0.4)))
+                                .fill(mix(bg_primary(), tone, 0.12))
+                                .stroke(Stroke::new(1.0, tone.linear_multiply(0.4)))
                                 .corner_radius(CornerRadius::same(3))
                                 .inner_margin(egui::Margin::symmetric(6, 2))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
                                         let (ic_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                                        paint_codicon(ui.painter(), ic_rect, Codicon::Info, info());
+                                        paint_codicon(ui.painter(), ic_rect, icon, tone);
                                         ui.add(egui::Label::new(
-                                            egui::RichText::new(msg)
+                                            egui::RichText::new(&one_line)
                                                 .font(font_small())
-                                                .color(info())
+                                                .color(tone)
                                                 .strong(),
-                                        ).truncate());
+                                        ).truncate().selectable(false));
                                     });
                                 });
                         });
+                        let badge = ui.interact(badge.response.rect, egui::Id::unique("ctrlgit_status_badge"), Sense::click());
+                        let tip = if failure { format!("{msg}\n\nClick to open the Git Console") } else { msg.clone() };
+                        let badge = badge.on_hover_ui(|ui| {
+                            ui.set_max_width(ui_px(560.0));
+                            ui.label(tip);
+                        });
+                        if badge.hovered()
+                            && let Some((_, time)) = self.status_message.as_mut()
+                        {
+                            *time = Instant::now();
+                        }
+                        if failure && badge.clicked() {
+                            self.console_state.is_open = true;
+                            self.terminal_state.is_open = false;
+                        }
+                        if failure {
+                            badge.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        }
                     }
                 }
 
@@ -8530,20 +8603,8 @@ impl eframe::App for CtrlGitApp {
                                                 files,
                                             });
                                         }
-                                        InspectorAction::LfsLockFile(path) => {
-                                            self.queue_local_job(&format!("Locking LFS file '{path}'"), None, move |root| {
-                                                ctrlgit_core::ops::lfs_lock(root, &path)
-                                                    .map(|_| format!("Locked LFS file '{path}'"))
-                                                    .map_err(|e| format!("Failed to lock file: {e}"))
-                                            });
-                                        }
-                                        InspectorAction::LfsUnlockFile(path) => {
-                                            self.queue_local_job(&format!("Unlocking LFS file '{path}'"), None, move |root| {
-                                                ctrlgit_core::ops::lfs_unlock(root, &path, false)
-                                                    .map(|_| format!("Unlocked LFS file '{path}'"))
-                                                    .map_err(|e| format!("Failed to unlock file: {e}"))
-                                            });
-                                        }
+                                        InspectorAction::LfsLockFile(path) => self.lfs_lock(path, true),
+                                        InspectorAction::LfsUnlockFile(path) => self.lfs_lock(path, false),
                                         InspectorAction::LfsTrackPattern(pattern) => {
                                             self.queue_local_job(&format!("Tracking '{pattern}' with Git LFS"), None, move |root| {
                                                 ctrlgit_core::ops::lfs_track(root, &pattern)
@@ -10219,6 +10280,14 @@ fn destructive_question(action: &DestructiveAction) -> (String, &'static str) {
             },
             if names.len() == 1 { "Delete remote branch" } else { "Delete remote branches" },
         ),
+        DestructiveAction::ForceUnlockLfs { path, owner } => (
+            if owner.is_empty() {
+                format!("Force-unlock '{path}' on the Git LFS server? Whoever locked it can then lose their changes to it.")
+            } else {
+                format!("Take {owner}'s Git LFS lock on '{path}' away? Changes {owner} is making to it can then conflict with yours.")
+            },
+            "Force unlock",
+        ),
     }
 }
 
@@ -10322,6 +10391,10 @@ fn run_destructive(action: &DestructiveAction, repo_root: &str) -> String {
         DestructiveAction::DeleteRemoteBranches { names } => run_each(names, "Deleted remote branches:", |name| {
             delete_remote_branch(repo_root, name).map_err(|e| e.to_string())
         }),
+        DestructiveAction::ForceUnlockLfs { path, .. } => match ctrlgit_core::ops::lfs_unlock(repo_root, path, true) {
+            Ok(_) => format!("Unlocked '{path}' (forced)"),
+            Err(e) => format!("Force unlock of '{path}' failed: {e}"),
+        },
     }
 }
 
@@ -10363,6 +10436,7 @@ fn render_prompt_modal(
                 DestructiveAction::DeleteTags { .. } => "Delete Tags",
                 DestructiveAction::DeleteRemoteBranches { names } if names.len() == 1 => "Delete Remote Branch",
                 DestructiveAction::DeleteRemoteBranches { .. } => "Delete Remote Branches",
+                DestructiveAction::ForceUnlockLfs { .. } => "Force Unlock LFS File",
             },
             PromptModal::LocallyIgnoredFiles { .. } => "Locally Ignored Files (update-index)",
             PromptModal::CommitDropAction { .. } => "Combine Commits (Squash / Fixup)",
@@ -10811,7 +10885,10 @@ fn render_prompt_modal(
                                 SignatureStatus::Bad => ("Invalid Signature (BAD)", danger()),
                                 SignatureStatus::Expired | SignatureStatus::ExpiredKey => ("Expired Signature / Key", danger()),
                                 SignatureStatus::RevokedKey => ("Revoked Key", danger()),
-                                SignatureStatus::Error => ("Signature Verification Error", danger()),
+                                SignatureStatus::Error => (
+                                    "Can't Be Checked (GPG key not imported, or gpg.ssh.allowedSignersFile not set for SSH)",
+                                    warning(),
+                                ),
                                 SignatureStatus::None => ("Signed (Unverified)", warning()),
                             };
                             ui.horizontal(|ui| {
@@ -11957,7 +12034,7 @@ Commits on your local branches will not be affected."
                         });
                     }
                     PromptModal::LfsLocks { locks } => {
-                        ui.label(egui::RichText::new(format!("Active Git LFS file locks ({})", locks.len())).color(text_dim()));
+                        ui.label(egui::RichText::new(format!("Files locked on the Git LFS server ({})", locks.len())).color(text_dim()));
                         ui.add_space(6.0);
                         if locks.is_empty() {
                             ui.label(egui::RichText::new("No files currently locked.").color(text_muted()));
@@ -11966,15 +12043,28 @@ Commits on your local branches will not be affected."
                                 for lock in locks.clone() {
                                     ui.horizontal(|ui| {
                                         ui.label(egui::RichText::new(&lock.path).strong());
-                                        ui.label(format!("(owner: {}, ID: {})", lock.owner, lock.id));
+                                        ui.label(egui::RichText::new(crate::settings::lfs_lock_owner_text(&lock)).color(text_muted()));
                                         let path = lock.path.clone();
-                                        if ui.button("🔓 Unlock").clicked() {
-                                            *run = DialogRun::job(queue("Unlocking LFS file", None, move |root| {
+                                        if lock.ours != Some(false)
+                                            && ui.button("🔓 Unlock").on_hover_text("Release your lock (git lfs unlock)").clicked()
+                                        {
+                                            let path = path.clone();
+                                            *run = DialogRun::job(queue(format!("Unlocking LFS file '{path}'"), None, move |root| {
                                                 ctrlgit_core::ops::lfs_unlock(root, &path, false)
                                                     .map(|_| format!("Unlocked LFS file '{path}'"))
                                                     .map_err(|e| format!("Unlock failed: {e}"))
                                             }));
                                             close = true;
+                                        }
+                                        if lock.ours != Some(true)
+                                            && ui
+                                                .button("Force Unlock…")
+                                                .on_hover_text("Take the lock away from whoever holds it (git lfs unlock --force); asks first")
+                                                .clicked()
+                                        {
+                                            next_modal = Some(PromptModal::DestructiveConfirm {
+                                                action: DestructiveAction::ForceUnlockLfs { path, owner: lock.owner.clone() },
+                                            });
                                         }
                                     });
                                 }
@@ -12254,6 +12344,8 @@ Commits on your local branches will not be affected."
                     PromptModal::PullRequests { filter, state_filter, prs, provider } => {
                         let is_gitlab = *provider == ctrlgit_core::ForgeProvider::GitLab;
                         let item_title = if is_gitlab { "Merge Request" } else { "Pull Request" };
+                        // GitLab numbers merge requests `!12`.
+                        let sign = if is_gitlab { "!" } else { "#" };
                         let cli_tool = provider.cli_name();
 
                         ui.horizontal(|ui| {
@@ -12303,7 +12395,7 @@ Commits on your local branches will not be affected."
                             if filter_lower.is_empty() {
                                 return true;
                             }
-                            let num_str = format!("#{}", pr.number);
+                            let num_str = format!("{sign}{}", pr.number);
                             let bare_num = pr.number.to_string();
                             pr.title.to_lowercase().contains(&filter_lower)
                                 || pr.author.to_lowercase().contains(&filter_lower)
@@ -12353,7 +12445,7 @@ Commits on your local branches will not be affected."
                                                     .strong()
                                             );
                                             ui.label(
-                                                egui::RichText::new(format!("#{}", pr.number))
+                                                egui::RichText::new(format!("{sign}{}", pr.number))
                                                     .font(font_small())
                                                     .color(accent())
                                                     .strong()
@@ -12373,10 +12465,11 @@ Commits on your local branches will not be affected."
                                                 if ui.small_button("Checkout").on_hover_text(format!("Checkout branch '{}'", pr.head_ref)).clicked() {
                                                     let num = pr.number;
                                                     let prov = *provider;
-                                                    *run = DialogRun::job(queue(format!("Checking out {item_title} #{num}"), None, move |root| {
-                                                        ctrlgit_core::checkout_pull_request(root, prov, num)
-                                                            .map(|msg| format!("Checked out #{num}: {msg}"))
-                                                            .map_err(|e| format!("Failed to checkout #{num}: {e}"))
+                                                    let head = pr.head_ref.clone();
+                                                    *run = DialogRun::job(queue(format!("Checking out {item_title} {sign}{num}"), None, move |root| {
+                                                        ctrlgit_core::checkout_pull_request(root, prov, num, Some(&head))
+                                                            .map(|msg| format!("Checked out {sign}{num}: {msg}"))
+                                                            .map_err(|e| format!("Failed to checkout {sign}{num}: {e}"))
                                                     }));
                                                     close = true;
                                                 }
@@ -12869,6 +12962,36 @@ fn split_remote_branch(remotes: &[String], name: &str) -> Option<(String, String
         .map(|remote| (remote.clone(), name[remote.len() + 1..].to_string()))
 }
 
+/// Whether a status-bar message says that something failed: shown in red, longer, and a click
+/// on it opens the Git Console with the command's whole output.
+fn is_failure_status(message: &str) -> bool {
+    let first = message.lines().next().unwrap_or_default();
+    ["Could not ", "Failed ", "Failed:", "Error ", "Error:", "Cannot ", "Unable "]
+        .iter()
+        .any(|start| first.starts_with(start))
+        || first.contains(" failed:")
+        || first.contains(" failed in ")
+        || first.ends_with(" failed")
+        || first.starts_with("Push stopped")
+}
+
+/// The push Git LFS stopped because someone else locked files it changes, said with the files
+/// and who holds them (the pre-push hook lists them as `* path - owner (refs: main)`).
+fn lfs_locked_push_message(error: &str) -> Option<String> {
+    if !error.contains("Cannot update locked files") {
+        return None;
+    }
+    let locked: Vec<&str> = error
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("* "))
+        .map(|entry| entry.split(" (refs:").next().unwrap_or(entry).trim())
+        .collect();
+    let files = if locked.is_empty() { "files someone else locked".to_string() } else { locked.join(", ") };
+    Some(format!(
+        "Push stopped by Git LFS locks: {files}. Ask for them to be unlocked, or force-unlock them in Git LFS: View Locked Files"
+    ))
+}
+
 fn is_push_rejection(error: &str) -> bool {
     ["[rejected]", "(fetch first)", "(non-fast-forward)", "non-fast-forward", "Updates were rejected because"]
         .iter()
@@ -12879,6 +13002,32 @@ fn is_push_rejection(error: &str) -> bool {
 #[cfg(test)]
 mod action_tests {
     use super::is_push_rejection;
+
+    #[test]
+    fn failures_are_told_apart_from_other_status_news() {
+        for failure in [
+            "Push failed: Git error: rejected",
+            "Could not read Git LFS locks: no server",
+            "Failed to open editor: not found",
+            "Background fetch failed: offline",
+            "Push stopped by Git LFS locks: a.psd - Alice. Ask for them to be unlocked",
+        ] {
+            assert!(super::is_failure_status(failure), "{failure}");
+        }
+        for news in ["Push completed", "Reading Git LFS locks…", "Unlocked 'a.psd' (forced)", "Copied branch name: failed-build"] {
+            assert!(!super::is_failure_status(news), "{news}");
+        }
+    }
+
+    #[test]
+    fn a_push_stopped_by_lfs_locks_names_the_files_and_their_owners() {
+        let error = "Unable to push locked files:\n* art/hero.psd - Alice (refs: main)\n* a b.bin - Bob (refs: main)\nCannot update locked files.\nerror: failed to push some refs to 'origin'";
+        assert_eq!(
+            super::lfs_locked_push_message(error).as_deref(),
+            Some("Push stopped by Git LFS locks: art/hero.psd - Alice, a b.bin - Bob. Ask for them to be unlocked, or force-unlock them in Git LFS: View Locked Files")
+        );
+        assert_eq!(super::lfs_locked_push_message("error: failed to push some refs"), None);
+    }
 
     #[test]
     fn only_non_fast_forward_rejections_offer_pull_or_force() {

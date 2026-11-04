@@ -5582,6 +5582,65 @@ fn e2e_settings_lfs_actions_run_on_the_job_queue() {
     });
 }
 
+/// The LFS locks dialog releases your own locks and takes someone else's only after asking:
+/// `git lfs unlock` without force fails on them.
+#[test]
+fn e2e_lfs_locks_dialog_unlocks_yours_and_asks_before_forcing_theirs() {
+    run_isolated("e2e_lfs_locks_dialog_unlocks_yours_and_asks_before_forcing_theirs", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let lock = |path: &str, owner: &str, ours: Option<bool>| ctrlgit_core::ops::LfsLock {
+            id: path.len().to_string(),
+            path: path.to_string(),
+            owner: owner.to_string(),
+            locked_at: "2026-11-01T10:00:00Z".to_string(),
+            ours,
+        };
+        d.app.prompt_modal = Some(PromptModal::LfsLocks {
+            locks: vec![lock("art/hero.psd", "Alice", Some(false)), lock("data.bin", "Me", Some(true))],
+        });
+        d.settle();
+        assert!(d.has("locked by Alice, since 2026-11-01"));
+        assert!(d.has("locked by Me (you), since 2026-11-01"));
+        assert_eq!(d.count_text("🔓 Unlock"), 1, "only your own lock is released plainly");
+        assert_eq!(d.count_text("Force Unlock…"), 1, "only someone else's lock is forced");
+
+        d.click_label("Force Unlock…");
+        match &d.app.prompt_modal {
+            Some(PromptModal::DestructiveConfirm { action: DestructiveAction::ForceUnlockLfs { path, owner } }) => {
+                assert_eq!((path.as_str(), owner.as_str()), ("art/hero.psd", "Alice"));
+            }
+            other => panic!("the force unlock asks first, got {other:?}"),
+        }
+        assert!(d.has("Take Alice's Git LFS lock on 'art/hero.psd' away? Changes Alice is making to it can then conflict with yours."));
+        d.click_label("Cancel");
+        assert!(d.app.prompt_modal.is_none(), "nothing is forced on Cancel");
+    });
+}
+
+/// A failure in the status bar stays readable: hovered, it shows the whole message, and a click
+/// opens the Git Console with the command's output.
+#[test]
+fn e2e_a_failure_in_the_status_bar_opens_the_git_console() {
+    run_isolated("e2e_a_failure_in_the_status_bar_opens_the_git_console", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.app.console_state.is_open = false;
+        d.app.set_status("Push failed: Git error: Unable to push locked files:\n* a.psd - Alice (refs: main)");
+        d.settle();
+        let shown = "Push failed: Git error: Unable to push locked files: · * a.psd - Alice (refs: main)";
+        assert!(d.has(shown), "the lines of the message are joined in the badge");
+        d.click_label(shown);
+        assert!(d.app.console_state.is_open, "a click on a failure opens the console");
+
+        d.app.console_state.is_open = false;
+        d.app.set_status("Push completed");
+        d.settle();
+        d.click_label("Push completed");
+        assert!(!d.app.console_state.is_open, "other news is only news");
+    });
+}
+
 /// The benchmarks read the repositories with no user or system git configuration, so their
 /// numbers compare between machines: a `diff.algorithm=histogram` in the developer's config
 /// alone makes the 100k-line diff take 8 s to read instead of 60 ms. Set

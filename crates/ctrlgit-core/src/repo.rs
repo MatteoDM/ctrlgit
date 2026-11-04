@@ -1587,9 +1587,47 @@ pub fn read_file_raw_bytes(
     }
 }
 
+/// The object a Git LFS pointer file names (`version https://git-lfs.github.com/spec/v1`,
+/// `oid sha256:…`, `size …`): what git stores for a file tracked in LFS.
+pub fn lfs_pointer_oid(bytes: &[u8]) -> Option<&str> {
+    if bytes.len() > 1024 {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    if !text.starts_with("version https://git-lfs.github.com/spec/") {
+        return None;
+    }
+    let oid = text.lines().find_map(|line| line.strip_prefix("oid sha256:"))?.trim();
+    (oid.len() == 64 && oid.bytes().all(|b| b.is_ascii_hexdigit())).then_some(oid)
+}
+
+/// The file a Git LFS pointer stands for, from the repository's LFS cache (`lfs/objects` in
+/// the git dir, nothing downloaded); anything else, or a file not downloaded, as it is.
+fn with_lfs_content(root: &str, bytes: Vec<u8>) -> Vec<u8> {
+    let Some(oid) = lfs_pointer_oid(&bytes) else { return bytes };
+    let Ok(common) = git_exec(root, &["rev-parse", "--git-common-dir"]) else { return bytes };
+    let object = Path::new(root)
+        .join(common.trim())
+        .join("lfs")
+        .join("objects")
+        .join(&oid[0..2])
+        .join(&oid[2..4])
+        .join(oid);
+    std::fs::read(object).unwrap_or(bytes)
+}
+
 /// Reads raw bytes for image diffing before and after versions according to the given `DiffSource`.
-/// Returns `(old_bytes, new_bytes)`.
+/// Returns `(old_bytes, new_bytes)`; files tracked in Git LFS are read from its cache.
 pub fn read_diff_images_raw_bytes(
+    root: &str,
+    source: &DiffSource,
+    file: &FileChange,
+) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    let (old, new) = read_diff_sides_raw_bytes(root, source, file);
+    (old.map(|bytes| with_lfs_content(root, bytes)), new.map(|bytes| with_lfs_content(root, bytes)))
+}
+
+fn read_diff_sides_raw_bytes(
     root: &str,
     source: &DiffSource,
     file: &FileChange,

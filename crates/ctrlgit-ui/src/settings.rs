@@ -128,12 +128,14 @@ impl SettingsCategory {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LfsAction {
     Install,
-    Prune,
+    /// Prune, keeping the objects of the commits of the last so many days.
+    Prune(u32),
     Pull,
     FetchAll,
     Track(String),
     Untrack(String),
-    Unlock(String),
+    /// Unlock a file; `force` takes away someone else's lock.
+    Unlock { path: String, force: bool },
 }
 
 impl LfsAction {
@@ -141,12 +143,13 @@ impl LfsAction {
     pub fn label(&self) -> String {
         match self {
             Self::Install => "Initializing Git LFS in repository".to_string(),
-            Self::Prune => "Pruning local Git LFS objects".to_string(),
+            Self::Prune(_) => "Pruning local Git LFS objects".to_string(),
             Self::Pull => "Pulling Git LFS files".to_string(),
             Self::FetchAll => "Fetching all Git LFS objects".to_string(),
             Self::Track(pattern) => format!("Tracking '{pattern}' with Git LFS"),
             Self::Untrack(pattern) => format!("Untracking '{pattern}' from Git LFS"),
-            Self::Unlock(path) => format!("Unlocking LFS file '{path}'"),
+            Self::Unlock { path, force: false } => format!("Unlocking LFS file '{path}'"),
+            Self::Unlock { path, force: true } => format!("Force-unlocking LFS file '{path}'"),
         }
     }
 
@@ -160,7 +163,7 @@ impl LfsAction {
             Self::Install => ops::lfs_install(root)
                 .map(|_| "Initialized Git LFS in repository".to_string())
                 .map_err(|e| format!("LFS init failed: {e}")),
-            Self::Prune => ops::lfs_prune(root, true)
+            Self::Prune(days) => ops::lfs_prune(root, *days)
                 .map(|out| said(out, "LFS cache pruned (no unreferenced objects)", "LFS prune complete"))
                 .map_err(|e| format!("LFS prune failed: {e}")),
             Self::Pull => ops::lfs_pull(root)
@@ -175,8 +178,8 @@ impl LfsAction {
             Self::Untrack(pattern) => ops::lfs_untrack(root, pattern)
                 .map(|_| format!("Untracked '{pattern}' from Git LFS"))
                 .map_err(|e| format!("Untrack failed: {e}")),
-            Self::Unlock(path) => ops::lfs_unlock(root, path, false)
-                .map(|_| format!("Unlocked '{path}'"))
+            Self::Unlock { path, force } => ops::lfs_unlock(root, path, *force)
+                .map(|_| if *force { format!("Unlocked '{path}' (forced)") } else { format!("Unlocked '{path}'") })
                 .map_err(|e| format!("Unlock failed: {e}")),
         }
     }
@@ -240,6 +243,10 @@ pub struct SettingsState {
     pub request_lfs_action: Option<LfsAction>,
     /// LFS commands queued from the page and not answered yet: their buttons wait meanwhile.
     pub lfs_actions_pending: usize,
+    /// The lock whose Force Unlock was clicked, waiting for the page's confirmation.
+    pub lfs_force_unlock_confirm: Option<String>,
+    /// The frame the Git LFS page last showed in: coming back to it reads the state again.
+    pub lfs_page_seen_pass: u64,
     pub initialized: bool,
 }
 
@@ -281,6 +288,8 @@ impl Default for SettingsState {
             lfs_state_rx: None,
             request_lfs_action: None,
             lfs_actions_pending: 0,
+            lfs_force_unlock_confirm: None,
+            lfs_page_seen_pass: 0,
             initialized: false,
         }
     }
@@ -306,9 +315,8 @@ impl SettingsState {
         {
             self.lfs_pattern_input.clear();
         }
-        if !matches!(action, LfsAction::Prune | LfsAction::Pull | LfsAction::FetchAll) {
-            self.cached_lfs_state = None;
-        }
+        // Every command can change what the page shows: patterns, locks, files downloaded.
+        self.cached_lfs_state = None;
     }
 
     pub fn sync_inputs_from_config(&mut self, config: &CtrlGitConfig) {
@@ -2645,7 +2653,14 @@ fn render_submodules_worktrees_section(
 /// Shows the repository's LFS patterns at once (`.gitattributes`, no process) and reads the
 /// locks, which ask the server, on a thread.
 fn refresh_lfs_state(state: &mut SettingsState, repo_root: &str, ctx: &egui::Context) {
-    state.cached_lfs_state = Some((repo_root.to_string(), ctrlgit_core::ops::get_lfs_local_state(repo_root)));
+    let mut local = ctrlgit_core::ops::get_lfs_local_state(repo_root);
+    // What the server and git said last stays shown until they answer again.
+    if let Some((root, last)) = state.cached_lfs_state.take()
+        && root == repo_root
+    {
+        local = ctrlgit_core::ops::LfsState { locks: last.locks, filters_configured: last.filters_configured, files: last.files, files_not_downloaded: last.files_not_downloaded, ..local };
+    }
+    state.cached_lfs_state = Some((repo_root.to_string(), local));
     let (tx, rx) = crossbeam_channel::bounded(1);
     let root = repo_root.to_string();
     let ctx = ctx.clone();
@@ -2676,15 +2691,23 @@ fn render_git_lfs_section(
             state.cached_lfs_state = Some((root, lfs));
         }
     }
-    if !repo_root.is_empty() && state.cached_lfs_state.as_ref().map(|(r, _)| r.as_str()) != Some(repo_root) {
+    // Locks and downloads change elsewhere too: the page reads them again each time it opens.
+    let pass = ui.ctx().cumulative_pass_nr();
+    let reopened = pass > state.lfs_page_seen_pass + 1;
+    state.lfs_page_seen_pass = pass;
+    if !repo_root.is_empty()
+        && state.lfs_state_rx.is_none()
+        && (reopened || state.cached_lfs_state.as_ref().map(|(r, _)| r.as_str()) != Some(repo_root))
+    {
         refresh_lfs_state(state, repo_root, ui.ctx());
     }
     let local_lfs = state.cached_lfs_state.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
+    let reading = state.lfs_state_rx.is_some();
     // One LFS command at a time from this page: they run on the app's job queue.
     // Every action runs `git lfs`: without it they would only fail.
     let idle = state.lfs_actions_pending == 0 && ctrlgit_core::ops::is_lfs_installed();
     let mut clicked: Option<LfsAction> = None;
-    if !idle {
+    if state.lfs_actions_pending > 0 {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(egui::RichText::new("Running a Git LFS command…").color(text_muted()));
@@ -2692,14 +2715,14 @@ fn render_git_lfs_section(
         ui.add_space(4.0);
     }
 
-    if matches_filter(filter, &["lfs", "large file", "git-lfs", "storage", "binary"]) {
+    if matches_filter(filter, &["lfs", "large file", "git-lfs", "storage", "binary", "install", "download", "pointer"]) {
         card_frame(
             ui,
             "Git LFS System Status & Repository Setup",
             "Git Large File Storage (LFS) manages audio, video, datasets and large binaries without repo bloat",
             |ui| {
                 let lfs_installed = ctrlgit_core::ops::is_lfs_installed();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if lfs_installed {
                         ui.label(egui::RichText::new("✓ git-lfs binary is installed on system PATH").color(success()).strong());
                     } else {
@@ -2708,20 +2731,61 @@ fn render_git_lfs_section(
                 });
                 ui.add_space(4.0);
 
-                if !repo_root.is_empty() {
-                    // local_lfs is read from cached_lfs_state
-                    ui.horizontal(|ui| {
-                        if local_lfs.has_lfs_attributes {
-                            ui.label(egui::RichText::new("✓ Git LFS is configured in this repository (.gitattributes)").color(info()));
-                        } else {
-                            ui.label(egui::RichText::new("Git LFS is not yet active in this repository.").color(text_muted()));
-                            if lfs_installed
-                                && ui
-                                    .add_enabled(idle, egui::Button::new("Initialize Git LFS in Repository"))
-                                    .on_hover_text("Runs git lfs install --local to configure repository hooks")
-                                    .clicked()
+                if repo_root.is_empty() {
+                    return;
+                }
+                let filters_missing = lfs_installed && local_lfs.filters_configured == Some(false);
+                ui.horizontal_wrapped(|ui| {
+                    if local_lfs.has_lfs_attributes {
+                        ui.label(egui::RichText::new("✓ Git LFS is configured in this repository (.gitattributes)").color(info()));
+                    } else {
+                        ui.label(egui::RichText::new("Git LFS is not yet active in this repository: track a pattern below to start.").color(text_muted()));
+                    }
+                });
+                if filters_missing {
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "⚠ Git doesn't run the LFS filter here (git lfs install was never run): tracked files would be committed whole and checked out as pointers.",
+                        )
+                        .color(warning()),
+                    );
+                }
+                if lfs_installed && (filters_missing || !local_lfs.has_lfs_attributes) {
+                    ui.add_space(2.0);
+                    if ui
+                        .add_enabled(idle, egui::Button::new("Initialize Git LFS in Repository"))
+                        .on_hover_text("Runs git lfs install --local: sets up the LFS filter and hooks for this repository")
+                        .clicked()
+                    {
+                        clicked = Some(LfsAction::Install);
+                    }
+                }
+                if local_lfs.files > 0 {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} LFS file{} in the checked-out commit",
+                                local_lfs.files,
+                                if local_lfs.files == 1 { "" } else { "s" }
+                            ))
+                            .color(text_dim()),
+                        );
+                        if local_lfs.files_not_downloaded > 0 {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "· {} not downloaded (only pointers in the working tree)",
+                                    local_lfs.files_not_downloaded
+                                ))
+                                .color(warning()),
+                            );
+                            if ui
+                                .add_enabled(idle, egui::Button::new("⬇ Download Them"))
+                                .on_hover_text("Downloads the LFS files of the checked-out commit (git lfs pull)")
+                                .clicked()
                             {
-                                clicked = Some(LfsAction::Install);
+                                clicked = Some(LfsAction::Pull);
                             }
                         }
                     });
@@ -2730,7 +2794,7 @@ fn render_git_lfs_section(
         );
     }
 
-    if matches_filter(filter, &["lfs", "prune", "cache", "auto-prune", "pull", "fetch", "clean"]) {
+    if matches_filter(filter, &["lfs", "prune", "cache", "auto-prune", "pull", "fetch", "clean", "retention", "days"]) {
         card_frame(
             ui,
             "LFS Cache Management & Auto-Prune (GitKraken Parity)",
@@ -2739,13 +2803,13 @@ fn render_git_lfs_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Auto-prune old LFS objects",
-                    "Automatically run git lfs prune --recent after background fetch or pull operations",
+                    "After a background fetch or a pull, delete the local LFS objects the retention period no longer keeps",
                     &mut config.lfs_auto_prune,
                 );
                 changed |= setting_u32_slider_row(
                     ui,
                     "Prune retention period (days)",
-                    "Retain local LFS media and objects referenced within this number of days",
+                    "Pruning keeps the LFS objects of recent history: the commits of the this-many days before each branch's latest commit (on branches changed in that time), the checked-out commit and commits not pushed yet",
                     &mut config.lfs_prune_older_than_days,
                     1..=180,
                     " days",
@@ -2755,11 +2819,18 @@ fn render_git_lfs_section(
                 ui.label(egui::RichText::new("Manual Cache Maintenance:").font(font_small()).color(text_muted()));
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(idle, egui::Button::new("🧹 Prune LFS Cache Now")).on_hover_text("Deletes local LFS objects that are no longer referenced in recent commits").clicked() {
+                    let keep = config.lfs_prune_older_than_days;
+                    if ui
+                        .add_enabled(idle, egui::Button::new("🧹 Prune LFS Cache Now"))
+                        .on_hover_text(format!(
+                            "Deletes local LFS objects not needed by the checked-out commit, unpushed commits or the commits of the last {keep} days (git lfs prune)"
+                        ))
+                        .clicked()
+                    {
                         if repo_root.is_empty() {
                             state.feedback_message = Some(("No repository open".to_string(), Instant::now()));
                         } else {
-                            clicked = Some(LfsAction::Prune);
+                            clicked = Some(LfsAction::Prune(keep));
                         }
                     }
 
@@ -2833,7 +2904,7 @@ fn render_git_lfs_section(
         );
     }
 
-    if matches_filter(filter, &["lfs", "lock", "locks", "unlock", "concurrency"]) {
+    if matches_filter(filter, &["lfs", "lock", "locks", "unlock", "concurrency", "force"]) {
         card_frame(
             ui,
             "Git LFS File Locks",
@@ -2841,29 +2912,71 @@ fn render_git_lfs_section(
             |ui| {
                 if repo_root.is_empty() {
                     ui.label(egui::RichText::new("Open a repository to view active LFS locks.").color(text_muted()));
-                } else {
-                    let lfs_state = local_lfs;
-                    if lfs_state.locks.is_empty() {
+                    return;
+                }
+                ui.horizontal(|ui| {
+                    if reading {
+                        ui.spinner();
+                        ui.label(egui::RichText::new("Reading the locks from the server…").color(text_muted()));
+                    } else if local_lfs.locks.is_empty() {
                         ui.label(egui::RichText::new("No active file locks in this repository.").color(text_muted()));
                     } else {
-                        let mut to_unlock = None;
-                        for lock in &lfs_state.locks {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(&lock.path).strong().color(text_primary()));
-                                ui.label(egui::RichText::new(format!("(owner: {}, ID: {})'", lock.owner, lock.id)).font(font_small()).color(text_muted()));
+                        ui.label(egui::RichText::new(format!("{} file(s) locked on the server:", local_lfs.locks.len())).font(font_small()).color(text_dim()));
+                    }
+                    if !reading
+                        && ui
+                            .add_enabled(local_lfs.has_lfs_attributes, egui::Button::new("↻ Refresh").small())
+                            .on_hover_text("Ask the LFS server again (git lfs locks)")
+                            .clicked()
+                    {
+                        refresh_lfs_state(state, repo_root, ui.ctx());
+                    }
+                });
+                ui.label(
+                    egui::RichText::new("Lock a file from its context menu in the file lists (Git LFS… → Lock LFS File).")
+                        .font(font_small())
+                        .color(text_muted()),
+                );
+                if local_lfs.locks.is_empty() {
+                    return;
+                }
+                ui.add_space(4.0);
+                for lock in &local_lfs.locks {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(&lock.path).strong().color(text_primary()));
+                        ui.label(egui::RichText::new(lfs_lock_owner_text(lock)).font(font_small()).color(text_muted()));
+                        if lock.ours != Some(false)
+                            && ui
+                                .add_enabled(idle, egui::Button::new("Unlock").small())
+                                .on_hover_text("Release your lock on the server (git lfs unlock)")
+                                .clicked()
+                        {
+                            clicked = Some(LfsAction::Unlock { path: lock.path.clone(), force: false });
+                        }
+                        if lock.ours != Some(true) {
+                            if state.lfs_force_unlock_confirm.as_deref() == Some(lock.path.as_str()) {
+                                let whose = if lock.owner.is_empty() { "the".to_string() } else { format!("{}'s", lock.owner) };
+                                ui.label(egui::RichText::new(format!("Take {whose} lock away?")).color(warning()));
                                 if ui
-                                    .add_enabled(idle, egui::Button::new("Unlock").small())
-                                    .on_hover_text("Unlock file on remote server")
+                                    .add_enabled(idle, egui::Button::new(egui::RichText::new("Force Unlock").color(danger())).small())
+                                    .on_hover_text("git lfs unlock --force: changes they are making can then conflict with yours")
                                     .clicked()
                                 {
-                                    to_unlock = Some(lock.path.clone());
+                                    state.lfs_force_unlock_confirm = None;
+                                    clicked = Some(LfsAction::Unlock { path: lock.path.clone(), force: true });
                                 }
-                            });
+                                if ui.add(egui::Button::new("Cancel").small()).clicked() {
+                                    state.lfs_force_unlock_confirm = None;
+                                }
+                            } else if ui
+                                .add_enabled(idle, egui::Button::new("Force Unlock…").small())
+                                .on_hover_text("Take the lock away from whoever holds it (git lfs unlock --force); asks first")
+                                .clicked()
+                            {
+                                state.lfs_force_unlock_confirm = Some(lock.path.clone());
+                            }
                         }
-                        if let Some(path) = to_unlock {
-                            clicked = Some(LfsAction::Unlock(path));
-                        }
-                    }
+                    });
                 }
             },
         );
@@ -2874,6 +2987,18 @@ fn render_git_lfs_section(
     }
 
     changed
+}
+
+/// Who holds an LFS lock and since when, as the lock lists show it.
+pub(crate) fn lfs_lock_owner_text(lock: &ctrlgit_core::ops::LfsLock) -> String {
+    let owner = match (lock.owner.as_str(), lock.ours) {
+        ("", Some(true)) => "you".to_string(),
+        ("", _) => "unknown owner".to_string(),
+        (owner, Some(true)) => format!("{owner} (you)"),
+        (owner, _) => owner.to_string(),
+    };
+    let since = lock.locked_at.get(..10).map(|day| format!(", since {day}")).unwrap_or_default();
+    format!("locked by {owner}{since}")
 }
 
 fn render_diff_blame_section(

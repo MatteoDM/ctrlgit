@@ -6248,11 +6248,18 @@ pub fn rerere_forget(root: &str, path: &str) -> AppResult<String> {
 // Git LFS (Large File Storage) & File Locking
 // -----------------------------------------------------------------------------
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq, Default)]
 pub struct LfsLock {
     pub id: String,
     pub path: String,
     pub owner: String,
+    /// When the lock was taken, as the server says it (RFC 3339).
+    #[serde(default)]
+    pub locked_at: String,
+    /// Whether the lock is the user's own: `None` when the server does not say (it does not
+    /// answer `git lfs locks --verify`), and then only a forced unlock is sure to work.
+    #[serde(default)]
+    pub ours: Option<bool>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default, PartialEq, Eq)]
@@ -6261,6 +6268,16 @@ pub struct LfsState {
     pub has_lfs_attributes: bool,
     pub tracked_patterns: Vec<String>,
     pub locks: Vec<LfsLock>,
+    /// Whether git runs the LFS filter (`filter.lfs.process` is set, by `git lfs install`):
+    /// without it LFS files are committed whole and checked out as pointers. `None` until read.
+    #[serde(default)]
+    pub filters_configured: Option<bool>,
+    /// The LFS files of the checked-out commit (`git lfs ls-files`), and how many of them are
+    /// only pointers in the working tree because their content was never downloaded.
+    #[serde(default)]
+    pub files: usize,
+    #[serde(default)]
+    pub files_not_downloaded: usize,
 }
 
 /// Checks once per process whether `git-lfs` is available in `PATH`.
@@ -6299,35 +6316,101 @@ pub fn get_lfs_local_state(root: &str) -> LfsState {
         installed,
         has_lfs_attributes,
         tracked_patterns,
-        locks: Vec::new(),
+        ..LfsState::default()
     }
 }
 
-/// The files locked on the LFS server (`git lfs locks`: a network request, never for the UI
-/// thread).
-pub fn lfs_locks(root: &str) -> AppResult<Vec<LfsLock>> {
-    let out = git_exec(root, &["lfs", "locks"])?;
-    Ok(out
-        .lines()
-        .filter_map(|line| {
-            let parts: Vec<&str> = line.trim().split('\t').collect();
-            (parts.len() >= 3).then(|| LfsLock {
-                path: parts[0].trim().to_string(),
-                owner: parts[1].trim().to_string(),
-                id: parts[2].trim().trim_start_matches("ID:").to_string(),
-            })
-        })
-        .collect())
+/// The locks of `git lfs locks --json`, or of `--verify --json` (`{"ours": [..], "theirs": [..]}`),
+/// which also says whose they are.
+pub fn parse_lfs_locks_json(json: &str) -> Option<Vec<LfsLock>> {
+    #[derive(serde::Deserialize)]
+    struct Owner {
+        #[serde(default)]
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Lock {
+        id: String,
+        path: String,
+        #[serde(default)]
+        owner: Option<Owner>,
+        #[serde(default)]
+        locked_at: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Verified {
+        #[serde(default)]
+        ours: Vec<Lock>,
+        #[serde(default)]
+        theirs: Vec<Lock>,
+    }
+    let lock = |l: Lock, ours: Option<bool>| LfsLock {
+        id: l.id,
+        path: l.path,
+        owner: l.owner.map(|o| o.name).unwrap_or_default(),
+        locked_at: l.locked_at,
+        ours,
+    };
+    let json = json.trim();
+    let mut locks: Vec<LfsLock> = if json.starts_with('{') {
+        let verified: Verified = serde_json::from_str(json).ok()?;
+        let ours = verified.ours.into_iter().map(|l| lock(l, Some(true)));
+        ours.chain(verified.theirs.into_iter().map(|l| lock(l, Some(false)))).collect()
+    } else {
+        let list: Vec<Lock> = serde_json::from_str(json).ok()?;
+        list.into_iter().map(|l| lock(l, None)).collect()
+    };
+    locks.sort_by(|a, b| crate::types::natural_path_cmp(&a.path, &b.path));
+    Some(locks)
 }
 
-/// [`get_lfs_local_state`] with the server's locks, when the repository uses LFS.
+/// The files locked on the LFS server, with whose they are when the server says it (`git lfs
+/// locks --verify`; otherwise the plain list). A network request, never for the UI thread.
+pub fn lfs_locks(root: &str) -> AppResult<Vec<LfsLock>> {
+    let unreadable = |out: &str| AppError::GitError(format!("unexpected answer from git lfs locks: {}", out.trim()));
+    match git_exec(root, &["lfs", "locks", "--verify", "--json"]) {
+        Ok(out) => parse_lfs_locks_json(&out).ok_or_else(|| unreadable(&out)),
+        Err(_) => {
+            let out = git_exec(root, &["lfs", "locks", "--json"])?;
+            parse_lfs_locks_json(&out).ok_or_else(|| unreadable(&out))
+        }
+    }
+}
+
+/// How many files `git lfs ls-files` lists, and how many of them are only pointers in the
+/// working tree (`-` instead of `*`).
+pub fn parse_lfs_ls_files(out: &str) -> (usize, usize) {
+    let mut files = 0;
+    let mut missing = 0;
+    for line in out.lines() {
+        let mut parts = line.split_whitespace();
+        if let (Some(_oid), Some(marker)) = (parts.next(), parts.next()) {
+            files += 1;
+            if marker == "-" {
+                missing += 1;
+            }
+        }
+    }
+    (files, missing)
+}
+
+/// [`get_lfs_local_state`] with whether git runs the LFS filter, the files of the checked-out
+/// commit and the server's locks, when the repository uses LFS.
 pub fn get_lfs_state(root: &str) -> LfsState {
     let mut state = get_lfs_local_state(root);
-    if state.installed
-        && state.has_lfs_attributes
-        && let Ok(locks) = lfs_locks(root)
-    {
-        state.locks = locks;
+    if !state.installed {
+        return state;
+    }
+    state.filters_configured = Some(
+        git_exec(root, &["config", "--get", "filter.lfs.process"]).is_ok_and(|out| !out.trim().is_empty()),
+    );
+    if state.has_lfs_attributes {
+        if let Ok(out) = git_exec(root, &["lfs", "ls-files"]) {
+            (state.files, state.files_not_downloaded) = parse_lfs_ls_files(&out);
+        }
+        if let Ok(locks) = lfs_locks(root) {
+            state.locks = locks;
+        }
     }
     state
 }
@@ -6344,6 +6427,7 @@ pub fn lfs_lock(root: &str, path: &str) -> AppResult<String> {
     git_exec(root, &["lfs", "lock", path])
 }
 
+/// Unlocks a file on the LFS server; `force` takes away someone else's lock.
 pub fn lfs_unlock(root: &str, path: &str, force: bool) -> AppResult<String> {
     let mut args = vec!["lfs", "unlock"];
     if force {
@@ -6357,12 +6441,24 @@ pub fn lfs_install(root: &str) -> AppResult<String> {
     git_exec(root, &["lfs", "install", "--local"])
 }
 
-pub fn lfs_prune(root: &str, recent: bool) -> AppResult<String> {
-    let mut args = vec!["lfs", "prune"];
-    if recent {
-        args.push("--recent");
-    }
-    git_exec(root, &args)
+/// Deletes the local LFS objects nothing needs any more, keeping those of the checked-out
+/// commit, of unpushed commits, and of the commits of the last `keep_days` days on every branch
+/// (`lfs.fetchrecentrefsdays` and `lfs.fetchrecentcommitsdays`, which the prune also reads).
+pub fn lfs_prune(root: &str, keep_days: u32) -> AppResult<String> {
+    let days = keep_days.to_string();
+    git_exec(
+        root,
+        &[
+            "-c",
+            &format!("lfs.fetchrecentrefsdays={days}"),
+            "-c",
+            &format!("lfs.fetchrecentcommitsdays={days}"),
+            "-c",
+            "lfs.pruneoffsetdays=0",
+            "lfs",
+            "prune",
+        ],
+    )
 }
 
 pub fn lfs_pull(root: &str) -> AppResult<String> {
@@ -6376,6 +6472,30 @@ pub fn lfs_fetch_all(root: &str) -> AppResult<String> {
 #[cfg(test)]
 mod rerere_and_lfs_tests {
     use super::*;
+
+    #[test]
+    fn lfs_locks_say_whose_they_are_when_the_server_verifies_them() {
+        let verified = r#"{"ours":[{"id":"7","path":"b.bin","owner":{"name":"Me"},"locked_at":"2026-11-04T08:44:55Z"}],
+            "theirs":[{"id":"1","path":"art/hero.psd","owner":{"name":"Alice"},"locked_at":"2026-11-01T10:00:00Z"}]}"#;
+        let locks = parse_lfs_locks_json(verified).unwrap();
+        assert_eq!(locks.len(), 2);
+        assert_eq!((locks[0].path.as_str(), locks[0].owner.as_str(), locks[0].ours), ("art/hero.psd", "Alice", Some(false)));
+        assert_eq!((locks[1].path.as_str(), locks[1].id.as_str(), locks[1].ours), ("b.bin", "7", Some(true)));
+        assert_eq!(locks[1].locked_at, "2026-11-04T08:44:55Z");
+
+        let plain = r#"[{"id":"1","path":"a b.psd","owner":{"name":"Alice"},"locked_at":"2026-11-01T10:00:00Z"}]"#;
+        let locks = parse_lfs_locks_json(plain).unwrap();
+        assert_eq!((locks[0].path.as_str(), locks[0].ours), ("a b.psd", None));
+        assert_eq!(parse_lfs_locks_json("[]"), Some(Vec::new()));
+        assert_eq!(parse_lfs_locks_json("not json"), None);
+    }
+
+    #[test]
+    fn lfs_files_not_downloaded_are_counted() {
+        let out = "d64f725be7 * big.bin\n6a1b2c3d4e - art/hero.psd\n0f0f0f0f0f - a b.bin\n";
+        assert_eq!(parse_lfs_ls_files(out), (3, 2));
+        assert_eq!(parse_lfs_ls_files(""), (0, 0));
+    }
 
     #[test]
     fn test_rerere_and_lfs_queries() {

@@ -996,6 +996,37 @@ fn the_reflog_shows_when_the_reference_moved_not_when_the_commit_was_made() {
     assert_eq!(entries[0].author_name, "Review Tester");
 }
 
+/// Azure DevOps keeps no ref of a pull request's own commits: its source branch is checked
+/// out, tracking the remote one, as `az repos pr checkout` does; a completed pull request's
+/// deleted branch is said to be gone.
+#[test]
+fn an_azure_devops_pull_request_is_checked_out_as_its_source_branch() {
+    if ctrlgit_core::forge::find_cli_binary("az").is_some() {
+        return; // `az` would try the network: the fallback is what this test is about.
+    }
+    let remote = Scratch::new("azpr_remote");
+    remote.commit("f.txt", "base\n", "base");
+    run_git(&remote.0, &["checkout", "-q", "-b", "feature/inventory"]);
+    remote.commit("f.txt", "pr\n", "pull request work");
+    let pr_tip = remote.stdout(&["rev-parse", "HEAD"]);
+    run_git(&remote.0, &["checkout", "-q", "main"]);
+
+    let local = Scratch::new("azpr_local");
+    run_git(&local.0, &["remote", "add", "origin", remote.root()]);
+    run_git(&local.0, &["fetch", "-q", "origin", "main"]);
+    run_git(&local.0, &["checkout", "-q", "-b", "main", "origin/main"]);
+
+    let provider = ctrlgit_core::forge::ForgeProvider::AzureDevOps;
+    ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 5, Some("feature/inventory")).expect("checkout");
+    assert_eq!(local.stdout(&["rev-parse", "HEAD"]), pr_tip);
+    assert_eq!(local.stdout(&["symbolic-ref", "--short", "HEAD"]), "feature/inventory");
+    assert_eq!(local.stdout(&["rev-parse", "--abbrev-ref", "@{upstream}"]), "origin/feature/inventory");
+
+    let error = ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 1, Some("deleted-after-merge"))
+        .expect_err("no branch");
+    assert!(error.contains("'deleted-after-merge' is no longer on 'origin'"), "{error}");
+}
+
 #[test]
 fn checking_out_a_pull_request_never_resets_a_local_branch_of_the_same_name() {
     let remote = Scratch::new("pr_remote");
@@ -1016,7 +1047,7 @@ fn checking_out_a_pull_request_never_resets_a_local_branch_of_the_same_name() {
     if ctrlgit_core::forge::is_gh_installed() {
         return; // `gh` would try the network: the fallback is what this test is about.
     }
-    ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 7).expect("checkout");
+    ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 7, None).expect("checkout");
     assert_eq!(local.stdout(&["rev-parse", "HEAD"]), pr_tip);
     assert_eq!(local.stdout(&["symbolic-ref", "--short", "HEAD"]), "pr-7");
 
@@ -1024,7 +1055,7 @@ fn checking_out_a_pull_request_never_resets_a_local_branch_of_the_same_name() {
     local.commit("mine.txt", "mine\n", "my review fix");
     let mine = local.stdout(&["rev-parse", "HEAD"]);
     run_git(&local.0, &["checkout", "-q", "main"]);
-    let error = ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 7).expect_err("diverged");
+    let error = ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 7, None).expect_err("diverged");
     assert!(error.contains("already exists"), "{error}");
     assert_eq!(local.stdout(&["rev-parse", "pr-7"]), mine, "the local commit is kept");
 }

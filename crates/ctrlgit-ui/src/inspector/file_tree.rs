@@ -184,6 +184,8 @@ pub enum RepoTreeAction {
     EditFile(String),
     RevealInFolder(String),
     FilterGraph(String),
+    /// Lock (`true`) or unlock the file on the Git LFS server.
+    LfsLock(String, bool),
 }
 
 pub fn render_repo_tree_node(
@@ -193,18 +195,20 @@ pub fn render_repo_tree_node(
     expanded_folders: &mut HashSet<String>,
     depth: usize,
 ) -> Option<String> {
-    match render_repo_tree_node_actions(ui, node, selected_file_path, expanded_folders, depth) {
+    match render_repo_tree_node_actions(ui, node, selected_file_path, expanded_folders, depth, false) {
         Some(RepoTreeAction::OpenFile(p) | RepoTreeAction::EditFile(p)) => Some(p),
         _ => None,
     }
 }
 
+/// `lfs`: the repository uses Git LFS, and the files' menus offer to lock them.
 pub fn render_repo_tree_node_actions(
     ui: &mut Ui,
     node: &TreeNode,
     selected_file_path: Option<&str>,
     expanded_folders: &mut HashSet<String>,
     depth: usize,
+    lfs: bool,
 ) -> Option<RepoTreeAction> {
     let mut selected = None;
 
@@ -320,6 +324,7 @@ pub fn render_repo_tree_node_actions(
                         selected_file_path,
                         expanded_folders,
                         depth + 1,
+                        lfs,
                     ) {
                         selected = Some(act);
                     }
@@ -394,6 +399,17 @@ pub fn render_repo_tree_node_actions(
                 if ui.button(format!("Filter Graph by '{}'", f_path)).clicked() {
                     selected = Some(RepoTreeAction::FilterGraph(f_path.clone()));
                     ui.close();
+                }
+                if lfs {
+                    ui.separator();
+                    if ui.button("🔒 Lock (Git LFS)").on_hover_text("Lock the file on the LFS server so others can't push changes to it").clicked() {
+                        selected = Some(RepoTreeAction::LfsLock(f_path.clone(), true));
+                        ui.close();
+                    }
+                    if ui.button("🔓 Unlock (Git LFS)").on_hover_text("Release your lock on the file").clicked() {
+                        selected = Some(RepoTreeAction::LfsLock(f_path.clone(), false));
+                        ui.close();
+                    }
                 }
                 ui.separator();
                 if ui.button("Copy File Path").clicked() {

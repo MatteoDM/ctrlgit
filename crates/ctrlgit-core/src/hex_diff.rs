@@ -148,6 +148,13 @@ pub fn is_binary_diff_text(diff: &str) -> bool {
         || diff.ends_with(" differ")
 }
 
+/// Whether a diff only changes a Git LFS pointer (`oid sha256:` and `size` lines): the file
+/// itself is in LFS, and its two versions are compared as bytes, read from the LFS cache.
+pub fn is_lfs_pointer_diff(diff: &str) -> bool {
+    diff.lines().any(|line| line.starts_with("+version https://git-lfs.github.com/spec/") || line.starts_with("-version https://git-lfs.github.com/spec/") || line.starts_with(" version https://git-lfs.github.com/spec/"))
+        && diff.lines().any(|line| line.starts_with("+oid sha256:") || line.starts_with("-oid sha256:"))
+}
+
 /// Formats a byte offset as an 8-digit hexadecimal string (e.g. `00000010:`).
 pub fn format_hex_offset(offset: usize) -> String {
     format!("{:08x}:", offset)
@@ -492,6 +499,15 @@ pub fn compute_hex_diff(old_bytes: Option<&[u8]>, new_bytes: Option<&[u8]>) -> H
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_diff_of_lfs_pointers_is_told_apart() {
+        let pointer_diff = "diff --git a/a.csv b/a.csv\n--- a/a.csv\n+++ b/a.csv\n@@ -1,3 +1,3 @@\n version https://git-lfs.github.com/spec/v1\n-oid sha256:aaaa\n-size 10\n+oid sha256:bbbb\n+size 12\n";
+        assert!(is_lfs_pointer_diff(pointer_diff));
+        let added = "@@ -0,0 +1,3 @@\n+version https://git-lfs.github.com/spec/v1\n+oid sha256:bbbb\n+size 12\n";
+        assert!(is_lfs_pointer_diff(added));
+        assert!(!is_lfs_pointer_diff("@@ -1 +1 @@\n-oid sha256: in a note\n+something else\n"));
+    }
 
     #[test]
     fn a_huge_binary_is_compared_on_its_first_bytes_only() {
