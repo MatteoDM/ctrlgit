@@ -1031,6 +1031,36 @@ fn setting_text_row(
 // Section Renderers
 // ---------------------------------------------------------------------------
 
+/// A list setting edited one entry per line; returns whether the list changed.
+fn setting_list_row(ui: &mut Ui, title: &str, desc: &str, value: &mut Vec<String>, hint: &str) -> bool {
+    setting_label(ui, title, desc);
+    let id = ui.make_persistent_id(("setting_list", title));
+    let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.join("\n"));
+    let resp = ui.add(
+        egui::TextEdit::multiline(&mut text)
+            .id(id.with("edit"))
+            .hint_text(hint)
+            .desired_rows(2)
+            .desired_width(f32::INFINITY),
+    );
+    let mut changed = false;
+    if resp.changed() {
+        let parsed: Vec<String> = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+        if parsed != *value {
+            *value = parsed;
+            changed = true;
+        }
+    }
+    // While typed in, the text keeps its blank lines; otherwise it shows the list as saved.
+    if resp.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    ui.add_space(6.0);
+    changed
+}
+
 fn matches_filter(filter: Option<&str>, texts: &[&str]) -> bool {
     match filter {
         None => true,
@@ -1085,7 +1115,7 @@ fn render_confirmations_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Drop stash",
-                    "Confirm before permanently removing a stash entry",
+                    "Confirm before permanently removing a stash entry, or several picked together",
                     &mut config.confirm_drop_stash,
                 );
                 changed |= setting_toggle_row(
@@ -1093,6 +1123,14 @@ fn render_confirmations_section(
                     "Clear all stashes",
                     "Confirm before removing every stash entry",
                     &mut config.confirm_clear_stashes,
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Deleting a tag (Undo can't restore it), several branches at once, or a branch on a remote always asks.",
+                    )
+                    .font(font_small())
+                    .color(text_dim()),
                 );
             },
         );
@@ -2574,6 +2612,33 @@ fn render_submodules_worktrees_section(
         );
     }
 
+    if matches_filter(
+        filter,
+        &["worktree", "worktrees", "copy", "link", "env", "node_modules", "files", "folders"],
+    ) {
+        card_frame(
+            ui,
+            "Files for New Worktrees",
+            "Untracked files git leaves out of a new worktree, brought from the main one when it is created",
+            |ui| {
+                changed |= setting_list_row(
+                    ui,
+                    "Copy files and folders",
+                    "One path per line, relative to the main worktree (e.g. .env, config/local.json): copied into each new worktree",
+                    &mut config.worktrees_copy_files,
+                    ".env",
+                );
+                changed |= setting_list_row(
+                    ui,
+                    "Link folders",
+                    "One folder per line (e.g. node_modules): linked, not copied, so every worktree shares it. On Windows this needs Developer Mode",
+                    &mut config.worktrees_link_folders,
+                    "node_modules",
+                );
+            },
+        );
+    }
+
     changed
 }
 
@@ -2616,7 +2681,8 @@ fn render_git_lfs_section(
     }
     let local_lfs = state.cached_lfs_state.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
     // One LFS command at a time from this page: they run on the app's job queue.
-    let idle = state.lfs_actions_pending == 0;
+    // Every action runs `git lfs`: without it they would only fail.
+    let idle = state.lfs_actions_pending == 0 && ctrlgit_core::ops::is_lfs_installed();
     let mut clicked: Option<LfsAction> = None;
     if !idle {
         ui.horizontal(|ui| {
@@ -2682,7 +2748,7 @@ fn render_git_lfs_section(
                     "Retain local LFS media and objects referenced within this number of days",
                     &mut config.lfs_prune_older_than_days,
                     1..=180,
-                    "days",
+                    " days",
                 );
 
                 ui.add_space(6.0);
@@ -3098,14 +3164,20 @@ const SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef {
         keys: "Ctrl + Click",
         action: "Toggle Multi-Selection",
-        context: "Graph / Files",
-        description: "Select multiple commits for combined compare or files for bulk staging/discarding",
+        context: "Graph / Files / Sidebar",
+        description: "Select multiple commits for combined compare, files for bulk staging/discarding, or stashes, branches and tags to drop or delete together",
     },
     ShortcutDef {
         keys: "Shift + Click",
         action: "Range Selection",
-        context: "Graph / Files",
-        description: "Select a contiguous range of commits or files between two items",
+        context: "Graph / Files / Sidebar",
+        description: "Select a contiguous range of commits, files, or sidebar stashes, branches and tags",
+    },
+    ShortcutDef {
+        keys: "Delete",
+        action: "Drop / Delete Picked Refs",
+        context: "Sidebar",
+        description: "Drop the stashes, or delete the branches or tags, picked with Ctrl/Shift + Click (asks first); Esc drops the picks",
     },
     ShortcutDef {
         keys: "Right-Click",
@@ -3371,12 +3443,14 @@ fn render_ai_assistant_section(
                 ui.add_space(6.0);
             }
 
-            // Prompt Style
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Commit Message Convention").font(font_body()).color(text_primary()));
-                    ui.label(egui::RichText::new("Structure and formatting rules applied to generated commit message").font(font_small()).color(text_dim()));
-                });
+            // Prompt Style: the choices under the label and wrapped, so a narrow window keeps the
+            // page (and the sliders right-aligned below) inside the panel.
+            setting_label(
+                ui,
+                "Commit Message Convention",
+                "Structure and formatting rules applied to generated commit message",
+            );
+            ui.horizontal_wrapped(|ui| {
                 for s in ctrlgit_core::AiPromptStyle::all() {
                     let selected = config.ai.prompt_style == *s;
                     if ui.selectable_label(selected, s.display_name()).clicked() && !selected {
@@ -3394,7 +3468,7 @@ fn render_ai_assistant_section(
                 "Maximum token length permitted for commit summary & description",
                 &mut config.ai.max_tokens,
                 50..=1500,
-                "tokens",
+                " tokens",
             );
 
             // Temperature

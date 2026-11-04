@@ -31,6 +31,9 @@ pub struct AddWorktreeForm {
     pub folder_template: String,
     /// The repository open in CtrlGit, against which git reads a relative folder.
     pub repo_root: String,
+    /// `ctrlgit.worktrees.copyFiles` and `linkFolders`: brought from the main worktree.
+    pub copy_files: Vec<String>,
+    pub link_folders: Vec<String>,
 }
 
 /// What to run when the user confirms.
@@ -40,6 +43,10 @@ pub struct AddWorktreeRequest {
     pub reference: String,
     pub new_branch: Option<String>,
     pub init_submodules: bool,
+    /// The main worktree, and what to copy and link from it into the new one.
+    pub main_root: String,
+    pub copy_files: Vec<String>,
+    pub link_folders: Vec<String>,
 }
 
 impl AddWorktreeForm {
@@ -137,6 +144,9 @@ impl AddWorktreeForm {
             reference: self.reference.trim().to_string(),
             new_branch: Some(self.new_branch.trim().to_string()).filter(|b| !b.is_empty()),
             init_submodules: self.init_submodules == Some(true),
+            main_root: self.main_root.clone(),
+            copy_files: self.copy_files.clone(),
+            link_folders: self.link_folders.clone(),
         }
     }
 }
@@ -250,6 +260,27 @@ pub fn render_add_worktree(
         ui.add_space(4.0);
         ui.checkbox(init, "Initialize and update submodules (recursive)")
             .on_hover_text("git submodule update --init --recursive in the new worktree");
+    }
+    let listed = |list: &[String]| list.iter().map(|e| e.trim()).filter(|e| !e.is_empty()).collect::<Vec<_>>().join(", ");
+    let (copies, links) = (listed(&form.copy_files), listed(&form.link_folders));
+    if !copies.is_empty() || !links.is_empty() {
+        ui.add_space(4.0);
+        let mut said = Vec::new();
+        if !copies.is_empty() {
+            said.push(format!("copies {copies}"));
+        }
+        if !links.is_empty() {
+            said.push(format!("links {links}"));
+        }
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("From the main worktree, also {}", said.join(" and ")))
+                    .font(font_small())
+                    .color(text_dim()),
+            )
+            .wrap(),
+        )
+        .on_hover_text("Settings → Submodules & Worktrees → Files for new worktrees");
     }
     ui.add_space(6.0);
     let problem = form.problem();

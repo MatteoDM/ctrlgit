@@ -278,11 +278,15 @@ pub fn render_commit_info(
     }
 
     // Parents: one, or two (or more) for a merge; clicking one selects it.
-    if !d.parents.is_empty() {
+    // A stash's other parents are git's snapshots of the index and untracked files: only the
+    // commit it was saved on means something.
+    let is_stash = repo.stashes.iter().any(|stash| stash.hash == d.hash);
+    let parents = if is_stash { &d.parents[..d.parents.len().min(1)] } else { &d.parents[..] };
+    if !parents.is_empty() {
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            small_heading(ui, if d.parents.len() > 1 { "Merge of" } else { "Parent" });
-            for parent in &d.parents {
+            small_heading(ui, if is_stash { "Saved on" } else if parents.len() > 1 { "Merge of" } else { "Parent" });
+            for parent in parents {
                 let short = &parent[..7.min(parent.len())];
                 let response = ui
                     .add(

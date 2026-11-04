@@ -3498,8 +3498,54 @@ pub fn resolve_commit(root: &str, rev: &str) -> AppResult<String> {
     Ok(output.trim().to_string())
 }
 
+/// The files on disk as a side of a comparison (the Compare tab's *Working Tree*): never a
+/// revision, as a reference name can't hold a space.
+pub const WORKING_TREE: &str = "Working Tree";
+
+/// The revision compared with the working tree, and whether the working tree is the older side
+/// (`git diff -R`); `None` when neither side is the working tree.
+fn working_tree_side<'a>(base: &'a str, target: &'a str) -> Option<(&'a str, bool)> {
+    if target == WORKING_TREE {
+        Some((base, false))
+    } else if base == WORKING_TREE {
+        Some((target, true))
+    } else {
+        None
+    }
+}
+
 pub fn get_compare_files(root: &str, base: &str, target: &str) -> AppResult<Vec<FileChange>> {
+    if let Some((rev, reverse)) = working_tree_side(base, target) {
+        // Tracked files only, as `git diff <rev>`: the files on disk change, nothing is cached.
+        if rev == WORKING_TREE {
+            return Ok(Vec::new());
+        }
+        let mut args = vec!["diff", "--name-status", "-z"];
+        if reverse {
+            args.push("-R");
+        }
+        args.extend([rev, "--"]);
+        return Ok(parse_diff_stat(&git_exec(root, &args)?));
+    }
     crate::git::inproc::config_checked_once(|| compare_files(root, base, target))
+}
+
+/// A file's diff between a revision and the working tree (either way round).
+fn working_tree_change_diff(root: &str, rev: &str, reverse: bool, file: &FileChange) -> AppResult<String> {
+    let context_arg = context_flag();
+    let mut args = vec!["diff", &context_arg, "--no-color", "--no-ext-diff", "--submodule=short"];
+    if reverse {
+        args.push("-R");
+    }
+    if file.old_path.is_some() {
+        args.push("-M");
+    }
+    args.extend([rev, "--"]);
+    if let Some(old_path) = file.old_path.as_deref() {
+        args.push(old_path);
+    }
+    args.push(&file.path);
+    git_exec(root, &args)
 }
 
 fn compare_files(root: &str, base: &str, target: &str) -> AppResult<Vec<FileChange>> {
@@ -3521,6 +3567,9 @@ pub fn get_compare_change_diff(
     target: &str,
     file: &FileChange,
 ) -> AppResult<String> {
+    if let Some((rev, reverse)) = working_tree_side(base, target) {
+        return working_tree_change_diff(root, rev, reverse, file);
+    }
     match file.old_path.as_deref() {
         Some(old_path) => {
             let source = DiffSource::Compare {
@@ -4092,6 +4141,85 @@ pub fn worktree_add(root: &str, path: &str, reference: &str, new_branch: Option<
     Ok(())
 }
 
+/// Gives a new worktree the untracked files of the main one it needs to run
+/// (`ctrlgit.worktrees.copyFiles` / `linkFolders`): copies each of `copy` (a file or a folder,
+/// relative to the main worktree, such as `.env`) and links each of `link` (a folder such as
+/// `node_modules`, shared rather than copied). What is missing in the main worktree or already
+/// in the new one is left alone. Returns what was done, or what could not be.
+pub fn worktree_bring_files(
+    main_root: &str,
+    worktree: &str,
+    copy: &[String],
+    link: &[String],
+) -> Result<String, String> {
+    fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
+        if from.is_dir() {
+            std::fs::create_dir_all(to)?;
+            for entry in std::fs::read_dir(from)? {
+                let entry = entry?;
+                copy_all(&entry.path(), &to.join(entry.file_name()))?;
+            }
+            Ok(())
+        } else {
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(from, to).map(|_| ())
+        }
+    }
+    #[cfg(unix)]
+    fn link_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(from, to)
+    }
+    #[cfg(windows)]
+    fn link_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+        // Needs Developer Mode or the right to create symbolic links.
+        std::os::windows::fs::symlink_dir(from, to)
+    }
+    #[cfg(not(any(unix, windows)))]
+    fn link_folder(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::other("links are not supported here"))
+    }
+
+    let (main, new) = (Path::new(main_root), Path::new(worktree));
+    let entries = |list: &[String]| -> Vec<String> {
+        list.iter().map(|e| e.trim().trim_matches('/').to_string()).filter(|e| !e.is_empty()).collect()
+    };
+    let (mut copied, mut linked, mut problems) = (Vec::new(), Vec::new(), Vec::new());
+    for (entries, linking) in [(entries(copy), false), (entries(link), true)] {
+        for entry in entries {
+            let (from, to) = (main.join(&entry), new.join(&entry));
+            if !from.exists() || to.symlink_metadata().is_ok() {
+                continue;
+            }
+            if let Some(parent) = to.parent()
+                && let Err(e) = std::fs::create_dir_all(parent)
+            {
+                problems.push(format!("{entry}: {e}"));
+                continue;
+            }
+            let done = if linking { link_folder(&from, &to) } else { copy_all(&from, &to) };
+            match done {
+                Ok(()) if linking => linked.push(entry),
+                Ok(()) => copied.push(entry),
+                Err(e) => problems.push(format!("{entry}: {e}")),
+            }
+        }
+    }
+    let mut said = Vec::new();
+    if !copied.is_empty() {
+        said.push(format!("copied {}", copied.join(", ")));
+    }
+    if !linked.is_empty() {
+        said.push(format!("linked {}", linked.join(", ")));
+    }
+    if problems.is_empty() {
+        Ok(said.join("; "))
+    } else {
+        Err(format!("could not bring {}", problems.join("; ")))
+    }
+}
+
 /// The folder name of a worktree for `name` (a branch or a ref): `feature/login` becomes
 /// `feature-login`, one folder rather than two, as VS Code names them.
 pub fn worktree_folder_name(name: &str) -> String {
@@ -4227,13 +4355,20 @@ fn read_file_blame(
     })
 }
 
+/// The files git tracks, as they are named on disk: not quoted (`-z`), each once (a file in
+/// conflict has several stages), and without submodules, which are folders of their own
+/// repository (mode `160000`).
 pub fn get_repo_files(root: &str) -> AppResult<Vec<String>> {
-    let output = git_exec(root, &["ls-files"])?;
-    Ok(output
-        .lines()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect())
+    let output = git_exec(root, &["ls-files", "--stage", "-z"])?;
+    let mut files: Vec<String> = output
+        .split('\0')
+        .filter_map(|entry| {
+            let (meta, path) = entry.split_once('\t')?;
+            (!meta.starts_with("160000") && !path.is_empty()).then(|| path.to_string())
+        })
+        .collect();
+    files.dedup();
+    Ok(files)
 }
 
 pub fn get_file_content(root: &str, file_path: &str) -> AppResult<String> {
@@ -4265,8 +4400,14 @@ pub fn file_history(root: &str, path: &str, limit: usize) -> AppResult<Vec<FileH
             "--",
             path,
         ],
-        // A path is a path, not a pattern.
-        &[("GIT_LITERAL_PATHSPECS", "1")],
+        // A path is a path, not a pattern; the paths listed are not quoted ("café.txt" would
+        // come out as "caf\303\251.txt", a file that doesn't exist).
+        &[
+            ("GIT_LITERAL_PATHSPECS", "1"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "core.quotePath"),
+            ("GIT_CONFIG_VALUE_0", "false"),
+        ],
     )?;
     Ok(parse_file_history(&output, path))
 }

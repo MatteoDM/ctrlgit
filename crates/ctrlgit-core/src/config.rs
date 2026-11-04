@@ -61,14 +61,6 @@ impl HiddenRefs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ConfigIdentity {
-    pub name: String,
-    pub email: String,
-    #[serde(rename = "signingKey", skip_serializing_if = "Option::is_none")]
-    pub signing_key: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ForgeAccountConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -239,12 +231,6 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.appVersion", default = "default_app_version")]
     pub app_version: String,
 
-    #[serde(rename = "ctrlgit.commandPreview", default = "default_command_preview")]
-    pub command_preview: String,
-
-    #[serde(rename = "ctrlgit.identities", default)]
-    pub identities: Vec<ConfigIdentity>,
-
     #[serde(rename = "ctrlgit.blame.enabled", default = "default_true")]
     pub blame_enabled: bool,
 
@@ -253,15 +239,6 @@ pub struct AppConfig {
         default = "default_false"
     )]
     pub blame_ignore_whitespace_and_moves: bool,
-
-    #[serde(rename = "ctrlgit.fileBlame.everyFile", default = "default_false")]
-    pub file_blame_every_file: bool,
-
-    #[serde(rename = "ctrlgit.fileBlame.format", default = "default_blame_format")]
-    pub file_blame_format: String,
-
-    #[serde(rename = "ctrlgit.fileBlame.groupLines", default = "default_true")]
-    pub file_blame_group_lines: bool,
 
     #[serde(rename = "ctrlgit.fileBlame.age.enabled", default = "default_true")]
     pub file_blame_age_enabled: bool,
@@ -314,11 +291,6 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.checkout.autostash", default = "default_true")]
     pub checkout_autostash: bool,
 
-    /// No longer read: on by default, it made every pull a `--rebase`, overriding the git
-    /// configuration (`pull.rebase=merges` included). See `pull_mode`.
-    #[serde(rename = "ctrlgit.pull.rebase", default = "default_true")]
-    pub pull_rebase: bool,
-
     /// How Pull integrates the remote's commits: "gitConfig" (what git is configured to do),
     /// "merge", "rebase" or "ffOnly". Read with `ops::PullMode::from_setting`.
     #[serde(rename = "ctrlgit.pull.mode", default = "default_pull_mode")]
@@ -342,15 +314,6 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.fetch.autoPrune", default = "default_true")]
     pub fetch_auto_prune: bool,
 
-    /// No longer read: it defaulted to on and ran `submodule update --init` after every
-    /// checkout, which git does not do. Kept so the key still loads; see
-    /// `submodules_update_after_checkout`.
-    #[serde(
-        rename = "ctrlgit.submodules.updateOnCheckout",
-        default = "default_true"
-    )]
-    pub submodules_update_on_checkout: bool,
-
     /// Run `git submodule update` (initialised submodules only) after a checkout. Off by
     /// default, as in git: a repository with `submodule.recurse=true` already has git update
     /// them during the checkout itself.
@@ -359,14 +322,6 @@ pub struct AppConfig {
         default = "default_false"
     )]
     pub submodules_update_after_checkout: bool,
-
-    /// No longer read: submodule updates always run in the background. Kept so the key still
-    /// loads.
-    #[serde(
-        rename = "ctrlgit.submodules.updateInBackground",
-        default = "default_true"
-    )]
-    pub submodules_update_in_background: bool,
 
     #[serde(rename = "ctrlgit.submodules.recurse", default = "default_true")]
     pub submodules_recurse: bool,
@@ -379,10 +334,6 @@ pub struct AppConfig {
 
     #[serde(rename = "ctrlgit.clone.recurseSubmodules", default = "default_true")]
     pub clone_recurse_submodules: bool,
-
-    /// No longer read: clones always run in the background. Kept so the key still loads.
-    #[serde(rename = "ctrlgit.clone.inBackground", default = "default_true")]
-    pub clone_in_background: bool,
 
     #[serde(rename = "ctrlgit.clone.defaultFolder", default)]
     pub clone_default_folder: String,
@@ -446,24 +397,14 @@ pub struct AppConfig {
     )]
     pub branches_open_in: String,
 
-    #[serde(rename = "ctrlgit.branches.format", default)]
-    pub branches_format: String,
-
-    #[serde(rename = "ctrlgit.branches.inputs", default)]
-    pub branches_inputs: Vec<serde_json::Value>,
-
-    #[serde(
-        rename = "ctrlgit.worktrees.openIn",
-        default = "default_worktrees_open_in"
-    )]
-    pub worktrees_open_in: String,
-
     #[serde(
         rename = "ctrlgit.worktrees.folder",
         default = "default_worktrees_folder"
     )]
     pub worktrees_folder: String,
 
+    /// Folders of the main worktree linked into a new worktree (`node_modules`), and files or
+    /// folders copied into it (`.env`): untracked, so `git worktree add` leaves them out.
     #[serde(rename = "ctrlgit.worktrees.linkFolders", default)]
     pub worktrees_link_folders: Vec<String>,
 
@@ -630,9 +571,6 @@ pub struct AppConfig {
     /// no path is given on the command line.
     #[serde(rename = "ctrlgit.lastOpenedRepo", default)]
     pub last_opened_repo: Option<String>,
-
-    #[serde(rename = "ctrlgit.lfs.enabled", default = "default_true")]
-    pub lfs_enabled: bool,
 
     #[serde(rename = "ctrlgit.lfs.autoPrune", default = "default_false")]
     pub lfs_auto_prune: bool,
@@ -830,11 +768,6 @@ impl AppConfig {
             repaired = true;
         }
 
-        if !matches!(self.command_preview.as_str(), "off" | "on" | "always") {
-            self.command_preview = default_command_preview();
-            repaired = true;
-        }
-
         self.normalize_repo_paths();
         if self.repo_groups.is_empty() && !self.recent_repos.is_empty() {
             self.repo_groups.push(RepoGroup {
@@ -1023,9 +956,6 @@ fn default_graph_time_format() -> String {
 fn default_diff_style() -> String {
     "unified".to_string()
 }
-fn default_command_preview() -> String {
-    "off".to_string()
-}
 fn default_editor_command() -> String {
     "code".to_string()
 }
@@ -1038,9 +968,6 @@ fn default_editor_tab_size() -> u32 {
 fn default_editor_line_ending() -> String {
     "auto".to_string()
 }
-fn default_blame_format() -> String {
-    "${date} ${author:20}".to_string()
-}
 fn default_age_recent_color() -> String {
     "#e5534b".to_string()
 }
@@ -1052,9 +979,6 @@ fn default_age_old_after_days() -> u32 {
 }
 fn default_branches_open_in() -> String {
     "checkout".to_string()
-}
-fn default_worktrees_open_in() -> String {
-    "window".to_string()
 }
 fn default_worktrees_folder() -> String {
     "${repo}.worktrees".to_string()
@@ -1069,14 +993,9 @@ impl Default for AppConfig {
         Self {
             config_version: default_config_version(),
             app_version: default_app_version(),
-            command_preview: default_command_preview(),
-            identities: Vec::new(),
             ai: crate::ai::AiConfig::default(),
             blame_enabled: default_true(),
             blame_ignore_whitespace_and_moves: default_false(),
-            file_blame_every_file: default_false(),
-            file_blame_format: default_blame_format(),
-            file_blame_group_lines: default_true(),
             file_blame_age_enabled: default_true(),
             file_blame_age_recent_color: default_age_recent_color(),
             file_blame_age_old_color: default_age_old_color(),
@@ -1090,20 +1009,16 @@ impl Default for AppConfig {
             confirm_clear_stashes: default_true(),
             pull_autostash: default_true(),
             checkout_autostash: default_true(),
-            pull_rebase: default_true(),
             pull_mode: default_pull_mode(),
             toolbar_fetch_action: default_toolbar_fetch_action(),
             auto_fetch_interval_minutes: default_auto_fetch_interval_minutes(),
             fetch_auto_prune: default_true(),
-            submodules_update_on_checkout: default_true(),
             submodules_update_after_checkout: default_false(),
             git_skip_hooks_when_replaying: default_false(),
             git_save_credentials: default_true(),
-            submodules_update_in_background: default_true(),
             submodules_recurse: default_true(),
             submodules_show_status_badges: default_true(),
             clone_recurse_submodules: default_true(),
-            clone_in_background: default_true(),
             clone_default_folder: String::new(),
             editor_command: default_editor_command(),
             editor_font_size: default_editor_font_size(),
@@ -1116,9 +1031,6 @@ impl Default for AppConfig {
             auto_open_in_editor: default_false(),
             graph_branch_label_colors: default_true(),
             branches_open_in: default_branches_open_in(),
-            branches_format: String::new(),
-            branches_inputs: Vec::new(),
-            worktrees_open_in: default_worktrees_open_in(),
             worktrees_folder: default_worktrees_folder(),
             worktrees_link_folders: Vec::new(),
             worktrees_copy_files: Vec::new(),
@@ -1161,7 +1073,6 @@ impl Default for AppConfig {
             recent_repos: Vec::new(),
             repo_groups: Vec::new(),
             last_opened_repo: None,
-            lfs_enabled: default_true(),
             lfs_auto_prune: default_false(),
             lfs_prune_older_than_days: default_lfs_prune_days(),
             integrations: IntegrationsConfig::default(),
@@ -1698,6 +1609,14 @@ mod tests {
     }
 
     #[test]
+    fn keys_ctrlgit_no_longer_reads_still_load_and_are_written_back() {
+        let (config, _) = parse_config(r#"{"ctrlgit.commandPreview": "on", "ctrlgit.lfs.enabled": false}"#);
+        assert_eq!(config.unknown_settings.get("ctrlgit.commandPreview"), Some(&serde_json::json!("on")));
+        let written = serde_json::to_string(&config).expect("serialize config");
+        assert!(written.contains("\"ctrlgit.lfs.enabled\":false"), "{written}");
+    }
+
+    #[test]
     fn older_config_files_get_the_default_ai_and_lfs_settings() {
         let (config, repaired) = parse_config(
             r#"{"ctrlgit.theme": "dark", "ctrlgit.graph.dateFormat": "yyyy-mm-dd"}"#,
@@ -1705,7 +1624,6 @@ mod tests {
         assert!(!repaired);
         assert_eq!(config.ai.provider, crate::ai::detect_best_default_provider());
         assert_eq!(config.ai.prompt_style, crate::ai::AiPromptStyle::ConventionalCommits);
-        assert!(config.lfs_enabled);
         assert!(!config.lfs_auto_prune);
         assert_eq!(config.lfs_prune_older_than_days, 30);
     }
@@ -1930,7 +1848,6 @@ mod tests {
         assert_eq!(config.initial_load_commits, 50);
         assert_eq!(config.file_blame_age_old_after_days, 1);
         assert_eq!(config.toolbar_fetch_action, "fetchAll");
-        assert_eq!(config.command_preview, "off");
 
         // Non-finite floats are also repaired by sanitize()
         config.ui_zoom_factor = f32::NAN;

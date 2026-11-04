@@ -58,6 +58,8 @@ pub const AVATAR_RADIUS: f32 = 9.0;
 pub const AVATAR_RING: f32 = 2.0;
 
 const MIN_GRAPH_COLUMN_WIDTH: f32 = 48.0;
+/// The share of the graph's width its lanes keep before the metadata columns narrow.
+const GRAPH_SHARE: f32 = 0.25;
 const MIN_MESSAGE_COLUMN_WIDTH: f32 = 96.0;
 const MIN_AUTHOR_COLUMN_WIDTH: f32 = 72.0;
 const MIN_DATE_COLUMN_WIDTH: f32 = 72.0;
@@ -582,7 +584,7 @@ fn remote_branch_menu(ui: &mut Ui, rb: &NamedRef, row: &Row, state: &GraphCanvas
         ui.close();
     }
     ui.separator();
-    if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from origin...", rb.name)).color(danger()))
+    if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from {}...", rb.name, rb.name.split('/').next().unwrap_or("its remote"))).color(danger()))
         .on_hover_text(format!("Permanently delete branch '{}' on remote server (git push --delete)", rb.name))
         .clicked()
     {
@@ -785,8 +787,11 @@ fn calculate_graph_columns(
     let min_date = MIN_DATE_COLUMN_WIDTH * scale;
     let min_sha = MIN_SHA_COLUMN_WIDTH * scale;
     let available_width = available_width.max(0.0);
+    // The lanes come before Author, Date and the hash, up to a quarter of the width: a commit
+    // whose dot is cut off is worse than a missing author. Past that, a graph of many lanes is
+    // narrowed rather than hiding every other column.
     let graph_min = if graph_width > 0.0 {
-        MIN_GRAPH_COLUMN_WIDTH
+        graph_width.min((available_width * GRAPH_SHARE).max(MIN_GRAPH_COLUMN_WIDTH))
     } else {
         0.0
     };
@@ -2265,7 +2270,13 @@ pub fn render_graph_canvas(
                                 };
 
                                 let local_exists = repo.branches.iter().any(|b| b.name == short_name);
-                                if local_exists {
+                                // Checked out and not behind it, there is nothing to check out or align.
+                                let nothing_to_align = repo.branch.as_deref() == Some(short_name)
+                                    && repo.head.as_deref().is_some_and(|head| {
+                                        crate::branch_menu::is_ancestor(repo, &rb.hash, head) == Some(true)
+                                    });
+                                if nothing_to_align {
+                                } else if local_exists {
                                     if ui.button(format!("Checkout '{}' (align with '{}')", short_name, rb.name))
                                         .on_hover_text("Checkout local branch and fast-forward to remote")
                                         .clicked()
@@ -2283,7 +2294,7 @@ pub fn render_graph_canvas(
                                     }
                                 }
 
-                                if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from origin...", rb.name)).color(danger()))
+                                if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from {}...", rb.name, rb.name.split('/').next().unwrap_or("its remote"))).color(danger()))
                                     .on_hover_text(format!("Delete remote branch '{}' on remote server (git push --delete)", rb.name))
                                     .clicked()
                                 {
@@ -2340,20 +2351,28 @@ pub fn render_graph_canvas(
 
                     // Fast-Forward Actions
                     if let Some(ref current) = repo.branch {
-                        if repo.head.as_deref() != Some(row.hash.as_str()) {
-                            if ui.button(format!("⏩ Fast-forward '{}' to this commit", current)).on_hover_text("Fast-forward merge current branch to this commit (git merge --ff-only)").clicked() {
-                                requested_action = Some(GraphAction::FastForward(row.hash.clone()));
-                                ui.close();
-                            }
+                        // Only where the branch is behind the commit: diverged, `--ff-only` refuses.
+                        let can_fast_forward = repo.head.as_deref().is_some_and(|head| {
+                            head != row.hash && crate::branch_menu::is_ancestor(repo, head, &row.hash) != Some(false)
+                        });
+                        if can_fast_forward
+                            && ui.button(format!("⏩ Fast-forward '{}' to this commit", current)).on_hover_text("Fast-forward merge current branch to this commit (git merge --ff-only)").clicked()
+                        {
+                            requested_action = Some(GraphAction::FastForward(row.hash.clone()));
+                            ui.close();
                         }
                         if let Some(r_branches) = remote_branches {
                             for rb in r_branches {
                                 let short_name = if let Some(idx) = rb.name.find('/') { &rb.name[idx + 1..] } else { &rb.name };
-                                if short_name == current {
-                                    if ui.button(format!("⏩ Fast-forward '{}' to '{}'", current, rb.name)).on_hover_text("Align local branch with remote commits").clicked() {
-                                        requested_action = Some(GraphAction::FastForward(rb.name.clone()));
-                                        ui.close();
-                                    }
+                                let ahead_of_branch = repo.head.as_deref().is_some_and(|head| {
+                                    head != rb.hash && crate::branch_menu::is_ancestor(repo, head, &rb.hash) != Some(false)
+                                });
+                                if short_name == current
+                                    && ahead_of_branch
+                                    && ui.button(format!("⏩ Fast-forward '{}' to '{}'", current, rb.name)).on_hover_text("Align local branch with remote commits").clicked()
+                                {
+                                    requested_action = Some(GraphAction::FastForward(rb.name.clone()));
+                                    ui.close();
                                 }
                             }
                         }
@@ -2455,7 +2474,14 @@ pub fn render_graph_canvas(
                         ui.close();
                     }
                     ui.separator();
-                    if let Some(ref current) = repo.branch {
+                    // A commit the branch already contains has nothing to merge or rebase onto.
+                    let contained = repo
+                        .head
+                        .as_deref()
+                        .is_some_and(|head| crate::branch_menu::is_ancestor(repo, &row.hash, head) == Some(true));
+                    if let Some(ref current) = repo.branch
+                        && !contained
+                    {
                         if ui.button(format!("Merge into '{}'", current)).clicked() {
                             requested_action = Some(GraphAction::Merge(row.hash.clone()));
                             ui.close();
@@ -2506,6 +2532,29 @@ pub fn render_graph_canvas(
                             requested_action = Some(GraphAction::CompareCommits {
                                 from: list[0].clone(),
                                 to: list[1].clone(),
+                            });
+                            ui.close();
+                        }
+                    } else {
+                        let short = row.hash[..7.min(row.hash.len())].to_string();
+                        // Everything between this commit and the one checked out, in the Compare tab.
+                        if repo.head.as_deref().is_some_and(|head| head != row.hash)
+                            && ui
+                                .button("⇄ Compare with HEAD")
+                                .on_hover_text("The files changed from this commit to the one checked out")
+                                .clicked()
+                        {
+                            requested_action = Some(GraphAction::CompareCommits { from: short.clone(), to: "HEAD".to_string() });
+                            ui.close();
+                        }
+                        if ui
+                            .button("⇄ Compare with Working Tree")
+                            .on_hover_text("The files changed from this commit to the ones on disk, uncommitted changes included")
+                            .clicked()
+                        {
+                            requested_action = Some(GraphAction::CompareCommits {
+                                from: short,
+                                to: ctrlgit_core::ops::WORKING_TREE.to_string(),
                             });
                             ui.close();
                         }
@@ -3286,6 +3335,15 @@ mod tests {
         let (hover_fill, hover_stroke, _) = local_branch_chip_colors(color, false, true);
         assert_ne!(hover_fill, Color32::TRANSPARENT);
         assert_eq!(hover_stroke.color, color);
+    }
+
+    #[test]
+    fn the_lanes_keep_their_width_before_author_date_and_hash() {
+        // Five lanes (160) in a narrow window: Author narrows or goes before a lane is cut off.
+        let columns = calculate_graph_columns(567.0, 118.0, 160.0, 114.0, 89.0, 81.0, true, true, true, 1.23);
+        assert!(columns.graph_width >= 140.0, "{columns:?}");
+        let used = columns.refs_width + columns.graph_width + columns.author_width + columns.date_width + columns.sha_width;
+        assert!(used + MIN_MESSAGE_COLUMN_WIDTH * 1.23 <= 567.5, "{columns:?}");
     }
 
     #[test]

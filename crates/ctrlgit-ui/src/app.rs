@@ -12,7 +12,7 @@ use ctrlgit_core::repo::{
 };
 use ctrlgit_core::types::{CommitDetail, DiffSource, FileChange, Filter, RepoState, Row, Scope};
 use ctrlgit_core::watcher::{WatcherHandle, start_watcher};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -90,7 +90,14 @@ pub enum DestructiveAction {
     DiscardHunkPatch { file: FileChange, patch: String },
     HardReset { hash: String },
     DropStash { stash_ref: String },
+    /// Several stashes picked together in the sidebar.
+    DropStashes { stash_refs: Vec<String> },
     ClearStashes,
+    /// Local branches picked together; `git branch -d` keeps the ones not merged.
+    DeleteBranches { names: Vec<String> },
+    DeleteTags { names: Vec<String> },
+    /// Branches deleted on their remote (`origin/topic`), for everyone who fetches it.
+    DeleteRemoteBranches { names: Vec<String> },
 }
 
 #[derive(Debug, Clone)]
@@ -637,11 +644,10 @@ pub struct CtrlGitApp {
     // Compare tab state
     pub compare_base: String,
     pub compare_target: String,
-    pub compare_diff: Option<String>,
+    /// Why the last comparison failed, shown in place of the files.
+    pub compare_error: Option<String>,
     pub compare_base_open: bool,
     pub compare_target_open: bool,
-    pub compare_base_search: String,
-    pub compare_target_search: String,
     pub compare_files: Vec<FileChange>,
     pub compare_selected_file: Option<FileChange>,
     pub compare_last_key: Option<(String, String)>,
@@ -678,6 +684,12 @@ pub struct CtrlGitApp {
     pub compare_closed_folders: HashSet<String>,
     /// The changed files list, built for the current comparison and filter.
     compare_list: Option<compare_view::FileList>,
+    /// The changed files list's scroll offset and height last frame, and whether it should
+    /// bring the selected file into view (it was stepped to with the keyboard).
+    compare_list_view: (f32, f32),
+    compare_list_reveal: bool,
+    /// The working-tree file edited in place of the stream (the Compare tab's edit mode).
+    pub compare_editing: Option<String>,
 
     // Editor & Blame State
     pub editor_file_path: Option<String>,
@@ -1073,11 +1085,9 @@ impl CtrlGitApp {
 
             compare_base: "HEAD~1".to_string(),
             compare_target: "HEAD".to_string(),
-            compare_diff: None,
+            compare_error: None,
             compare_base_open: false,
             compare_target_open: false,
-            compare_base_search: String::new(),
-            compare_target_search: String::new(),
             compare_files: Vec::new(),
             compare_selected_file: None,
             compare_last_key: None,
@@ -1099,6 +1109,9 @@ impl CtrlGitApp {
             compare_collapsed_files: HashSet::new(),
             compare_closed_folders: HashSet::new(),
             compare_list: None,
+            compare_list_view: (0.0, 0.0),
+            compare_list_reveal: false,
+            compare_editing: None,
 
             editor_file_path: None,
             editor_file_content: None,
@@ -2256,8 +2269,12 @@ impl CtrlGitApp {
             DestructiveAction::DiscardFiles(_) => self.config.confirm_discard_files,
             DestructiveAction::DiscardSelectedPatch { .. } | DestructiveAction::DiscardHunkPatch { .. } => self.config.confirm_discard_selected_lines,
             DestructiveAction::HardReset { .. } => self.config.confirm_hard_reset,
-            DestructiveAction::DropStash { .. } => self.config.confirm_drop_stash,
+            DestructiveAction::DropStash { .. } | DestructiveAction::DropStashes { .. } => self.config.confirm_drop_stash,
             DestructiveAction::ClearStashes => self.config.confirm_clear_stashes,
+            // Several refs at once, or a branch others share: always asked.
+            DestructiveAction::DeleteBranches { .. }
+            | DestructiveAction::DeleteTags { .. }
+            | DestructiveAction::DeleteRemoteBranches { .. } => true,
         };
         if confirm {
             self.prompt_modal = Some(PromptModal::DestructiveConfirm { action });
@@ -3187,6 +3204,10 @@ impl CtrlGitApp {
                         .map(|_| "Updated all submodules (recursive)".to_string())
                         .map_err(|e| format!("Submodule update failed: {e}"))
                 });
+            }
+            PaletteCommand::OpenCompare => {
+                self.active_tab = AppTab::Compare;
+                self.bisect_open = false;
             }
             PaletteCommand::OpenReflog => {
                 self.active_tab = AppTab::Reflog;
@@ -4245,6 +4266,56 @@ impl CtrlGitApp {
                 self.editor_file_content = Some(format!("Error reading file: {}", e).into());
             }
         }
+    }
+
+    /// What to say when a merge, rebase, cherry-pick, revert, pull or stash stopped on conflicts:
+    /// git reports that as a failure (or with rerere's "Recorded preimage" first), but it is the
+    /// expected stop before resolving them. `None` when `error` is something else.
+    fn conflict_stop_message(&self, error: &str) -> Option<String> {
+        let lower = error.to_lowercase();
+        let about_conflicts = ["conflict", "preimage", "could not apply", "fix them up"]
+            .iter()
+            .any(|hint| lower.contains(hint));
+        if !about_conflicts {
+            return None;
+        }
+        let count = get_unresolved_conflict_paths(&self.repo_root).ok()?.len();
+        (count > 0).then(|| {
+            let files = if count == 1 { "1 conflicted file".to_string() } else { format!("{count} conflicted files") };
+            format!("Stopped on {files}: resolve them (Resolve Conflicts), then continue, or abort")
+        })
+    }
+
+    /// What the open diff shows a file of, for its bar: the stash (`stash@{1}`), the commit,
+    /// the commits compared, or the staged or unstaged changes; with a tooltip naming it.
+    fn diff_context(&self) -> Option<(Codicon, String, egui::Color32, String)> {
+        if self.inspector_state.is_working_tree {
+            return Some(if self.inspector_state.is_staged {
+                (Codicon::Check, "Staged".to_string(), success(), "Staged changes, in the index".to_string())
+            } else {
+                (Codicon::Edit, "Working Tree".to_string(), warning(), "Changes in the working tree, not staged".to_string())
+            });
+        }
+        if let Some(md) = &self.multi_commit_detail {
+            let short = |h: &str| h[..7.min(h.len())].to_string();
+            return Some((
+                Codicon::GitCompare,
+                format!("{}..{}", short(&md.base), short(&md.target)),
+                info(),
+                format!("Changes from {} to {}", md.base, md.target),
+            ));
+        }
+        let d = self.commit_detail.as_ref()?;
+        let stash = self.repo_state.as_ref()?.stashes.iter().find(|st| st.hash == d.hash);
+        Some(match stash {
+            Some(st) => (Codicon::Stash, st.r#ref.clone(), purple(), format!("{}: {}", st.r#ref, st.message)),
+            None => (
+                Codicon::GitCommit,
+                d.hash[..7.min(d.hash.len())].to_string(),
+                info(),
+                format!("Commit {}: {}", &d.hash[..7.min(d.hash.len())], d.subject),
+            ),
+        })
     }
 
     pub fn open_editor_file(&mut self, path: String) {
@@ -5324,7 +5395,10 @@ impl CtrlGitApp {
         self.compare_index.clear();
         self.compare_revs = None;
         self.compare_list = None;
-        self.compare_diff = None;
+        self.compare_error = None;
+        self.compare_editing = None;
+        // The new repository's comparison is read when the tab is next shown.
+        self.compare_last_key = None;
         self.compare_epoch += 1;
         self.compare_files_loading = false;
         self.clear_compare_diffs();
@@ -5367,7 +5441,7 @@ impl CtrlGitApp {
             // rebuild history if refs moved while the repository was not shown, and re-read the
             // working tree and submodules otherwise.
             let detected_forge = ctrlgit_core::detect_forge_from_remotes(&cached.state.remote_details);
-            self.repo_state = Some(cached.state);
+            self.repo_state = Some(natural_order(cached.state));
             self.refresh_cursor = Some(cached.cursor);
             self.is_refreshing = false;
             self.sidebar_state.forge_provider = detected_forge;
@@ -5600,10 +5674,25 @@ impl CtrlGitApp {
                                 self.refresh_state();
                             }
                             SidebarAction::DeleteRemoteBranch(name) => {
-                                self.queue_local_job(&format!("Deleting remote branch '{name}'"), None, move |root| {
-                                    delete_remote_branch(root, &name)
-                                        .map(|_| format!("Deleted remote branch '{name}' from origin"))
-                                        .map_err(|e| format!("Failed to delete remote branch '{name}': {e}"))
+                                self.request_destructive(DestructiveAction::DeleteRemoteBranches { names: vec![name] });
+                            }
+                            SidebarAction::DeleteRemoteBranches(names) => {
+                                self.request_destructive(DestructiveAction::DeleteRemoteBranches { names });
+                            }
+                            SidebarAction::DropStashes(stash_refs) => {
+                                self.request_destructive(DestructiveAction::DropStashes { stash_refs });
+                            }
+                            SidebarAction::DeleteBranches(names) => {
+                                self.request_destructive(DestructiveAction::DeleteBranches { names });
+                            }
+                            SidebarAction::DeleteTags(names) => {
+                                self.request_destructive(DestructiveAction::DeleteTags { names });
+                            }
+                            SidebarAction::PushTags(names) => {
+                                self.queue_local_job(&format!("Pushing {} tags", names.len()), None, move |root| {
+                                    Ok(run_each(&names, "Pushed tags:", |name| {
+                                        push_tag(root, name).map(|_| ()).map_err(|e| e.to_string())
+                                    }))
                                 });
                             }
                             SidebarAction::CheckoutTag(tag_name) => {
@@ -5621,11 +5710,7 @@ impl CtrlGitApp {
                                 self.confirm_delete_remote_tag(tag);
                             }
                             SidebarAction::DeleteTag(name) => {
-                                self.queue_local_job(&format!("Deleting tag '{name}'"), None, move |root| {
-                                    delete_tag(root, &name)
-                                        .map(|_| format!("Deleted tag '{name}'"))
-                                        .map_err(|e| format!("Failed to delete tag '{name}': {e}"))
-                                });
+                                self.request_destructive(DestructiveAction::DeleteTags { names: vec![name] });
                             }
                             SidebarAction::PushTag(name) => {
                                 self.queue_local_job(&format!("Pushing tag '{name}'"), None, move |root| {
@@ -5947,6 +6032,12 @@ impl CtrlGitApp {
                 self.open_export_archive_prompt(&name);
             }
             BranchAction::Delete(name) => self.delete_local_branch(name),
+            BranchAction::Compare { base, head } => {
+                self.compare_base = base;
+                self.compare_target = head;
+                self.compare_last_key = None;
+                self.active_tab = AppTab::Compare;
+            }
             BranchAction::ForceDeletePrompt(name) => {
                 self.prompt_modal = Some(PromptModal::DeleteBranchConfirm { name, unmerged: true });
             }
@@ -6125,6 +6216,8 @@ impl CtrlGitApp {
             main_root,
             folder_template: self.config.worktrees_folder.clone(),
             repo_root: self.repo_root.clone(),
+            copy_files: self.config.worktrees_copy_files.clone(),
+            link_folders: self.config.worktrees_link_folders.clone(),
             ..Default::default()
         };
         match reference {
@@ -6651,6 +6744,7 @@ impl eframe::App for CtrlGitApp {
                     if is_lock_file_error(&message) {
                         self.offer_stale_lock_removal();
                     }
+                    let message = self.conflict_stop_message(&message).unwrap_or(message);
                     self.set_status(message)
                 }
             }
@@ -6673,7 +6767,13 @@ impl eframe::App for CtrlGitApp {
                 continue;
             }
             match result {
-                Ok(detail) => {
+                Ok(mut detail) => {
+                    if let Some(detail) = detail.as_mut() {
+                        ctrlgit_core::types::sort_files_naturally(&mut detail.files);
+                        if let Some(untracked) = detail.untracked.as_mut() {
+                            ctrlgit_core::types::sort_files_naturally(&mut untracked.files);
+                        }
+                    }
                     self.commit_detail = detail;
                     self.multi_commit_detail = None;
                     self.prefetch_around_commit();
@@ -6699,6 +6799,7 @@ impl eframe::App for CtrlGitApp {
             {
                 detail.loading = false;
                 detail.files = files.unwrap_or_default();
+                ctrlgit_core::types::sort_files_naturally(&mut detail.files);
             }
             ctx.request_repaint();
         }
@@ -6885,7 +6986,7 @@ impl eframe::App for CtrlGitApp {
                         repo.apply_working(snapshot);
                         self.refresh_cursor = Some(cursor);
                         let selected_diff_error = self.refresh_selected_working_diff(&repo);
-                        self.repo_state = Some(repo);
+                        self.repo_state = Some(natural_order(repo));
                         self.maybe_auto_open_conflict_view();
                         if let Some(status) = self.status_after_refresh.take() {
                             self.set_status(status);
@@ -6914,7 +7015,7 @@ impl eframe::App for CtrlGitApp {
                 if let Some(solo) = self.solo_ref.clone() {
                     if !crate::branch_menu::branch_ref_exists(&new_state, &solo) {
                         let name = crate::branch_menu::solo_ref_name(&solo).to_string();
-                        self.repo_state = Some(new_state);
+                        self.repo_state = Some(natural_order(new_state));
                         self.status_after_refresh =
                             Some(format!("'{name}' no longer exists; showing every branch"));
                         self.set_solo(None);
@@ -6939,7 +7040,7 @@ impl eframe::App for CtrlGitApp {
                 let detected_forge = ctrlgit_core::detect_forge_from_remotes(&new_state.remote_details);
                 let prev_forge = self.sidebar_state.forge_provider;
                 self.sidebar_state.forge_provider = detected_forge;
-                self.repo_state = Some(new_state);
+                self.repo_state = Some(natural_order(new_state));
                 if detected_forge == ctrlgit_core::ForgeProvider::None {
                     self.sidebar_state.pull_requests.clear();
                     self.sidebar_state.pull_requests_loaded = false;
@@ -7042,7 +7143,10 @@ impl eframe::App for CtrlGitApp {
                         "{label} failed: {error} — if a repository hook stopped it, use Continue without hooks"
                     ))
                 }
-                Err(error) => Some(format!("{} failed: {}", label, error)),
+                Err(error) => Some(
+                    self.conflict_stop_message(&error)
+                        .unwrap_or_else(|| format!("{} failed: {}", label, error)),
+                ),
             };
             self.status_after_refresh = status;
             self.refresh_after_git_action();
@@ -7443,7 +7547,9 @@ impl eframe::App for CtrlGitApp {
         if ui.input(|i| i.key_pressed(egui::Key::F5)) {
             self.refresh_state();
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // Esc with a menu or a list open closes just that (egui does it).
+        let popup_open = egui::Popup::is_any_open(&ctx);
+        if !popup_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.command_palette.is_open {
                 self.command_palette.close();
             } else if self.active_tab == AppTab::Settings {
@@ -7454,6 +7560,14 @@ impl eframe::App for CtrlGitApp {
                 self.prompt_modal = None;
             } else if self.console_state.is_open {
                 self.console_state.is_open = false;
+            } else if !self.sidebar_state.picks.is_empty() {
+                self.sidebar_state.picks.clear();
+            } else if self.active_tab == AppTab::Compare {
+                // Typing in the file, Esc leaves the text first; then it leaves the edit mode.
+                // The Graph's search, filter and diff are not on screen here: Esc leaves them be.
+                if self.compare_editing.is_some() && !ui.ctx().egui_wants_keyboard_input() {
+                    self.compare_editing = None;
+                }
             } else if self.graph_search_open {
                 self.close_graph_search();
             } else if self.graph_path_filter.is_some() {
@@ -8148,6 +8262,9 @@ impl eframe::App for CtrlGitApp {
                 if self.active_tab == AppTab::Settings {
                     render_settings_sidebar(ui, &mut self.settings_state, &mut self.config);
                 } else if let Some(ref repo) = self.repo_state {
+                    if self.sidebar_state.selected_hashes != self.selected_hashes {
+                        self.sidebar_state.selected_hashes = self.selected_hashes.clone();
+                    }
                     if let Some(action) = render_sidebar(ui, &mut self.sidebar_state, repo, &mut self.config) {
                         self.dispatch_sidebar_action(ui.ctx(), action, &mut next_open_repo);
                     }
@@ -8530,6 +8647,21 @@ impl eframe::App for CtrlGitApp {
                                             self.select_commit_in_graph(hash);
                                         }
                                         InspectorAction::ApplyStashFile(file) => self.apply_stash_file(file),
+                                        InspectorAction::ApplyStash(r) => {
+                                            self.run_git_action_async("Apply stash", move |root| stash_apply(&root, &r).map_err(|e| e.to_string()));
+                                        }
+                                        InspectorAction::PopStash(r) => {
+                                            self.run_git_action_async("Pop stash", move |root| stash_pop(&root, &r).map_err(|e| e.to_string()));
+                                        }
+                                        InspectorAction::DropStash(r) => {
+                                            self.request_destructive(DestructiveAction::DropStash { stash_ref: r });
+                                        }
+                                        InspectorAction::BranchFromStash(r) => {
+                                            self.prompt_modal = Some(PromptModal::BranchFromStash {
+                                                stash_ref: r,
+                                                branch_name: String::new(),
+                                            });
+                                        }
                                         InspectorAction::CopyHash(hash) => {
                                             ui.ctx().copy_text(hash.clone());
                                             self.set_status(format!("Copied {}", hash));
@@ -8750,11 +8882,34 @@ impl eframe::App for CtrlGitApp {
                                 bar_rect.max,
                             );
 
+                            let context = self.diff_context();
                             top_bar_zone(ui, left_rect, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                if render_tab_item(ui, false, Codicon::GitCommit, "Graph (Esc)", None) {
+                                // Narrow, the file's name gets the room: the way back and where the
+                                // file comes from shrink to icons (named in their tooltips).
+                                let narrow = left_rect.width() < ui_px(480.0);
+                                if narrow {
+                                    if codicon_icon_button(ui, Codicon::ArrowLeft, 14.0, "Back to the Graph (Esc)").clicked() {
+                                        close_diff = true;
+                                    }
+                                } else if render_tab_item(ui, false, Codicon::GitCommit, "Graph (Esc)", None) {
                                     close_diff = true;
                                 }
                                 ui.separator();
+                                // Where the file comes from: a stash, a commit, the working tree.
+                                if let Some((icon, label, color, tip)) = &context {
+                                    let text = if narrow && left_rect.width() < ui_px(300.0) {
+                                        icon.glyph().to_string()
+                                    } else {
+                                        format!("{} {}", icon.glyph(), label)
+                                    };
+                                    let chip = egui::Button::new(
+                                        egui::RichText::new(text).font(font_small()).color(*color),
+                                    )
+                                    .fill(color.linear_multiply(0.12))
+                                    .stroke(Stroke::new(1.0, color.linear_multiply(0.5)))
+                                    .corner_radius(CornerRadius::same(3));
+                                    ui.add(chip).on_hover_text(tip);
+                                }
                                 if codicon_icon_button(ui, Codicon::ChevronUp, 14.0, "Previous File (Alt+Up)").clicked() {
                                     self.step_inspector_file(false);
                                 }
@@ -9420,18 +9575,10 @@ impl eframe::App for CtrlGitApp {
                                     self.prompt_modal = Some(PromptModal::DeleteRemoteBranchConfirm { name });
                                 }
                                 GraphAction::DeleteRemoteBranch(name) => {
-                                    self.queue_local_job(&format!("Deleting remote branch '{name}'"), None, move |root| {
-                                        delete_remote_branch(root, &name)
-                                            .map(|_| format!("Deleted remote branch '{name}' from origin"))
-                                            .map_err(|e| format!("Failed to delete remote branch '{name}': {e}"))
-                                    });
+                                    self.request_destructive(DestructiveAction::DeleteRemoteBranches { names: vec![name] });
                                 }
                                 GraphAction::DeleteTag(name) => {
-                                    self.queue_local_job(&format!("Deleting tag '{name}'"), None, move |root| {
-                                        delete_tag(root, &name)
-                                            .map(|_| format!("Deleted tag '{name}'"))
-                                            .map_err(|e| format!("Failed to delete tag '{name}': {e}"))
-                                    });
+                                    self.request_destructive(DestructiveAction::DeleteTags { names: vec![name] });
                                 }
                                 GraphAction::ToggleMuteTag(tag) => {
                                     self.toggle_mute_tag(tag);
@@ -10034,7 +10181,96 @@ fn destructive_question(action: &DestructiveAction) -> (String, &'static str) {
             "Remove every stash entry? All stashed changes will be permanently lost.".to_string(),
             "Clear stashes",
         ),
+        DestructiveAction::DropStashes { stash_refs } => (
+            format!(
+                "Drop {} stashes ({})? Their changes will be permanently removed from the stash list.",
+                stash_refs.len(),
+                listed_names(stash_refs)
+            ),
+            "Drop stashes",
+        ),
+        DestructiveAction::DeleteBranches { names } => (
+            format!(
+                "Delete {} local branches ({})? Branches not merged yet are kept: delete those one by one with Force Delete.",
+                names.len(),
+                listed_names(names)
+            ),
+            "Delete branches",
+        ),
+        DestructiveAction::DeleteTags { names } => (
+            if names.len() == 1 {
+                format!(
+                    "Delete tag '{}' from this repository? Undo can't bring it back; a copy already pushed stays on the remote.",
+                    names[0]
+                )
+            } else {
+                format!(
+                    "Delete {} tags ({}) from this repository? Undo can't bring them back; copies already pushed stay on the remotes.",
+                    names.len(),
+                    listed_names(names)
+                )
+            },
+            if names.len() == 1 { "Delete tag" } else { "Delete tags" },
+        ),
+        DestructiveAction::DeleteRemoteBranches { names } => (
+            if names.len() == 1 {
+                format!(
+                    "Delete branch '{}' on its remote? Everyone who fetches will lose it; local branches are kept.",
+                    names[0]
+                )
+            } else {
+                format!(
+                    "Delete {} branches on their remotes ({})? Everyone who fetches will lose them; local branches are kept.",
+                    names.len(),
+                    listed_names(names)
+                )
+            },
+            if names.len() == 1 { "Delete remote branch" } else { "Delete remote branches" },
+        ),
     }
+}
+
+/// The state with its working changes in the order their trees show them (see
+/// [`ctrlgit_core::types::sort_files_naturally`]).
+fn natural_order(mut state: RepoState) -> RepoState {
+    let working = &mut state.working;
+    for files in [&mut working.staged, &mut working.unstaged, &mut working.conflicts] {
+        ctrlgit_core::types::sort_files_naturally(files);
+    }
+    state
+}
+
+/// The first few of `names`, for a question about all of them.
+fn listed_names(names: &[String]) -> String {
+    let shown: Vec<&str> = names.iter().map(String::as_str).take(4).collect();
+    match names.len().saturating_sub(shown.len()) {
+        0 => shown.join(", "),
+        more => format!("{} and {} more", shown.join(", "), more),
+    }
+}
+
+/// Runs `one` on each of `names`; says how many were done and why the others were not.
+fn run_each(names: &[String], done: &str, one: impl Fn(&str) -> Result<(), String>) -> String {
+    let failed: Vec<String> = names
+        .iter()
+        .filter_map(|name| one(name).err().map(|e| format!("{name}: {}", e.trim())))
+        .collect();
+    let ok = names.len() - failed.len();
+    if failed.is_empty() {
+        format!("{done} {ok}")
+    } else {
+        format!("{done} {ok} of {}; not done: {}", names.len(), failed.join("; "))
+    }
+}
+
+/// The `n` of `stash@{n}`, to drop several stashes from the last one (each drop renumbers the
+/// stashes after it).
+fn stash_index(stash_ref: &str) -> usize {
+    stash_ref
+        .strip_prefix("stash@{")
+        .and_then(|rest| rest.strip_suffix('}'))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
 }
 
 /// Runs a confirmed destructive action and returns the status message to show.
@@ -10072,6 +10308,28 @@ fn run_destructive(action: &DestructiveAction, repo_root: &str) -> String {
             Ok(()) => "Cleared all stashes".to_string(),
             Err(e) => format!("Clear stashes failed: {}", e),
         },
+        DestructiveAction::DropStashes { stash_refs } => {
+            let mut refs = stash_refs.clone();
+            refs.sort_by_key(|r| std::cmp::Reverse(stash_index(r)));
+            run_each(&refs, "Dropped stashes:", |r| stash_drop(repo_root, r).map_err(|e| e.to_string()))
+        }
+        DestructiveAction::DeleteBranches { names } => run_each(names, "Deleted branches:", |name| {
+            delete_branch(repo_root, name, false).map_err(|e| e.to_string())
+        }),
+        DestructiveAction::DeleteTags { names } if names.len() == 1 => match delete_tag(repo_root, &names[0]) {
+            Ok(()) => format!("Deleted tag '{}'", names[0]),
+            Err(e) => format!("Failed to delete tag '{}': {e}", names[0]),
+        },
+        DestructiveAction::DeleteTags { names } => run_each(names, "Deleted tags:", |name| {
+            delete_tag(repo_root, name).map_err(|e| e.to_string())
+        }),
+        DestructiveAction::DeleteRemoteBranches { names } if names.len() == 1 => match delete_remote_branch(repo_root, &names[0]) {
+            Ok(()) => format!("Deleted remote branch '{}'", names[0]),
+            Err(e) => format!("Failed to delete remote branch '{}': {e}", names[0]),
+        },
+        DestructiveAction::DeleteRemoteBranches { names } => run_each(names, "Deleted remote branches:", |name| {
+            delete_remote_branch(repo_root, name).map_err(|e| e.to_string())
+        }),
     }
 }
 
@@ -10106,7 +10364,13 @@ fn render_prompt_modal(
                 DestructiveAction::DiscardHunkPatch { .. } => "Discard Hunk",
                 DestructiveAction::HardReset { .. } => "Hard Reset",
                 DestructiveAction::DropStash { .. } => "Drop Stash",
+                DestructiveAction::DropStashes { .. } => "Drop Stashes",
                 DestructiveAction::ClearStashes => "Clear All Stashes",
+                DestructiveAction::DeleteBranches { .. } => "Delete Branches",
+                DestructiveAction::DeleteTags { names } if names.len() == 1 => "Delete Tag",
+                DestructiveAction::DeleteTags { .. } => "Delete Tags",
+                DestructiveAction::DeleteRemoteBranches { names } if names.len() == 1 => "Delete Remote Branch",
+                DestructiveAction::DeleteRemoteBranches { .. } => "Delete Remote Branches",
             },
             PromptModal::LocallyIgnoredFiles { .. } => "Locally Ignored Files (update-index)",
             PromptModal::CommitDropAction { .. } => "Combine Commits (Squash / Fixup)",
@@ -10877,12 +11141,16 @@ Commits on your local branches will not be affected."
                                 let path = request.path;
                                 worktree_add(root, &path, &request.reference, request.new_branch.as_deref())
                                     .map_err(|e| format!("Could not create the worktree: {e}"))?;
+                                // Before the submodules, so a failure there still has them.
+                                let brought = worktree_bring_files(&request.main_root, &path, &request.copy_files, &request.link_folders)
+                                    .map_err(|e| format!("Created the worktree at '{path}', but {e}"))?;
+                                let brought = if brought.is_empty() { String::new() } else { format!("; {brought}") };
                                 if !request.init_submodules {
-                                    return Ok(format!("Created worktree at '{path}'"));
+                                    return Ok(format!("Created worktree at '{path}'{brought}"));
                                 }
                                 match worktree_update_submodules(&path) {
-                                    Ok(true) => Ok(format!("Created worktree at '{path}' with its submodules")),
-                                    Ok(false) => Ok(format!("Created worktree at '{path}'")),
+                                    Ok(true) => Ok(format!("Created worktree at '{path}' with its submodules{brought}")),
+                                    Ok(false) => Ok(format!("Created worktree at '{path}'{brought}")),
                                     // The failure first: the status bar cuts long messages.
                                     Err(e) => Err(format!("Submodules failed in the new worktree at '{path}': {e}")),
                                 }
@@ -11368,7 +11636,7 @@ Commits on your local branches will not be affected."
                                     let name = name.clone();
                                     *run = DialogRun::job(queue(format!("Deleting remote branch '{name}'"), None, move |root| {
                                         delete_remote_branch(root, &name)
-                                            .map(|_| format!("Deleted remote branch '{name}' from origin"))
+                                            .map(|_| format!("Deleted remote branch '{name}'"))
                                             .map_err(|e| format!("Failed to delete remote branch: {e}"))
                                     }));
                                     close = true;
@@ -12849,6 +13117,97 @@ fn commit_match_rank(c: &Row, query: &str) -> Option<(u8, usize)> {
     None
 }
 
+/// One choice of the Compare tab's revision picker.
+struct RefChoice {
+    group: &'static str,
+    icon: Codicon,
+    color: egui::Color32,
+    label: String,
+    /// What picking it puts in the field.
+    value: String,
+}
+
+/// The picker's choices matching `query`, best first within each group: what was typed, tags,
+/// local and remote branches, stashes and commits.
+fn ref_choices(query: &str, typed: &str, repo: Option<&RepoState>) -> Vec<RefChoice> {
+    let mut choices = Vec::new();
+    let working_tree = ctrlgit_core::ops::WORKING_TREE;
+    if typed != working_tree && (query.is_empty() || working_tree.to_lowercase().contains(query)) {
+        choices.push(RefChoice {
+            group: "Working Tree",
+            icon: Codicon::Edit,
+            color: warning(),
+            label: "Working Tree (the files on disk, uncommitted changes included)".to_string(),
+            value: working_tree.to_string(),
+        });
+    }
+    if !query.is_empty() {
+        choices.push(RefChoice {
+            group: "",
+            icon: Codicon::Check,
+            color: success(),
+            label: format!("Use: \"{}\"", typed),
+            value: typed.to_string(),
+        });
+    }
+    let Some(repo) = repo else { return choices };
+    let mut push_refs = |group: &'static str, icon: Codicon, color: egui::Color32, names: Vec<&str>| {
+        let mut ranked: Vec<(&str, (u8, usize))> =
+            names.into_iter().filter_map(|name| ref_match_rank(name, query).map(|rank| (name, rank))).collect();
+        ranked.sort_by(|(a, ra), (b, rb)| ra.cmp(rb).then_with(|| a.cmp(b)));
+        choices.extend(ranked.into_iter().map(|(name, _)| RefChoice {
+            group,
+            icon,
+            color,
+            label: name.to_string(),
+            value: name.to_string(),
+        }));
+    };
+    push_refs("Tags", Codicon::Tag, warning(), repo.tags.iter().map(|t| t.name.as_str()).collect());
+    push_refs("Local Branches", Codicon::GitBranch, accent(), repo.branches.iter().map(|b| b.name.as_str()).collect());
+    push_refs("Remote Branches", Codicon::Cloud, info(), repo.remote_branches.iter().map(|b| b.name.as_str()).collect());
+    let stashes = repo.stashes.iter().filter(|st| {
+        query.is_empty() || st.r#ref.to_lowercase().contains(query) || st.message.to_lowercase().contains(query)
+    });
+    choices.extend(stashes.map(|st| RefChoice {
+        group: "Stashes",
+        icon: Codicon::Stash,
+        color: accent(),
+        label: format!("{}  {}", st.r#ref, st.message),
+        value: st.r#ref.clone(),
+    }));
+    let mut commits: Vec<(&Row, (u8, usize))> = if query.is_empty() {
+        repo.rows.iter().filter(|r| !is_virtual_row(r)).take(25).map(|r| (r, (3, 0))).collect()
+    } else {
+        repo.rows
+            .iter()
+            .filter(|r| !is_virtual_row(r))
+            .filter_map(|c| commit_match_rank(c, query).map(|rank| (c, rank)))
+            .take(60)
+            .collect()
+    };
+    commits.sort_by(|(_, ra), (_, rb)| ra.cmp(rb));
+    choices.extend(commits.into_iter().map(|(c, _)| {
+        let short = &c.hash[..7.min(c.hash.len())];
+        RefChoice {
+            group: "Commits",
+            icon: Codicon::GitCommit,
+            color: text_muted(),
+            label: format!("{} {}", short, c.subject),
+            value: short.to_string(),
+        }
+    }));
+    choices
+}
+
+/// Rows of the graph that are not commits (the working tree's changes).
+fn is_virtual_row(row: &Row) -> bool {
+    row.hash == "WORKTREE" || row.hash.len() < 7
+}
+
+/// A revision field of the Compare tab with its list of references, filtered as it is typed:
+/// Up/Down move through the list, Enter picks (what was typed, unless a row was moved to),
+/// Esc closes it. Returns whether a revision was committed to.
 fn render_ref_picker(
     ui: &mut egui::Ui,
     id_source: &str,
@@ -12859,10 +13218,14 @@ fn render_ref_picker(
     let mut changed = false;
     let field_w = 230.0;
 
-    let current_icon = if selected.contains('/') {
-        Codicon::Cloud
-    } else if repo.map_or(false, |r| r.tags.iter().any(|t| &t.name == selected)) {
+    let current_icon = if selected == ctrlgit_core::ops::WORKING_TREE {
+        Codicon::Edit
+    } else if repo.is_some_and(|r| r.tags.iter().any(|t| &t.name == selected)) {
         Codicon::Tag
+    } else if repo.is_some_and(|r| r.remote_branches.iter().any(|b| &b.name == selected)) {
+        Codicon::Cloud
+    } else if selected.starts_with("stash@{") {
+        Codicon::Stash
     } else if selected.chars().all(|c| c.is_ascii_hexdigit()) && selected.len() >= 4 {
         Codicon::GitCommit
     } else {
@@ -12871,28 +13234,58 @@ fn render_ref_picker(
 
     let start_pos = ui.cursor().min;
     let edit_id = ui.make_persistent_id(id_source);
+    // The row moved to with the keyboard, if any.
+    let highlight_id = edit_id.with("highlight");
+    let mut highlight: Option<usize> = ui.data(|d| d.get_temp(highlight_id)).flatten();
+    let s_query = selected.trim().to_lowercase();
+    let choices = if *is_open { ref_choices(&s_query, selected.trim(), repo) } else { Vec::new() };
+    let mut moved = false;
 
     ui.horizontal(|ui| {
         let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
         paint_codicon(ui.painter(), icon_rect, current_icon, accent());
 
+        let has_focus = ui.memory(|m| m.has_focus(edit_id));
+        if has_focus && *is_open && !choices.is_empty() {
+            let (down, up) = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                )
+            });
+            if down {
+                // The first move goes to the first reference, past "Use: <typed>".
+                let first = usize::from(choices.len() > 1 && choices[0].group.is_empty());
+                highlight = Some(highlight.map_or(first, |h| (h + 1).min(choices.len() - 1)));
+                moved = true;
+            } else if up {
+                highlight = highlight.and_then(|h| h.checked_sub(1));
+                moved = true;
+            }
+        }
+
         let text_resp = ui.add(
             egui::TextEdit::singleline(selected)
                 .id(edit_id)
                 .desired_width(field_w - 40.0)
-                .hint_text("Search or enter ref/SHA..."),
+                .hint_text("Branch, tag, stash or SHA..."),
         );
 
+        // Typing only filters the list: the comparison runs on Enter, a pick or leaving the field.
         if text_resp.changed() {
             *is_open = true;
-            changed = true;
+            highlight = None;
         }
 
         if text_resp.gained_focus() {
             *is_open = true;
+            highlight = None;
         }
 
         if text_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if let Some(choice) = highlight.and_then(|h| choices.get(h)) {
+                *selected = choice.value.clone();
+            }
             *is_open = false;
             changed = true;
         }
@@ -12912,17 +13305,31 @@ fn render_ref_picker(
             },
             text_muted(),
         );
-        if toggle_resp.clicked() {
+        if toggle_resp.on_hover_text("Branches, Tags, Stashes and Commits").clicked() {
             *is_open = !*is_open;
+            if *is_open {
+                ui.memory_mut(|m| m.request_focus(edit_id));
+            }
         }
     });
-
-    let s_query = selected.trim().to_lowercase();
 
     if *is_open {
         let popup_pos = start_pos + vec2(0.0, 26.0);
         let popup_width = 380.0;
         let popup_id = ui.make_persistent_id(format!("{}_popup", id_source));
+        let row_h = ui_px(20.0);
+        let header_h = ui_px(18.0);
+        let mut groups = 0;
+        let mut last_group = None;
+        for choice in &choices {
+            if !choice.group.is_empty() && last_group != Some(choice.group) {
+                groups += 1;
+            }
+            last_group = Some(choice.group);
+        }
+        // An area keeps the size it had: tell it the size of what it shows now.
+        let content_h = (choices.len() as f32 * row_h + groups as f32 * header_h).max(row_h);
+        let list_h = content_h.min(340.0);
 
         let area_resp = egui::Area::new(popup_id)
             .order(egui::Order::Foreground)
@@ -12941,393 +13348,64 @@ fn render_ref_picker(
                     .inner_margin(egui::Margin::same(6))
                     .show(ui, |ui| {
                         ui.set_width(popup_width);
+                        ui.set_min_height(list_h);
 
                         egui::ScrollArea::vertical()
                             .max_height(340.0)
+                            .min_scrolled_height(list_h)
                             .id_salt(format!("{}_scroll", id_source))
                             .show(ui, |ui| {
-                                let mut any_item = false;
-
-                                // Custom entered option
-                                if !s_query.is_empty() {
-                                    let (row_r, resp) = ui.allocate_exact_size(
-                                        vec2(ui.available_width(), ui_px(22.0)),
-                                        Sense::click(),
-                                    );
-                                    if resp.hovered() {
-                                        ui.painter().rect_filled(
-                                            row_r,
-                                            CornerRadius::same(2),
-                                            bg_hover(),
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                let mut last_group = None;
+                                for (idx, choice) in choices.iter().enumerate() {
+                                    if !choice.group.is_empty() && last_group != Some(choice.group) {
+                                        let count = choices.iter().filter(|c| c.group == choice.group).count();
+                                        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), header_h), Sense::hover());
+                                        ui.painter().text(
+                                            pos2(rect.left() + 2.0, rect.center().y + 1.0),
+                                            Align2::LEFT_CENTER,
+                                            format!("{} ({})", choice.group, count),
+                                            font_small(),
+                                            text_dim(),
                                         );
+                                    }
+                                    last_group = Some(choice.group);
+                                    // "Use: <typed>" is always what was typed: not marked as picked.
+                                    let is_curr = !choice.group.is_empty() && selected.as_str() == choice.value.as_str();
+                                    let is_highlighted = highlight == Some(idx);
+                                    let (row_r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                                    if is_highlighted {
+                                        ui.painter().rect_filled(row_r, CornerRadius::same(2), bg_selected());
+                                        ui.painter().rect_stroke(row_r, CornerRadius::same(2), Stroke::new(1.0, accent()), egui::StrokeKind::Inside);
+                                        if moved {
+                                            resp.scroll_to_me(None);
+                                        }
+                                    } else if is_curr {
+                                        ui.painter().rect_filled(row_r, CornerRadius::same(2), bg_selected());
+                                    } else if resp.hovered() {
+                                        ui.painter().rect_filled(row_r, CornerRadius::same(2), bg_hover());
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                     }
-                                    let ic_r = Rect::from_min_size(
-                                        pos2(row_r.left() + 4.0, row_r.center().y - 6.0),
-                                        vec2(12.0, 12.0),
-                                    );
-                                    paint_codicon(
-                                        ui.painter(),
-                                        ic_r,
-                                        Codicon::Check,
-                                        success(),
-                                    );
-                                    ui.painter().text(
-                                        pos2(ic_r.right() + 6.0, row_r.center().y),
-                                        Align2::LEFT_CENTER,
-                                        format!("Use: \"{}\"", selected.trim()),
-                                        font_body(),
-                                        accent(),
-                                    );
+                                    let ic_r = Rect::from_min_size(pos2(row_r.left() + 4.0, row_r.center().y - 6.0), vec2(12.0, 12.0));
+                                    paint_codicon(ui.painter(), ic_r, choice.icon, choice.color);
+                                    let text_left = ic_r.right() + 6.0;
+                                    let clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(text_left, row_r.top()), row_r.max));
+                                    let font = if choice.group == "Commits" || choice.group == "Stashes" { font_small() } else { font_body() };
+                                    let color = if choice.group.is_empty() {
+                                        accent()
+                                    } else if is_curr || is_highlighted {
+                                        text_bright()
+                                    } else {
+                                        text_primary()
+                                    };
+                                    clip.text(pos2(text_left, row_r.center().y), Align2::LEFT_CENTER, &choice.label, font, color);
                                     if resp.clicked() {
+                                        *selected = choice.value.clone();
                                         *is_open = false;
                                         changed = true;
                                     }
-                                    any_item = true;
                                 }
-
-                                if let Some(repo) = repo {
-                                    // Tags (first priority in compare selection)
-                                    let mut matching_tags: Vec<(
-                                        &ctrlgit_core::types::NamedRef,
-                                        (u8, usize),
-                                    )> = repo
-                                        .tags
-                                        .iter()
-                                        .filter_map(|t| {
-                                            ref_match_rank(&t.name, &s_query).map(|rank| (t, rank))
-                                        })
-                                        .collect();
-                                    matching_tags.sort_by(|(a, ra), (b, rb)| {
-                                        ra.cmp(rb).then_with(|| a.name.cmp(&b.name))
-                                    });
-
-                                    if !matching_tags.is_empty() {
-                                        ui.add_space(2.0);
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "Tags ({})",
-                                                matching_tags.len()
-                                            ))
-                                            .font(font_small())
-                                            .color(text_dim())
-                                            .strong(),
-                                        );
-                                        for (t, _) in matching_tags {
-                                            any_item = true;
-                                            let is_curr = selected.as_str() == t.name.as_str();
-                                            let (row_r, resp) = ui.allocate_exact_size(
-                                                vec2(ui.available_width(), ui_px(20.0)),
-                                                Sense::click(),
-                                            );
-                                            if is_curr {
-                                                ui.painter().rect_filled(
-                                                    row_r,
-                                                    CornerRadius::same(2),
-                                                    bg_selected(),
-                                                );
-                                            } else if resp.hovered() {
-                                                ui.painter().rect_filled(
-                                                    row_r,
-                                                    CornerRadius::same(2),
-                                                    bg_hover(),
-                                                );
-                                                ui.ctx().set_cursor_icon(
-                                                    egui::CursorIcon::PointingHand,
-                                                );
-                                            }
-                                            let ic_r = Rect::from_min_size(
-                                                pos2(row_r.left() + 4.0, row_r.center().y - 6.0),
-                                                vec2(12.0, 12.0),
-                                            );
-                                            paint_codicon(
-                                                ui.painter(),
-                                                ic_r,
-                                                Codicon::Tag,
-                                                warning(),
-                                            );
-                                            let text_clip =
-                                                ui.painter().with_clip_rect(Rect::from_min_max(
-                                                    pos2(ic_r.right() + 6.0, row_r.top()),
-                                                    row_r.max,
-                                                ));
-                                            text_clip.text(
-                                                pos2(ic_r.right() + 6.0, row_r.center().y),
-                                                Align2::LEFT_CENTER,
-                                                &t.name,
-                                                font_body(),
-                                                if is_curr {
-                                                    text_bright()
-                                                } else {
-                                                    text_primary()
-                                                },
-                                            );
-                                            if resp.clicked() {
-                                                *selected = t.name.clone();
-                                                *is_open = false;
-                                                changed = true;
-                                            }
-                                        }
-                                    }
-
-                                    // Local branches
-                                    let mut matching_local: Vec<(
-                                        &ctrlgit_core::types::Branch,
-                                        (u8, usize),
-                                    )> = repo
-                                        .branches
-                                        .iter()
-                                        .filter_map(|b| {
-                                            ref_match_rank(&b.name, &s_query).map(|rank| (b, rank))
-                                        })
-                                        .collect();
-                                    matching_local.sort_by(|(a, ra), (b, rb)| {
-                                        ra.cmp(rb).then_with(|| a.name.cmp(&b.name))
-                                    });
-
-                                    if !matching_local.is_empty() {
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "Local Branches ({})",
-                                                matching_local.len()
-                                            ))
-                                            .font(font_small())
-                                            .color(text_dim())
-                                            .strong(),
-                                        );
-                                        for (b, _) in matching_local {
-                                            any_item = true;
-                                            let is_curr = selected.as_str() == b.name.as_str();
-                                            let (row_r, resp) = ui.allocate_exact_size(
-                                                vec2(ui.available_width(), ui_px(20.0)),
-                                                Sense::click(),
-                                            );
-                                            if is_curr {
-                                                ui.painter().rect_filled(
-                                                    row_r,
-                                                    CornerRadius::same(2),
-                                                    bg_selected(),
-                                                );
-                                            } else if resp.hovered() {
-                                                ui.painter().rect_filled(
-                                                    row_r,
-                                                    CornerRadius::same(2),
-                                                    bg_hover(),
-                                                );
-                                                ui.ctx().set_cursor_icon(
-                                                    egui::CursorIcon::PointingHand,
-                                                );
-                                            }
-                                            let ic_r = Rect::from_min_size(
-                                                pos2(row_r.left() + 4.0, row_r.center().y - 6.0),
-                                                vec2(12.0, 12.0),
-                                            );
-                                            paint_codicon(
-                                                ui.painter(),
-                                                ic_r,
-                                                Codicon::GitBranch,
-                                                accent(),
-                                            );
-                                            let text_clip =
-                                                ui.painter().with_clip_rect(Rect::from_min_max(
-                                                    pos2(ic_r.right() + 6.0, row_r.top()),
-                                                    row_r.max,
-                                                ));
-                                            text_clip.text(
-                                                pos2(ic_r.right() + 6.0, row_r.center().y),
-                                                Align2::LEFT_CENTER,
-                                                &b.name,
-                                                font_body(),
-                                                if is_curr {
-                                                    text_bright()
-                                                } else {
-                                                    text_primary()
-                                                },
-                                            );
-                                            if resp.clicked() {
-                                                *selected = b.name.clone();
-                                                *is_open = false;
-                                                changed = true;
-                                            }
-                                        }
-                                    }
-
-                                    // Remote branches
-                                    let mut matching_remote: Vec<(
-                                        &ctrlgit_core::types::NamedRef,
-                                        (u8, usize),
-                                    )> = repo
-                                        .remote_branches
-                                        .iter()
-                                        .filter_map(|b| {
-                                            ref_match_rank(&b.name, &s_query).map(|rank| (b, rank))
-                                        })
-                                        .collect();
-                                    matching_remote.sort_by(|(a, ra), (b, rb)| {
-                                        ra.cmp(rb).then_with(|| a.name.cmp(&b.name))
-                                    });
-
-                                    if !matching_remote.is_empty() {
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "Remote Branches ({})",
-                                                matching_remote.len()
-                                            ))
-                                            .font(font_small())
-                                            .color(text_dim())
-                                            .strong(),
-                                        );
-                                        for (b, _) in matching_remote {
-                                            any_item = true;
-                                            let is_curr = selected.as_str() == b.name.as_str();
-                                            let (row_r, resp) = ui.allocate_exact_size(
-                                                vec2(ui.available_width(), ui_px(20.0)),
-                                                Sense::click(),
-                                            );
-                                            if is_curr {
-                                                ui.painter().rect_filled(
-                                                    row_r,
-                                                    CornerRadius::same(2),
-                                                    bg_selected(),
-                                                );
-                                            } else if resp.hovered() {
-                                                ui.painter().rect_filled(
-                                                    row_r,
-                                                    CornerRadius::same(2),
-                                                    bg_hover(),
-                                                );
-                                                ui.ctx().set_cursor_icon(
-                                                    egui::CursorIcon::PointingHand,
-                                                );
-                                            }
-                                            let ic_r = Rect::from_min_size(
-                                                pos2(row_r.left() + 4.0, row_r.center().y - 6.0),
-                                                vec2(12.0, 12.0),
-                                            );
-                                            paint_codicon(
-                                                ui.painter(),
-                                                ic_r,
-                                                Codicon::Cloud,
-                                                info(),
-                                            );
-                                            let text_clip =
-                                                ui.painter().with_clip_rect(Rect::from_min_max(
-                                                    pos2(ic_r.right() + 6.0, row_r.top()),
-                                                    row_r.max,
-                                                ));
-                                            text_clip.text(
-                                                pos2(ic_r.right() + 6.0, row_r.center().y),
-                                                Align2::LEFT_CENTER,
-                                                &b.name,
-                                                font_body(),
-                                                if is_curr {
-                                                    text_bright()
-                                                } else {
-                                                    text_primary()
-                                                },
-                                            );
-                                            if resp.clicked() {
-                                                *selected = b.name.clone();
-                                                *is_open = false;
-                                                changed = true;
-                                            }
-                                        }
-                                    }
-
-                                    // Commits
-                                    let mut matching_commits: Vec<(
-                                        &ctrlgit_core::types::Row,
-                                        (u8, usize),
-                                    )> = if s_query.is_empty() {
-                                        repo.rows.iter().take(25).map(|r| (r, (3, 0))).collect()
-                                    } else {
-                                        repo.rows
-                                            .iter()
-                                            .filter_map(|c| {
-                                                commit_match_rank(c, &s_query).map(|rank| (c, rank))
-                                            })
-                                            .take(60)
-                                            .collect()
-                                    };
-                                    if !s_query.is_empty() {
-                                        matching_commits.sort_by(|(_, ra), (_, rb)| ra.cmp(rb));
-                                    }
-
-                                    if !matching_commits.is_empty() {
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "Commits ({})",
-                                                matching_commits.len()
-                                            ))
-                                            .font(font_small())
-                                            .color(text_dim())
-                                            .strong(),
-                                        );
-                                        for (c, _) in matching_commits {
-                                            any_item = true;
-                                            let short_sha = &c.hash[..7.min(c.hash.len())];
-                                            let is_curr = selected.as_str() == c.hash.as_str()
-                                                || selected.as_str() == short_sha;
-                                            let (row_r, resp) = ui.allocate_exact_size(
-                                                vec2(ui.available_width(), ui_px(20.0)),
-                                                Sense::click(),
-                                            );
-                                            if is_curr {
-                                                ui.painter().rect_filled(
-                                                    row_r,
-                                                    CornerRadius::same(2),
-                                                    bg_selected(),
-                                                );
-                                            } else if resp.hovered() {
-                                                ui.painter().rect_filled(
-                                                    row_r,
-                                                    CornerRadius::same(2),
-                                                    bg_hover(),
-                                                );
-                                                ui.ctx().set_cursor_icon(
-                                                    egui::CursorIcon::PointingHand,
-                                                );
-                                            }
-                                            let ic_r = Rect::from_min_size(
-                                                pos2(row_r.left() + 4.0, row_r.center().y - 6.0),
-                                                vec2(12.0, 12.0),
-                                            );
-                                            paint_codicon(
-                                                ui.painter(),
-                                                ic_r,
-                                                Codicon::GitCommit,
-                                                text_muted(),
-                                            );
-                                            let label_text = format!("{} {}", short_sha, c.subject);
-                                            let clip_text =
-                                                ui.painter().with_clip_rect(Rect::from_min_max(
-                                                    pos2(ic_r.right() + 6.0, row_r.top()),
-                                                    row_r.max,
-                                                ));
-                                            clip_text.text(
-                                                pos2(ic_r.right() + 6.0, row_r.center().y),
-                                                Align2::LEFT_CENTER,
-                                                label_text,
-                                                font_small(),
-                                                if is_curr {
-                                                    text_bright()
-                                                } else {
-                                                    text_primary()
-                                                },
-                                            );
-                                            if resp.clicked() {
-                                                *selected = short_sha.to_string();
-                                                *is_open = false;
-                                                changed = true;
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if !any_item {
+                                if choices.is_empty() {
                                     ui.label(
                                         egui::RichText::new("No matching references")
                                             .font(font_small())
@@ -13354,6 +13432,10 @@ fn render_ref_picker(
             }
         }
     }
+    if changed || !*is_open {
+        highlight = None;
+    }
+    ui.data_mut(|d| d.insert_temp(highlight_id, highlight));
 
     changed
 }

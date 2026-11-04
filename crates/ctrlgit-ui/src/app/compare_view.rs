@@ -362,7 +362,7 @@ pub(super) struct FileList {
     epoch: u64,
     filter: String,
     matched: Vec<usize>,
-    tree: BTreeMap<String, TreeNode>,
+    tree: crate::inspector::file_tree::FileTree,
     rows: Option<Vec<ListRow>>,
 }
 
@@ -387,7 +387,7 @@ impl FileList {
     /// The tree's rows with the folders in `closed` folded.
     fn tree_rows(&mut self, index: &HashMap<String, usize>, closed: &HashSet<String>) -> &[ListRow] {
         fn walk(
-            nodes: &BTreeMap<String, TreeNode>,
+            nodes: &crate::inspector::file_tree::FileTree,
             depth: usize,
             index: &HashMap<String, usize>,
             closed: &HashSet<String>,
@@ -439,6 +439,7 @@ impl CtrlGitApp {
         self.compare_last_key = Some((self.compare_base.clone(), self.compare_target.clone()));
         self.compare_epoch += 1;
         self.compare_files_loading = true;
+        self.compare_error = None;
         self.clear_compare_diffs();
         let epoch = self.compare_epoch;
         let tx = self.compare_tx.clone();
@@ -448,9 +449,16 @@ impl CtrlGitApp {
         let spawned = std::thread::Builder::new()
             .name("ctrlgit-compare".into())
             .spawn(move || {
-                // A side that doesn't resolve is left to `git diff`, which says why.
-                let base = resolve_commit(&root, &base).unwrap_or(base);
-                let target = resolve_commit(&root, &target).unwrap_or(target);
+                // A side that doesn't resolve is left to `git diff`, which says why; the working
+                // tree is no commit.
+                let resolve = |rev: String| {
+                    if rev == ctrlgit_core::ops::WORKING_TREE {
+                        rev
+                    } else {
+                        resolve_commit(&root, &rev).unwrap_or(rev)
+                    }
+                };
+                let (base, target) = (resolve(base), resolve(target));
                 let result = get_compare_files(&root, &base, &target)
                     .map(|files| (base, target, files))
                     .map_err(|e| e.to_string());
@@ -532,26 +540,85 @@ impl CtrlGitApp {
         if let Some(&idx) = self.compare_index.get(&file.path) {
             self.compare_stream.jump = Some(idx);
         }
+        // In the edit mode the file stepped or clicked to is the one edited.
+        if self.compare_editing.is_some() {
+            self.compare_edit(file.path.clone());
+        }
     }
 
-    /// Brings the next (`forward`) or previous file of the stream to the top, wrapping around
-    /// at the ends. It steps from the selected file while it is in view, else from the file at
-    /// the top of the view.
+    /// The files in the order the changed files list shows them: only the ones its filter
+    /// matches and, in tree mode, outside folded folders.
+    fn compare_list_order(&mut self) -> Vec<usize> {
+        let tree = self.inspector_state.tree_mode;
+        match self.compare_list.as_mut() {
+            None => (0..self.compare_files.len()).collect(),
+            Some(list) if tree => list
+                .tree_rows(&self.compare_index, &self.compare_closed_folders)
+                .iter()
+                .filter_map(|row| match row {
+                    ListRow::File { idx, .. } => Some(*idx),
+                    ListRow::Folder { .. } => None,
+                })
+                .collect(),
+            Some(list) => list.matched.clone(),
+        }
+    }
+
+    /// Brings the next (`forward`) or previous file of the list to the top of the stream,
+    /// wrapping around at the ends, and keeps it in view in the list. It steps from the
+    /// selected file while it is in view (or edited), else from the file at the top of the view.
     pub(super) fn compare_step_file(&mut self, forward: bool) {
         let count = self.compare_files.len();
-        if count == 0 {
+        let order = self.compare_list_order();
+        if count == 0 || order.is_empty() {
             return;
         }
         let shown = self.compare_stream.shown.clone();
+        let editing = self.compare_editing.is_some();
         let current = self
             .compare_selected_file
             .as_ref()
             .and_then(|file| self.compare_index.get(&file.path).copied())
-            .filter(|idx| shown.contains(idx))
+            .filter(|idx| editing || shown.contains(idx))
             .unwrap_or(shown.start.min(count - 1));
-        let next = if forward { (current + 1) % count } else { (current + count - 1) % count };
+        let last = order.len() - 1;
+        let next = match order.iter().position(|&idx| idx == current) {
+            Some(pos) if forward => order[if pos == last { 0 } else { pos + 1 }],
+            Some(pos) => order[if pos == 0 { last } else { pos - 1 }],
+            // Not in the list (filtered out or folded): the nearest one that is.
+            None if forward => order.iter().copied().find(|&idx| idx > current).unwrap_or(order[0]),
+            None => order.iter().copied().rev().find(|&idx| idx < current).unwrap_or(order[last]),
+        };
         let file = self.compare_files[next].clone();
         self.compare_jump_to(&file);
+        self.compare_list_reveal = true;
+    }
+
+    /// Edits `path` in the working tree in place of the stream (the edit mode), at its first
+    /// change when its diff has been read.
+    pub(crate) fn compare_edit(&mut self, path: String) {
+        if let Some(file) = self.compare_index.get(&path).map(|&idx| self.compare_files[idx].clone()) {
+            self.compare_selected_file = Some(file);
+        }
+        let first_change = self
+            .compare_diff_cache
+            .get(&path)
+            .and_then(|diff| first_new_line(diff));
+        match self.editors.get_mut(&path) {
+            Some(editor) => {
+                editor.reload_if_clean(&self.repo_root);
+                if first_change.is_some() && self.compare_editing.as_deref() != Some(path.as_str()) {
+                    editor.pending_scroll_line = first_change;
+                }
+            }
+            None => {
+                if let Ok(mut editor) = CodeEditor::open(&self.repo_root, &path) {
+                    editor.pending_scroll_line = first_change;
+                    self.editors.insert(path.clone(), editor);
+                }
+            }
+        }
+        self.compare_editing = Some(path);
     }
 
     pub(super) fn receive_compare(&mut self, message: CompareMessage) {
@@ -566,10 +633,13 @@ impl CtrlGitApp {
                 }
                 self.compare_files_loading = false;
                 self.compare_list = None;
+                self.compare_editing = None;
                 self.compare_collapsed_files.clear();
                 self.compare_closed_folders.clear();
                 match result {
-                    Ok((base, target, files)) => {
+                    Ok((base, target, mut files)) => {
+                        // The stream, the list and the arrow keys all go in the tree's order.
+                        ctrlgit_core::types::sort_files_naturally(&mut files);
                         self.compare_revs = Some((base, target));
                         self.compare_index = files
                             .iter()
@@ -582,12 +652,12 @@ impl CtrlGitApp {
                     }
                     Err(e) => {
                         self.set_status(format!("Compare failed: {}", e));
+                        self.compare_error = Some(e);
                         self.compare_revs = None;
                         self.compare_files.clear();
                         self.compare_index.clear();
                         self.compare_stream = Stream::default();
                         self.compare_selected_file = None;
-                        self.compare_diff = None;
                     }
                 }
             }
@@ -659,11 +729,20 @@ impl CtrlGitApp {
         let mut run_compare = false;
 
         let typing = ui.ctx().egui_wants_keyboard_input() || ui.ctx().text_edit_focused();
-        if !typing && self.prompt_modal.is_none() && !self.command_palette.is_open && !egui::Popup::is_any_open(ui.ctx()) {
+        let editing = self.compare_editing.is_some();
+        if (!typing || editing)
+            && self.prompt_modal.is_none()
+            && !self.command_palette.is_open
+            && !egui::Popup::is_any_open(ui.ctx())
+        {
+            // Editing, the plain arrows move the caret: Alt+arrows step through the files.
+            let plain = !typing && !editing;
             let (step_up, step_down) = ui.input(|i| {
+                let alt = i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.command && !i.modifiers.shift;
+                let wanted = (plain && i.modifiers.is_none()) || alt;
                 (
-                    (i.modifiers.is_none() || i.modifiers.alt) && i.key_pressed(egui::Key::ArrowUp),
-                    (i.modifiers.is_none() || i.modifiers.alt) && i.key_pressed(egui::Key::ArrowDown),
+                    wanted && i.key_pressed(egui::Key::ArrowUp),
+                    wanted && i.key_pressed(egui::Key::ArrowDown),
                 )
             });
             if step_down {
@@ -673,8 +752,14 @@ impl CtrlGitApp {
             }
         }
 
+        // Revisions set from elsewhere (a menu, a drop) are compared as the tab is shown; typed
+        // ones once Enter is pressed, an entry is picked or the field is left, not per key.
         let current_key = (self.compare_base.clone(), self.compare_target.clone());
-        if self.compare_last_key.as_ref() != Some(&current_key) {
+        if self.compare_last_key.as_ref() != Some(&current_key)
+            && !typing
+            && !self.compare_base_open
+            && !self.compare_target_open
+        {
             run_compare = true;
         }
 
@@ -752,6 +837,44 @@ impl CtrlGitApp {
                 ui.centered_and_justified(|ui| {
                     ui.spinner();
                 });
+            } else if let Some(error) = self.compare_error.clone() {
+                // The revisions compared, not the ones being typed.
+                let (base, target) = self.compare_last_key.clone().unwrap_or_default();
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| {
+                    let (icon_rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                    paint_codicon(ui.painter(), icon_rect, Codicon::Warning, warning());
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Could not compare '{}' with '{}'",
+                            base, target
+                        ))
+                        .font(font_heading())
+                        .color(text_bright()),
+                    );
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(error.trim())
+                                .font(font_code())
+                                .color(text_muted()),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "Pick a branch, tag or commit in From and To, or type a revision such as HEAD~2.",
+                        )
+                        .font(font_body())
+                        .color(text_dim()),
+                    );
+                    ui.add_space(12.0);
+                    if codicon_button(ui, Codicon::GitCompare, "Try Again").clicked() {
+                        self.start_compare();
+                    }
+                });
             } else if self.compare_files.is_empty() {
                 ui.centered_and_justified(|ui| {
                     ui.vertical_centered(|ui| {
@@ -788,10 +911,13 @@ impl CtrlGitApp {
 
                 ui.horizontal(|ui| {
                     ui.allocate_ui(vec2(center_w, total_h), |center_ui| {
-                        center_ui.vertical(|ui| {
-                            self.render_compare_actions(ui);
-                            ui.separator();
-                            self.render_compare_stream(ui);
+                        center_ui.vertical(|ui| match self.compare_editing.clone() {
+                            Some(path) => self.render_compare_editor(ui, &path),
+                            None => {
+                                self.render_compare_actions(ui);
+                                ui.separator();
+                                self.render_compare_stream(ui);
+                            }
                         });
                     });
 
@@ -871,8 +997,16 @@ impl CtrlGitApp {
                     {
                         self.reveal_path_in_folder(&target_path);
                     }
-                    if codicon_icon_button(ui, Codicon::Edit, 14.0, "Edit Selected File in Editor").clicked() {
-                        self.open_file_in_editor(target_path);
+                    if codicon_icon_toggle_button(
+                        ui,
+                        Codicon::Edit,
+                        14.0,
+                        false,
+                        "Edit the Selected File Here (its working-tree copy; Ctrl+S saves)",
+                    )
+                    .clicked()
+                    {
+                        self.compare_edit(target_path);
                     }
                     ui.separator();
                 }
@@ -1232,7 +1366,7 @@ impl CtrlGitApp {
                     self.compare_collapsed_files.insert(path);
                 }
             }
-            HeaderClick::Edit => self.open_file_in_editor(path),
+            HeaderClick::Edit => self.compare_edit(path),
             HeaderClick::Reveal => self.reveal_path_in_folder(&path),
             HeaderClick::Filter => {
                 self.set_graph_path_filter(Some(path));
@@ -1324,12 +1458,31 @@ impl CtrlGitApp {
             return;
         };
 
+        // Stepped to with the keyboard, the selected file is scrolled into view (the rows are
+        // drawn only in view, so it can't scroll itself there).
+        let row_h = LIST_ROW_H + ui.spacing().item_spacing.y;
+        let (offset, view_h) = self.compare_list_view;
+        let reveal = |area: egui::ScrollArea, row: Option<usize>| match row {
+            Some(row) if (row as f32) * row_h < offset => area.vertical_scroll_offset(row as f32 * row_h),
+            Some(row) if view_h > 0.0 && (row + 1) as f32 * row_h > offset + view_h => {
+                area.vertical_scroll_offset((row + 1) as f32 * row_h - view_h)
+            }
+            _ => area,
+        };
+        let revealing = std::mem::take(&mut self.compare_list_reveal);
+        let view;
+
         if self.inspector_state.tree_mode {
             let rows = list.tree_rows(&self.compare_index, &self.compare_closed_folders);
-            egui::ScrollArea::vertical()
+            let row = active_path.as_deref().filter(|_| revealing).and_then(|active| {
+                rows.iter().position(|row| {
+                    matches!(row, ListRow::File { idx, .. } if self.compare_files[*idx].path == active)
+                })
+            });
+            let area = egui::ScrollArea::vertical()
                 .id_salt("compare_files_tree_scroll")
-                .auto_shrink([false, false])
-                .show_rows(ui, LIST_ROW_H, rows.len(), |ui, range| {
+                .auto_shrink([false, false]);
+            let output = reveal(area, row).show_rows(ui, LIST_ROW_H, rows.len(), |ui, range| {
                     for row in &rows[range] {
                         match row {
                             ListRow::Folder {
@@ -1387,12 +1540,16 @@ impl CtrlGitApp {
                         }
                     }
                 });
+            view = (output.state.clamped_offset().y, output.inner_rect.height());
         } else {
             let matched = &list.matched;
-            egui::ScrollArea::vertical()
+            let row = active_path.as_deref().filter(|_| revealing).and_then(|active| {
+                matched.iter().position(|&idx| self.compare_files[idx].path == active)
+            });
+            let area = egui::ScrollArea::vertical()
                 .id_salt("compare_files_right_scroll")
-                .auto_shrink([false, false])
-                .show_rows(ui, LIST_ROW_H, matched.len(), |ui, range| {
+                .auto_shrink([false, false]);
+            let output = reveal(area, row).show_rows(ui, LIST_ROW_H, matched.len(), |ui, range| {
                     for &idx in &matched[range] {
                         let file = &self.compare_files[idx];
                         let selected = active_path.as_deref() == Some(file.path.as_str());
@@ -1414,7 +1571,9 @@ impl CtrlGitApp {
                         }
                     }
                 });
+            view = (output.state.clamped_offset().y, output.inner_rect.height());
         }
+        self.compare_list_view = view;
 
         if let Some(path) = folder_to_toggle {
             if !self.compare_closed_folders.remove(&path) {
@@ -1429,7 +1588,7 @@ impl CtrlGitApp {
             ui.ctx().request_repaint();
         }
         if let Some(path) = path_to_edit {
-            self.open_file_in_editor(path);
+            self.compare_edit(path);
         }
         if let Some(path) = path_to_reveal {
             self.reveal_path_in_folder(&path);
@@ -1441,7 +1600,144 @@ impl CtrlGitApp {
     }
 }
 
-/// A folder row of the changed files tree.
+impl CtrlGitApp {
+    /// The edit mode: the working-tree copy of `path` in place of the stream, with a bar to
+    /// save it, step through the changed files and go back to the stream.
+    fn render_compare_editor(&mut self, ui: &mut egui::Ui, path: &str) {
+        let file = self.compare_index.get(path).map(|&idx| self.compare_files[idx].clone());
+        let dirty = self.editors.get(path).is_some_and(|e| e.is_dirty());
+        let mut close = false;
+        let mut save = false;
+        let mut step = None;
+        let target = self.compare_target.clone();
+        let back = crate::fit::row_with_trailing(
+            ui,
+            "compare_editor_bar",
+            150.0,
+            |ui| {
+                if codicon_icon_button(ui, Codicon::Close, 14.0, "Back to the Comparison (Esc)").clicked() {
+                    close = true;
+                }
+                ui.separator();
+                if codicon_icon_button(ui, Codicon::ArrowDown, 14.0, "Next File (Alt+Down)").clicked() {
+                    step = Some(true);
+                }
+                if codicon_icon_button(ui, Codicon::ArrowUp, 14.0, "Previous File (Alt+Up)").clicked() {
+                    step = Some(false);
+                }
+                ui.separator();
+                if codicon_icon_toggle_button(ui, Codicon::WordWrap, 14.0, self.config.diff_word_wrap, "Word Wrap (Alt+Z)")
+                    .clicked()
+                {
+                    self.toggle_word_wrap();
+                }
+                if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Reveal in File Manager (Open in Folder)").clicked() {
+                    self.reveal_path_in_folder(path);
+                }
+                ui.separator();
+                let save_btn = ui.add_enabled(
+                    dirty,
+                    egui::Button::new(
+                        egui::RichText::new("Save (Ctrl+S)")
+                            .font(font_small())
+                            .color(if dirty { success() } else { text_dim() })
+                            .strong(),
+                    ),
+                );
+                if save_btn.clicked() {
+                    save = true;
+                }
+                let (label, color) = if dirty { ("Editing ●", warning()) } else { ("Editing", info()) };
+                ui.label(egui::RichText::new(label).font(font_small()).color(color).strong());
+            },
+            |ui| {
+                let back = render_tab_item(ui, false, Codicon::GitCompare, "Comparison (Esc)", None);
+                ui.separator();
+                if let Some(file) = &file {
+                    let (b_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                    paint_file_status(ui.painter(), b_rect, &file.status);
+                }
+                let room = (ui.available_width() - 4.0).max(10.0);
+                let galley = crate::fit::elided(ui, path, font_heading(), text_bright(), room);
+                let (p_rect, p_resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                ui.painter().galley(p_rect.min, galley, text_bright());
+                p_resp.on_hover_text(format!(
+                    "{path}\nThe copy in the working tree, not the one in '{target}': saving changes the file on disk."
+                ));
+                back
+            },
+        );
+        close |= back;
+        ui.separator();
+        match self.editors.get_mut(path) {
+            Some(editor) => {
+                if render_code_editor(ui, editor, self.config.diff_word_wrap) == Some(EditorAction::Save) {
+                    save = true;
+                }
+            }
+            None => {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(40.0);
+                    let on_disk = std::path::Path::new(&self.repo_root).join(path).exists();
+                    let why = if on_disk {
+                        CodeEditor::open(&self.repo_root, path).err().unwrap_or_default()
+                    } else {
+                        let head = self.repo_state.as_ref().and_then(|r| r.branch.clone().or_else(|| r.head.clone())).unwrap_or_default();
+                        format!(
+                            "It is not in the working tree: the edit mode edits the files on disk, \
+                             and '{head}' is checked out. Check out '{target}' to edit its files."
+                        )
+                    };
+                    ui.label(
+                        egui::RichText::new(format!("'{}' can't be edited here.", path))
+                            .font(font_heading())
+                            .color(text_bright()),
+                    );
+                    ui.add(egui::Label::new(egui::RichText::new(why).font(font_body()).color(text_muted())).wrap());
+                });
+            }
+        }
+        if save {
+            self.save_editor_file(path);
+            // Compared with the working tree, the file's diff is what was just saved.
+            let working_tree = ctrlgit_core::ops::WORKING_TREE;
+            if (self.compare_base == working_tree || self.compare_target == working_tree)
+                && let Some(diff) = self.compare_diff_cache.remove(path)
+            {
+                self.compare_diff_bytes -= diff.len();
+                if let Some(&idx) = self.compare_index.get(path) {
+                    self.compare_stream.measured[idx] = None;
+                    self.compare_stream.computed[idx] = None;
+                }
+            }
+        }
+        if let Some(forward) = step {
+            self.compare_step_file(forward);
+        }
+        if close {
+            self.compare_editing = None;
+            if let Some(file) = file {
+                self.compare_jump_to(&file);
+            }
+        }
+    }
+}
+
+/// The first line of the new side that a diff changes, 1-based.
+fn first_new_line(diff: &str) -> Option<usize> {
+    let hunk = diff.lines().find(|line| line.starts_with("@@ "))?;
+    let new = hunk.split(' ').find(|part| part.starts_with('+'))?;
+    let start: usize = new[1..].split(',').next()?.parse().ok()?;
+    // The hunk starts with up to three lines of context before the change.
+    let context = diff
+        .lines()
+        .skip_while(|line| !line.starts_with("@@ "))
+        .skip(1)
+        .take_while(|line| line.starts_with(' '))
+        .count();
+    Some((start + context).max(1))
+}
+
 /// What a click in a file's header asked for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum HeaderClick {
@@ -1529,7 +1825,7 @@ fn file_header(
     let edit_r = Rect::from_center_size(pos2(right_edge - 14.0, h_rect.center().y), vec2(20.0, 20.0));
     let reveal_r = Rect::from_center_size(pos2(right_edge - 36.0, h_rect.center().y), vec2(20.0, 20.0));
     let filter_r = Rect::from_center_size(pos2(right_edge - 58.0, h_rect.center().y), vec2(20.0, 20.0));
-    let edit_resp = ui.interact(edit_r, ui.scope_id().with("hdr_edit"), Sense::click()).on_hover_text(format!("Edit '{}' in Editor", file.display_path()));
+    let edit_resp = ui.interact(edit_r, ui.scope_id().with("hdr_edit"), Sense::click()).on_hover_text(format!("Edit '{}' Here (its working-tree copy)", file.display_path()));
     let reveal_resp = ui.interact(reveal_r, ui.scope_id().with("hdr_reveal"), Sense::click()).on_hover_text(format!("Reveal '{}' in Folder", file.display_path()));
     let filter_resp = ui.interact(filter_r, ui.scope_id().with("hdr_filter"), Sense::click()).on_hover_text(format!("Filter Graph by '{}'", file.display_path()));
     for (r, resp, icon) in [
@@ -1563,7 +1859,7 @@ fn file_header(
             ui.close();
         }
         ui.separator();
-        if ui.button("Open in Editor").clicked() {
+        if ui.button("Edit File").clicked() {
             clicked = Some(HeaderClick::Edit);
             ui.close();
         }
@@ -1682,7 +1978,7 @@ fn file_row_menu(resp: &egui::Response, file: &FileChange) -> Option<CompareFile
             action = Some(CompareFileMenuAction::JumpToDiff);
             ui.close();
         }
-        if ui.button("Open in Editor").clicked() {
+        if ui.button("Edit File").clicked() {
             action = Some(CompareFileMenuAction::OpenInEditor(file.path.clone()));
             ui.close();
         }

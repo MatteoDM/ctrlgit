@@ -145,3 +145,31 @@ fn a_new_branch_from_a_remote_branch_tracks_it() {
     );
     assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), tip);
 }
+
+#[test]
+fn a_new_worktree_gets_the_files_and_folders_named_in_settings() {
+    let base = std::env::temp_dir().join(format!("ctrlgit_bring_files_{}", std::process::id()));
+    let (main, new) = (base.join("main"), base.join("new"));
+    std::fs::create_dir_all(main.join("config")).unwrap();
+    std::fs::create_dir_all(main.join("node_modules/pkg")).unwrap();
+    std::fs::create_dir_all(new.join("config")).unwrap();
+    std::fs::write(main.join(".env"), "SECRET=1\n").unwrap();
+    std::fs::write(main.join("config/local.json"), "{}").unwrap();
+    std::fs::write(new.join("config/local.json"), "kept").unwrap();
+    std::fs::write(main.join("node_modules/pkg/index.js"), "x").unwrap();
+    let (m, n) = (main.to_string_lossy().into_owned(), new.to_string_lossy().into_owned());
+
+    let copy = vec![".env".to_string(), "config/local.json".to_string(), "missing.txt".to_string()];
+    let link: Vec<String> = if cfg!(unix) { vec!["node_modules/".to_string()] } else { Vec::new() };
+    let said = ctrlgit_core::ops::worktree_bring_files(&m, &n, &copy, &link).expect("bring the files");
+
+    assert_eq!(std::fs::read_to_string(new.join(".env")).unwrap(), "SECRET=1\n");
+    assert_eq!(std::fs::read_to_string(new.join("config/local.json")).unwrap(), "kept", "never overwritten");
+    assert!(said.contains("copied .env"), "{said}");
+    if cfg!(unix) {
+        assert!(new.join("node_modules").symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(new.join("node_modules/pkg/index.js").is_file());
+        assert!(said.contains("linked node_modules"), "{said}");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}

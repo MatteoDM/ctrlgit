@@ -96,6 +96,234 @@ pub enum SidebarAction {
     OpenFile(String),
     EditFile(String),
     FilterGraphByPath(String),
+    // Rows picked together (Ctrl/Shift+click), from their menu or the Delete key.
+    DropStashes(Vec<String>),
+    DeleteBranches(Vec<String>),
+    DeleteTags(Vec<String>),
+    PushTags(Vec<String>),
+    DeleteRemoteBranches(Vec<String>),
+}
+
+/// The sections whose rows can be picked together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickKind {
+    Local,
+    Remote,
+    Tag,
+    Stash,
+}
+
+impl PickKind {
+    /// "3 stashes", "1 branch".
+    fn count(self, n: usize) -> String {
+        let (one, many) = match self {
+            PickKind::Local => ("branch", "branches"),
+            PickKind::Remote => ("remote branch", "remote branches"),
+            PickKind::Tag => ("tag", "tags"),
+            PickKind::Stash => ("stash", "stashes"),
+        };
+        format!("{n} {}", if n == 1 { one } else { many })
+    }
+}
+
+/// Rows of one section picked with Ctrl+click (one more or one less) and Shift+click (a run
+/// from the last one clicked), to drop or delete them together.
+#[derive(Default)]
+pub struct Picks {
+    pub kind: Option<PickKind>,
+    pub names: Vec<String>,
+    anchor: Option<String>,
+    /// The rows of the sections in the order drawn last frame, and this frame so far: where
+    /// a Shift+click run goes.
+    order: Vec<(PickKind, String)>,
+    drawing: Vec<(PickKind, String)>,
+}
+
+impl Picks {
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.kind = None;
+        self.names.clear();
+        self.anchor = None;
+    }
+
+    pub fn contains(&self, kind: PickKind, name: &str) -> bool {
+        self.kind == Some(kind) && self.names.iter().any(|n| n == name)
+    }
+
+    /// Notes a row as drawn, in order.
+    fn drawn(&mut self, kind: PickKind, name: &str) {
+        self.drawing.push((kind, name.to_string()));
+    }
+
+    fn next_frame(&mut self) {
+        self.order = std::mem::take(&mut self.drawing);
+    }
+
+    /// Handles a click on a row: Ctrl (Cmd) adds or removes it, Shift picks the run from the
+    /// last one clicked. Returns whether it was such a pick; a plain click drops the picks.
+    fn click(&mut self, ui: &Ui, kind: PickKind, name: &str) -> bool {
+        let (command, shift) = ui.input(|i| (i.modifiers.command || i.modifiers.ctrl, i.modifiers.shift));
+        if !command && !shift {
+            self.clear();
+            self.anchor = Some(name.to_string());
+            return false;
+        }
+        if self.kind != Some(kind) {
+            self.names.clear();
+            if self.anchor.as_deref().is_some_and(|a| !self.order.iter().any(|(k, n)| *k == kind && n == a)) {
+                self.anchor = None;
+            }
+        }
+        self.kind = Some(kind);
+        if shift {
+            let rows: Vec<&String> = self.order.iter().filter(|(k, _)| *k == kind).map(|(_, n)| n).collect();
+            let at = |n: &str| rows.iter().position(|r| r.as_str() == n);
+            match (self.anchor.as_deref().and_then(at), at(name)) {
+                (Some(a), Some(b)) => {
+                    let run = rows[a.min(b)..=a.max(b)].iter().map(|n| n.to_string());
+                    if !command {
+                        self.names.clear();
+                    }
+                    for n in run {
+                        if !self.names.contains(&n) {
+                            self.names.push(n);
+                        }
+                    }
+                }
+                _ => {
+                    self.names = vec![name.to_string()];
+                    self.anchor = Some(name.to_string());
+                }
+            }
+        } else {
+            if let Some(pos) = self.names.iter().position(|n| n == name) {
+                self.names.remove(pos);
+            } else {
+                // A Ctrl+click after a plain one picks both, as in a file manager.
+                if self.names.is_empty()
+                    && let Some(anchor) = self.anchor.clone()
+                    && anchor != name
+                    && self.order.iter().any(|(k, n)| *k == kind && *n == anchor)
+                {
+                    self.names.push(anchor);
+                }
+                self.names.push(name.to_string());
+            }
+            self.anchor = Some(name.to_string());
+        }
+        if self.names.is_empty() {
+            self.kind = None;
+        }
+        true
+    }
+
+    /// The picked names in the order the section shows them.
+    fn ordered(&self) -> Vec<String> {
+        let kind = self.kind;
+        let at = |name: &String| {
+            self.order
+                .iter()
+                .position(|(k, n)| Some(*k) == kind && n == name)
+                .unwrap_or(usize::MAX)
+        };
+        let mut names = self.names.clone();
+        names.sort_by_key(at);
+        names
+    }
+
+    /// Forgets picked refs that no longer exist (dropped, deleted, renamed).
+    fn retain_existing(&mut self, repo: &RepoState) {
+        let Some(kind) = self.kind else { return };
+        self.names.retain(|name| match kind {
+            PickKind::Stash => repo.stashes.iter().any(|s| &s.r#ref == name),
+            PickKind::Local => repo.branches.iter().any(|b| &b.name == name),
+            PickKind::Remote => repo.remote_branches.iter().any(|b| &b.name == name),
+            PickKind::Tag => repo.tags.iter().any(|t| &t.name == name),
+        });
+        if self.names.is_empty() {
+            self.kind = None;
+        }
+    }
+
+    /// What the Delete key, or the menu's first entry, does to the picked rows.
+    fn delete_action(&self) -> Option<SidebarAction> {
+        let names = self.ordered();
+        Some(match self.kind? {
+            PickKind::Stash => SidebarAction::DropStashes(names),
+            PickKind::Local => SidebarAction::DeleteBranches(names),
+            PickKind::Tag => SidebarAction::DeleteTags(names),
+            PickKind::Remote => SidebarAction::DeleteRemoteBranches(names),
+        })
+    }
+
+    /// The menu of a picked row while more than one is picked; `None` otherwise, for the row's
+    /// own menu.
+    fn menu(&mut self, ui: &mut Ui, kind: PickKind, name: &str, current_branch: Option<&str>) -> Option<Option<SidebarAction>> {
+        if self.names.len() < 2 || !self.contains(kind, name) {
+            return None;
+        }
+        let mut action = None;
+        let what = kind.count(self.names.len());
+        ui.label(egui::RichText::new(format!("{what} picked")).font(font_heading()).color(text_bright()));
+        ui.separator();
+        match kind {
+            PickKind::Stash => {
+                if ui.button(egui::RichText::new(format!("🗑 Drop {what}")).color(danger())).clicked() {
+                    action = self.delete_action();
+                }
+            }
+            PickKind::Local => {
+                let current = current_branch.filter(|c| self.names.iter().any(|n| n == c));
+                let deletable: Vec<String> =
+                    self.ordered().into_iter().filter(|n| Some(n.as_str()) != current).collect();
+                let label = format!("🗑 Delete {}", kind.count(deletable.len()));
+                let resp = ui.add_enabled(!deletable.is_empty(), egui::Button::new(egui::RichText::new(label).color(danger())));
+                let resp = match current {
+                    Some(c) => resp.on_hover_text(format!("'{c}' is checked out and is kept")),
+                    None => resp,
+                };
+                if resp.clicked() {
+                    action = Some(SidebarAction::DeleteBranches(deletable));
+                }
+            }
+            PickKind::Tag => {
+                if ui.button(format!("⬆ Push {what}")).clicked() {
+                    action = Some(SidebarAction::PushTags(self.ordered()));
+                }
+                if ui.button(egui::RichText::new(format!("🗑 Delete {what}")).color(danger())).clicked() {
+                    action = self.delete_action();
+                }
+            }
+            PickKind::Remote => {
+                if ui.button(egui::RichText::new(format!("🗑 Delete {what} on the remote")).color(danger())).clicked() {
+                    action = self.delete_action();
+                }
+            }
+        }
+        ui.separator();
+        if ui.button("📋 Copy Names").clicked() {
+            ui.ctx().copy_text(self.ordered().join("\n"));
+            ui.close();
+        }
+        if ui.button("Clear Selection (Esc)").clicked() {
+            self.clear();
+            ui.close();
+        }
+        if action.is_some() {
+            ui.close();
+        }
+        Some(action)
+    }
+}
+
+/// Paints a picked row.
+fn paint_picked(ui: &Ui, row_rect: Rect) {
+    ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_selected());
+    ui.painter().rect_stroke(row_rect, CornerRadius::same(3), Stroke::new(1.0, accent()), egui::StrokeKind::Inside);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,9 +378,13 @@ pub struct SidebarState {
     pub selected_file: Option<String>,
     pub expanded_folders: HashSet<String>,
     pub explorer_initialized: bool,
-    pub cached_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
+    pub cached_tree: Option<crate::inspector::file_tree::FileTree>,
     pub cached_filter: String,
     pub cached_files_len: usize,
+    /// Rows picked together in one section.
+    pub picks: Picks,
+    /// The commits selected in the graph, to show which stash is open.
+    pub selected_hashes: HashSet<String>,
 }
 
 impl Default for SidebarState {
@@ -198,6 +430,8 @@ impl Default for SidebarState {
             cached_tree: None,
             cached_filter: String::new(),
             cached_files_len: 0,
+            picks: Picks::default(),
+            selected_hashes: HashSet::new(),
         }
     }
 }
@@ -511,6 +745,15 @@ pub fn render_sidebar(
 ) -> Option<SidebarAction> {
     let mut requested_action = None;
     let sections_before = state.sections();
+    state.picks.next_frame();
+    state.picks.retain_existing(repo);
+    // Delete acts on the rows picked together (asking first); Esc drops them (see `CtrlGitApp::ui`).
+    if !state.picks.is_empty()
+        && !ui.ctx().egui_wants_keyboard_input()
+        && ui.input(|i| i.key_pressed(egui::Key::Delete))
+    {
+        requested_action = state.picks.delete_action();
+    }
 
     ui.add_space(4.0);
 
@@ -1476,7 +1719,16 @@ pub fn render_sidebar(
                     requested_action = Some(SidebarAction::ToggleMuteBranch(b.name.clone()));
                 }
 
-                if resp.clicked() && dropped_source.is_none() && !eye_resp.clicked() && !eye_resp.hovered() {
+                state.picks.drawn(PickKind::Local, &b.name);
+                if state.picks.contains(PickKind::Local, &b.name) {
+                    paint_picked(ui, row_rect);
+                }
+                if resp.clicked()
+                    && dropped_source.is_none()
+                    && !eye_resp.clicked()
+                    && !eye_resp.hovered()
+                    && !state.picks.click(ui, PickKind::Local, &b.name)
+                {
                     requested_action = Some(SidebarAction::SelectCommit(b.hash.clone()));
                 }
 
@@ -1570,6 +1822,12 @@ pub fn render_sidebar(
                 }
                 // Context Menu on ENTIRE row
                 branch_row.context_menu(|ui| {
+                    if let Some(action) = state.picks.menu(ui, PickKind::Local, &b.name, repo.branch.as_deref()) {
+                        if action.is_some() {
+                            requested_action = action;
+                        }
+                        return;
+                    }
                     if let Some(action) = local_branch_menu(ui, repo, b) {
                         requested_action = Some(SidebarAction::Branch(action));
                     }
@@ -1870,7 +2128,15 @@ Push:  {push}"));
                                         requested_action = Some(SidebarAction::ToggleMuteBranch(rb_name.clone()));
                                     }
 
-                                    if resp.clicked() && !eye_resp.clicked() && !eye_resp.hovered() {
+                                    state.picks.drawn(PickKind::Remote, &rb_name);
+                                    if state.picks.contains(PickKind::Remote, &rb_name) {
+                                        paint_picked(ui, row_rect);
+                                    }
+                                    if resp.clicked()
+                                        && !eye_resp.clicked()
+                                        && !eye_resp.hovered()
+                                        && !state.picks.click(ui, PickKind::Remote, &rb_name)
+                                    {
                                         requested_action = Some(SidebarAction::SelectCommit(rb.hash.clone()));
                                     }
 
@@ -1916,13 +2182,24 @@ Push:  {push}"));
                                     }
                                     resp.on_hover_text(&rb_name).context_menu(|ui| {
                                         ui.set_min_width(220.0);
+                                        if let Some(action) = state.picks.menu(ui, PickKind::Remote, &rb_name, None) {
+                                            if action.is_some() {
+                                                requested_action = action;
+                                            }
+                                            return;
+                                        }
                                         if ui.button("✓ Checkout as Local Branch").clicked() {
                                             requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
                                             ui.close();
                                         }
+                                        // Where the checked-out branch stands to it: fast-forward only when it is
+                                        // behind, merge or rebase only when it doesn't contain it already.
+                                        let head = repo.head.as_deref().unwrap_or("");
+                                        let behind = head != rb.hash && crate::branch_menu::is_ancestor(repo, head, &rb.hash) != Some(false);
+                                        let contained = crate::branch_menu::is_ancestor(repo, &rb.hash, head) == Some(true);
                                         if let Some(ref current) = current_branch {
                                             let short_name = if let Some(idx) = rb_name.find('/') { &rb_name[idx + 1..] } else { &rb_name };
-                                            if short_name == current {
+                                            if short_name == current && behind {
                                                 if ui.button(format!("⏩ Fast-forward '{}' to '{}'", current, rb_name)).on_hover_text("Align local branch with remote commits (--ff-only)").clicked() {
                                                     requested_action = Some(SidebarAction::FastForward(rb_name.clone()));
                                                     ui.close();
@@ -1930,7 +2207,7 @@ Push:  {push}"));
                                             }
                                         }
                                         ui.separator();
-                                        if let Some(ref current) = current_branch {
+                                        if let Some(ref current) = current_branch.as_ref().filter(|_| !contained) {
                                             if ui.button(format!("Merge '{}' into '{}'", rb_name, current)).clicked() {
                                                 requested_action = Some(SidebarAction::MergeBranch(rb_name.clone()));
                                                 ui.close();
@@ -2553,7 +2830,15 @@ Right-click for options",
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
-                    if resp.clicked() && !eye_resp.clicked() && !eye_resp.hovered() {
+                    state.picks.drawn(PickKind::Tag, &t.name);
+                    if state.picks.contains(PickKind::Tag, &t.name) {
+                        paint_picked(ui, row_rect);
+                    }
+                    if resp.clicked()
+                        && !eye_resp.clicked()
+                        && !eye_resp.hovered()
+                        && !state.picks.click(ui, PickKind::Tag, &t.name)
+                    {
                         requested_action = Some(SidebarAction::SelectCommit(t.hash.clone()));
                     }
 
@@ -2600,6 +2885,12 @@ Right-click for options",
                     let tag_name = t.name.clone();
                     let tag_hash = t.hash.clone();
                     resp.context_menu(|ui| {
+                        if let Some(action) = state.picks.menu(ui, PickKind::Tag, &tag_name, None) {
+                            if action.is_some() {
+                                requested_action = action;
+                            }
+                            return;
+                        }
                         if is_muted {
                             if ui.button(format!("👁 Show Tag '{}' in Graph (Unmute)", tag_name)).clicked() {
                                 requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
@@ -2633,7 +2924,21 @@ Right-click for options",
                             requested_action = Some(SidebarAction::DeleteTag(tag_name.clone()));
                             ui.close();
                         }
+                        if ui.button(egui::RichText::new("🗑 Delete Tag from Remote...").color(danger())).clicked() {
+                            requested_action = Some(SidebarAction::DeleteRemoteTagPrompt(tag_name.clone()));
+                            ui.close();
+                        }
                         ui.separator();
+                        // What changed since the tag, on the branch checked out.
+                        if let Some(current) = repo.branch.as_deref()
+                            && ui.button(format!("⇄ Compare with '{current}'")).clicked()
+                        {
+                            requested_action = Some(SidebarAction::Branch(BranchAction::Compare {
+                                base: tag_name.clone(),
+                                head: current.to_string(),
+                            }));
+                            ui.close();
+                        }
                         if ui.button("📦 Export Tag as Archive...").clicked() {
                             requested_action = Some(SidebarAction::ExportArchive(tag_name.clone()));
                             ui.close();
@@ -2975,12 +3280,23 @@ Right-click for options",
                         requested_action = Some(SidebarAction::ToggleMuteStash(s.hash.clone()));
                     }
 
+                    state.picks.drawn(PickKind::Stash, &s.r#ref);
+                    if state.picks.contains(PickKind::Stash, &s.r#ref) {
+                        paint_picked(ui, row_rect);
+                    } else if state.selected_hashes.contains(&s.hash) {
+                        // The stash open in the inspector.
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_selected());
+                    }
                     if resp.hovered() {
                         ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
-                    if resp.clicked() && !eye_resp.clicked() && !eye_resp.hovered() {
+                    if resp.clicked()
+                        && !eye_resp.clicked()
+                        && !eye_resp.hovered()
+                        && !state.picks.click(ui, PickKind::Stash, &s.r#ref)
+                    {
                         requested_action = Some(SidebarAction::SelectCommit(s.hash.clone()));
                     }
 
@@ -3022,7 +3338,17 @@ Right-click for options",
 
                     let stash_ref = s.r#ref.clone();
                     let stash_hash = s.hash.clone();
+                    let resp = resp.on_hover_text(format!(
+                        "{}: {}\nCtrl+click or Shift+click to pick several, then Delete to drop them",
+                        s.r#ref, s.message
+                    ));
                     resp.context_menu(|ui| {
+                        if let Some(action) = state.picks.menu(ui, PickKind::Stash, &s.r#ref, None) {
+                            if action.is_some() {
+                                requested_action = action;
+                            }
+                            return;
+                        }
                         ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(purple()));
                         if is_muted {
                             if ui.button(format!("👁 Show Stash '{}' in Graph (Unmute)", stash_ref)).clicked() {

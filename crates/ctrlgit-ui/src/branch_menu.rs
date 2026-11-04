@@ -39,6 +39,8 @@ pub enum BranchAction {
     RenamePrompt(String),
     CopyName(String),
     ExportArchive(String),
+    /// Show what changed from `base` to `head` in the Compare tab.
+    Compare { base: String, head: String },
     Delete(String),
     ForceDeletePrompt(String),
     /// `source` was dropped on local branch `target`: open the drop menu there.
@@ -748,8 +750,15 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
             |upstream| format!("⬆ Push to {}", upstream.name),
         );
         item(ui, push_label.into(), BranchAction::Push);
-        if branch.upstream.is_some() {
+        if let Some(upstream) = &branch.upstream {
             item(ui, "Force Push branch...".into(), BranchAction::ForcePushPrompt(name.clone()));
+            if !upstream.gone {
+                item(
+                    ui,
+                    format!("⇄ Compare with '{}'", upstream.name).into(),
+                    BranchAction::Compare { base: upstream.name.clone(), head: name.clone() },
+                );
+            }
         }
     } else {
         item(ui, "✓ Checkout Branch".into(), BranchAction::Checkout(name.clone()));
@@ -783,6 +792,11 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
                         .color(text_dim()),
                 );
             }
+            item(
+                ui,
+                format!("⇄ Compare '{name}' with '{current}'").into(),
+                BranchAction::Compare { base: current.to_string(), head: name.clone() },
+            );
         }
     }
     ui.separator();

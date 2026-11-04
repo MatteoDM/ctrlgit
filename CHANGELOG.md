@@ -13,6 +13,31 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- *Working Tree* in the Compare tab's revision fields, and *Compare with Working Tree* in a
+  commit's menu: a commit, branch or tag compared with the files on disk, uncommitted changes
+  included (tracked files, as `git diff <rev>`). Saving a file from the edit mode shows its new
+  diff.
+- *Settings → Submodules & Worktrees → Files for New Worktrees* (`ctrlgit.worktrees.copyFiles`,
+  `ctrlgit.worktrees.linkFolders`): untracked files such as `.env` are copied, and folders such
+  as `node_modules` linked, from the main worktree into each worktree created; the Add Worktree
+  dialog says what it will bring.
+- An edit mode in the Compare tab: the pencil in the bar, in a file's header or *Edit File* in
+  its menu opens the working-tree copy of the file in place of the stream, with *Save (Ctrl+S)*,
+  the next and previous file (`Alt+↓`/`Alt+↑`) and *Comparison (Esc)* back to the stream at that
+  file. It used to leave the tab for the Graph's editor.
+- Several stashes, local branches, remote branches or tags picked together in the sidebar with
+  `Ctrl+click` and `Shift+click` are dropped, deleted (or, tags, pushed) together from their menu
+  or with `Delete`, after one confirmation; `Esc` drops the picks. Stashes go from the last one,
+  as each drop renumbers the ones after it.
+- A stash shown in the inspector is named (*stash@{1}*, with its message on hover) with **Apply**,
+  **Pop**, *Branch from stash* and *Drop*, says which commit it was *Saved on* instead of listing
+  git's index snapshot as a merge parent, and its row in the sidebar stays highlighted. The bar of
+  a file's diff says where the file comes from: the stash, the commit, the two commits compared,
+  the working tree or the staged changes.
+- The Compare tab's revision fields list stashes too and are driven from the keyboard: `↓`/`↑`
+  move through the list, `Enter` picks.
+- *Compare with HEAD* in a commit's menu, *Compare '<branch>' with '<current>'* and *Compare with
+  '<upstream>'* in a branch's, and *View: Compare Branches, Tags or Commits* in the palette.
 - The Compare stream pins the header of the file being scrolled through to the top of the
   view, so a diff pages long always shows which file it is; the next file's header pushes it out,
   and its chevron, quick actions and menu work there too.
@@ -35,6 +60,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the next commit shown open closed too, until *Expand All*.
 
 ### Changed
+- Files are listed in the order people read names, `f2` before `f10`, in every file list and
+  tree, in the Compare stream and when stepping through them with the keyboard, which all follow
+  the same order.
+- Deleting a remote branch from the sidebar asks first: it deletes the branch for everyone who
+  fetches the remote. So does deleting a tag, which Undo can't bring back.
 - The working changes' node at the top of the graph and its line down to `HEAD` are dashed, in
   the colour of the checked-out branch's lane instead of green, through every row in between
   when newer commits come before `HEAD`. A dashed line drawn across rows keeps one pattern
@@ -45,7 +75,48 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   as with branches; the others, and tags made later, stay hidden. The banner says "all tags but
   N".
 
+### Removed
+- Configuration keys CtrlGit never acted on (`ctrlgit.commandPreview`, `ctrlgit.identities`,
+  `ctrlgit.fileBlame.everyFile` / `.format` / `.groupLines`, `ctrlgit.branches.format` /
+  `.inputs`, `ctrlgit.worktrees.openIn`, `ctrlgit.lfs.enabled`) and the ones it stopped reading
+  (`ctrlgit.pull.rebase`, `ctrlgit.submodules.updateOnCheckout` / `.updateInBackground`,
+  `ctrlgit.clone.inBackground`). A `config.json` that has them still loads and keeps them.
+
 ### Fixed
+- A commit that renames a file lists it once, renamed (`old → new`), instead of a deletion and
+  an addition; a renamed or copied file with no change of content, or a change of mode alone,
+  says so instead of showing an empty diff.
+- Menus no longer offer what git would refuse or what does nothing: *Fast-forward* to a commit
+  or a remote branch the checked-out branch is not behind, *Merge* and *Rebase onto* a commit it
+  already contains, *Checkout (align with …)* of the branch already checked out and up to date.
+- *Delete remote branch … from origin* names the branch's own remote.
+- A tag's menu in the sidebar has *Delete Tag from Remote…* (it was only in the graph) and
+  *Compare with '<current branch>'*.
+- A merge, rebase, cherry-pick, revert, pull or stash that stops on conflicts says so ("Stopped
+  on 1 conflicted file: resolve them…") instead of "Merge failed" with git's raw output.
+- Quick Open and the Files explorer list files with accents and other non-ASCII names by their
+  real names (they were quoted by git and could not be opened), and no longer list submodules
+  as files; the file history of such a file works too.
+- The Git Console no longer flags as errors git's "no" answers (a config key not set, a commit
+  not an ancestor).
+- *Settings → AI Commit Assistant*: the convention choices wrap instead of pushing the page out
+  of the panel, which hid the Max Response Tokens and Temperature sliders. Slider values read
+  "300 tokens", "30 days".
+- *Settings → Git LFS*: without git-lfs installed its buttons are off instead of failing.
+- The Clone dialog no longer warns that the destination is not empty before a folder name is
+  given.
+- In Compare, the arrow keys step through the files in the order the changed files list shows
+  them (only the ones its filter matches, not those in folded folders) and the list scrolls to
+  keep the file stepped to in view; it used to stay put while the selection went off screen.
+- A Compare revision being typed is compared once `Enter` is pressed, an entry is picked or the
+  field is left, not at every key (each one ran a failing `git diff`). A comparison that fails
+  says why in place of the files instead of *No differences*, and the list of references shows
+  in full instead of cut after two rows.
+- The graph's lanes keep their width before *Author*, *Date* and the hash do: in a narrow window
+  with several branches and stashes the commits' dots were cut off at the column's edge.
+- The Reflog selects an entry, not every entry of its commit, so the arrow keys move one entry
+  at a time; the selection stays on its entry when new ones arrive.
+- `Esc` with a menu open closes just the menu.
 - Side by side, the Compare tab had a slide bar at the end of each file only, so reading the end
   of long lines in the middle of a long file meant scrolling to its end and back. One slide bar
   fixed under the view now moves every file's two sides, as in unified, and so does the wheel

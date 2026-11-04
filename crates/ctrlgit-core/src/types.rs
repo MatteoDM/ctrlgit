@@ -224,6 +224,69 @@ pub struct FileChange {
     pub old_path: Option<String>,
 }
 
+/// Orders names as people read them: runs of digits by their value (`m2` before `m10`), the rest
+/// ignoring case; names that only differ there keep a fixed order.
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut digits = String::new();
+                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
+                        digits.push(c);
+                        it.next();
+                    }
+                    digits
+                };
+                let (n, m) = (take(&mut x), take(&mut y));
+                let (n, m) = (n.trim_start_matches('0'), m.trim_start_matches('0'));
+                let order = n.len().cmp(&m.len()).then_with(|| n.cmp(m));
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(c), Some(d)) => {
+                let order = c.to_lowercase().cmp(d.to_lowercase());
+                if order != Ordering::Equal {
+                    return order;
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
+/// Paths folder by folder in [`natural_cmp`] order: the order a tree of them is drawn in.
+pub fn natural_path_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut x = a.split('/');
+    let mut y = b.split('/');
+    loop {
+        match (x.next(), y.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(p), Some(q)) => {
+                let order = natural_cmp(p, q);
+                if order != std::cmp::Ordering::Equal {
+                    return order;
+                }
+            }
+        }
+    }
+}
+
+/// Puts files in the order their tree shows them, so a flat list, a tree and stepping through
+/// them with the keyboard agree.
+pub fn sort_files_naturally(files: &mut [FileChange]) {
+    files.sort_by(|a, b| natural_path_cmp(&a.path, &b.path));
+}
+
 impl FileChange {
     /// The path as the file lists show it: `old → new` for a rename or a copy.
     pub fn display_path(&self) -> std::borrow::Cow<'_, str> {
@@ -622,4 +685,23 @@ pub struct ReflogEntry {
     pub timestamp: i64,
     /// Who moved it: the reflog's identity (`%gn`), not the commit's author.
     pub author_name: String,
+}
+
+#[cfg(test)]
+mod natural_order_tests {
+    use super::*;
+
+    #[test]
+    fn numbers_go_by_value_and_letters_ignore_case() {
+        let mut names = vec!["m10.txt", "m2.txt", "M1.txt", "m1.txt", "a", "B", "m02.txt"];
+        names.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(names, ["a", "B", "M1.txt", "m1.txt", "m02.txt", "m2.txt", "m10.txt"]);
+    }
+
+    #[test]
+    fn paths_follow_their_tree() {
+        let mut paths = vec!["src/ui/u2.rs", "src/f10.rs", "a-b.txt", "a/x.txt", "src/f2.rs"];
+        paths.sort_by(|a, b| natural_path_cmp(a, b));
+        assert_eq!(paths, ["a/x.txt", "a-b.txt", "src/f2.rs", "src/f10.rs", "src/ui/u2.rs"]);
+    }
 }

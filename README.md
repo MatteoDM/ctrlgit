@@ -204,6 +204,8 @@ ctrlgit-app/
 | **Move Through Commits** | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` | Commit Graph |
 | **Select Multiple Commits** | `Ctrl + Click` | Commit Graph |
 | **Select Commit Range** | `Shift + Click` | Commit Graph |
+| **Pick Several Refs** | `Ctrl + Click` / `Shift + Click`, then `Delete` | Sidebar (Stashes, Local, Remote, Tags) |
+| **Edit a File from Compare** | Pencil in the bar or file header; `Ctrl + S` saves, `Esc` back | Compare |
 | **Checkout Branch** | Left-Click Branch Chip | Commit Graph |
 | **Inspect Stash Diff** | Left-Click Stash Chip | Commit Graph |
 | **Stash Actions Menu** | Right-Click Stash Chip / Node | Commit Graph |

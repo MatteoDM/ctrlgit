@@ -516,6 +516,14 @@ pub fn commit_detail(root: &str, hash: &str) -> InprocResult<Option<CommitDetail
     let subject = body.lines().next().unwrap_or("").to_string();
 
     let files = changed_files(&repo, parents.first().map(String::as_str), hash)?;
+    // A file deleted and another added may be one file renamed: git's rename detection
+    // (`diff-tree -M`) tells, as the commit view lists renames.
+    if !parents.is_empty()
+        && files.iter().any(|f| f.status == "A")
+        && files.iter().any(|f| f.status == "D")
+    {
+        return Err("a deletion and an addition may be a rename".into());
+    }
     let untracked = if parents.len() >= 3 {
         let spec = format!("{hash}^3");
         let files = changed_files(&repo, None, &spec)?;

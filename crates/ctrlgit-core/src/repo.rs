@@ -1091,6 +1091,7 @@ pub fn get_commit_detail_cli(root: &str, hash: &str) -> AppResult<Option<CommitD
                 &[
                     "diff-tree",
                     "-r",
+                    "-M",
                     "--no-commit-id",
                     "--name-status",
                     "-z",

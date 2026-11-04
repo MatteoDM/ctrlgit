@@ -63,6 +63,7 @@ pub enum PaletteCommand {
     CloseRepoTab,
     NextRepoTab,
     PrevRepoTab,
+    OpenCompare,
 }
 
 impl PaletteCommand {
@@ -101,6 +102,7 @@ impl PaletteCommand {
         PaletteCommand::SyncAllSubmodules,
         PaletteCommand::UpdateAllSubmodules,
         PaletteCommand::OpenReflog,
+        PaletteCommand::OpenCompare,
         PaletteCommand::ApplyPatch,
         PaletteCommand::ExportWorkingPatch,
         PaletteCommand::ExportArchive,
@@ -124,7 +126,7 @@ impl PaletteCommand {
     pub fn title(&self) -> &'static str {
         match self {
             PaletteCommand::Fetch => "Git: Fetch All Remotes",
-            PaletteCommand::Pull => "Git: Pull (Fast-Forward / Merge)",
+            PaletteCommand::Pull => "Git: Pull (as set in Settings → Pull mode)",
             PaletteCommand::Push => "Git: Push to Remote",
             PaletteCommand::CreateBranch => "Git: Create New Branch...",
             PaletteCommand::CreateTag => "Git: Create New Tag...",
@@ -157,6 +159,7 @@ impl PaletteCommand {
             PaletteCommand::SyncAllSubmodules => "Git: Sync All Submodules (git submodule sync)",
             PaletteCommand::UpdateAllSubmodules => "Git: Update All Submodules (git submodule update --init --recursive)",
             PaletteCommand::OpenReflog => "View: Open Reflog Explorer",
+            PaletteCommand::OpenCompare => "View: Compare Branches, Tags or Commits",
             PaletteCommand::ApplyPatch => "Git: Apply Patch from File... (git apply / git am)",
             PaletteCommand::ExportWorkingPatch => "Git: Export Working Changes as Patch...",
             PaletteCommand::ExportArchive => "Git: Export Repository / Commit as Archive (.zip / .tar.gz)...",
@@ -237,6 +240,7 @@ impl PaletteCommand {
             PaletteCommand::SyncAllSubmodules => Codicon::Refresh,
             PaletteCommand::UpdateAllSubmodules => Codicon::Refresh,
             PaletteCommand::OpenReflog => Codicon::History,
+            PaletteCommand::OpenCompare => Codicon::GitCompare,
             PaletteCommand::ApplyPatch => Codicon::DiffUnified,
             PaletteCommand::ExportWorkingPatch => Codicon::DiffSplit,
             PaletteCommand::ExportArchive => Codicon::Folder,

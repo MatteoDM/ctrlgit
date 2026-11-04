@@ -88,7 +88,7 @@ pub fn install_icon_font(ctx: &egui::Context) {
 
 impl Codicon {
     /// The icon's glyph in the Phosphor font.
-    fn glyph(self) -> char {
+    pub(crate) fn glyph(self) -> char {
         match self {
             Codicon::GitBranch => '\u{E278}',
             Codicon::GitCommit => '\u{E27A}',

@@ -37,6 +37,24 @@ fn safe_truncate_str(s: &str, max_bytes: usize) -> &str {
     }
 }
 
+/// Whether exit code 1 of `args` is git's "no" to a question, not an error: a config key not
+/// set (`config --get`), a commit not an ancestor (`merge-base --is-ancestor`), no differences
+/// (`diff --quiet`), a revision that doesn't exist (`rev-parse --verify --quiet`).
+fn is_negative_answer(args: &[&str], exit_code: Option<i32>, stderr: &str) -> bool {
+    if exit_code != Some(1) || !stderr.trim().is_empty() {
+        return false;
+    }
+    let has = |flag: &str| args.contains(&flag);
+    let command = args.iter().find(|a| !a.starts_with('-') && **a != "-c").copied().unwrap_or("");
+    match command {
+        "config" => has("--get") || has("--get-all") || has("--get-regexp"),
+        "merge-base" => has("--is-ancestor"),
+        "diff" | "diff-index" | "diff-files" => has("--quiet") || has("--exit-code"),
+        "rev-parse" => has("--verify") && (has("--quiet") || has("-q")),
+        _ => false,
+    }
+}
+
 pub fn log_git_command(
     repo_path: &Path,
     args: &[&str],
@@ -46,6 +64,8 @@ pub fn log_git_command(
     stdout: &str,
     stderr: &str,
 ) {
+    // A question git answers "no" with exit 1 is not a failure the console should flag.
+    let success = success || is_negative_answer(args, exit_code, stderr);
     let id = NEXT_CMD_ID.fetch_add(1, Ordering::Relaxed);
     let now = chrono::Local::now();
     let timestamp_str = now.format("%H:%M:%S%.3f").to_string();
@@ -481,6 +501,15 @@ fn is_read_only(cmd: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_no_answer_is_not_logged_as_a_failure() {
+        assert!(is_negative_answer(&["config", "--local", "--get", "core.autocrlf"], Some(1), ""));
+        assert!(is_negative_answer(&["merge-base", "--is-ancestor", "a", "b"], Some(1), ""));
+        assert!(!is_negative_answer(&["config", "--get", "x"], Some(1), "error: bad config"));
+        assert!(!is_negative_answer(&["merge", "topic"], Some(1), ""));
+        assert!(!is_negative_answer(&["config", "--get", "x"], Some(128), ""));
+    }
 
     #[test]
     fn test_safe_truncate_str_multibyte_boundary() {

@@ -5557,8 +5557,8 @@ fn e2e_annotated_and_signed_tag_creation_and_details() {
 }
 
 /// The Git LFS buttons of Settings run on the app's job queue, never on the UI thread (most go
-/// to the server): the page waits for the answer and then says how it went, whether git-lfs is
-/// installed or not.
+/// to the server): the page waits for the answer and then says how it went. Without git-lfs
+/// they are off, the page saying to install it.
 #[test]
 fn e2e_settings_lfs_actions_run_on_the_job_queue() {
     run_isolated("e2e_settings_lfs_actions_run_on_the_job_queue", |area| {
@@ -5568,6 +5568,12 @@ fn e2e_settings_lfs_actions_run_on_the_job_queue() {
         d.app.settings_state.active_category = crate::settings::SettingsCategory::GitLfs;
         d.settle();
 
+        if !ctrlgit_core::ops::is_lfs_installed() {
+            d.click_label("🧹 Prune LFS Cache Now");
+            assert_eq!(d.app.settings_state.lfs_actions_pending, 0, "nothing to run without git-lfs");
+            assert!(d.has("⚠ git-lfs binary was not found on PATH. Install Git LFS (https://git-lfs.com) to track files."));
+            return;
+        }
         d.click_label("🧹 Prune LFS Cache Now");
         assert_eq!(d.app.settings_state.lfs_actions_pending, 1, "queued, not run in the click's frame");
         d.run_until("the prune answers", |app| app.settings_state.lfs_actions_pending == 0);
@@ -9516,18 +9522,18 @@ fn e2e_file_view_and_compare_view_built_in_editor_and_context_menus() {
                 "edited from file view\n"
             );
 
-            // 2. Open Compare View and use right-click "Open in Editor"
+            // 2. Open Compare View and use right-click "Edit File": it edits in the tab itself
             open_compare(&mut d);
             d.context_click_label("a.txt");
-            assert!(d.has("Open in Editor"), "{:?}", d.visible_labels());
+            assert!(d.has("Edit File"), "{:?}", d.visible_labels());
             assert!(d.has("Open in Folder"), "{:?}", d.visible_labels());
             assert!(d.has("Filter Graph by 'a.txt'"), "{:?}", d.visible_labels());
 
-            d.click_label("Open in Editor");
+            d.click_label("Edit File");
             d.settle();
-            assert_eq!(d.app.active_tab, AppTab::Graph);
-            assert_eq!(d.app.editor_file_path.as_deref(), Some("a.txt"));
-            assert!(d.app.editor_edit_mode);
+            assert_eq!(d.app.active_tab, AppTab::Compare);
+            assert_eq!(d.app.compare_editing.as_deref(), Some("a.txt"));
+            assert_eq!(d.app.editors.get("a.txt").map(|e| e.text.as_str()), Some("edited from file view\n"));
         },
     );
 }
@@ -9833,6 +9839,11 @@ fn e2e_arrow_key_file_and_list_navigation() {
         d.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
         d.settle();
         assert_eq!(d.app.reflog_state.selected_hash.as_deref(), Some(initial_entry.as_str()));
+        assert_eq!(d.app.reflog_state.selected.as_deref(), Some("HEAD@{0}"));
+        // Entries of the same commit are still told apart: the selection moves to the next one.
+        d.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+        d.settle();
+        assert_eq!(d.app.reflog_state.selected.as_deref(), Some("HEAD@{1}"));
     });
 }
 
@@ -10225,5 +10236,243 @@ fn e2e_a_hidden_branch_checked_out_keeps_its_label_in_the_graph() {
         assert!(d.app.muted_branches.contains("hidden"), "and still hidden once left");
         let rows = &d.app.repo_state.as_ref().unwrap().rows;
         assert!(rows.iter().any(|r| r.subject == "hidden work"), "its commits are shown");
+    });
+}
+
+/// The arrow keys step through the changed files in the order the list shows them, only the
+/// ones its filter matches, and keep the one stepped to in view in the list as in the stream.
+#[test]
+fn e2e_compare_arrow_keys_follow_the_list_and_keep_it_in_view() {
+    run_isolated("e2e_compare_arrow_keys_follow_the_list_and_keep_it_in_view", |area| {
+        let repo = fixture_repo(area);
+        for i in 0..60 {
+            fs::write(repo.join(format!("many_{i:02}.txt")), format!("file {i}\n")).expect("write many file");
+        }
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "many files"]);
+        fs::write(repo.join("a.txt"), "edited\n").expect("edit a.txt");
+        let mut d = Driver::open(&repo);
+        d.click_label("Compare");
+        d.run_until("the changed files", |app| !app.compare_files_loading && !app.compare_files.is_empty());
+        d.settle();
+        assert_eq!(d.app.compare_files.len(), 61);
+        d.click_label("Flat View");
+        let selected = |app: &CtrlGitApp| app.compare_selected_file.as_ref().map(|f| f.path.clone());
+        assert_eq!(selected(&d.app).as_deref(), Some("dir/b.txt"));
+
+        for _ in 0..45 {
+            d.key(Key::ArrowDown, Modifiers::NONE);
+        }
+        d.settle();
+        assert_eq!(selected(&d.app).as_deref(), Some("many_44.txt"));
+        assert!(d.has("many_44.txt"), "the file stepped to is in view in the list: {:?}", d.visible_labels());
+        assert!(!d.has("many_00.txt"), "the list scrolled to it");
+        d.key(Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(selected(&d.app).as_deref(), Some("many_43.txt"));
+
+        // Filtered, only the files listed are stepped through.
+        d.click_label("Filter files...");
+        d.type_text("many_5");
+        d.key(Key::Escape, Modifiers::NONE);
+        d.click(pos2(200.0, 400.0));
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(selected(&d.app).as_deref(), Some("many_50.txt"), "the nearest file listed");
+        for _ in 0..9 {
+            d.key(Key::ArrowDown, Modifiers::NONE);
+        }
+        assert_eq!(selected(&d.app).as_deref(), Some("many_59.txt"));
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(selected(&d.app).as_deref(), Some("many_50.txt"), "wraps around within the list");
+    });
+}
+
+/// A revision typed in Compare is compared once it is entered, not at every key; one that
+/// doesn't exist says why in place of the files.
+#[test]
+fn e2e_compare_runs_a_typed_revision_once_entered_and_shows_why_it_failed() {
+    run_isolated("e2e_compare_runs_a_typed_revision_once_entered_and_shows_why_it_failed", |area| {
+        let mut d = Driver::open(&fixture_repo(area));
+        open_compare(&mut d);
+        let epoch = d.app.compare_epoch;
+        d.click_label("HEAD~1");
+        d.key(Key::A, Modifiers::COMMAND);
+        d.type_text("nope");
+        d.type_text("x");
+        assert_eq!(d.app.compare_epoch, epoch, "typing does not compare");
+        d.key(Key::Enter, Modifiers::NONE);
+        d.run_until("the comparison to fail", |app| !app.compare_files_loading && app.compare_error.is_some());
+        assert_eq!(d.app.compare_epoch, epoch + 1, "compared once: {:?}", d.app.compare_last_key);
+        assert!(d.has("Could not compare 'nopex' with 'HEAD'"), "{:?}", d.visible_labels());
+        assert!(!d.has("No differences between 'nopex' and 'HEAD'"));
+
+        // Picked with the keyboard from the list.
+        d.click_label("nopex");
+        d.key(Key::A, Modifiers::COMMAND);
+        d.type_text("mai");
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(d.app.compare_base, "main");
+        wait_for_compare(&mut d);
+        assert!(d.app.compare_error.is_none());
+    });
+}
+
+/// The Compare tab edits the working-tree copy of a changed file in place of the stream:
+/// saved with Ctrl+S, left with Esc back to the stream at that file.
+#[test]
+fn e2e_compare_edit_mode_edits_the_file_in_place_of_the_stream() {
+    run_isolated("e2e_compare_edit_mode_edits_the_file_in_place_of_the_stream", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        open_compare(&mut d);
+        d.click_label("a.txt");
+        d.click_label("Edit the Selected File Here (its working-tree copy; Ctrl+S saves)");
+        assert_eq!(d.app.compare_editing.as_deref(), Some("a.txt"));
+        assert_eq!(d.app.active_tab, AppTab::Compare, "the edit mode stays in the Compare tab");
+        assert!(d.has("Editing"), "{:?}", d.visible_labels());
+
+        let editor = d.app.editors.get_mut("a.txt").expect("a.txt open for editing");
+        editor.text.push_str("three\n");
+        d.settle();
+        assert!(d.has("Editing ●"));
+        d.click_label("Save (Ctrl+S)");
+        d.run_until("the file to be saved", |app| !app.editors.get("a.txt").is_some_and(|e| e.is_dirty()));
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "one\ntwo\nthree\n");
+
+        d.click_label("Next File (Alt+Down)");
+        assert_eq!(d.app.compare_editing.as_deref(), Some("dir/c.txt"), "steps to the next file, still editing");
+        d.click(pos2(200.0, 400.0));
+        d.key(Key::Escape, Modifiers::NONE);
+        d.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(d.app.compare_editing, None);
+        assert_eq!(d.app.compare_selected_file.as_ref().map(|f| f.path.as_str()), Some("dir/c.txt"));
+        assert!(d.has("Expand All"), "the stream is back");
+    });
+}
+
+/// Stashes picked together with Ctrl+click and Shift+click are dropped together, after one
+/// confirmation, from the last one (dropping one renumbers the ones after it).
+#[test]
+fn e2e_sidebar_picked_stashes_are_dropped_together() {
+    run_isolated("e2e_sidebar_picked_stashes_are_dropped_together", |area| {
+        let repo = fixture_repo(area);
+        for name in ["first", "second", "third"] {
+            fs::write(repo.join("a.txt"), format!("{name}\n")).expect("edit a.txt");
+            git(&repo, &["stash", "push", "-q", "-m", name]);
+        }
+        fs::write(repo.join("a.txt"), "local\n").expect("edit a.txt");
+        let mut d = Driver::open_with(&repo, |app| app.sidebar_state.stashes_open = true);
+        d.run_until("the stashes", |app| app.repo_state.as_ref().is_some_and(|r| r.stashes.len() == 3));
+        d.settle();
+
+        let row = |d: &Driver, r: &str| d.target(&format!("Stash {r}")).expect("stash row");
+        let first = row(&d, "stash@{0}");
+        d.click(first);
+        let last = row(&d, "stash@{1}");
+        d.shift_click(last);
+        assert_eq!(d.app.sidebar_state.picks.names.len(), 2, "a run from the one clicked");
+        d.ctrl_click(row(&d, "stash@{0}"));
+        assert_eq!(d.app.sidebar_state.picks.names, ["stash@{1}"]);
+        d.ctrl_click(row(&d, "stash@{2}"));
+        let mut picked = d.app.sidebar_state.picks.names.clone();
+        picked.sort();
+        assert_eq!(picked, ["stash@{1}", "stash@{2}"]);
+
+        d.context_click_label("Stash stash@{2}");
+        assert!(d.has("2 stashes picked"), "{:?}", d.visible_labels());
+        d.key(Key::Escape, Modifiers::NONE);
+        d.key(Key::Delete, Modifiers::NONE);
+        assert!(matches!(
+            &d.app.prompt_modal,
+            Some(PromptModal::DestructiveConfirm { action: DestructiveAction::DropStashes { stash_refs } })
+                if stash_refs == &["stash@{1}", "stash@{2}"]
+        ));
+        d.click_label("Drop stashes");
+        d.run_until("the stashes to be dropped", |app| {
+            app.prompt_modal.is_none() && app.repo_state.as_ref().is_some_and(|r| r.stashes.len() == 1)
+        });
+        assert!(git_stdout(&repo, &["stash", "list"]).contains("third"), "the one not picked is kept");
+        assert!(d.app.sidebar_state.picks.is_empty());
+    });
+}
+
+/// A stash shown in the inspector is named, with what can be done with it, and so is the
+/// diff of one of its files.
+#[test]
+fn e2e_a_stash_and_its_files_are_named_where_they_are_shown() {
+    run_isolated("e2e_a_stash_and_its_files_are_named_where_they_are_shown", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["stash", "push", "-q", "-m", "named stash"]);
+        fs::write(repo.join("a.txt"), "one\ntwo\nlocal\n").expect("edit a.txt");
+        let mut d = Driver::open_with(&repo, |app| app.sidebar_state.stashes_open = true);
+        d.click_label("Stash stash@{0}");
+        d.run_until("the stash's details", |app| app.commit_detail.as_ref().is_some_and(|c| c.subject.contains("named stash")));
+        d.settle();
+        assert!(d.count_text("stash@{0}") >= 2, "the graph's label and the inspector's title: {:?}", d.visible_labels());
+        assert!(d.has("Apply") && d.has("Drop stash@{0}..."), "{:?}", d.visible_labels());
+        assert!(d.has("Saved on"));
+        assert!(!d.has("Merge of"), "its index snapshot is not a merge parent");
+
+        d.click_label("b.txt");
+        d.run_until("the diff", |app| app.inspector_state.diff_content.is_some());
+        d.settle();
+        let context = d.app.diff_context().expect("the diff names where it comes from");
+        assert_eq!(context.1, "stash@{0}");
+    });
+}
+
+/// *Working Tree* in Compare's To field compares a revision with the files on disk, uncommitted
+/// changes included; saving one from the edit mode reads its diff again.
+#[test]
+fn e2e_compare_with_the_working_tree() {
+    run_isolated("e2e_compare_with_the_working_tree", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        open_compare(&mut d);
+        d.click_label("HEAD");
+        d.key(Key::A, Modifiers::COMMAND);
+        d.type_text("work");
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(d.app.compare_target, ctrlgit_core::ops::WORKING_TREE);
+        wait_for_compare(&mut d);
+        let paths: Vec<&str> = d.app.compare_files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["a.txt", "dir/b.txt", "dir/c.txt"], "HEAD~1 to the files on disk");
+        assert!(d.app.compare_diff_cache["dir/b.txt"].contains("+bee changed"));
+
+        d.click_label("b.txt");
+        d.click_label("Edit the Selected File Here (its working-tree copy; Ctrl+S saves)");
+        d.app.editors.get_mut("dir/b.txt").expect("open for editing").text = "bee saved\n".into();
+        d.settle();
+        d.click_label("Save (Ctrl+S)");
+        d.key(Key::Escape, Modifiers::NONE);
+        d.key(Key::Escape, Modifiers::NONE);
+        d.run_until("the saved file's diff", |app| {
+            app.compare_diff_cache.get("dir/b.txt").is_some_and(|diff| diff.contains("+bee saved"))
+        });
+    });
+}
+
+/// Files are listed, streamed and stepped through in the order people read names: `f2` before
+/// `f10`, as the tree shows them.
+#[test]
+fn e2e_files_go_in_natural_order_everywhere() {
+    run_isolated("e2e_files_go_in_natural_order_everywhere", |area| {
+        let repo = fixture_repo(area);
+        for name in ["f10.txt", "f2.txt", "f1.txt"] {
+            fs::write(repo.join(name), "x\n").expect("write file");
+        }
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "numbered"]);
+        fs::write(repo.join("a.txt"), "local\n").expect("edit a.txt");
+        let mut d = Driver::open(&repo);
+        open_compare(&mut d);
+        let paths: Vec<&str> = d.app.compare_files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["dir/b.txt", "f1.txt", "f2.txt", "f10.txt"]);
+        d.click_label("f1.txt");
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(d.app.compare_selected_file.as_ref().map(|f| f.path.as_str()), Some("f2.txt"));
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(d.app.compare_selected_file.as_ref().map(|f| f.path.as_str()), Some("f10.txt"));
     });
 }

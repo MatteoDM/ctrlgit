@@ -14,6 +14,8 @@ pub struct ReflogState {
     pub filter: String,
     pub last_filter: String,
     pub filtered_indices: Vec<usize>,
+    /// The entry selected, by its selector (`HEAD@{3}`): several entries can be one commit.
+    pub selected: Option<String>,
     pub selected_hash: Option<String>,
     pub scroll_to_selected: bool,
     pub dirty: bool,
@@ -30,6 +32,7 @@ impl Default for ReflogState {
             filter: String::new(),
             last_filter: String::new(),
             filtered_indices: Vec::new(),
+            selected: None,
             selected_hash: None,
             scroll_to_selected: false,
             dirty: true,
@@ -39,7 +42,8 @@ impl Default for ReflogState {
 }
 
 pub enum ReflogAction {
-    SelectCommit(String),
+    /// An entry: its selector and its commit.
+    SelectCommit(String, String),
     ViewInGraph(String),
     Checkout(String),
     CreateBranch { hash: String, name: String },
@@ -78,8 +82,19 @@ impl CtrlGitApp {
         // The filter's indices point into the old entries.
         self.reflog_state.last_filter.clear();
         self.reflog_state.filtered_indices.clear();
+        // New entries renumber the old ones: the selection follows its entry, not its number.
+        let was_selected = self.reflog_state.selected.as_ref().and_then(|selector| {
+            let entry = self.reflog_state.entries.iter().find(|e| &e.selector == selector)?;
+            Some((entry.full_hash.clone(), entry.timestamp, entry.message.clone()))
+        });
         match ctrlgit_core::ops::read_reflog(&self.repo_root, Some(&target_ref), 1000) {
-            Ok(entries) => self.reflog_state.entries = entries,
+            Ok(entries) => {
+                self.reflog_state.selected = was_selected.and_then(|(hash, at, message)| {
+                    let same = |e: &&ReflogEntry| e.full_hash == hash && e.timestamp == at && e.message == message;
+                    entries.iter().find(same).map(|e| e.selector.clone())
+                });
+                self.reflog_state.entries = entries;
+            }
             Err(e) => {
                 self.reflog_state.entries.clear();
                 self.set_status(format!("Failed to load reflog: {e}"));
@@ -248,12 +263,12 @@ impl CtrlGitApp {
                         self.reflog_state.filtered_indices.len()
                     };
                     if total > 0 {
-                        let current_idx = self.reflog_state.selected_hash.as_ref().and_then(|hash| {
+                        let current_idx = self.reflog_state.selected.as_ref().and_then(|selector| {
                             if is_filter_empty {
-                                self.reflog_state.entries.iter().position(|e| &e.full_hash == hash)
+                                self.reflog_state.entries.iter().position(|e| &e.selector == selector)
                             } else {
                                 self.reflog_state.filtered_indices.iter().position(|&idx| {
-                                    self.reflog_state.entries.get(idx).map_or(false, |e| &e.full_hash == hash)
+                                    self.reflog_state.entries.get(idx).is_some_and(|e| &e.selector == selector)
                                 })
                             }
                         });
@@ -275,7 +290,7 @@ impl CtrlGitApp {
                             self.reflog_state.filtered_indices[next_idx]
                         };
                         if let Some(entry) = self.reflog_state.entries.get(entry_idx) {
-                            requested_action = Some(ReflogAction::SelectCommit(entry.full_hash.clone()));
+                            requested_action = Some(ReflogAction::SelectCommit(entry.selector.clone(), entry.full_hash.clone()));
                             self.reflog_state.scroll_to_selected = true;
                         }
                     }
@@ -319,7 +334,7 @@ impl CtrlGitApp {
                                 &self.reflog_state.entries[self.reflog_state.filtered_indices[idx]]
                             };
                             let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
-                            let is_selected = self.reflog_state.selected_hash.as_deref() == Some(&entry.full_hash);
+                            let is_selected = self.reflog_state.selected.as_deref() == Some(&entry.selector);
                             let is_hovered = resp.hovered();
 
                             if is_selected {
@@ -440,7 +455,7 @@ impl CtrlGitApp {
                             }
 
                             if resp.clicked() {
-                                requested_action = Some(ReflogAction::SelectCommit(entry.full_hash.clone()));
+                                requested_action = Some(ReflogAction::SelectCommit(entry.selector.clone(), entry.full_hash.clone()));
                             }
                             if resp.double_clicked() {
                                 requested_action = Some(ReflogAction::ViewInGraph(entry.full_hash.clone()));
@@ -508,7 +523,8 @@ impl CtrlGitApp {
 
         if let Some(act) = requested_action {
             match act {
-                ReflogAction::SelectCommit(hash) => {
+                ReflogAction::SelectCommit(selector, hash) => {
+                    self.reflog_state.selected = Some(selector);
                     self.reflog_state.selected_hash = Some(hash.clone());
                     self.select_commit(hash);
                 }

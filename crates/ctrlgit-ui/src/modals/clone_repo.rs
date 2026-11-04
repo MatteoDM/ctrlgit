@@ -373,6 +373,10 @@ impl CloneRepoModal {
         if self.parent_dir_input.trim().is_empty() || !parent.is_dir() {
             return Some(format!("The folder {} does not exist", parent.display()));
         }
+        // No name yet: the target is the parent itself, which is not where the clone will go.
+        if self.folder_name_input.trim().is_empty() {
+            return None;
+        }
         let target = self.target_directory();
         if target.is_file() {
             return Some(format!("{} is a file", target.display()));

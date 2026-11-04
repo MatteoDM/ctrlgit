@@ -28,6 +28,11 @@ use std::collections::HashSet;
 
 pub enum InspectorAction {
     SelectFile(FileChange),
+    /// Apply, pop or drop the stash shown (its `stash@{n}`), or branch from it.
+    ApplyStash(String),
+    PopStash(String),
+    DropStash(String),
+    BranchFromStash(String),
     /// Filter commit graph by path.
     FilterGraphByPath(String),
     SelectWorkingFile { file: FileChange, is_staged: bool },
@@ -104,19 +109,19 @@ pub struct InspectorState {
     pub diff_selection: DiffSelectionState,
     pub scroll_to_selected: bool,
     pub cached_commit_hash: Option<String>,
-    pub cached_commit_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
+    pub cached_commit_tree: Option<crate::inspector::file_tree::FileTree>,
     /// A stash's untracked files as a tree, built with `cached_commit_tree`.
-    pub cached_untracked_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
+    pub cached_untracked_tree: Option<crate::inspector::file_tree::FileTree>,
     pub cached_multi_key: Option<(String, String, usize)>,
-    pub cached_multi_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
+    pub cached_multi_tree: Option<crate::inspector::file_tree::FileTree>,
     /// The files `cached_unstaged_tree` was built from. The whole list, not its length: the
     /// same number of different files (another repository, or one change replacing another)
     /// must rebuild the tree.
     pub cached_unstaged_files: Vec<FileChange>,
-    pub cached_unstaged_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
+    pub cached_unstaged_tree: Option<crate::inspector::file_tree::FileTree>,
     /// The files `cached_staged_tree` was built from.
     pub cached_staged_files: Vec<FileChange>,
-    pub cached_staged_tree: Option<std::collections::BTreeMap<String, TreeNode>>,
+    pub cached_staged_tree: Option<crate::inspector::file_tree::FileTree>,
     /// Which folders show open in the trees of a commit's (or a stash's, or two commits')
     /// changed files.
     pub commit_folders: FolderFold,
@@ -532,8 +537,45 @@ pub fn render_inspector(
                 let compact = ui.available_width() < 300.0;
                 let on_branch = repo.branch.is_some()
                     && repo.head.as_deref().is_some_and(|head| on_head(state, repo, &d.hash, head));
+                let stash = repo.stashes.iter().find(|stash| stash.hash == d.hash);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
+                    // A stash: what can be done with it, and which one it is.
+                    if let Some(stash) = stash {
+                        let r = &stash.r#ref;
+                        if codicon_icon_button(ui, Codicon::Discard, 14.0, &format!("Drop {r}...")).clicked() {
+                            requested_action = Some(InspectorAction::DropStash(r.clone()));
+                        }
+                        if codicon_icon_button(ui, Codicon::GitBranch, 14.0, &format!("Create a Branch from {r}...")).clicked() {
+                            requested_action = Some(InspectorAction::BranchFromStash(r.clone()));
+                        }
+                        let pop = if compact {
+                            codicon_icon_button(ui, Codicon::StashPop, 14.0, "Pop: apply and drop")
+                        } else {
+                            codicon_button(ui, Codicon::StashPop, "Pop").on_hover_text(format!("Apply {r} and drop it"))
+                        };
+                        if pop.clicked() {
+                            requested_action = Some(InspectorAction::PopStash(r.clone()));
+                        }
+                        let apply = if compact {
+                            codicon_icon_button(ui, Codicon::Check, 14.0, "Apply: keep the stash")
+                        } else {
+                            codicon_button(ui, Codicon::Check, "Apply").on_hover_text(format!("Apply {r} and keep it"))
+                        };
+                        if apply.clicked() {
+                            requested_action = Some(InspectorAction::ApplyStash(r.clone()));
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                            paint_codicon(ui.painter(), icon_rect, Codicon::Stash, purple());
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(r).font(font_heading()).strong().color(purple()))
+                                    .truncate(),
+                            )
+                            .on_hover_text(format!("{r}: {}", stash.message));
+                        });
+                        return;
+                    }
                     let short_sha = &d.hash[..7.min(d.hash.len())];
                     let copy = if compact {
                         codicon_icon_button(ui, Codicon::GitCommit, 14.0, "Copy full commit SHA")

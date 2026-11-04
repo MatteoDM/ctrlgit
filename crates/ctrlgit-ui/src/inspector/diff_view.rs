@@ -156,6 +156,38 @@ fn empty_diff_message(options: DiffViewOptions) -> &'static str {
     }
 }
 
+/// What a diff with headers but no lines changed says instead: a file renamed or copied as it
+/// was, its mode alone changed, or a binary file. `None` when it has lines to show.
+pub fn header_only_message(diff_text: &str) -> Option<String> {
+    if diff_text.lines().any(|line| line.starts_with("@@")) {
+        return None;
+    }
+    let value = |prefix: &str| {
+        diff_text.lines().find_map(|line| line.strip_prefix(prefix)).map(str::trim)
+    };
+    let mut said = Vec::new();
+    if let (Some(from), Some(to)) = (value("rename from "), value("rename to ")) {
+        said.push(format!("Renamed from '{from}' to '{to}'"));
+    } else if let (Some(from), Some(to)) = (value("copy from "), value("copy to ")) {
+        said.push(format!("Copied from '{from}' to '{to}'"));
+    }
+    if let (Some(old), Some(new)) = (value("old mode "), value("new mode ")) {
+        said.push(format!("mode changed from {old} to {new}"));
+    }
+    if diff_text.lines().any(|line| line.starts_with("Binary files ")) {
+        said.push("binary content changed".to_string());
+    } else if !said.is_empty() {
+        said.push("the content is unchanged".to_string());
+    }
+    if said.is_empty() {
+        return None;
+    }
+    let mut text = said.join("; ");
+    text[..1].make_ascii_uppercase();
+    text.push('.');
+    Some(text)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_diff_viewer(
     ui: &mut Ui,
@@ -167,12 +199,13 @@ pub fn render_diff_viewer(
     is_staged: bool,
     options: DiffViewOptions,
 ) -> Option<DiffAction> {
-    if diff_text.trim().is_empty() {
+    let header_only = header_only_message(diff_text);
+    if diff_text.trim().is_empty() || header_only.is_some() {
         let mut show_whitespace = false;
         ui.vertical_centered(|ui| {
             ui.add_space(40.0);
             ui.label(
-                egui::RichText::new(empty_diff_message(options))
+                egui::RichText::new(header_only.as_deref().unwrap_or(empty_diff_message(options)))
                     .font(font_heading())
                     .color(text_dim()),
             );
@@ -226,11 +259,12 @@ pub fn render_diff_content(
     known: Option<u64>,
     shared: Option<&mut SharedScrollX>,
 ) -> Option<DrawnChanges> {
-    if diff_text.trim().is_empty() {
+    let header_only = header_only_message(diff_text);
+    if diff_text.trim().is_empty() || header_only.is_some() {
         ui.vertical_centered(|ui| {
             ui.add_space(10.0);
             ui.label(
-                egui::RichText::new(empty_diff_message(options))
+                egui::RichText::new(header_only.as_deref().unwrap_or(empty_diff_message(options)))
                     .font(font_body())
                     .color(text_dim()),
             );
@@ -250,7 +284,7 @@ pub fn render_diff_content(
 /// The height `render_diff_content` gives `diff_text`, without laying it out: (unified, side
 /// by side). Side by side leaves out its horizontal slide bar, which depends on the width.
 pub fn diff_content_heights(diff_text: &str) -> (f32, f32) {
-    if diff_text.trim().is_empty() {
+    if diff_text.trim().is_empty() || header_only_message(diff_text).is_some() {
         // The empty diff's message under 10 points of space.
         return (28.0, 28.0);
     }
@@ -3607,5 +3641,25 @@ index 1234567..89abcdef 100644
         assert_eq!(left_after, target_scroll, "embedded left column must synchronize");
         assert_eq!(right_after, target_scroll, "embedded right column must synchronize");
         assert_eq!(left_after, right_after, "embedded columns must match exactly");
+    }
+}
+
+#[cfg(test)]
+mod header_only_tests {
+    use super::header_only_message;
+
+    #[test]
+    fn a_diff_without_lines_says_what_changed() {
+        let renamed = "diff --git a/old.txt b/new.txt\nsimilarity index 100%\nrename from old.txt\nrename to new.txt\n";
+        assert_eq!(
+            header_only_message(renamed).as_deref(),
+            Some("Renamed from 'old.txt' to 'new.txt'; the content is unchanged.")
+        );
+        let mode = "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n";
+        assert_eq!(
+            header_only_message(mode).as_deref(),
+            Some("Mode changed from 100644 to 100755; the content is unchanged.")
+        );
+        assert_eq!(header_only_message("diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n"), None);
     }
 }

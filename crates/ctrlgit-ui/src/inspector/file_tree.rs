@@ -5,11 +5,31 @@ use egui::{Color32, CornerRadius, CursorIcon, Rect, Sense, Ui, pos2, vec2};
 use ctrlgit_core::types::FileChange;
 use std::collections::{BTreeMap, HashSet};
 
+/// A name in a file tree, ordered as people read names (`m2` before `m10`): see
+/// [`ctrlgit_core::types::natural_cmp`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeName(pub String);
+
+impl Ord for TreeName {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        ctrlgit_core::types::natural_cmp(&self.0, &other.0)
+    }
+}
+
+impl PartialOrd for TreeName {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A folder's entries, in the order they are drawn.
+pub type FileTree = BTreeMap<TreeName, TreeNode>;
+
 pub enum TreeNode {
     Folder {
         path: String,
         name: String,
-        children: BTreeMap<String, TreeNode>,
+        children: FileTree,
         file_count: usize,
     },
     File {
@@ -19,7 +39,7 @@ pub enum TreeNode {
 }
 
 impl TreeNode {
-    pub fn build_tree(files: &[FileChange]) -> BTreeMap<String, TreeNode> {
+    pub fn build_tree(files: &[FileChange]) -> FileTree {
         let mut root = BTreeMap::new();
 
         for file in files {
@@ -31,7 +51,7 @@ impl TreeNode {
     }
 
     fn insert_path(
-        nodes: &mut BTreeMap<String, TreeNode>,
+        nodes: &mut FileTree,
         parent_path: &str,
         parts: &[&str],
         file: FileChange,
@@ -42,7 +62,7 @@ impl TreeNode {
 
         if parts.len() == 1 {
             nodes.insert(
-                parts[0].to_string(),
+                TreeName(parts[0].to_string()),
                 TreeNode::File {
                     name: parts[0].to_string(),
                     file,
@@ -56,7 +76,7 @@ impl TreeNode {
                 format!("{}/{}", parent_path, folder_name)
             };
             let entry = nodes
-                .entry(folder_name.clone())
+                .entry(TreeName(folder_name.clone()))
                 .or_insert_with(|| TreeNode::Folder {
                     path: folder_path.clone(),
                     name: folder_name,
@@ -76,7 +96,7 @@ impl TreeNode {
         }
     }
 
-    pub fn build_tree_from_paths(paths: &[String]) -> BTreeMap<String, TreeNode> {
+    pub fn build_tree_from_paths(paths: &[String]) -> FileTree {
         let files: Vec<FileChange> = paths
             .iter()
             .map(|p| FileChange {
@@ -89,11 +109,11 @@ impl TreeNode {
     }
 
     /// Whether the tree has a folder, so that Collapse / Expand All would do something.
-    pub fn has_folders(tree: &BTreeMap<String, TreeNode>) -> bool {
+    pub fn has_folders(tree: &FileTree) -> bool {
         tree.values().any(|node| matches!(node, TreeNode::Folder { .. }))
     }
 
-    pub fn collect_all_folder_paths(tree: &BTreeMap<String, TreeNode>) -> Vec<String> {
+    pub fn collect_all_folder_paths(tree: &FileTree) -> Vec<String> {
         let mut paths = Vec::new();
         for node in tree.values() {
             if let TreeNode::Folder { path, children, .. } = node {

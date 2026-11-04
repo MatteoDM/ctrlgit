@@ -1,5 +1,5 @@
 use crossbeam_channel::bounded;
-use ctrlgit_core::config::{AppConfig, ConfigIdentity, RepoGroup};
+use ctrlgit_core::config::{AppConfig, RepoGroup};
 use ctrlgit_core::git::discover::{discover_repos, find_repo_root, is_git_repo};
 use ctrlgit_core::git::exec::{
     get_git_command_log, get_git_command_log_summary, git_exec, git_exec_stdin, log_git_command,
@@ -386,13 +386,6 @@ fn repository_groups_keep_recent_and_group_membership_consistent() {
             .all(|group| !group.repos.contains(&"/repo/a".to_string()))
     );
 
-    let identity = ConfigIdentity {
-        name: "Test User".into(),
-        email: "test@example.invalid".into(),
-        signing_key: Some("key-id".into()),
-    };
-    config.identities.push(identity);
-    assert_eq!(config.identities[0].signing_key.as_deref(), Some("key-id"));
     assert_eq!(
         RepoGroup {
             name: "X".into(),
