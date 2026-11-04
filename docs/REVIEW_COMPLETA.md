@@ -70,16 +70,19 @@ tranne quelle di stato interno (larghezze, ultima repo, schema). Le 13 chiavi ch
 dell'app leggeva sono state tolte dal modello; un `config.json` che le contiene si carica e le
 riscrive intatte.
 
+## Verificato dal vivo con servizi reali
+
+- Pull request (GitHub, `gh` con l'account dell'utente): il pannello si carica sul repository
+  reale; il repository non ha pull request, quindi è stato visto il caso vuoto (le righe sono
+  coperte dai test e2e). Senza accesso a `gh` il messaggio d'errore ora si legge per intero.
+- AI Commit Assistant (Anthropic tramite la CLI `claude`): *Test Connection* risponde, e
+  *AI Generate* scrive titolo e descrizione per le modifiche in stage.
+
 ## Non verificabile qui
 
 - Finestre native (selettore di cartelle di *Open Repository*, file manager, editor esterno):
-  provate su schermo virtuale, dove senza portal desktop il dialog non compare; coperte dal
-  codice e dai test del modulo `dialog.rs`.
-- Pull request: il pannello è stato aperto sul repository reale (GitHub, `gh`) solo nel caso di
-  errore, perché la configurazione di prova non vede l'accesso di `gh`. Ne è uscita la
-  correzione del messaggio d'errore tagliato. L'elenco con PR reali e GitLab/Azure richiedono
-  account.
-- Git LFS reale: git-lfs non è installato qui (e scaricarlo non era consentito); verificato il
-  caso senza git-lfs.
-- Provider AI reali: non chiamati, per non usare l'account dell'utente.
+  sullo schermo virtuale, senza portal desktop, il dialog non compare.
+- Git LFS reale: git-lfs non è installato e scaricarlo non era consentito; verificato il caso
+  senza git-lfs (pulsanti disattivati, messaggio d'installazione).
+- GitLab e Azure DevOps: richiedono account.
 - Windows e macOS: i test girano in CI su tutti e tre i sistemi; qui solo Linux.
