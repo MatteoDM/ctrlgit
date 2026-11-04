@@ -227,17 +227,8 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
             ui.add_space(8.0);
 
             // Search filter with clear button
-            let filter_resp = ui.add(
-                egui::TextEdit::singleline(&mut state.filter)
-                    .hint_text("Filter command or output...")
-                    .desired_width(ui_px(200.0).min(ui.available_width() - 30.0).max(40.0)),
-            );
-            if !state.filter.is_empty() {
-                if ui.small_button("✕").on_hover_text("Clear filter").clicked() {
-                    state.filter.clear();
-                }
-            }
-            let _ = filter_resp;
+            let width = ui_px(230.0).min(ui.available_width()).max(60.0);
+            crate::toolbar::filter_field(ui, &mut state.filter, "Filter command or output...", width);
             },
         );
 

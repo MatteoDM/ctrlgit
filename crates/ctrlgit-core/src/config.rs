@@ -431,6 +431,10 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.diff.style", default = "default_diff_style")]
     pub diff_style: String,
 
+    /// Show the lists of changed files as a tree of folders; otherwise one path per file.
+    #[serde(rename = "ctrlgit.files.treeView", default = "default_true")]
+    pub files_tree_view: bool,
+
     /// Wrap long lines in the diff and file views instead of scrolling sideways.
     #[serde(rename = "ctrlgit.diff.wordWrap", default = "default_false")]
     pub diff_word_wrap: bool,
@@ -1039,6 +1043,7 @@ impl Default for AppConfig {
             diff_hide_sidebar: default_true(),
             flow_diff_collapse_unchanged: default_true(),
             diff_style: default_diff_style(),
+            files_tree_view: default_true(),
             diff_word_wrap: default_false(),
             diff_ignore_trim_whitespace: default_false(),
             cherry_pick_prompt_confirmation: default_true(),
@@ -1654,6 +1659,18 @@ mod tests {
 
         let json = serde_json::to_string(&CtrlGitConfig::default()).expect("serialize");
         assert!(!json.contains("hiddenRefs"), "no entry, no key");
+    }
+
+    #[test]
+    fn older_config_files_show_the_file_lists_as_trees() {
+        let (config, dropped) = super::parse_config(r#"{"ctrlgit.sidebarWidth": 333.0}"#);
+        assert!(!dropped);
+        assert!(config.files_tree_view);
+
+        let (config, _) = super::parse_config(r#"{"ctrlgit.files.treeView": false}"#);
+        assert!(!config.files_tree_view);
+        let json = serde_json::to_string(&config).expect("serialize");
+        assert!(json.contains(r#""ctrlgit.files.treeView":false"#), "{json}");
     }
 
     #[test]

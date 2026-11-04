@@ -166,12 +166,7 @@ fn in_folder(file: &str, folder: &str) -> bool {
 /// `folds`: it collapses while their folders are open by default and expands once they are not.
 pub fn fold_all_button(ui: &mut Ui, folds: &mut [&mut FolderFold]) {
     let collapsed = folds.first().is_some_and(|f| f.collapsed_by_default());
-    let (icon, tip) = if collapsed {
-        (Codicon::ExpandAll, "Expand All Folders")
-    } else {
-        (Codicon::CollapseAll, "Collapse All Folders")
-    };
-    if codicon_icon_button(ui, icon, 14.0, tip).clicked() {
+    if crate::toolbar::fold_all_button(ui, !collapsed, "Folders") {
         for fold in folds {
             fold.set_all(collapsed);
         }

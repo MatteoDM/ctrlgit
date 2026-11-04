@@ -1165,20 +1165,14 @@ fn render_output_toolbar(ui: &mut Ui, state: &mut ConflictEditorState, selection
                 state.choose_side(active, Side::Current);
             }
             ui.add_space(24.0);
-            if ui
-                .add_enabled(total > 1, egui::Button::new("▼"))
-                .on_hover_text("Next conflict (after the last, the first)")
-                .clicked()
-            {
-                state.step_conflict(true);
-                ui.ctx().request_repaint();
-            }
-            if ui
-                .add_enabled(total > 1, egui::Button::new("▲"))
-                .on_hover_text("Previous conflict (before the first, the last)")
-                .clicked()
-            {
-                state.step_conflict(false);
+            if let Some(forward) = crate::toolbar::arrow_steps(
+                ui,
+                14.0,
+                total > 1,
+                "Previous conflict (before the first, the last)",
+                "Next conflict (after the last, the first)",
+            ) {
+                state.step_conflict(forward);
                 ui.ctx().request_repaint();
             }
             ui.label(

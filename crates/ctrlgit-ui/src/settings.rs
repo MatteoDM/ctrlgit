@@ -419,15 +419,8 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            let search_edit = egui::TextEdit::singleline(&mut state.search_query)
-                .hint_text("🔍 Filter settings...")
-                .desired_width(ui.available_width() - 36.0);
-            ui.add(search_edit);
-            if !state.search_query.is_empty() {
-                if ui.small_button("✕").on_hover_text("Clear filter").clicked() {
-                    state.search_query.clear();
-                }
-            }
+            let width = ui.available_width() - 6.0;
+            crate::toolbar::filter_field(ui, &mut state.search_query, "🔍 Filter settings...", width);
         });
         ui.add_space(8.0);
         ui.separator();
@@ -3010,7 +3003,7 @@ fn render_diff_blame_section(
 
     if matches_filter(
         filter,
-        &["diff", "unified", "side-by-side", "compare", "context", "wrap", "word wrap", "lines", "whitespace", "trim"],
+        &["diff", "unified", "side-by-side", "compare", "context", "wrap", "word wrap", "lines", "whitespace", "trim", "tree", "path", "flat", "file list", "changed files"],
     ) {
         let mut show_trim_whitespace = !config.diff_ignore_trim_whitespace;
         card_frame(
@@ -3040,6 +3033,15 @@ fn render_diff_blame_section(
                     {
                         changed = true;
                     }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Default File List:")
+                            .strong()
+                            .color(text_primary()),
+                    );
+                    changed |= ui.radio_value(&mut config.files_tree_view, true, "Tree").changed();
+                    changed |= ui.radio_value(&mut config.files_tree_view, false, "Path").changed();
                 });
                 ui.add_space(6.0);
                 changed |= setting_toggle_row(
@@ -3269,10 +3271,10 @@ const SHORTCUTS: &[ShortcutDef] = &[
         description: "Step directly to the previous or next changed file across diff viewer, file viewer, and compare streams",
     },
     ShortcutDef {
-        keys: "Shift + Up  /  Shift + Down",
-        action: "Previous / Next Change (Hunk)",
-        context: "Diff Viewer",
-        description: "Jump to the previous or next changed hunk within the active diff view",
+        keys: "Shift + F7  /  F7",
+        action: "Previous / Next Change",
+        context: "Diff / Compare",
+        description: "Jump to the previous or next block of changed lines; in Compare it goes on through the following files",
     },
     ShortcutDef {
         keys: "Drag  ·  Shift + Arrows  ·  Double-Click",

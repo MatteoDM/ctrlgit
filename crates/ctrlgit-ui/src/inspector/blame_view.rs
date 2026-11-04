@@ -1,5 +1,3 @@
-use crate::app::render_tab_item;
-use crate::icons::*;
 use crate::theme::*;
 use crate::inspector::code_view::*;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -61,200 +59,83 @@ pub fn render_file_editor_view(
 
     ui.vertical(|ui| {
         // Top Toolbar
-        let (bar_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-        let min_left_w: f32 = 180.0;
-        let right_w = 580.0_f32.min((bar_rect.width() - min_left_w).max(280.0));
-        let left_w = (bar_rect.width() - right_w - 8.0).max(60.0);
-
-        let left_rect = Rect::from_min_max(
-            bar_rect.min,
-            pos2(bar_rect.min.x + left_w, bar_rect.max.y),
-        );
-        let right_rect = Rect::from_min_max(
-            pos2(bar_rect.max.x - right_w, bar_rect.min.y),
-            bar_rect.max,
-        );
-
-        // Left: Back button, File Icon & Path, Line Count
-        crate::app::top_bar_zone(
+        let can_find = !is_blame_active && !requests.edit_active && !text.history_active;
+        let (back, file_step) = crate::toolbar::bar(
             ui,
-            left_rect,
-            egui::Layout::left_to_right(egui::Align::Center),
+            "file_bar",
             |ui| {
-                if render_tab_item(ui, false, Codicon::GitCommit, "Graph (Esc)", None) {
+                if crate::toolbar::close_button(ui, "Close Editor (Esc)") {
                     *on_close = true;
                 }
-
-                ui.add_space(6.0);
+                ui.separator();
+                if crate::toolbar::wrap_toggle(ui, text.word_wrap, !is_blame_active && !text.history_active) {
+                    requests.toggle_wrap = true;
+                }
+                requests.encoding = ui
+                    .add_enabled_ui(can_find, |ui| {
+                        encoding_picker(ui, text.encoding, text.encoding_guessed, false, text.invalid_text)
+                    })
+                    .inner;
+                ui.separator();
+                if crate::toolbar::find_button(ui, can_find) {
+                    view_state.find.request_open();
+                }
+                // Hidden when blame is turned off in Settings.
+                if blame_allowed && crate::toolbar::blame_toggle(ui, is_blame_active, true) {
+                    *on_toggle_blame = true;
+                }
+                if crate::toolbar::edit_toggle(ui, requests.edit_active, true) {
+                    requests.toggle_edit = true;
+                }
+                if crate::toolbar::history_toggle(ui, text.history_active) {
+                    requests.toggle_history = true;
+                }
+                ui.separator();
+                if crate::toolbar::filter_graph_button(ui) {
+                    requests.filter_graph = true;
+                }
+                if crate::toolbar::reveal_button(ui) {
+                    requests.reveal_in_folder = true;
+                    let dir = full_path.parent().unwrap_or(std::path::Path::new(repo_root));
+                    if let Err(error) = open::that_detached(dir) {
+                        external_open_error = Some(format!("Could not open folder: {}", error));
+                    }
+                }
+                if requests.edit_active {
+                    ui.separator();
+                    requests.save_edit = crate::toolbar::edit_state(ui, requests.edit_dirty);
+                }
+            },
+            |ui| {
+                // Narrow, the file's name gets the room, as in the diff's bar.
+                let narrow = ui.available_width() < ui_px(480.0);
+                let back = crate::toolbar::back_to_graph(ui, narrow);
+                ui.separator();
+                let step = crate::toolbar::file_steps(ui);
+                ui.add_space(2.0);
                 let (f_icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                 crate::inspector::file_tree::paint_file_icon(ui.painter(), f_icon_rect, file_path);
 
                 let lines_str = format!("({} lines)", total_lines);
                 let lines_w = crate::fit::text_width(ui, &lines_str, font_small()) + 8.0;
-                let path_room = (ui.available_width() - lines_w - 4.0).max(20.0);
+                let path_room = (ui.available_width() - if narrow { 0.0 } else { lines_w } - 4.0).max(20.0);
+                let p_resp = crate::fit::path_label(ui, file_path, font_heading(), text_muted(), text_bright(), path_room);
+                p_resp.on_hover_text(format!("{file_path} {lines_str}"));
 
-                let galley = crate::fit::elided(ui, file_path, font_heading(), text_bright(), path_room);
-                let (p_rect, p_resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
-                ui.painter().galley(p_rect.min, galley, text_bright());
-                p_resp.on_hover_text(file_path);
-
-                ui.label(
-                    egui::RichText::new(lines_str)
-                        .font(font_small())
-                        .color(text_dim()),
-                );
-            },
-        );
-
-        // Right: Blame Toggle, External Editor, Close Button
-        crate::app::top_bar_zone(
-            ui,
-            right_rect,
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                    if codicon_icon_button(ui, Codicon::Close, 14.0, "Close Editor (Esc)").clicked()
-                    {
-                        *on_close = true;
-                    }
-
-                    ui.separator();
-                    if codicon_icon_button(ui, Codicon::ChevronDown, 14.0, "Next File (Alt+Down)").clicked() {
-                        requests.step_file = Some(true);
-                    }
-                    if codicon_icon_button(ui, Codicon::ChevronUp, 14.0, "Previous File (Alt+Up)").clicked() {
-                        requests.step_file = Some(false);
-                    }
-                    ui.separator();
-
-                    if codicon_icon_toggle_button(ui, Codicon::WordWrap, 14.0, text.word_wrap, "Word Wrap (Alt+Z)")
-                        .clicked()
-                    {
-                        requests.toggle_wrap = true;
-                    }
-                    requests.encoding =
-                        encoding_picker(ui, text.encoding, text.encoding_guessed, false, text.invalid_text);
-                    ui.separator();
-
-                    if codicon_icon_button(
-                        ui,
-                        Codicon::FolderOpen,
-                        14.0,
-                        "Reveal in File Manager (Open in Folder)",
-                    )
-                    .clicked()
-                    {
-                        requests.reveal_in_folder = true;
-                        let dir = full_path.parent().unwrap_or(std::path::Path::new(repo_root));
-                        if let Err(error) = open::that_detached(dir) {
-                            external_open_error =
-                                Some(format!("Could not open folder: {}", error));
-                        }
-                    }
-
-                    if codicon_icon_button(ui, Codicon::Filter, 14.0, "Filter Graph by this File").clicked() {
-                        requests.filter_graph = true;
-                    }
-
-                    ui.separator();
-                    if codicon_icon_toggle_button(ui, Codicon::GitCommit, 14.0, text.history_active, "File History").clicked() {
-                        requests.toggle_history = true;
-                    }
-
-                    ui.separator();
-                    if codicon_icon_toggle_button(
-                        ui,
-                        Codicon::Edit,
-                        14.0,
-                        requests.edit_active,
-                        "Edit File in CtrlGit (Ctrl+S saves)",
-                    )
-                    .clicked()
-                    {
-                        requests.toggle_edit = true;
-                    }
-                    let edit_btn = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new(if requests.edit_active {
-                                if requests.edit_dirty { "Editing ●" } else { "Editing" }
-                            } else {
-                                "Edit File"
-                            })
+                if !narrow {
+                    ui.label(
+                        egui::RichText::new(lines_str)
                             .font(font_small())
-                            .color(if requests.edit_active {
-                                if requests.edit_dirty { warning() } else { info() }
-                            } else {
-                                text_muted()
-                            })
-                            .strong(),
-                        )
-                        .fill(if requests.edit_active {
-                            bg_selected()
-                        } else {
-                            Color32::TRANSPARENT
-                        }),
+                            .color(text_dim()),
                     );
-                    if edit_btn.on_hover_text("Toggle built-in Editor (Ctrl+S saves)").clicked() {
-                        requests.toggle_edit = true;
-                    }
-                    if requests.edit_active && requests.edit_dirty {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("Save (Ctrl+S)")
-                                        .font(font_small())
-                                        .color(success())
-                                        .strong(),
-                                ),
-                            )
-                            .clicked()
-                        {
-                            requests.save_edit = true;
-                        }
-                    }
-
-                    // Hidden when blame is turned off in Settings.
-                    if blame_allowed {
-                        ui.separator();
-
-                        // Blame Toggle Button with active highlight
-                        if codicon_icon_toggle_button(
-                            ui,
-                            Codicon::Search,
-                            14.0,
-                            is_blame_active,
-                            "Toggle Git Blame",
-                        )
-                        .clicked()
-                        {
-                            *on_toggle_blame = true;
-                        }
-                        let blame_btn = ui.add(
-                            egui::Button::new(
-                                egui::RichText::new(if is_blame_active {
-                                    "Hide Blame"
-                                } else {
-                                    "Show Blame"
-                                })
-                                .font(font_small())
-                                .color(if is_blame_active {
-                                    info()
-                                } else {
-                                    text_muted()
-                                })
-                                .strong(),
-                            )
-                            .fill(if is_blame_active {
-                                bg_selected()
-                            } else {
-                                Color32::TRANSPARENT
-                            }),
-                        );
-                        if blame_btn.clicked() {
-                            *on_toggle_blame = true;
-                        }
-                    }
+                }
+                (back, step)
             },
         );
+        *on_close |= back;
+        if file_step.is_some() {
+            requests.step_file = file_step;
+        }
 
         ui.separator();
 

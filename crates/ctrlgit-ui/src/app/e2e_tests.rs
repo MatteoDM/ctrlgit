@@ -687,7 +687,7 @@ fn e2e_compare_swap_selects_files_and_collapses_diffs() {
             let mut d = Driver::open(&fixture_repo(area));
             open_compare(&mut d);
 
-            d.click_label("⇄ Swap");
+            d.click_label(&format!("{} Swap", Codicon::Swap.glyph()));
             wait_for_compare(&mut d);
             assert_eq!(d.app.compare_base, "HEAD");
             assert_eq!(d.app.compare_target, "HEAD~1");
@@ -708,11 +708,11 @@ fn e2e_compare_swap_selects_files_and_collapses_diffs() {
                 Some("a.txt")
             );
 
-            d.click_label("Collapse All");
+            d.click_label("Collapse All Files");
             assert!(d.app.compare_collapsed_files.contains("a.txt"));
             assert!(d.app.compare_collapsed_files.contains("dir/c.txt"));
 
-            d.click_label("Expand All");
+            d.click_label("Expand All Files");
             assert!(d.app.compare_collapsed_files.is_empty());
         },
     );
@@ -725,9 +725,9 @@ fn e2e_compare_flat_rows_select_files() {
         open_compare(&mut d);
         assert_eq!(d.toggled("Tree View"), Some(true));
 
-        d.click_label("Flat View");
+        d.click_label("Path View");
         assert!(!d.app.inspector_state.tree_mode);
-        assert_eq!(d.toggled("Flat View"), Some(true));
+        assert_eq!(d.toggled("Path View"), Some(true));
 
         d.click_label("dir/c.txt");
         assert_eq!(
@@ -770,13 +770,13 @@ fn e2e_compare_steps_files_and_toggles_whole_file_and_whitespace() {
         // Previous/Next File step through the stream with wrap-around.
         let selected = |app: &CtrlGitApp| app.compare_selected_file.as_ref().map(|f| f.path.clone());
         assert_eq!(selected(&d.app).as_deref(), Some("a.txt"));
-        d.click_label("Next File");
+        d.click_label("Next File (Alt+Down)");
         assert_eq!(selected(&d.app).as_deref(), Some("dir/ws.txt"));
         d.settle();
-        d.click_label("Next File");
+        d.click_label("Next File (Alt+Down)");
         assert_eq!(selected(&d.app).as_deref(), Some("a.txt"), "wraps around to the first file");
         d.settle();
-        d.click_label("Previous File");
+        d.click_label("Previous File (Alt+Up)");
         assert_eq!(selected(&d.app).as_deref(), Some("dir/ws.txt"), "wraps around to the last file");
 
         // The whole file, read again for every file of the stream.
@@ -1048,7 +1048,7 @@ fn e2e_compare_of_many_files_reads_what_is_in_view() {
             d.app.compare_diff_cache.len()
         );
 
-        d.click_label("Flat View");
+        d.click_label("Path View");
         d.click_label("Filter files...");
         d.type_text("many_299");
         d.click_label("many_299.txt");
@@ -1271,7 +1271,7 @@ fn e2e_blame_settings_hide_and_reread_blame() {
         d.settle();
         assert!(!d.app.editor_blame_active);
         assert!(d.app.editor_blame_result.is_none());
-        assert!(!d.has("Show Blame"));
+        assert!(!d.has("Toggle Git Blame"));
     });
 }
 
@@ -1297,7 +1297,7 @@ fn e2e_diff_stays_where_it_is_scrolled_after_esc_and_staging() {
         });
         d.settle();
         assert!(d.has("CHANGED 0"), "the first change is in view on open");
-        d.click_label("Previous Change");
+        d.click_label("Previous Change (Shift+F7)");
         d.settle();
         assert!(d.has("CHANGED 360") && !d.has("CHANGED 0"), "at the last change");
 
@@ -1383,13 +1383,13 @@ fn e2e_collapse_unchanged_off_shows_the_whole_file() {
         });
         d.settle();
         assert_eq!(d.app.inspector_state.diff_selection.active_change, Some(0), "first diff is focused automatically on open");
-        d.click_label("Next Change");
+        d.click_label("Next Change (F7)");
         d.settle();
         assert_eq!(d.app.inspector_state.diff_selection.active_change, Some(1));
-        d.click_label("Next Change");
+        d.click_label("Next Change (F7)");
         d.settle();
         assert_eq!(d.app.inspector_state.diff_selection.active_change, Some(0), "wraps around to the first change");
-        d.click_label("Previous Change");
+        d.click_label("Previous Change (Shift+F7)");
         d.settle();
         assert_eq!(d.app.inspector_state.diff_selection.active_change, Some(1), "wraps around to the last change");
         d.click_label("Show Changes Only");
@@ -2120,7 +2120,7 @@ fn e2e_changed_files_collapse_and_expand_all_folders() {
         assert!(d.has("Expand All Folders"));
 
         // No folders in the flat list, so no button.
-        d.click_label("Flat View");
+        d.click_label("Path View");
         d.settle();
         assert!(!d.has("Expand All Folders") && !d.has("Collapse All Folders"));
     });
@@ -5293,10 +5293,10 @@ fn e2e_layout_survives_very_long_names() {
             d.click_label("Changes");
             d.settle();
             check(&d, "changes", &mut problems);
-            d.app.inspector_state.tree_mode = false;
+            d.app.config.files_tree_view = false;
             d.settle();
             check(&d, "changes, path view", &mut problems);
-            d.app.inspector_state.tree_mode = true;
+            d.app.config.files_tree_view = true;
             d.click_label("Compare");
             d.settle();
             check(&d, "compare", &mut problems);
@@ -6042,7 +6042,7 @@ fn bench_workflows() {
     let over_inspector = pos2(1450.0, 600.0);
 
     for (what, tree) in [("tree", true), ("flat", false)] {
-        d.app.inspector_state.tree_mode = tree;
+        d.app.config.files_tree_view = tree;
         open_working_changes(&mut d.app);
         d.settle();
         let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
@@ -6385,7 +6385,7 @@ fn bench_conflicts() {
     let picks: Vec<_> = (0..10)
         .map(|i| {
             let pick = click(&mut d, if i % 2 == 0 { "B only" } else { "A only" }, false);
-            pick + click(&mut d, "▼", false)
+            pick + click(&mut d, "Next conflict (after the last, the first)", false)
         })
         .collect();
     report("big conflict, pick a side and go to the next one (4 frames)", picks);
@@ -7029,7 +7029,7 @@ fn e2e_unstaging_a_rename_unstages_both_names() {
         let repo = fixture_repo(area);
         git(&repo, &["stash", "push", "-q"]);
         git(&repo, &["mv", "a.txt", "renamed.txt"]);
-        let mut d = Driver::open_with(&repo, |app| app.inspector_state.tree_mode = false);
+        let mut d = Driver::open_with(&repo, |app| app.config.files_tree_view = false);
         d.click_label("Changes");
         d.run_until("the staged rename", |app| {
             app.repo_state.as_ref().is_some_and(|r| r.working.staged.iter().any(|f| f.old_path.is_some()))
@@ -7054,7 +7054,7 @@ fn e2e_path_view_keeps_the_file_name_of_a_long_path_whole() {
         fs::create_dir_all(repo.join(folders)).expect("create folders");
         fs::write(repo.join(folders).join("the_file.rs"), "x\n").expect("write the file");
         git(&repo, &["add", "-A"]);
-        let mut d = Driver::open_with(&repo, |app| app.inspector_state.tree_mode = false);
+        let mut d = Driver::open_with(&repo, |app| app.config.files_tree_view = false);
         d.click_label("Changes");
         d.settle();
 
@@ -7289,7 +7289,7 @@ fn e2e_diff_view_selects_text_searches_it_and_stages_the_selected_lines() {
         let caret = selection(&d).expect("a caret");
         assert!(caret.is_empty());
         assert_eq!(d.app.inspector_state.diff_selection.selected_changes, 0, "a context line changes nothing");
-        assert!(!d.has("Stage Selected (1)"));
+        assert!(!d.has("Stage (1)"));
         pause_clicks(&mut d);
         let alpha = text_rect(&d, "alpha four");
         d.double_click(pos2(alpha.left() + 10.0, alpha.center().y));
@@ -7305,7 +7305,7 @@ fn e2e_diff_view_selects_text_searches_it_and_stages_the_selected_lines() {
         let dragged = selection(&d).expect("the dragged selection");
         assert!(dragged.end().line > dragged.start().line, "{dragged:?}");
         assert_eq!(d.app.inspector_state.diff_selection.selected_changes, 2, "+beta 2 and +alpha five");
-        assert!(d.has("Stage Selected (2)"));
+        assert!(d.has("Stage (2)"));
 
         // Ctrl+F searches the diff from the caret on, as VS Code does: the selection starts
         // at "beta 2", so the first match it goes to is "alpha four", the second of three.
@@ -7387,8 +7387,8 @@ fn e2e_whitespace_toggle_hides_changes_at_line_ends() {
         d.click(pos2(changed.left() + changed.width() * 1.5 / 13.0, changed.center().y));
         d.key(Key::ArrowUp, Modifiers::SHIFT);
         assert_eq!(d.app.inspector_state.diff_selection.selected_changes, 2, "-three and +three changed");
-        assert!(d.has("Stage Selected (2)"), "{:?}", d.visible_labels());
-        d.click_label("Stage Selected (2)");
+        assert!(d.has("Stage (2)"), "{:?}", d.visible_labels());
+        d.click_label("Stage (2)");
         d.run_until("the lines staged", |app| {
             app.repo_state.as_ref().is_some_and(|repo| repo.working.staged.iter().any(|f| f.path == "ws.txt"))
         });
@@ -7544,11 +7544,11 @@ fn e2e_previous_comes_before_next_in_the_diff_and_compare_headers() {
             found[0].center.x
         };
         open_unstaged_diff(&mut d, "dir/b.txt", "+");
-        assert!(x_of(&d, "Previous Change") < x_of(&d, "Next Change"), "the diff header, as VS Code");
+        assert!(x_of(&d, "Previous Change (Shift+F7)") < x_of(&d, "Next Change (F7)"), "the diff header, as VS Code");
         d.app.inspector_state.selected_file = None;
         d.settle();
         open_compare(&mut d);
-        assert!(x_of(&d, "Previous File") < x_of(&d, "Next File"), "the Compare bar");
+        assert!(x_of(&d, "Previous File (Alt+Up)") < x_of(&d, "Next File (Alt+Down)"), "the Compare bar");
     });
 }
 
@@ -7860,7 +7860,7 @@ fn e2e_the_file_of_a_diff_is_edited_completed_and_saved() {
         let mut d = Driver::open(&repo);
         d.click_label("b.txt");
         d.run_until("the diff", |app| app.inspector_state.diff_content.as_deref().is_some_and(|t| t.contains("bumblebee")));
-        d.click_label("Show the File, to Edit It (Ctrl+S saves)");
+        d.click_label("Edit File (Ctrl+S saves)");
         d.settle();
         assert!(d.app.diff_file_mode);
         // The editor draws the file as one text.
@@ -8998,7 +8998,7 @@ fn e2e_reflog_explorer() {
         assert!(!d.has("feature commit"), "feature commit should be filtered out");
 
         // Clear filter
-        d.click_label("✕");
+        d.click_label("Clear filter");
         d.settle();
         assert!(d.has("feature commit"), "feature commit should be visible again");
 
@@ -9798,9 +9798,9 @@ fn e2e_file_view_and_compare_view_built_in_editor_and_context_menus() {
             d.settle();
             assert_eq!(d.app.editor_file_path.as_deref(), Some("a.txt"));
             assert!(!d.app.editor_edit_mode);
-            assert!(d.has("Edit File"), "{:?}", d.visible_labels());
+            assert!(d.has("Edit File (Ctrl+S saves)"), "{:?}", d.visible_labels());
 
-            d.click_label("Edit File");
+            d.click_label("Edit File (Ctrl+S saves)");
             assert!(d.app.editor_edit_mode);
             assert!(d.has("Editing"), "{:?}", d.visible_labels());
 
@@ -10551,7 +10551,7 @@ fn e2e_compare_arrow_keys_follow_the_list_and_keep_it_in_view() {
         d.run_until("the changed files", |app| !app.compare_files_loading && !app.compare_files.is_empty());
         d.settle();
         assert_eq!(d.app.compare_files.len(), 61);
-        d.click_label("Flat View");
+        d.click_label("Path View");
         let selected = |app: &CtrlGitApp| app.compare_selected_file.as_ref().map(|f| f.path.clone());
         assert_eq!(selected(&d.app).as_deref(), Some("dir/b.txt"));
 
@@ -10621,7 +10621,7 @@ fn e2e_compare_edit_mode_edits_the_file_in_place_of_the_stream() {
         let mut d = Driver::open(&repo);
         open_compare(&mut d);
         d.click_label("a.txt");
-        d.click_label("Edit the Selected File Here (its working-tree copy; Ctrl+S saves)");
+        d.click_label("Edit File (Ctrl+S saves)");
         assert_eq!(d.app.compare_editing.as_deref(), Some("a.txt"));
         assert_eq!(d.app.active_tab, AppTab::Compare, "the edit mode stays in the Compare tab");
         assert!(d.has("Editing"), "{:?}", d.visible_labels());
@@ -10641,7 +10641,7 @@ fn e2e_compare_edit_mode_edits_the_file_in_place_of_the_stream() {
         d.key(Key::Escape, Modifiers::NONE);
         assert_eq!(d.app.compare_editing, None);
         assert_eq!(d.app.compare_selected_file.as_ref().map(|f| f.path.as_str()), Some("dir/c.txt"));
-        assert!(d.has("Expand All"), "the stream is back");
+        assert!(d.has("Collapse All Files"), "the stream is back");
     });
 }
 
@@ -10736,7 +10736,7 @@ fn e2e_compare_with_the_working_tree() {
         assert!(d.app.compare_diff_cache["dir/b.txt"].contains("+bee changed"));
 
         d.click_label("b.txt");
-        d.click_label("Edit the Selected File Here (its working-tree copy; Ctrl+S saves)");
+        d.click_label("Edit File (Ctrl+S saves)");
         d.app.editors.get_mut("dir/b.txt").expect("open for editing").text = "bee saved\n".into();
         d.settle();
         d.click_label("Save (Ctrl+S)");
@@ -10769,5 +10769,263 @@ fn e2e_files_go_in_natural_order_everywhere() {
         assert_eq!(d.app.compare_selected_file.as_ref().map(|f| f.path.as_str()), Some("f2.txt"));
         d.key(Key::ArrowDown, Modifiers::NONE);
         assert_eq!(d.app.compare_selected_file.as_ref().map(|f| f.path.as_str()), Some("f10.txt"));
+    });
+}
+
+/// `labels` in the order they read on screen, left to right, leaving out the ones not shown.
+fn on_screen_order<'a>(d: &Driver, labels: &[&'a str]) -> Vec<&'a str> {
+    let mut found: Vec<(f32, &str)> = labels
+        .iter()
+        .filter_map(|&label| Some((d.widget_matches(label).first()?.center.x, label)))
+        .collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.into_iter().map(|(_, label)| label).collect()
+}
+
+/// What the diff, the file view and Compare share has the same name and comes in the same order,
+/// with the file steps on the left of the file and the change steps among the diff's controls.
+#[test]
+fn e2e_the_file_bars_show_the_same_actions_in_the_same_order() {
+    run_isolated("e2e_the_file_bars_show_the_same_actions_in_the_same_order", |area| {
+        const ORDER: &[&str] = &[
+            "Previous File (Alt+Up)",
+            "Next File (Alt+Down)",
+            "Reveal in File Manager (Open in Folder)",
+            "Filter Graph by this File",
+            "File History",
+            "Edit File (Ctrl+S saves)",
+            "Toggle Git Blame",
+            "Find (Ctrl+F)",
+            "Show Leading/Trailing Whitespace Differences",
+            "Show Full File",
+            "Word Wrap (Alt+Z)",
+            "Previous Change (Shift+F7)",
+            "Next Change (F7)",
+            "Unified Diff",
+            "Side-by-Side Diff",
+        ];
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+
+        open_unstaged_diff(&mut d, "dir/b.txt", "+");
+        assert_eq!(on_screen_order(&d, ORDER), ORDER, "the diff has them all");
+        d.key(Key::Escape, Modifiers::NONE);
+
+        d.app.open_editor_file("a.txt".into());
+        d.settle();
+        let file: Vec<&str> = ORDER
+            .iter()
+            .copied()
+            .filter(|label| !label.contains("Change") && !label.contains("Diff") && !label.contains("Full") && !label.contains("Whitespace"))
+            .collect();
+        assert_eq!(on_screen_order(&d, ORDER), file, "the file view");
+        d.app.editor_file_path = None;
+        d.app.editor_file_content = None;
+        d.settle();
+
+        open_compare(&mut d);
+        let compare: Vec<&str> = ORDER
+            .iter()
+            .copied()
+            .filter(|label| !["File History", "Toggle Git Blame", "Find (Ctrl+F)"].contains(label))
+            .collect();
+        assert_eq!(on_screen_order(&d, ORDER), compare, "Compare");
+    });
+}
+
+/// In Compare the chevrons change file and the arrows change change, as in the diff, and the
+/// arrows go on through the stream from file to file.
+#[test]
+fn e2e_compare_steps_through_changes_from_file_to_file() {
+    run_isolated("e2e_compare_steps_through_changes_from_file_to_file", |area| {
+        let repo = fixture_repo(area);
+        let lines = |edit: &[usize]| {
+            (0..120)
+                .map(|n| if edit.contains(&n) { format!("line {n} changed\n") } else { format!("line {n}\n") })
+                .collect::<String>()
+        };
+        fs::write(repo.join("big.txt"), lines(&[])).expect("write big.txt");
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "big"]);
+        fs::write(repo.join("big.txt"), lines(&[10, 60, 110])).expect("edit big.txt");
+        fs::write(repo.join("dir/b.txt"), "bee changed again\n").expect("edit dir/b.txt");
+
+        let mut d = Driver::open(&repo);
+        open_compare(&mut d);
+        d.app.compare_base = "HEAD".to_string();
+        d.app.compare_target = ctrlgit_core::ops::WORKING_TREE.to_string();
+        d.run_until("HEAD compared", |app| {
+            !app.compare_files_loading && app.compare_files.len() == 2
+        });
+        d.settle();
+        let paths: Vec<String> = d.app.compare_files.iter().map(|f| f.path.clone()).collect();
+        assert_eq!(paths, ["big.txt", "dir/b.txt"]);
+
+        let selected = d.app.compare_selected_file.clone();
+        let active = |d: &Driver| d.app.compare_stream.active_change;
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            d.click_label("Next Change (F7)");
+            d.settle();
+            seen.push(active(&d).expect("a change stepped to"));
+        }
+        assert_eq!(seen, [(0, 0), (0, 1), (0, 2), (1, 0), (0, 0)], "on to the next file, and around");
+        assert_eq!(d.app.compare_selected_file, selected, "stepping through changes leaves the file selected");
+
+        d.key(Key::F7, Modifiers::SHIFT);
+        d.settle();
+        assert_eq!(active(&d), Some((1, 0)), "Shift+F7 goes back, around the start");
+        d.key(Key::F7, Modifiers::NONE);
+        d.settle();
+        assert_eq!(active(&d), Some((0, 0)), "F7 goes forward");
+
+        // A file collapsed is passed over, and with all of them there is nothing to step to.
+        d.app.compare_collapsed_files.insert("big.txt".to_string());
+        d.settle();
+        d.key(Key::F7, Modifiers::NONE);
+        d.settle();
+        assert_eq!(active(&d), Some((1, 0)));
+        d.click_label("Collapse All Files");
+        d.settle();
+        d.click_label("Next Change (F7)");
+        d.settle();
+        assert_eq!(active(&d), Some((1, 0)), "dimmed: nothing happened");
+        d.click_label("Expand All Files");
+        d.settle();
+
+        // The chevrons still go from file to file.
+        d.click_label("Next File (Alt+Down)");
+        d.settle();
+        assert_eq!(d.app.compare_selected_file.as_ref().map(|f| f.path.as_str()), Some("dir/b.txt"));
+    });
+}
+
+/// A file shown as a whole, its blame or its history has no changes to step through and no diff
+/// style: those controls stay where they are, dimmed, and F7 leaves the hidden diff alone.
+#[test]
+fn e2e_the_diff_controls_stay_in_place_and_rest_while_the_file_is_shown() {
+    run_isolated("e2e_the_diff_controls_stay_in_place_and_rest_while_the_file_is_shown", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        open_unstaged_diff(&mut d, "dir/b.txt", "+");
+        let controls = ["Unified Diff", "Next Change (F7)", "Show Full File", "Find (Ctrl+F)"];
+        let x_of = |d: &Driver| controls.map(|label| d.widget_matches(label)[0].center.x);
+        let before = x_of(&d);
+
+        d.click_label("Edit File (Ctrl+S saves)");
+        d.settle();
+        assert!(d.app.diff_file_mode);
+        assert!(d.has("Editing"), "{:?}", d.visible_labels());
+        assert_eq!(x_of(&d), before);
+
+        let mode = d.app.inspector_state.diff_mode;
+        let step = d.app.inspector_state.diff_selection.active_change;
+        d.click_label("Unified Diff");
+        d.click_label("Next Change (F7)");
+        d.click_label("Find (Ctrl+F)");
+        d.key(Key::F7, Modifiers::NONE);
+        assert_eq!(d.app.inspector_state.diff_mode, mode);
+        assert_eq!(d.app.inspector_state.diff_selection.change_step, None);
+        assert_eq!(d.app.inspector_state.diff_selection.active_change, step);
+        assert!(!d.app.inspector_state.diff_selection.view.find.open);
+
+        // Editing saves from the bar too.
+        d.app.editors.get_mut("dir/b.txt").expect("the editor").text = "from the bar\n".to_string();
+        d.settle();
+        assert!(d.has("Editing ●"), "{:?}", d.visible_labels());
+        d.click_label("Save (Ctrl+S)");
+        d.settle();
+        assert_eq!(fs::read_to_string(repo.join("dir/b.txt")).unwrap(), "from the bar\n");
+    });
+}
+
+/// The bar's Find opens the same search as Ctrl+F.
+#[test]
+fn e2e_the_find_button_opens_the_search_of_the_view() {
+    run_isolated("e2e_the_find_button_opens_the_search_of_the_view", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        open_unstaged_diff(&mut d, "dir/b.txt", "+");
+        d.click_label("Find (Ctrl+F)");
+        d.settle();
+        assert!(d.app.inspector_state.diff_selection.view.find.open);
+        d.key(Key::Escape, Modifiers::NONE);
+        d.key(Key::Escape, Modifiers::NONE);
+
+        d.app.open_editor_file("a.txt".into());
+        d.settle();
+        d.click_label("Find (Ctrl+F)");
+        d.settle();
+        assert!(d.app.editor_view.find.open);
+    });
+}
+
+/// Tree or Path is chosen in any list or in Settings, and stays after a restart.
+#[test]
+fn e2e_the_file_list_view_is_a_setting_kept_after_a_restart() {
+    run_isolated("e2e_the_file_list_view_is_a_setting_kept_after_a_restart", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        assert_eq!(d.toggled("Tree View"), Some(true));
+        d.click_label("Path View");
+        assert!(!d.app.config.files_tree_view);
+        assert!(!d.app.inspector_state.tree_mode);
+        assert!(!ctrlgit_core::config::load_config().files_tree_view, "saved");
+
+        let mut restarted = Driver::open_with_config(&repo, ctrlgit_core::config::load_config());
+        assert_eq!(restarted.toggled("Path View"), Some(true));
+
+        // Settings changes it too, and the lists follow.
+        restarted.key(Key::Comma, Modifiers::CTRL);
+        restarted.click_label("🔍 Filter settings...");
+        restarted.type_text("tree");
+        restarted.settle();
+        restarted.click_label("Tree");
+        assert!(restarted.app.config.files_tree_view);
+        restarted.key(Key::Escape, Modifiers::NONE);
+        restarted.settle();
+        assert!(restarted.app.inspector_state.tree_mode);
+        assert!(ctrlgit_core::config::load_config().files_tree_view, "saved");
+    });
+}
+
+/// The Files tab folds with one button, as the other lists do, and typing in its filter moves
+/// nothing: the ✕ is inside the field.
+#[test]
+fn e2e_the_files_filter_row_keeps_its_buttons_in_place() {
+    run_isolated("e2e_the_files_filter_row_keeps_its_buttons_in_place", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Files");
+        d.run_until("the repository files", |app| app.sidebar_state.expanded_folders.contains("dir"));
+        d.settle();
+        // The inspector's own tree has one as well: the sidebar's is the leftmost.
+        let leftmost = |d: &Driver, label: &str| {
+            d.widget_matches(label).iter().map(|w| w.center.x).min_by(f32::total_cmp)
+        };
+        let fold = leftmost(&d, "Collapse All Folders").expect("the fold button");
+        let reload = leftmost(&d, "Reload Files").expect("the reload button");
+        assert!(fold < reload);
+        assert!(reload < d.app.config.sidebar_width, "inside the sidebar");
+
+        d.click_label("Filter files...");
+        d.type_text("h");
+        d.settle();
+        assert_eq!(d.app.sidebar_state.files_filter, "h");
+        assert_eq!(leftmost(&d, "Reload Files"), Some(reload), "typing moves nothing");
+        d.click_label("Clear filter");
+        d.settle();
+        assert!(d.app.sidebar_state.files_filter.is_empty());
+
+        // One button, whichever folders are open.
+        d.step(vec![egui::Event::PointerMoved(pos2(fold, 0.0))]);
+        let y = d.widgets.iter().find(|w| w.label == "Reload Files").expect("reload").center.y;
+        d.click(pos2(fold, y));
+        d.settle();
+        assert!(d.app.sidebar_state.expanded_folders.is_empty());
+        assert_eq!(leftmost(&d, "Expand All Folders"), Some(fold), "in the same place");
+        d.click(pos2(fold, y));
+        d.settle();
+        assert!(d.app.sidebar_state.expanded_folders.contains("dir"));
     });
 }

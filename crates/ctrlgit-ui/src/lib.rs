@@ -18,6 +18,7 @@ pub mod syntax;
 pub mod terminal;
 pub mod theme;
 pub mod theme_picker;
+pub mod toolbar;
 
 pub use app::CtrlGitApp;
 pub use console::*;

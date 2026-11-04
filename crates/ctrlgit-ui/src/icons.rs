@@ -65,6 +65,10 @@ pub enum Codicon {
     Filter,
     Selection,
     History,
+    Blame,
+    Binary,
+    Unfold,
+    Swap,
 }
 
 /// The icons are glyphs of the Phosphor icon font (regular weight, MIT), bundled with the app:
@@ -148,7 +152,11 @@ impl Codicon {
             Codicon::Whitespace => '\u{E960}',
             Codicon::Filter => '\u{E266}',
             Codicon::Selection => '\u{E69A}',
-            Codicon::History => '\u{E038}',
+            Codicon::History => '\u{E1A0}',
+            Codicon::Blame => '\u{E73C}',
+            Codicon::Binary => '\u{EE60}',
+            Codicon::Unfold => '\u{E140}',
+            Codicon::Swap => '\u{E0A0}',
         }
     }
 }
@@ -423,11 +431,28 @@ pub fn codicon_icon_toggle_button(
     active: bool,
     tooltip: &str,
 ) -> Response {
+    codicon_icon_toggle_button_enabled(ui, icon, size, true, active, tooltip)
+}
+
+/// [`codicon_icon_toggle_button`] that dims and ignores clicks when `enabled` is false, for a
+/// control that stays in its place while it doesn't apply to what is shown.
+pub fn codicon_icon_toggle_button_enabled(
+    ui: &mut Ui,
+    icon: Codicon,
+    size: f32,
+    enabled: bool,
+    active: bool,
+    tooltip: &str,
+) -> Response {
     // Sized for the 13 px interface text, growing with it like the text beside it.
     let size = crate::theme::ui_px(size);
-    let (rect, resp) = ui.allocate_exact_size(vec2(size + 6.0, size + 6.0), Sense::click());
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(size + 6.0, size + 6.0), sense);
     if ui.is_rect_visible(rect) {
-        let (bg, fg) = if active {
+        let (bg, fg) = if !enabled {
+            let fg = ui.visuals().widgets.noninteractive.fg_stroke.color.linear_multiply(0.45);
+            (None, fg)
+        } else if active {
             (Some(crate::theme::bg_selected()), crate::theme::info())
         } else if resp.is_pointer_button_down_on() {
             (
@@ -527,6 +552,10 @@ mod tests {
         Codicon::LayoutSidebarRight,
         Codicon::Info,
         Codicon::History,
+        Codicon::Blame,
+        Codicon::Binary,
+        Codicon::Unfold,
+        Codicon::Swap,
     ];
 
     #[test]
@@ -539,7 +568,7 @@ mod tests {
         });
         output.textures_delta.clear();
 
-        assert_eq!(ALL_CODICONS.len(), 55);
+        assert_eq!(ALL_CODICONS.len(), 59);
         assert!(output.shapes.len() >= ALL_CODICONS.len());
     }
 

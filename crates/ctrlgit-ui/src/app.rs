@@ -53,6 +53,7 @@ use crate::settings::{SettingsState, render_settings_content, render_settings_si
 use crate::sidebar::{SidebarAction, SidebarState, render_sidebar};
 use crate::buttons::*;
 use crate::theme::*;
+use crate::toolbar;
 use egui::{Align2, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
 use ctrlgit_core::types::FileBlameResult;
 
@@ -3871,12 +3872,7 @@ impl CtrlGitApp {
                 }
                 if !self.graph_search_filter {
                     let has_hits = !self.graph_search_hits.is_empty();
-                    if codicon_icon_button_enabled(ui, Codicon::ArrowUp, 11.0, has_hits, "Previous Result (Shift+Enter, Up)").clicked() {
-                        step = Some(false);
-                    }
-                    if codicon_icon_button_enabled(ui, Codicon::ArrowDown, 11.0, has_hits, "Next Result (Enter, Down)").clicked() {
-                        step = Some(true);
-                    }
+                    step = crate::toolbar::arrow_steps(ui, 11.0, has_hits, "Previous Result (Shift+Enter, Up)", "Next Result (Enter, Down)").or(step);
                 }
                 if codicon_icon_toggle_button(ui, Codicon::Filter, 11.0, self.graph_search_filter, "Show only matching commits (searches the whole history)").clicked() {
                     self.graph_search_filter = !self.graph_search_filter;
@@ -4470,6 +4466,19 @@ impl CtrlGitApp {
         let style = diff_style_of(mode);
         if self.config.diff_style != style {
             self.config.diff_style = style.to_string();
+            let _ = ctrlgit_core::config::save_config(&self.config);
+        }
+    }
+
+    /// Whether the open file shows its diff, not its contents, blame or history.
+    fn diff_shown(&self) -> bool {
+        !self.diff_file_mode && !self.diff_blame_active && !self.diff_history_active
+    }
+
+    fn set_file_view(&mut self, tree: bool) {
+        self.inspector_state.tree_mode = tree;
+        if self.config.files_tree_view != tree {
+            self.config.files_tree_view = tree;
             let _ = ctrlgit_core::config::save_config(&self.config);
         }
     }
@@ -6639,8 +6648,10 @@ impl eframe::App for CtrlGitApp {
             self.config.avatars_download,
             self.repo_state.as_ref().map_or("", |repo| repo.root.as_str()),
         );
-        // The Settings page and the diff toolbar both change the diff style.
+        // The Settings page and the diff toolbar both change the diff style, and it and the file
+        // lists' toolbars the view of the files.
         self.inspector_state.diff_mode = diff_mode_of(&self.config.diff_style);
+        self.inspector_state.tree_mode = self.config.files_tree_view;
         self.apply_blame_settings();
         self.apply_diff_context_setting();
         crate::theme::set_editor_settings(
@@ -7382,8 +7393,10 @@ impl eframe::App for CtrlGitApp {
                 let has_text_caret = self.inspector_state.diff_selection.view.selection.is_some()
                     || self.editor_view.selection.is_some();
 
-                if (f7_next || f7_prev) && diff_open {
-                    self.inspector_state.diff_selection.step_change(f7_next);
+                if f7_next || f7_prev {
+                    if self.inspector_state.selected_file.is_some() && self.diff_shown() {
+                        self.inspector_state.diff_selection.step_change(f7_next);
+                    }
                 } else if alt_down {
                     self.step_inspector_file(true);
                 } else if alt_up {
@@ -8448,6 +8461,7 @@ impl eframe::App for CtrlGitApp {
                                 }
                                 if let Some(action) = action {
                                     match action {
+                                        InspectorAction::SetFileView { tree } => self.set_file_view(tree),
                                         InspectorAction::SelectFile(file) => {
                                             self.inspector_state.conflict_editor = None;
                                             self.inspector_state.selected_file = Some(file.clone());
@@ -8910,6 +8924,7 @@ impl eframe::App for CtrlGitApp {
                         let mut close_diff = false;
                         let mut diff_action = None;
                         let mut encoding_choice = None;
+                        let mut save_file = false;
                         ui.vertical(|ui| {
                             // Center-Stage Diff Top Bar (tabbed editor)
                             let is_working_tree = self.inspector_state.is_working_tree;
@@ -8917,134 +8932,69 @@ impl eframe::App for CtrlGitApp {
                             // What the actions would change: the selected added and removed lines.
                             let is_hex = self.is_hex_diff_active(diff, &file.path);
                             let sel_count = self.inspector_state.diff_selection.selected_changes;
-                            let has_text_selection = is_working_tree && !is_hex && !is_image_path(&file.path) && sel_count > 0;
-                            let has_action_buttons = is_working_tree && (has_text_selection || is_hex || is_image_path(&file.path));
-
-                            let (bar_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(28.0)), Sense::hover());
-                            let min_left_w: f32 = 120.0;
-                            let right_req_w: f32 = if has_action_buttons { 990.0 } else { 530.0 };
-                            let right_w = right_req_w.min((bar_rect.width() - min_left_w).max(280.0));
-                            let left_w = (bar_rect.width() - right_w - 6.0).max(60.0);
-
-                            let left_rect = Rect::from_min_max(
-                                bar_rect.min,
-                                pos2(bar_rect.min.x + left_w, bar_rect.max.y),
-                            );
-                            let right_rect = Rect::from_min_max(
-                                pos2(bar_rect.max.x - right_w, bar_rect.min.y),
-                                bar_rect.max,
-                            );
+                            let is_image = is_image_path(&file.path);
+                            let has_text_selection = is_working_tree && !is_hex && !is_image && sel_count > 0;
+                            // What applies to what is shown stays lit, the rest stays in its place.
+                            let diff_shown = self.diff_shown();
+                            let text_diff_shown = diff_shown && !is_hex;
+                            let wraps = text_diff_shown || self.diff_file_mode;
+                            let editing = self.diff_file_mode && is_working_tree;
 
                             let context = self.diff_context();
-                            top_bar_zone(ui, left_rect, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                // Narrow, the file's name gets the room: the way back and where the
-                                // file comes from shrink to icons (named in their tooltips).
-                                let narrow = left_rect.width() < ui_px(480.0);
-                                if narrow {
-                                    if codicon_icon_button(ui, Codicon::ArrowLeft, 14.0, "Back to the Graph (Esc)").clicked() {
+                            let (back, file_step) = toolbar::bar(ui, "diff_bar", |ui| {
+                                    if toolbar::close_button(ui, "Close diff (Esc)") {
                                         close_diff = true;
                                     }
-                                } else if render_tab_item(ui, false, Codicon::GitCommit, "Graph (Esc)", None) {
-                                    close_diff = true;
-                                }
-                                ui.separator();
-                                // Where the file comes from: a stash, a commit, the working tree.
-                                if let Some((icon, label, color, tip)) = &context {
-                                    let text = if narrow && left_rect.width() < ui_px(300.0) {
-                                        icon.glyph().to_string()
-                                    } else {
-                                        format!("{} {}", icon.glyph(), label)
-                                    };
-                                    let chip = egui::Button::new(
-                                        egui::RichText::new(text).font(font_small()).color(*color),
-                                    )
-                                    .fill(color.linear_multiply(0.12))
-                                    .stroke(Stroke::new(1.0, color.linear_multiply(0.5)))
-                                    .corner_radius(CornerRadius::same(3));
-                                    ui.add(chip).on_hover_text(tip);
-                                }
-                                if codicon_icon_button(ui, Codicon::ChevronUp, 14.0, "Previous File (Alt+Up)").clicked() {
-                                    self.step_inspector_file(false);
-                                }
-                                if codicon_icon_button(ui, Codicon::ChevronDown, 14.0, "Next File (Alt+Down)").clicked() {
-                                    self.step_inspector_file(true);
-                                }
-                                let (b_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                paint_file_status(ui.painter(), b_rect, &file.status);
-
-                                let disp_path = file.display_path();
-                                let path_room = (ui.available_width() - 4.0).max(10.0);
-                                let p_resp = crate::fit::path_label(ui, &disp_path, font_heading(), text_muted(), text_bright(), path_room);
-                                p_resp.on_hover_text(&*disp_path);
-                            });
-
-                            top_bar_zone(ui, right_rect, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if codicon_icon_button(ui, Codicon::Close, 14.0, "Close diff (Esc)").clicked() {
-                                        close_diff = true;
-                                    }
-                                    if !is_image_path(&file.path) {
+                                    if !is_image {
                                         ui.separator();
-                                        let is_split = self.inspector_state.diff_mode == DiffMode::SideBySide;
-                                        let is_unified = self.inspector_state.diff_mode == DiffMode::Unified;
-                                        if codicon_icon_toggle_button(ui, Codicon::DiffSplit, 14.0, is_split, "Side-by-Side Diff").clicked() {
-                                            self.set_diff_mode(DiffMode::SideBySide);
+                                        if let Some(mode) = toolbar::diff_style(ui, self.inspector_state.diff_mode, diff_shown) {
+                                            self.set_diff_mode(mode);
                                         }
-                                        if codicon_icon_toggle_button(ui, Codicon::DiffUnified, 14.0, is_unified, "Unified Diff").clicked() {
-                                            self.set_diff_mode(DiffMode::Unified);
-                                        }
-                                        let hex_tip = if is_hex { "Switch to Text Diff" } else { "Switch to Hex Diff" };
-                                        if codicon_icon_toggle_button(ui, Codicon::Code, 14.0, is_hex, hex_tip).clicked() {
+                                        if toolbar::hex_toggle(ui, is_hex, diff_shown) {
                                             self.hex_diff_override = Some(!is_hex);
                                             self.hex_diff_state.reset_cache();
                                         }
-                                        if !is_hex {
-                                            ui.separator();
-                                            // Right to left: Next Change on right, Previous Change left of it.
-                                            if codicon_icon_button(ui, Codicon::ArrowDown, 14.0, "Next Change").clicked() {
-                                                self.inspector_state.diff_selection.step_change(true);
-                                            }
-                                            if codicon_icon_button(ui, Codicon::ArrowUp, 14.0, "Previous Change").clicked() {
-                                                self.inspector_state.diff_selection.step_change(false);
-                                            }
-                                            ui.separator();
-                                            if codicon_icon_toggle_button(ui, Codicon::WordWrap, 14.0, self.config.diff_word_wrap, "Word Wrap (Alt+Z)").clicked() {
-                                                self.toggle_word_wrap();
-                                            }
-                                            let full_file = !self.config.flow_diff_collapse_unchanged;
-                                            let full_file_tip = if full_file { "Show Changes Only" } else { "Show Full File" };
-                                            if codicon_icon_toggle_button(ui, Codicon::ExpandAll, 14.0, full_file, full_file_tip).clicked() {
-                                                self.toggle_collapse_unchanged();
-                                            }
-                                            let show_whitespace = !self.config.diff_ignore_trim_whitespace;
-                                            if codicon_icon_toggle_button(ui, Codicon::Whitespace, 14.0, show_whitespace, "Show Leading/Trailing Whitespace Differences").clicked() {
-                                                self.toggle_trim_whitespace();
-                                            }
-                                            let guessed = self.file_encodings.get(&file.path).is_some_and(|c| c == ctrlgit_core::encoding::GUESS);
-                                            encoding_choice = encoding_picker(
-                                                ui,
-                                                self.diff_encoding.unwrap_or(ctrlgit_core::encoding::UTF8),
-                                                guessed,
-                                                true,
-                                                self.diff_has_invalid_utf8,
-                                            );
-                                        }
-                                    }
-                                    if !is_hex {
                                         ui.separator();
+                                        if let Some(forward) = toolbar::change_steps(ui, text_diff_shown) {
+                                            self.inspector_state.diff_selection.step_change(forward);
+                                        }
+                                        ui.separator();
+                                        if toolbar::wrap_toggle(ui, self.config.diff_word_wrap, wraps) {
+                                            self.toggle_word_wrap();
+                                        }
+                                        if toolbar::full_file_toggle(ui, !self.config.flow_diff_collapse_unchanged, text_diff_shown) {
+                                            self.toggle_collapse_unchanged();
+                                        }
+                                        if toolbar::whitespace_toggle(ui, !self.config.diff_ignore_trim_whitespace, text_diff_shown) {
+                                            self.toggle_trim_whitespace();
+                                        }
+                                        let guessed = self.file_encodings.get(&file.path).is_some_and(|c| c == ctrlgit_core::encoding::GUESS);
+                                        encoding_choice = ui.add_enabled_ui(wraps, |ui| encoding_picker(
+                                            ui,
+                                            self.diff_encoding.unwrap_or(ctrlgit_core::encoding::UTF8),
+                                            guessed,
+                                            true,
+                                            self.diff_has_invalid_utf8,
+                                        )).inner;
+                                        ui.separator();
+                                        if toolbar::find_button(ui, text_diff_shown) {
+                                            self.inspector_state.diff_selection.view.find.request_open();
+                                        }
                                         // Hidden when blame is turned off in Settings.
-                                        if self.config.blame_enabled {
-                                            let is_blame = self.diff_blame_active;
-                                            if codicon_icon_toggle_button(ui, Codicon::Search, 14.0, is_blame, "Toggle Git Blame").clicked() {
-                                                self.diff_blame_active = !self.diff_blame_active;
-                                                self.diff_file_mode = false;
-                                                self.diff_history_active = false;
-                                                if self.diff_blame_active && self.diff_blame_result.is_none() {
-                                                    self.request_blame(BlameTarget::Diff, file.path.clone());
-                                                }
+                                        if self.config.blame_enabled && toolbar::blame_toggle(ui, self.diff_blame_active, !is_hex) {
+                                            self.diff_blame_active = !self.diff_blame_active;
+                                            self.diff_file_mode = false;
+                                            self.diff_history_active = false;
+                                            if self.diff_blame_active && self.diff_blame_result.is_none() {
+                                                self.request_blame(BlameTarget::Diff, file.path.clone());
                                             }
                                         }
-                                        let file_tip = if is_working_tree { "Show the File, to Edit It (Ctrl+S saves)" } else { "Show the File as Committed" };
-                                        if codicon_icon_toggle_button(ui, Codicon::File, 14.0, self.diff_file_mode, file_tip).clicked() {
+                                        let toggle_file = if is_working_tree {
+                                            toolbar::edit_toggle(ui, self.diff_file_mode, !is_hex)
+                                        } else {
+                                            toolbar::committed_file_toggle(ui, self.diff_file_mode, !is_hex)
+                                        };
+                                        if toggle_file {
                                             self.diff_file_mode = !self.diff_file_mode;
                                             self.diff_blame_active = false;
                                             self.diff_history_active = false;
@@ -9060,7 +9010,7 @@ impl eframe::App for CtrlGitApp {
                                             }
                                         }
                                     }
-                                    if codicon_icon_toggle_button(ui, Codicon::GitCommit, 14.0, self.diff_history_active, "File History").clicked() {
+                                    if toolbar::history_toggle(ui, self.diff_history_active) {
                                         self.diff_history_active = !self.diff_history_active;
                                         self.diff_blame_active = false;
                                         self.diff_file_mode = false;
@@ -9068,53 +9018,50 @@ impl eframe::App for CtrlGitApp {
                                             self.open_file_history(&file.path);
                                         }
                                     }
-                                    if codicon_icon_button(ui, Codicon::Filter, 14.0, "Filter Graph by this File").clicked() {
+                                    ui.separator();
+                                    if toolbar::filter_graph_button(ui) {
                                         self.set_graph_path_filter(Some(file.path.clone()));
                                         self.active_tab = AppTab::Graph;
                                     }
-                                    if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Reveal in File Manager (Open in Folder)").clicked() {
+                                    if toolbar::reveal_button(ui) {
                                         self.reveal_path_in_folder(&file.path);
                                     }
-                                    let dirty = self.editors.get(&file.path).is_some_and(|e| e.is_dirty());
-                                    let (mode_label, mode_color) = if is_image_path(&file.path) {
-                                        ("Image Diff", accent())
-                                    } else if self.diff_history_active {
-                                        ("History", info())
-                                    } else if self.diff_blame_active {
-                                        ("Blame", info())
-                                    } else if self.diff_file_mode && dirty {
-                                        ("File ● unsaved", warning())
-                                    } else if self.diff_file_mode {
-                                        ("File", info())
-                                    } else {
-                                        ("Diff:", text_dim())
-                                    };
-                                    ui.label(egui::RichText::new(mode_label).font(font_small()).color(mode_color));
+                                    if editing {
+                                        let dirty = self.editors.get(&file.path).is_some_and(|e| e.is_dirty());
+                                        ui.separator();
+                                        save_file = toolbar::edit_state(ui, dirty);
+                                    }
+                                    if is_image {
+                                        ui.separator();
+                                        ui.label(egui::RichText::new("Image Diff").font(font_small()).color(accent()));
+                                    }
 
                                     if has_text_selection {
                                         ui.separator();
+                                        // Short labels: selecting must not take the file's name's room, nor
+                                        // split the bar under the dragging mouse.
                                         let clear_btn = egui::Button::new(
-                                            egui::RichText::new("Clear (Esc)")
+                                            egui::RichText::new("Clear")
                                                 .font(font_small())
                                                 .color(text_secondary()),
                                         ).corner_radius(CornerRadius::same(3));
-                                        if ui.add(clear_btn).clicked() {
+                                        if ui.add(clear_btn).on_hover_text("Clear the Selection (Esc)").clicked() {
                                             diff_action = Some(DiffAction::ClearSelection);
                                         }
 
                                         if is_staged {
-                                            let unstage_btn = tinted_button(format!("Unstage Selected ({})", sel_count), warning());
-                                            if ui.add(unstage_btn).clicked() {
+                                            let unstage_btn = tinted_button(format!("Unstage ({sel_count})"), warning());
+                                            if ui.add(unstage_btn).on_hover_text("Unstage the Selected Lines").clicked() {
                                                 diff_action = Some(DiffAction::UnstageSelectedLines);
                                             }
                                         } else {
-                                            let discard_btn = tinted_button(format!("Discard Selected ({})", sel_count), danger());
-                                            if ui.add(discard_btn).clicked() {
+                                            let discard_btn = tinted_button(format!("Discard ({sel_count})"), danger());
+                                            if ui.add(discard_btn).on_hover_text("Discard the Selected Lines").clicked() {
                                                 diff_action = Some(DiffAction::DiscardSelectedLines);
                                             }
 
-                                            let stage_btn = tinted_button(format!("Stage Selected ({})", sel_count), success());
-                                            if ui.add(stage_btn).clicked() {
+                                            let stage_btn = tinted_button(format!("Stage ({sel_count})"), success());
+                                            if ui.add(stage_btn).on_hover_text("Stage the Selected Lines").clicked() {
                                                 diff_action = Some(DiffAction::StageSelectedLines);
                                             }
                                         }
@@ -9177,7 +9124,45 @@ impl eframe::App for CtrlGitApp {
                                             }
                                         }
                                     }
+                            }, |ui| {
+                                // Narrow, the file's name gets the room: the way back and where the
+                                // file comes from shrink to icons (named in their tooltips).
+                                let room = ui.available_width();
+                                let narrow = room < ui_px(480.0);
+                                let back = toolbar::back_to_graph(ui, narrow);
+                                ui.separator();
+                                // Where the file comes from: a stash, a commit, the working tree.
+                                if let Some((icon, label, color, tip)) = &context {
+                                    let text = if narrow && room < ui_px(300.0) {
+                                        icon.glyph().to_string()
+                                    } else {
+                                        format!("{} {}", icon.glyph(), label)
+                                    };
+                                    let chip = egui::Button::new(
+                                        egui::RichText::new(text).font(font_small()).color(*color),
+                                    )
+                                    .fill(color.linear_multiply(0.12))
+                                    .stroke(Stroke::new(1.0, color.linear_multiply(0.5)))
+                                    .corner_radius(CornerRadius::same(3));
+                                    ui.add(chip).on_hover_text(tip);
+                                }
+                                let step = toolbar::file_steps(ui);
+                                let (b_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                paint_file_status(ui.painter(), b_rect, &file.status);
+
+                                let disp_path = file.display_path();
+                                let path_room = (ui.available_width() - 4.0).max(10.0);
+                                let p_resp = crate::fit::path_label(ui, &disp_path, font_heading(), text_muted(), text_bright(), path_room);
+                                p_resp.on_hover_text(&*disp_path);
+                                (back, step)
                             });
+                            close_diff |= back;
+                            if let Some(forward) = file_step {
+                                self.step_inspector_file(forward);
+                            }
+                            if save_file {
+                                self.save_editor_file(&file.path);
+                            }
                             ui.separator();
 
                             // Diff Viewer Full Width/Height Body, the File, its History or Blame

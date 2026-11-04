@@ -229,11 +229,13 @@ pub fn render_diff_viewer(
     )
 }
 
-/// What the Compare stream keeps of a diff it drew, for its overview ruler: the layout's
-/// serial (a new one means new marks) and the rows of changed lines, from the diff's top.
+/// What the Compare stream keeps of a diff it drew, for its overview ruler and to step through
+/// its changes: the layout's serial (a new one means new marks), the rows of changed lines and
+/// where each change block starts and ends, all from the diff's top.
 pub struct DrawnChanges {
     pub serial: u64,
     pub marks: Box<[RulerMark]>,
+    pub blocks: Box<[(f32, f32)]>,
 }
 
 /// The sideways scrolling the Compare stream shares between its side-by-side diffs, so one
@@ -278,6 +280,7 @@ pub fn render_diff_content(
     (known != Some(layout.serial)).then(|| DrawnChanges {
         serial: layout.serial,
         marks: layout.changes.as_slice().into(),
+        blocks: (0..layout.blocks.len()).filter_map(|block| layout.block_span(block)).collect(),
     })
 }
 

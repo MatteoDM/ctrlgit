@@ -106,7 +106,7 @@ il file su disco in un editor (`code_editor.rs`): numeri di riga, colori, `Ctrl+
 mantenendo `\r\n` o `\n`, `Ctrl+Z` della digitazione, Invio che mantiene l'indentazione (un
 livello in più dopo `{ [ ( :`), Tab con quello che il file usa, Tab/Shift+Tab su una selezione,
 parentesi chiuse da sole, completamento con le parole del file. Le modifiche non salvate restano
-per percorso mentre si guardano altri file (*File ● unsaved*), e uscire dal repository o dall'app
+per percorso mentre si guardano altri file (*Editing ●*), e uscire dal repository o dall'app
 lo chiede prima. Dopo il salvataggio il diff si aggiorna. Per un commit il file è quello del
 commit, in sola lettura (`ops::file_at_revision`). `Esc` mentre si scrive esce dal testo e non
 chiude il diff (prima la gestione globale di `Esc` e `Alt+←` lo chiudeva).

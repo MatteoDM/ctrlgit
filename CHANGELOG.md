@@ -16,8 +16,24 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - More than one integrated terminal, in tabs: **+** after the tabs starts another shell, a click
   on a tab shows that shell and its ✕ ends it. The bin ends the shell in view, and with the last
   one the drawer closes; the arrow only hides the drawer.
+- Compare steps through changes as the diff does: the arrows and `F7` / `Shift+F7` go to the next
+  or previous change, on through the following files and around at the ends of the stream.
+- *Settings → Diff & Blame → Default File List* (`ctrlgit.files.treeView`): Tree or Path is kept
+  after a restart, and the header of every list of changed files switches it.
+- A **Find** button (`Ctrl+F`) in the diff and the file view, and a **Save** button while a file is
+  edited from the diff, as the file view and Compare have.
 
 ### Changed
+- The diff, the file view and Compare have one toolbar: the same actions with the same icon, name
+  and place, the file's steps next to its name. Chevrons go from file to file and arrows move
+  inside what is shown, in Compare and in the merge tool too.
+- Blame, file history, the hex view and *Show Full File* have icons of their own: they shared
+  theirs with search, the graph, the editor and *Expand All*.
+- Controls that don't apply to what is shown are dimmed and stay in their place, instead of
+  disappearing or doing nothing.
+- The *Files* tab, like the other lists, folds with one button; the ✕ of every filter is inside the
+  field, so typing moves nothing around it.
+- The buttons of a diff's selected lines are shorter, *Stage (2)*, to leave the file's name its room.
 - Terminals keep running when another repository is opened: each repository has its own, they are
   there as they were left on coming back, and they end only with the bin or when CtrlGit closes.
 

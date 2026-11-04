@@ -207,6 +207,9 @@ impl Drop for TestRepo {
     }
 }
 
+/// The glyph of the conflict navigator's Next arrow.
+const NEXT_CONFLICT: &str = "\u{E03E}";
+
 fn git_output(root: &Path, args: &[&str]) -> Output {
     Command::new("git")
         .args(args)
@@ -520,7 +523,7 @@ fn typing_in_one_conflict_keeps_the_others_pickable_and_unsavable() {
     assert_eq!(click(&ctx, &mut editor, "Save and mark resolved"), None);
 
     // The second conflict's checkboxes still work.
-    assert_eq!(click(&ctx, &mut editor, "▼"), None);
+    assert_eq!(click(&ctx, &mut editor, NEXT_CONFLICT), None);
     let (_, frame) = render(&ctx, &mut editor, Vec::new());
     let incoming_line = check_center_for_line(&frame, Side::Incoming, "incoming-2-one");
     assert_eq!(click_at(&ctx, &mut editor, incoming_line), None);
@@ -763,7 +766,7 @@ fn the_output_centres_the_active_conflict_even_far_down_a_long_file() {
     }
     assert_centred(&frame, "first ours");
 
-    assert_eq!(click(&ctx, &mut editor, "▼"), None);
+    assert_eq!(click(&ctx, &mut editor, NEXT_CONFLICT), None);
     assert_eq!(click(&ctx, &mut editor, "B only"), None);
     for _ in 0..60 {
         frame = render(&ctx, &mut editor, Vec::new()).1;

@@ -3,7 +3,7 @@ use crate::icons::*;
 use crate::theme::*;
 use ctrlgit_core::types::ReflogEntry;
 use egui::{
-    Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, TextEdit,
+    Align, Align2, Color32, CornerRadius, Layout, Rect, Sense,
     pos2, vec2,
 };
 
@@ -161,17 +161,7 @@ impl CtrlGitApp {
                                     .font(font_small())
                                     .color(text_muted()),
                             );
-                            ui.add(
-                                TextEdit::singleline(&mut self.reflog_state.filter)
-                                    .desired_width(220.0)
-                                    .hint_text("Filter reflog..."),
-                            );
-
-                            if !self.reflog_state.filter.is_empty()
-                                && ui.small_button("✕").on_hover_text("Clear filter").clicked()
-                            {
-                                self.reflog_state.filter.clear();
-                            }
+                            crate::toolbar::filter_field(ui, &mut self.reflog_state.filter, "Filter reflog...", 240.0);
 
                             let total_count = self.reflog_state.entries.len();
                             ui.label(

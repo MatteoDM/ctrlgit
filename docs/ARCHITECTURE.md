@@ -58,6 +58,7 @@ ctrlgit-app/
             │   └── mod.rs        # Graph view state
             ├── bisect_panel.rs   # Bisect view (replaces the graph while a bisect runs)
             ├── buttons.rs        # Solid, tinted and segment buttons
+            ├── toolbar.rs        # The file bars' controls: one icon, tooltip and place per action
             ├── icons.rs          # Icons (bundled Phosphor icon font) and file status badges
             ├── inspector/
             │   ├── blame_view.rs # Interactive blame viewer and the file view

@@ -180,7 +180,7 @@ ctrlgit-app/
 | **Toggle Reflog Timeline** | `Ctrl + H` | Global: inspect reflog history and restore |
 | **Navigate Files / Lists** | `↑` / `↓` | Inspector / Diff Viewer / Reflog / Compare / Settings |
 | **Previous / Next File** | `Alt + ↑` / `Alt + ↓` | Diff Viewer / File View / Compare |
-| **Previous / Next Change** | `F7` / `Shift + F7` | Diff Viewer |
+| **Previous / Next Change** | `Shift + F7` / `F7` | Diff Viewer, Compare |
 | **Hide / Show Reference** | Left-Click Eye Icon on Row / Section | Sidebar (Local, Remote, Tags, Stashes) |
 | **Cross-Branch Operations** | Drag Branch onto Another Branch / Remote | Sidebar / Graph |
 | **Find / Search Commits** | `Ctrl + F` | Diff and file view: find bar; elsewhere: commit search |
@@ -346,6 +346,7 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.avatars.download": true,
   "ctrlgit.graph.branchLabelColors": true,
   "ctrlgit.diff.style": "unified",
+  "ctrlgit.files.treeView": true,
   "ctrlgit.diff.wordWrap": false,
   "ctrlgit.diff.ignoreTrimWhitespace": false,
   "ctrlgit.flowDiff.collapseUnchanged": true,

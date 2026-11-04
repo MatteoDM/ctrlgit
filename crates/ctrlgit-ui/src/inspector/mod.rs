@@ -28,6 +28,8 @@ use std::collections::HashSet;
 
 pub enum InspectorAction {
     SelectFile(FileChange),
+    /// Show the lists of changed files as a tree, or one path per file.
+    SetFileView { tree: bool },
     /// Apply, pop or drop the stash shown (its `stash@{n}`), or branch from it.
     ApplyStash(String),
     PopStash(String),
@@ -351,28 +353,8 @@ pub fn render_inspector(
                     vec2(right_w, ui_px(24.0)),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
-                        let is_tree = state.tree_mode;
-                        if codicon_icon_toggle_button(
-                            ui,
-                            Codicon::ListTree,
-                            14.0,
-                            is_tree,
-                            "Tree View",
-                        )
-                        .clicked()
-                        {
-                            state.tree_mode = true;
-                        }
-                        if codicon_icon_toggle_button(
-                            ui,
-                            Codicon::ListFlat,
-                            14.0,
-                            !is_tree,
-                            "Flat View",
-                        )
-                        .clicked()
-                        {
-                            state.tree_mode = false;
+                        if let Some(tree) = crate::toolbar::file_view_toggle(ui, state.tree_mode) {
+                            requested_action = Some(InspectorAction::SetFileView { tree });
                         }
                         if show_fold {
                             fold_all_button(ui, &mut [&mut state.commit_folders]);
@@ -651,28 +633,8 @@ pub fn render_inspector(
                     vec2(right_w, ui_px(24.0)),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
-                        let is_tree = state.tree_mode;
-                        if codicon_icon_toggle_button(
-                            ui,
-                            Codicon::ListTree,
-                            14.0,
-                            is_tree,
-                            "Tree View",
-                        )
-                        .clicked()
-                        {
-                            state.tree_mode = true;
-                        }
-                        if codicon_icon_toggle_button(
-                            ui,
-                            Codicon::ListFlat,
-                            14.0,
-                            !is_tree,
-                            "Flat View",
-                        )
-                        .clicked()
-                        {
-                            state.tree_mode = false;
+                        if let Some(tree) = crate::toolbar::file_view_toggle(ui, state.tree_mode) {
+                            requested_action = Some(InspectorAction::SetFileView { tree });
                         }
                         if show_fold {
                             fold_all_button(ui, &mut [&mut state.commit_folders, &mut state.untracked_folders]);
@@ -778,9 +740,8 @@ pub fn render_inspector(
             // Header Bar ("3 file changes on b-6" + view switcher)
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
-                let is_compact = avail_w < ui_px(270.0);
                 let total_changes = repo.working.unstaged.len() + repo.working.staged.len();
-                let buttons_w = if is_compact { ui_px(52.0) } else { ui_px(116.0) };
+                let buttons_w = ui_px(52.0);
                 // Only where it leaves the title some room: the panel must not grow for it.
                 let show_fold = state.tree_mode && total_changes > 0 && avail_w - buttons_w >= ui_px(90.0) && wip_has_folders;
                 let right_w = buttons_w + if show_fold { ui_px(26.0) } else { 0.0 };
@@ -839,44 +800,8 @@ pub fn render_inspector(
                     vec2(right_w, ui_px(24.0)),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
-                        let is_tree = state.tree_mode;
-                        if is_compact {
-                            if codicon_icon_toggle_button(
-                                ui,
-                                Codicon::ListTree,
-                                14.0,
-                                is_tree,
-                                "Tree View",
-                            )
-                            .clicked()
-                            {
-                                state.tree_mode = true;
-                            }
-                            if codicon_icon_toggle_button(
-                                ui,
-                                Codicon::ListFlat,
-                                14.0,
-                                !is_tree,
-                                "Flat View",
-                            )
-                            .clicked()
-                            {
-                                state.tree_mode = false;
-                            }
-                        } else {
-                            let tree_btn = ui.add(
-                                segment_button("🌴 Tree", is_tree),
-                            );
-                            if tree_btn.clicked() {
-                                state.tree_mode = true;
-                            }
-
-                            let list_btn = ui.add(
-                                segment_button("≡ Path", !is_tree),
-                            );
-                            if list_btn.clicked() {
-                                state.tree_mode = false;
-                            }
+                        if let Some(tree) = crate::toolbar::file_view_toggle(ui, state.tree_mode) {
+                            requested_action = Some(InspectorAction::SetFileView { tree });
                         }
                         if show_fold {
                             fold_all_button(

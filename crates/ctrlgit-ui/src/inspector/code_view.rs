@@ -1688,25 +1688,16 @@ pub fn find_bar(
                                     .color(if no_results { danger() } else { text_dim() }),
                             ),
                         );
-                        if crate::icons::codicon_icon_button(
+                        match crate::toolbar::arrow_steps(
                             ui,
-                            crate::icons::Codicon::ArrowUp,
                             12.0,
+                            true,
                             "Previous Match (Shift+Enter)",
-                        )
-                        .clicked()
-                        {
-                            action = Some(FindAction::Previous);
-                        }
-                        if crate::icons::codicon_icon_button(
-                            ui,
-                            crate::icons::Codicon::ArrowDown,
-                            12.0,
                             "Next Match (Enter)",
-                        )
-                        .clicked()
-                        {
-                            action = Some(FindAction::Next);
+                        ) {
+                            Some(true) => action = Some(FindAction::Next),
+                            Some(false) => action = Some(FindAction::Previous),
+                            None => {}
                         }
                         let scoped = state.find.in_selection.is_some();
                         if crate::icons::codicon_icon_toggle_button(
@@ -1728,7 +1719,7 @@ pub fn find_bar(
                             ui,
                             crate::icons::Codicon::Close,
                             12.0,
-                            "Close (Escape)",
+                            "Close (Esc)",
                         )
                         .clicked()
                         {

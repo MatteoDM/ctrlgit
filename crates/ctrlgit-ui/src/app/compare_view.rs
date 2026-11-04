@@ -229,6 +229,18 @@ pub(super) struct Stream {
     pub(super) shown: Range<usize>,
     /// The file whose header was pinned to the top of the view last frame.
     pub(super) pinned: Option<usize>,
+    /// The change stepped to: its file and its block in that file.
+    pub(super) active_change: Option<(usize, usize)>,
+    /// A file a step went to before it was drawn, and the step's direction.
+    pending_change: Option<(usize, bool)>,
+}
+
+/// Where a step through the stream's changes lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChangeStep {
+    Change { file: usize, block: usize },
+    /// A file not drawn yet, whose changes are not known.
+    File(usize),
 }
 
 impl Stream {
@@ -256,6 +268,76 @@ impl Stream {
             self.ruler = (key, marks);
         }
         &self.ruler.1
+    }
+
+    /// The change blocks of a file as last drawn, from the top of its diff.
+    fn blocks(&self, file: usize) -> &[(f32, f32)] {
+        self.changes.get(file).and_then(|c| c.as_ref()).map_or(&[], |c| &c.blocks)
+    }
+
+    /// Where a change sits in the stream: its top and its bottom.
+    fn change_span(&self, file: usize, block: usize) -> Option<(f32, f32)> {
+        let (top, bottom) = *self.blocks(file).get(block)?;
+        let body = self.tops.get(file)? + HEADER_H;
+        Some((body + top, body + bottom))
+    }
+
+    /// How far above a change the view starts when stepped to it: past the pinned header, and
+    /// a little of what comes before it, as in the diff view.
+    fn change_margin(&self) -> f32 {
+        (self.view_height * 0.25).max(HEADER_H + 2.0 * editor_row_height())
+    }
+
+    /// Scrolls to a change and makes it the one stepped to.
+    fn go_to_change(&mut self, file: usize, block: usize) {
+        if let Some((top, _)) = self.change_span(file, block) {
+            self.active_change = Some((file, block));
+            self.scroll_to = Some((top - self.change_margin()).max(0.0));
+        }
+    }
+
+    /// Where the next (`forward`) or previous change is: from the change stepped to while it is
+    /// in view, else from the top of the view, under the pinned header. Files are walked in the
+    /// order of the stream, skipping the ones `collapsed` and around at the ends; a diff not
+    /// `read` yet stops the walk, since its changes aren't known.
+    fn step_change(
+        &self,
+        forward: bool,
+        collapsed: impl Fn(usize) -> bool,
+        read: impl Fn(usize) -> bool,
+    ) -> Option<ChangeStep> {
+        let count = self.tops.len().saturating_sub(1);
+        if count == 0 {
+            return None;
+        }
+        let in_view = self.active_change.and_then(|(file, block)| {
+            let (top, _) = self.change_span(file, block).filter(|_| !collapsed(file))?;
+            (top >= self.offset && top < self.offset + self.view_height).then_some(top)
+        });
+        let from = in_view.unwrap_or(self.offset + HEADER_H);
+        let start = self.tops.partition_point(|&t| t <= from).saturating_sub(1).min(count - 1);
+        for step in 0..=count {
+            let file = if forward { (start + step) % count } else { (start + count - step % count) % count };
+            if collapsed(file) {
+                continue;
+            }
+            if !read(file) || self.measured[file].is_none() {
+                return Some(ChangeStep::File(file));
+            }
+            let spans = (0..self.blocks(file).len()).filter_map(|block| Some((block, self.change_span(file, block)?.0)));
+            // The file the step starts in is walked again last, for what it has on the other
+            // side of `from`.
+            let partial = step == 0;
+            let found = if forward {
+                spans.into_iter().find(|&(_, top)| !partial || top > from + 1.0)
+            } else {
+                spans.into_iter().rev().find(|&(_, top)| !partial || top < from - 1.0)
+            };
+            if let Some((block, _)) = found {
+                return Some(ChangeStep::Change { file, block });
+            }
+        }
+        None
     }
 
     fn new(files: usize) -> Self {
@@ -564,6 +646,63 @@ impl CtrlGitApp {
         }
     }
 
+    /// The file the bar's actions act on: the selected one while it is in view (or edited), else
+    /// the one at the top of the view.
+    fn compare_current_file(&self) -> Option<usize> {
+        let count = self.compare_files.len();
+        if count == 0 {
+            return None;
+        }
+        let shown = &self.compare_stream.shown;
+        let editing = self.compare_editing.is_some();
+        self.compare_selected_file
+            .as_ref()
+            .and_then(|file| self.compare_index.get(&file.path).copied())
+            .filter(|idx| editing || shown.contains(idx))
+            .or(Some(shown.start.min(count - 1)))
+    }
+
+    /// Scrolls the stream to the next (`forward`) or previous change, on to the next expanded
+    /// file at the end of one and around at the ends of the stream. A file not drawn yet has no
+    /// known changes: the view goes there and the step ends once it is drawn.
+    pub(super) fn compare_step_change(&mut self, forward: bool) {
+        self.compare_stream.pending_change = None;
+        let (files, collapsed, cache) = (&self.compare_files, &self.compare_collapsed_files, &self.compare_diff_cache);
+        let target = self.compare_stream.step_change(
+            forward,
+            |idx| !collapsed.is_empty() && collapsed.contains(&files[idx].path),
+            |idx| cache.contains_key(&files[idx].path),
+        );
+        match target {
+            Some(ChangeStep::Change { file, block }) => self.compare_stream.go_to_change(file, block),
+            Some(ChangeStep::File(file)) => {
+                self.compare_stream.jump = Some(file);
+                self.compare_stream.pending_change = Some((file, forward));
+            }
+            None => {}
+        }
+    }
+
+    /// Ends a step that went to a file not drawn yet, now that it is.
+    fn finish_compare_step(&mut self) {
+        let Some((file, forward)) = self.compare_stream.pending_change else {
+            return;
+        };
+        let path = &self.compare_files[file].path;
+        if self.compare_collapsed_files.contains(path) {
+            self.compare_stream.pending_change = None;
+        } else if self.compare_diff_cache.contains_key(path) && self.compare_stream.measured[file].is_some() {
+            self.compare_stream.pending_change = None;
+            let blocks = self.compare_stream.blocks(file).len();
+            if blocks > 0 {
+                self.compare_stream.go_to_change(file, if forward { 0 } else { blocks - 1 });
+            } else {
+                // Nothing to show here (a binary file, an empty diff): on to the next one.
+                self.compare_step_change(forward);
+            }
+        }
+    }
+
     /// Brings the next (`forward`) or previous file of the list to the top of the stream,
     /// wrapping around at the ends, and keeps it in view in the list. It steps from the
     /// selected file while it is in view (or edited), else from the file at the top of the view.
@@ -573,14 +712,7 @@ impl CtrlGitApp {
         if count == 0 || order.is_empty() {
             return;
         }
-        let shown = self.compare_stream.shown.clone();
-        let editing = self.compare_editing.is_some();
-        let current = self
-            .compare_selected_file
-            .as_ref()
-            .and_then(|file| self.compare_index.get(&file.path).copied())
-            .filter(|idx| editing || shown.contains(idx))
-            .unwrap_or(shown.start.min(count - 1));
+        let current = self.compare_current_file().unwrap_or(0);
         let last = order.len() - 1;
         let next = match order.iter().position(|&idx| idx == current) {
             Some(pos) if forward => order[if pos == last { 0 } else { pos + 1 }],
@@ -745,10 +877,16 @@ impl CtrlGitApp {
                     wanted && i.key_pressed(egui::Key::ArrowDown),
                 )
             });
+            let change_step = ui.input(|i| {
+                let usable = !typing && !editing && !i.modifiers.command && !i.modifiers.ctrl;
+                (usable && i.key_pressed(egui::Key::F7)).then_some(!i.modifiers.shift)
+            });
             if step_down {
                 self.compare_step_file(true);
             } else if step_up {
                 self.compare_step_file(false);
+            } else if let Some(forward) = change_step {
+                self.compare_step_change(forward);
             }
         }
 
@@ -790,7 +928,7 @@ impl CtrlGitApp {
 
                             let swap_btn = ui.add(
                                 egui::Button::new(
-                                    egui::RichText::new("⇄ Swap").strong().color(text_bright()),
+                                    egui::RichText::new(format!("{} Swap", Codicon::Swap.glyph())).strong().color(text_bright()),
                                 )
                                 .fill(bg_tertiary())
                                 .stroke(Stroke::new(1.0, border()))
@@ -817,7 +955,7 @@ impl CtrlGitApp {
                                 run_compare = true;
                             }
 
-                            let cmp_btn = ui.add(solid_button("🔍 Compare", Tone::Purple));
+                            let cmp_btn = ui.add(solid_button(format!("{} Compare", Codicon::GitCompare.glyph()), Tone::Purple));
                             if cmp_btn.clicked() {
                                 run_compare = true;
                             }
@@ -967,126 +1105,59 @@ impl CtrlGitApp {
         });
     }
 
-    /// The bar above the stream: diff style, collapse and expand, and the file count.
+    /// The bar above the stream: the file steps and the count on the left; on the right, in
+    /// the order of the diff's bar, the current file's actions, how the text is shown, the
+    /// change steps, the diff style and folding the whole stream.
     fn render_compare_actions(&mut self, ui: &mut egui::Ui) {
         let count = format!("{} changed files", self.compare_files.len());
-        crate::fit::row_with_trailing(
+        let any_open = self.compare_collapsed_files.len() < self.compare_files.len();
+        let file_step = toolbar::bar(
             ui,
             "compare_actions",
-            150.0,
             |ui| {
-                if let Some(target_path) = self
-                    .compare_selected_file
-                    .as_ref()
-                    .or_else(|| self.compare_files.first())
-                    .map(|f| f.path.clone())
-                {
-                    if codicon_icon_button(ui, Codicon::Filter, 14.0, "Filter Graph by this File")
-                        .clicked()
-                    {
+                if toolbar::fold_all_button(ui, any_open, "Files") {
+                    if any_open {
+                        self.compare_collapsed_files =
+                            self.compare_files.iter().map(|f| f.path.clone()).collect();
+                    } else {
+                        self.compare_collapsed_files.clear();
+                    }
+                }
+                ui.separator();
+                if let Some(mode) = toolbar::diff_style(ui, self.inspector_state.diff_mode, true) {
+                    self.set_diff_mode(mode);
+                }
+                ui.separator();
+                if let Some(forward) = toolbar::change_steps(ui, any_open) {
+                    self.compare_step_change(forward);
+                }
+                ui.separator();
+                if toolbar::wrap_toggle(ui, self.config.diff_word_wrap, true) {
+                    self.toggle_word_wrap();
+                }
+                if toolbar::full_file_toggle(ui, !self.config.flow_diff_collapse_unchanged, true) {
+                    self.toggle_collapse_unchanged();
+                }
+                if toolbar::whitespace_toggle(ui, !self.config.diff_ignore_trim_whitespace, true) {
+                    self.toggle_trim_whitespace();
+                }
+                let target_path = self.compare_current_file().map(|idx| self.compare_files[idx].path.clone());
+                if let Some(target_path) = target_path {
+                    ui.separator();
+                    if toolbar::edit_toggle(ui, false, true) {
+                        self.compare_edit(target_path.clone());
+                    }
+                    if toolbar::filter_graph_button(ui) {
                         self.set_graph_path_filter(Some(target_path.clone()));
                         self.active_tab = AppTab::Graph;
                     }
-                    if codicon_icon_button(
-                        ui,
-                        Codicon::FolderOpen,
-                        14.0,
-                        "Reveal in File Manager (Open in Folder)",
-                    )
-                    .clicked()
-                    {
+                    if toolbar::reveal_button(ui) {
                         self.reveal_path_in_folder(&target_path);
                     }
-                    if codicon_icon_toggle_button(
-                        ui,
-                        Codicon::Edit,
-                        14.0,
-                        false,
-                        "Edit the Selected File Here (its working-tree copy; Ctrl+S saves)",
-                    )
-                    .clicked()
-                    {
-                        self.compare_edit(target_path);
-                    }
-                    ui.separator();
-                }
-                let is_split = self.inspector_state.diff_mode == DiffMode::SideBySide;
-                if codicon_icon_toggle_button(
-                    ui,
-                    Codicon::DiffSplit,
-                    14.0,
-                    is_split,
-                    "Side-by-Side Diff",
-                )
-                .clicked()
-                {
-                    self.set_diff_mode(DiffMode::SideBySide);
-                }
-                if codicon_icon_toggle_button(
-                    ui,
-                    Codicon::DiffUnified,
-                    14.0,
-                    !is_split,
-                    "Unified Diff",
-                )
-                .clicked()
-                {
-                    self.set_diff_mode(DiffMode::Unified);
-                }
-                ui.separator();
-                // Laid out right to left: Previous shows on the left of Next, as in the diff
-                // header and VS Code.
-                if codicon_icon_button(ui, Codicon::ArrowDown, 14.0, "Next File").clicked() {
-                    self.compare_step_file(true);
-                }
-                if codicon_icon_button(ui, Codicon::ArrowUp, 14.0, "Previous File").clicked() {
-                    self.compare_step_file(false);
-                }
-                ui.separator();
-                let full_file = !self.config.flow_diff_collapse_unchanged;
-                let full_file_tip = if full_file { "Show Changes Only" } else { "Show Full File" };
-                if codicon_icon_toggle_button(ui, Codicon::ExpandAll, 14.0, full_file, full_file_tip).clicked() {
-                    self.toggle_collapse_unchanged();
-                }
-                let show_whitespace = !self.config.diff_ignore_trim_whitespace;
-                if codicon_icon_toggle_button(
-                    ui,
-                    Codicon::Whitespace,
-                    14.0,
-                    show_whitespace,
-                    "Show Leading/Trailing Whitespace Differences",
-                )
-                .clicked()
-                {
-                    self.toggle_trim_whitespace();
-                }
-                if codicon_icon_toggle_button(
-                    ui,
-                    Codicon::WordWrap,
-                    14.0,
-                    self.config.diff_word_wrap,
-                    "Word Wrap (Alt+Z)",
-                )
-                .clicked()
-                {
-                    self.toggle_word_wrap();
-                }
-                ui.separator();
-                if ui
-                    .button(egui::RichText::new("Collapse All").font(font_small()))
-                    .clicked()
-                {
-                    self.compare_collapsed_files =
-                        self.compare_files.iter().map(|f| f.path.clone()).collect();
-                }
-                if ui
-                    .button(egui::RichText::new("Expand All").font(font_small()))
-                    .clicked()
-                {
-                    self.compare_collapsed_files.clear();
                 }
             },
             |ui| {
+                let step = toolbar::file_steps(ui);
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(&count)
@@ -1095,8 +1166,12 @@ impl CtrlGitApp {
                     )
                     .truncate(),
                 );
+                step
             },
         );
+        if let Some(forward) = file_step {
+            self.compare_step_file(forward);
+        }
     }
 
     /// Every changed file's diff, one after the other; only the ones in view are drawn.
@@ -1106,7 +1181,9 @@ impl CtrlGitApp {
         if self.compare_stream.mode != Some((mode, wrap)) {
             self.compare_stream.mode = Some((mode, wrap));
             self.compare_stream.measured.fill(None);
+            self.compare_stream.active_change = None;
         }
+        self.finish_compare_step();
         // The stream, the overview ruler on its right (as in the diff view) and, unified and
         // unwrapped, a slide bar under it for lines wider than the view.
         let full = ui.available_rect_before_wrap();
@@ -1220,6 +1297,10 @@ impl CtrlGitApp {
         ));
         let (files_list, collapsed) = (&self.compare_files, &self.compare_collapsed_files);
         let content_h = self.compare_stream.tops.last().copied().unwrap_or(0.0);
+        let cursor = self
+            .compare_stream
+            .active_change
+            .and_then(|(file, block)| self.compare_stream.change_span(file, block));
         let marks = self
             .compare_stream
             .ruler_marks(|idx| !collapsed.is_empty() && collapsed.contains(&files_list[idx].path));
@@ -1232,10 +1313,11 @@ impl CtrlGitApp {
             view_h: output.inner_rect.height(),
             offset: output.state.clamped_offset().y,
         };
+        let cursor = cursor.map(|(top, bottom)| (top + bottom) * 0.5);
         let content = RulerContent {
             changes: Some(marks),
             matches: &[],
-            cursor: None,
+            cursor,
         };
         if let Some(offset) = overview_ruler(
             ui,
@@ -1404,26 +1486,14 @@ impl CtrlGitApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let is_tree = self.inspector_state.tree_mode;
-                if codicon_icon_toggle_button(ui, Codicon::ListTree, 14.0, is_tree, "Tree View")
-                    .clicked()
-                {
-                    self.inspector_state.tree_mode = true;
-                }
-                if codicon_icon_toggle_button(ui, Codicon::ListFlat, 14.0, !is_tree, "Flat View")
-                    .clicked()
-                {
-                    self.inspector_state.tree_mode = false;
+                if let Some(tree) = toolbar::file_view_toggle(ui, is_tree) {
+                    self.set_file_view(tree);
                 }
                 if is_tree && has_folders {
                     // Expands once something is folded, as the inspector's trees do once
                     // collapsed.
                     let collapsed = !self.compare_closed_folders.is_empty();
-                    let (icon, tip) = if collapsed {
-                        (Codicon::ExpandAll, "Expand All Folders")
-                    } else {
-                        (Codicon::CollapseAll, "Collapse All Folders")
-                    };
-                    if codicon_icon_button(ui, icon, 14.0, tip).clicked() {
+                    if toolbar::fold_all_button(ui, !collapsed, "Folders") {
                         fold_all = Some(collapsed);
                     }
                 }
@@ -1440,11 +1510,7 @@ impl CtrlGitApp {
         }
 
         ui.add_space(4.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut self.compare_files_filter)
-                .hint_text("Filter files...")
-                .desired_width(ui.available_width()),
-        );
+        toolbar::filter_row(ui, &mut self.compare_files_filter, "Filter files...", |_| {});
         ui.add_space(4.0);
         ui.separator();
 
@@ -1608,51 +1674,28 @@ impl CtrlGitApp {
         let dirty = self.editors.get(path).is_some_and(|e| e.is_dirty());
         let mut close = false;
         let mut save = false;
-        let mut step = None;
         let target = self.compare_target.clone();
-        let back = crate::fit::row_with_trailing(
+        let mut filter = false;
+        let mut reveal = false;
+        let wrap = self.config.diff_word_wrap;
+        let mut toggle_wrap = false;
+        let (back, file_step) = toolbar::bar(
             ui,
             "compare_editor_bar",
-            150.0,
             |ui| {
-                if codicon_icon_button(ui, Codicon::Close, 14.0, "Back to the Comparison (Esc)").clicked() {
-                    close = true;
-                }
+                close = toolbar::close_button(ui, "Back to the Comparison (Esc)");
                 ui.separator();
-                if codicon_icon_button(ui, Codicon::ArrowDown, 14.0, "Next File (Alt+Down)").clicked() {
-                    step = Some(true);
-                }
-                if codicon_icon_button(ui, Codicon::ArrowUp, 14.0, "Previous File (Alt+Up)").clicked() {
-                    step = Some(false);
-                }
+                toggle_wrap = toolbar::wrap_toggle(ui, wrap, true);
                 ui.separator();
-                if codicon_icon_toggle_button(ui, Codicon::WordWrap, 14.0, self.config.diff_word_wrap, "Word Wrap (Alt+Z)")
-                    .clicked()
-                {
-                    self.toggle_word_wrap();
-                }
-                if codicon_icon_button(ui, Codicon::FolderOpen, 14.0, "Reveal in File Manager (Open in Folder)").clicked() {
-                    self.reveal_path_in_folder(path);
-                }
+                filter = toolbar::filter_graph_button(ui);
+                reveal = toolbar::reveal_button(ui);
                 ui.separator();
-                let save_btn = ui.add_enabled(
-                    dirty,
-                    egui::Button::new(
-                        egui::RichText::new("Save (Ctrl+S)")
-                            .font(font_small())
-                            .color(if dirty { success() } else { text_dim() })
-                            .strong(),
-                    ),
-                );
-                if save_btn.clicked() {
-                    save = true;
-                }
-                let (label, color) = if dirty { ("Editing ●", warning()) } else { ("Editing", info()) };
-                ui.label(egui::RichText::new(label).font(font_small()).color(color).strong());
+                save = toolbar::edit_state(ui, dirty);
             },
             |ui| {
                 let back = render_tab_item(ui, false, Codicon::GitCompare, "Comparison (Esc)", None);
                 ui.separator();
+                let step = toolbar::file_steps(ui);
                 if let Some(file) = &file {
                     let (b_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                     paint_file_status(ui.painter(), b_rect, &file.status);
@@ -1662,10 +1705,20 @@ impl CtrlGitApp {
                 p_resp.on_hover_text(format!(
                     "{path}\nThe copy in the working tree, not the one in '{target}': saving changes the file on disk."
                 ));
-                back
+                (back, step)
             },
         );
         close |= back;
+        if toggle_wrap {
+            self.toggle_word_wrap();
+        }
+        if reveal {
+            self.reveal_path_in_folder(path);
+        }
+        if filter {
+            self.set_graph_path_filter(Some(path.to_string()));
+            self.active_tab = AppTab::Graph;
+        }
         ui.separator();
         match self.editors.get_mut(path) {
             Some(editor) => {
@@ -1709,7 +1762,7 @@ impl CtrlGitApp {
                 }
             }
         }
-        if let Some(forward) = step {
+        if let Some(forward) = file_step {
             self.compare_step_file(forward);
         }
         if close {
@@ -1822,8 +1875,8 @@ fn file_header(
         text_bright(),
     );
     let edit_r = Rect::from_center_size(pos2(right_edge - 14.0, h_rect.center().y), vec2(20.0, 20.0));
-    let reveal_r = Rect::from_center_size(pos2(right_edge - 36.0, h_rect.center().y), vec2(20.0, 20.0));
-    let filter_r = Rect::from_center_size(pos2(right_edge - 58.0, h_rect.center().y), vec2(20.0, 20.0));
+    let filter_r = Rect::from_center_size(pos2(right_edge - 36.0, h_rect.center().y), vec2(20.0, 20.0));
+    let reveal_r = Rect::from_center_size(pos2(right_edge - 58.0, h_rect.center().y), vec2(20.0, 20.0));
     let edit_resp = ui.interact(edit_r, ui.scope_id().with("hdr_edit"), Sense::click()).on_hover_text(format!("Edit '{}' Here (its working-tree copy)", file.display_path()));
     let reveal_resp = ui.interact(reveal_r, ui.scope_id().with("hdr_reveal"), Sense::click()).on_hover_text(format!("Reveal '{}' in Folder", file.display_path()));
     let filter_resp = ui.interact(filter_r, ui.scope_id().with("hdr_filter"), Sense::click()).on_hover_text(format!("Filter Graph by '{}'", file.display_path()));
@@ -2027,6 +2080,72 @@ mod tests {
         stream.layout([400.0; 3].into_iter());
         stream.finish(686.0, 600.0, 514.0, 1..3);
         assert_eq!(stream.jumped, None);
+    }
+
+    /// Three files of 1000 points, the given changes drawn in each, with the view 500 tall.
+    fn stream_with_changes(blocks: [&[f32]; 3]) -> Stream {
+        let mut stream = Stream::new(3);
+        stream.layout([1000.0; 3].into_iter());
+        for (file, tops) in blocks.iter().enumerate() {
+            stream.measured[file] = Some(1000.0);
+            stream.changes[file] = Some(DrawnChanges {
+                serial: 1,
+                marks: Box::new([]),
+                blocks: tops.iter().map(|&top| (top, top + 20.0)).collect(),
+            });
+        }
+        stream.view_height = 500.0;
+        stream
+    }
+
+    fn step(stream: &Stream, forward: bool) -> Option<ChangeStep> {
+        stream.step_change(forward, |_| false, |_| true)
+    }
+
+    #[test]
+    fn the_changes_of_the_stream_are_stepped_through_across_files_and_around_the_ends() {
+        let mut stream = stream_with_changes([&[100.0, 300.0], &[], &[50.0]]);
+        let change = |file, block| Some(ChangeStep::Change { file, block });
+        assert_eq!(step(&stream, true), change(0, 0), "the first change of the stream");
+        assert_eq!(step(&stream, false), change(2, 0), "around the start");
+
+        stream.go_to_change(0, 0);
+        stream.layout([1000.0; 3].into_iter());
+        assert_eq!(step(&stream, true), change(0, 1), "the change stepped to is in view");
+
+        // From the last change of the first file, over the file without changes.
+        stream.active_change = Some((0, 1));
+        assert_eq!(step(&stream, true), change(2, 0));
+        stream.active_change = Some((2, 0));
+        stream.offset = 2000.0;
+        assert_eq!(step(&stream, true), change(0, 0), "around the end");
+        assert_eq!(step(&stream, false), change(0, 1), "back over the file without changes");
+    }
+
+    #[test]
+    fn a_change_step_starts_from_the_view_once_the_change_stepped_to_is_out_of_it() {
+        let mut stream = stream_with_changes([&[100.0, 300.0], &[100.0, 300.0], &[100.0]]);
+        stream.active_change = Some((0, 0));
+        stream.offset = 1250.0;
+        assert_eq!(step(&stream, true), Some(ChangeStep::Change { file: 1, block: 1 }));
+        assert_eq!(step(&stream, false), Some(ChangeStep::Change { file: 1, block: 0 }));
+    }
+
+    #[test]
+    fn a_change_step_skips_collapsed_files_and_stops_at_a_diff_not_read() {
+        let stream = stream_with_changes([&[100.0], &[100.0], &[100.0]]);
+        let past_first = |stream: &Stream, collapsed: usize, read: usize| {
+            stream.step_change(true, |file| file == collapsed, |file| file != read)
+        };
+        assert_eq!(past_first(&stream, 0, 9), Some(ChangeStep::Change { file: 1, block: 0 }));
+        assert_eq!(past_first(&stream, 0, 1), Some(ChangeStep::File(1)));
+
+        let mut stream = stream_with_changes([&[], &[100.0], &[]]);
+        stream.measured[1] = None;
+        assert_eq!(step(&stream, true), Some(ChangeStep::File(1)), "drawn only with its spinner");
+
+        let nothing = stream_with_changes([&[], &[], &[]]);
+        assert_eq!(step(&nothing, true), None);
     }
 
     #[test]

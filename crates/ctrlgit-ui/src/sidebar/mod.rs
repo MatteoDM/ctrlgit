@@ -908,20 +908,7 @@ pub fn render_sidebar(
         }
 
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-            paint_codicon(ui.painter(), icon_rect, Codicon::Search, text_muted());
-            let clear_w = if state.repos_filter.is_empty() { 0.0 } else { 22.0 };
-            let input_w = (ui.available_width() - 26.0 - clear_w).max(40.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut state.repos_filter)
-                    .desired_width(input_w)
-                    .hint_text("Filter repos..."),
-            );
-            if !state.repos_filter.is_empty() && ui.small_button("✕").clicked() {
-                state.repos_filter.clear();
-            }
-        });
+        crate::toolbar::filter_row(ui, &mut state.repos_filter, "Filter repos...", |_| {});
 
         ui.add_space(6.0);
         ui.separator();
@@ -1448,50 +1435,25 @@ pub fn render_sidebar(
             state.explorer_initialized = true;
         }
 
-        let mut collapse_all_clicked = false;
-        let mut expand_all_clicked = false;
+        let mut toggle_folders = false;
         let mut reload_clicked = false;
 
-        ui.horizontal(|ui| {
-            let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-            paint_codicon(ui.painter(), icon_rect, Codicon::Search, text_muted());
-
-            let clear_w = if state.files_filter.is_empty() { 0.0 } else { 20.0 };
-            let buttons_w = 66.0;
-            let input_w = (ui.available_width() - 24.0 - clear_w - buttons_w).max(40.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut state.files_filter)
-                    .desired_width(input_w)
-                    .hint_text("Filter files..."),
-            );
-
-            if !state.files_filter.is_empty() {
-                if ui.small_button("✕").clicked() {
-                    state.files_filter.clear();
-                }
-            }
-
-            if codicon_icon_button(ui, Codicon::CollapseAll, 14.0, "Collapse all folders").clicked()
-            {
-                collapse_all_clicked = true;
-            }
-
-            if codicon_icon_button(ui, Codicon::ExpandAll, 14.0, "Expand all folders").clicked() {
-                expand_all_clicked = true;
-            }
-
-            if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Reload files").clicked() {
+        // Laid out right to left: the reload at the end of the row, as in the other lists.
+        let folders_open = !state.expanded_folders.is_empty();
+        let has_folders = state.cached_tree.as_ref().is_some_and(TreeNode::has_folders);
+        crate::toolbar::filter_row(ui, &mut state.files_filter, "Filter files...", |ui| {
+            if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Reload Files").clicked() {
                 reload_clicked = true;
+            }
+            if crate::toolbar::fold_all_button_enabled(ui, folders_open, "Folders", has_folders) {
+                toggle_folders = true;
             }
         });
 
-        if collapse_all_clicked {
+        if toggle_folders {
             state.expanded_folders.clear();
-        }
-        if expand_all_clicked {
-            if let Some(ref tree) = state.cached_tree {
-                let all_folders = TreeNode::collect_all_folder_paths(tree);
-                state.expanded_folders = all_folders.into_iter().collect();
+            if !folders_open && let Some(ref tree) = state.cached_tree {
+                state.expanded_folders = TreeNode::collect_all_folder_paths(tree).into_iter().collect();
             }
         }
         if reload_clicked {
@@ -1579,48 +1541,27 @@ pub fn render_sidebar(
     // Search filter & Collapse All / Expand All toggle
     let mut toggle_all: Option<bool> = None;
 
-    ui.horizontal(|ui| {
-        let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-        paint_codicon(ui.painter(), icon_rect, Codicon::Search, text_muted());
-
-        let clear_w = if state.refs_filter.is_empty() { 0.0 } else { 22.0 };
-        let input_w = (ui.available_width() - 26.0 - clear_w).max(40.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut state.refs_filter)
-                .desired_width(input_w)
-                .hint_text("Filter refs..."),
-        );
-
-        if !state.refs_filter.is_empty() {
-            if ui.small_button("✕").clicked() {
-                state.refs_filter.clear();
-            }
-        }
-
-        let any_open = state.branches_open
-            || state.remotes_open
-            || state.pull_requests_open
-            || state.tags_open
-            || state.worktrees_open
-            || state.submodules_open
-            || state.stashes_open;
-        let (btn_icon, tooltip) = if any_open {
-            (Codicon::CollapseAll, "Collapse all sections")
-        } else {
-            (Codicon::ExpandAll, "Expand all sections")
-        };
-        if codicon_icon_button(ui, btn_icon, 14.0, tooltip).clicked() {
-            let new_state = !any_open;
-            state.branches_open = new_state;
-            state.remotes_open = new_state;
-            state.pull_requests_open = new_state;
-            state.tags_open = new_state;
-            state.worktrees_open = new_state;
-            state.submodules_open = new_state;
-            state.stashes_open = new_state;
-            toggle_all = Some(new_state);
+    let any_open = state.branches_open
+        || state.remotes_open
+        || state.pull_requests_open
+        || state.tags_open
+        || state.worktrees_open
+        || state.submodules_open
+        || state.stashes_open;
+    crate::toolbar::filter_row(ui, &mut state.refs_filter, "Filter refs...", |ui| {
+        if crate::toolbar::fold_all_button(ui, any_open, "Sections") {
+            toggle_all = Some(!any_open);
         }
     });
+    if let Some(open) = toggle_all {
+        state.branches_open = open;
+        state.remotes_open = open;
+        state.pull_requests_open = open;
+        state.tags_open = open;
+        state.worktrees_open = open;
+        state.submodules_open = open;
+        state.stashes_open = open;
+    }
 
     ui.add_space(6.0);
     ui.separator();
