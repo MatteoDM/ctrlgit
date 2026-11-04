@@ -72,7 +72,14 @@ riscrive intatte.
 
 ## Non verificabile qui
 
-- Finestre native (selettore di cartelle, apertura nel file manager o nell'editor esterno):
-  non visibili su schermo virtuale; coperte solo dal codice.
-- Windows e macOS: i test girano in CI su tutti e tre; qui solo Linux.
-- Provider AI, forge (GitHub/GitLab/Azure) e LFS reali: richiedono account, rete o git-lfs.
+- Finestre native (selettore di cartelle di *Open Repository*, file manager, editor esterno):
+  provate su schermo virtuale, dove senza portal desktop il dialog non compare; coperte dal
+  codice e dai test del modulo `dialog.rs`.
+- Pull request: il pannello è stato aperto sul repository reale (GitHub, `gh`) solo nel caso di
+  errore, perché la configurazione di prova non vede l'accesso di `gh`. Ne è uscita la
+  correzione del messaggio d'errore tagliato. L'elenco con PR reali e GitLab/Azure richiedono
+  account.
+- Git LFS reale: git-lfs non è installato qui (e scaricarlo non era consentito); verificato il
+  caso senza git-lfs.
+- Provider AI reali: non chiamati, per non usare l'account dell'utente.
+- Windows e macOS: i test girano in CI su tutti e tre i sistemi; qui solo Linux.

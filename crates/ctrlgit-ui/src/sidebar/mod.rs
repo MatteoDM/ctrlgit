@@ -2352,21 +2352,33 @@ Push:  {push}"));
                         ui.label(egui::RichText::new("Loading...").font(font_small()).color(text_dim()));
                     });
                 } else if let Some(err) = &state.pull_requests_error {
-                    let clean_line = err.lines().next().unwrap_or(err.as_str());
-                    let err_short: String = if clean_line.chars().count() > 36 {
-                        let mut s: String = clean_line.chars().take(36).collect();
+                    // Wrapped, not cut: the first line says what to do (sign in, install the CLI).
+                    let clean_line = err.lines().find(|l| !l.trim().is_empty()).unwrap_or(err.as_str()).trim();
+                    let err_short: String = if clean_line.chars().count() > 160 {
+                        let mut s: String = clean_line.chars().take(160).collect();
                         s.push('…');
                         s
                     } else {
                         clean_line.to_string()
                     };
+                    let lower = err.to_lowercase();
+                    let hint = if lower.contains("gh auth") || lower.contains("github cli") {
+                        Some("Run 'gh auth login' in a terminal, then Retry.")
+                    } else if lower.contains("glab") {
+                        Some("Run 'glab auth login' in a terminal, then Retry.")
+                    } else {
+                        None
+                    };
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(6.0);
-                        ui.label(egui::RichText::new(format!("⚠ {err_short}")).font(font_small()).color(danger()))
+                        ui.add(egui::Label::new(egui::RichText::new(format!("⚠ {err_short}")).font(font_small()).color(danger())).wrap())
                             .on_hover_text(format!("Error loading pull requests:
 {err}
 
 Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos."));
+                        if let Some(hint) = hint {
+                            ui.add(egui::Label::new(egui::RichText::new(hint).font(font_small()).color(text_dim())).wrap());
+                        }
                         if ui.small_button("↻ Retry").clicked() {
                             requested_action = Some(SidebarAction::RefreshPullRequests);
                         }

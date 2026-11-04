@@ -105,6 +105,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - *Settings → Git LFS*: without git-lfs installed its buttons are off instead of failing.
 - The Clone dialog no longer warns that the destination is not empty before a folder name is
   given.
+- The sidebar's Pull Requests section shows why they could not be loaded in full, wrapped,
+  instead of cut after 36 characters, and says to run `gh auth login` / `glab auth login` when
+  that is what is missing.
 - In Compare, the arrow keys step through the files in the order the changed files list shows
   them (only the ones its filter matches, not those in folded folders) and the list scrolls to
   keep the file stepped to in view; it used to stay put while the selection went off screen.
