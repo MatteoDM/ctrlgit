@@ -4724,6 +4724,24 @@ pub fn build_editor_args(bin_name: &str, mut args: Vec<String>) -> Vec<String> {
     args
 }
 
+/// The editor as menus and messages name it: its program, without folders or arguments
+/// (`/usr/local/bin/subl -n` is "subl"); "code" when none is set, as [`open_in_editor`] runs.
+pub fn editor_display_name(command: &str) -> String {
+    let command = command.trim();
+    let program = if command.is_empty() {
+        "code"
+    } else if std::path::Path::new(command).is_file() {
+        command
+    } else {
+        command.split_whitespace().next().unwrap_or("code")
+    };
+    std::path::Path::new(program)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program)
+        .to_string()
+}
+
 pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
     let clean_path = if path.trim().is_empty() || !std::path::Path::new(path).exists() {
         return Err("Repository path does not exist".to_string());
@@ -5084,6 +5102,16 @@ fn log_git_command_for_clone(
         "",
         stderr,
     );
+}
+
+#[cfg(test)]
+mod editor_name_tests {
+    #[test]
+    fn an_editor_is_named_by_its_program() {
+        assert_eq!(super::editor_display_name(""), "code");
+        assert_eq!(super::editor_display_name("/usr/local/bin/subl -n"), "subl");
+        assert_eq!(super::editor_display_name("code --wait"), "code");
+    }
 }
 
 #[cfg(test)]

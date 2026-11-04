@@ -1203,11 +1203,7 @@ pub fn render_sidebar(
                             ui.close();
                         }
                         if ctrlgit_core::is_editor_available(&config.editor_command) {
-                            let ed_name = if config.editor_command.trim().is_empty() {
-                                "Editor"
-                            } else {
-                                config.editor_command.trim()
-                            };
+                            let ed_name = ctrlgit_core::ops::editor_display_name(&config.editor_command);
                             if ui.button(format!("📝 Open in {}", ed_name)).clicked() {
                                 requested_action =
                                     Some(SidebarAction::EditorPath(path_owned.clone()));
@@ -2752,7 +2748,7 @@ Right-click for options",
                             ui.close();
                         }
                         if ctrlgit_core::is_editor_available(&config.editor_command) {
-                            let ed_name = if config.editor_command.trim().is_empty() { "Editor" } else { config.editor_command.trim() };
+                            let ed_name = ctrlgit_core::ops::editor_display_name(&config.editor_command);
                             if ui.button(format!("Open in {}", ed_name)).clicked() {
                                 requested_action = Some(SidebarAction::EditorPath(sub_full_path.clone()));
                                 ui.close();
@@ -3217,7 +3213,7 @@ Right-click for options",
                             ui.close();
                         }
                         if ctrlgit_core::is_editor_available(&config.editor_command) {
-                            let ed_name = if config.editor_command.trim().is_empty() { "Editor" } else { config.editor_command.trim() };
+                            let ed_name = ctrlgit_core::ops::editor_display_name(&config.editor_command);
                             if ui.button(format!("📝 Open in {}", ed_name)).clicked() {
                                 requested_action = Some(SidebarAction::EditorPath(wt_path.clone()));
                                 ui.close();

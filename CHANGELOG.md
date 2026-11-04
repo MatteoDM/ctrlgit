@@ -105,6 +105,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - *Settings → Git LFS*: without git-lfs installed its buttons are off instead of failing.
 - The Clone dialog no longer warns that the destination is not empty before a folder name is
   given.
+- The external editor is named by its program in menus, the toolbar and messages ("Open in
+  subl"), not by the whole command set in Settings (its folders and arguments).
 - The sidebar's Pull Requests section shows why they could not be loaded in full, wrapped,
   instead of cut after 36 characters, and says to run `gh auth login` / `glab auth login` when
   that is what is missing.

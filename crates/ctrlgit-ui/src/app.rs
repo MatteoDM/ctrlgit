@@ -2860,11 +2860,7 @@ impl CtrlGitApp {
                     }
                 }
                 if ctrlgit_core::is_editor_available(&self.config.editor_command) {
-                    let editor_name = if self.config.editor_command.trim().is_empty() {
-                        "code".to_string()
-                    } else {
-                        self.config.editor_command.trim().to_string()
-                    };
+                    let editor_name = ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
                     let editor_button = toolbar_button(ui, Codicon::Code, "Editor", true, compact)
                         .on_hover_text(format!("Open the repository in {editor_name}"));
                     if editor_button.clicked() {
@@ -5790,7 +5786,7 @@ impl CtrlGitApp {
                                 if let Err(e) = ctrlgit_core::open_in_editor(&path, &self.config.editor_command) {
                                     self.set_status(format!("Error opening editor: {}", e));
                                 } else {
-                                    let ed_name = if self.config.editor_command.trim().is_empty() { "editor" } else { self.config.editor_command.trim() };
+                                    let ed_name = ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
                                     self.set_status(format!("Opened in {}", ed_name));
                                 }
                             }
@@ -8065,11 +8061,7 @@ impl eframe::App for CtrlGitApp {
                     .and_then(|repo| repo.operation.as_deref())
                     .filter(|operation| matches!(*operation, "merge" | "rebase" | "am"))
                     .map(str::to_string);
-                let editor_name = if self.config.editor_command.trim().is_empty() {
-                    "code".to_string()
-                } else {
-                    self.config.editor_command.trim().to_string()
-                };
+                let editor_name = ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
                 let has_status_msg = self.status_message.as_ref().map_or(false, |(_, time)| time.elapsed() < Duration::from_secs(5));
 
                 // 1. Calculate space for Right Tools (Console, Terminal, Editor)

@@ -79,11 +79,13 @@ riscrive intatte.
   *AI Generate* scrive titolo e descrizione per le modifiche in stage.
 - Dialog nativi: con il portal GTK avviato sullo schermo virtuale, *File → Open Repository…*
   apre il selettore di cartelle di sistema; la cartella scelta si apre in una nuova tab.
+- File manager ed editor esterno: con `xdg-open` e un editor sostituiti da script che
+  registrano gli argomenti, *Folder* / *Reveal in File Manager* e *Editor* / *Open in …*
+  passano il percorso giusto. Ne è uscita una correzione: l'editor era chiamato con il suo
+  comando intero (percorso compreso) invece che con il nome del programma.
 
 ## Non verificabile qui
 
-- Apertura nel file manager e nell'editor esterno: passano dal sistema (`open`), non
-  osservabili sullo schermo virtuale.
 - Git LFS reale: git-lfs non è installato e scaricarlo non era consentito; verificato il caso
   senza git-lfs (pulsanti disattivati, messaggio d'installazione).
 - GitLab e Azure DevOps: richiedono account.
