@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-11-04
+
 ### Added
 - *Working Tree* in the Compare tab's revision fields, and *Compare with Working Tree* in a
   commit's menu: a commit, branch or tag compared with the files on disk, uncommitted changes
@@ -1097,7 +1099,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.9.3...v0.10.0
