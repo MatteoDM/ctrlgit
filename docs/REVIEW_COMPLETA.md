@@ -112,6 +112,8 @@ riscrive intatte.
 
 ## Non verificabile qui
 
+Come provarle, passo per passo: `VERIFICHE_MANUALI.md`.
+
 - GitLab e Azure DevOps con account: progetti privati, *Test Connection* con un token valido, i
   CLI `glab` e `az` (non installati). Le loro risposte sono coperte dai test unitari di `forge.rs`.
 - Windows e macOS: i test girano in CI su tutti e tre i sistemi; qui solo Linux.
