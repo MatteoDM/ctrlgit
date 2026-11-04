@@ -86,8 +86,11 @@ riscrive intatte.
 
 ## Non verificabile qui
 
-- Git LFS reale: git-lfs non è installato e scaricarlo non era consentito; verificato il caso
-  senza git-lfs (pulsanti disattivati, messaggio d'installazione).
+- Git LFS reale (oggetti scaricati da un server LFS): git-lfs non è installato e scaricarlo non
+  era consentito. Verificati il caso senza git-lfs (pulsanti disattivati, messaggio
+  d'installazione) e, con un `git-lfs` fittizio che registra i comandi, ogni pulsante della
+  pagina: *Initialize* (`install --local`), *Track Pattern* (`track`, il pattern compare con
+  *Untrack*), *Prune* (`prune --recent`), *Pull* (`pull`), *Fetch All* (`fetch --all`).
 - GitLab e Azure DevOps dal vivo: richiedono account. Le risposte (`glab mr list`, API di Azure
   cloud e on-premise), il riconoscimento del provider dai remote e gli errori HTML sono coperti
   dai test unitari di `forge.rs`.
