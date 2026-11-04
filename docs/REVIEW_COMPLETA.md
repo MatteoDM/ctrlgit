@@ -88,5 +88,7 @@ riscrive intatte.
 
 - Git LFS reale: git-lfs non è installato e scaricarlo non era consentito; verificato il caso
   senza git-lfs (pulsanti disattivati, messaggio d'installazione).
-- GitLab e Azure DevOps: richiedono account.
+- GitLab e Azure DevOps dal vivo: richiedono account. Le risposte (`glab mr list`, API di Azure
+  cloud e on-premise), il riconoscimento del provider dai remote e gli errori HTML sono coperti
+  dai test unitari di `forge.rs`.
 - Windows e macOS: i test girano in CI su tutti e tre i sistemi; qui solo Linux.
