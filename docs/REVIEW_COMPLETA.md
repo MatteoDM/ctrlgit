@@ -77,11 +77,13 @@ riscrive intatte.
   coperte dai test e2e). Senza accesso a `gh` il messaggio d'errore ora si legge per intero.
 - AI Commit Assistant (Anthropic tramite la CLI `claude`): *Test Connection* risponde, e
   *AI Generate* scrive titolo e descrizione per le modifiche in stage.
+- Dialog nativi: con il portal GTK avviato sullo schermo virtuale, *File → Open Repository…*
+  apre il selettore di cartelle di sistema; la cartella scelta si apre in una nuova tab.
 
 ## Non verificabile qui
 
-- Finestre native (selettore di cartelle di *Open Repository*, file manager, editor esterno):
-  sullo schermo virtuale, senza portal desktop, il dialog non compare.
+- Apertura nel file manager e nell'editor esterno: passano dal sistema (`open`), non
+  osservabili sullo schermo virtuale.
 - Git LFS reale: git-lfs non è installato e scaricarlo non era consentito; verificato il caso
   senza git-lfs (pulsanti disattivati, messaggio d'installazione).
 - GitLab e Azure DevOps: richiedono account.
