@@ -30,6 +30,7 @@ pub enum Codicon {
     CheckAll,
     Close,
     Discard,
+    Trash,
     ListFlat,
     ListTree,
     DiffUnified,
@@ -116,6 +117,7 @@ impl Codicon {
             Codicon::CheckAll => '\u{E53A}',
             Codicon::Close => '\u{E4F6}',
             Codicon::Discard => '\u{E08A}',
+            Codicon::Trash => '\u{E4A6}',
             Codicon::ListFlat => '\u{E2F4}',
             Codicon::ListTree => '\u{EE48}',
             Codicon::DiffUnified => '\u{E5A2}',
@@ -495,6 +497,7 @@ mod tests {
         Codicon::CheckAll,
         Codicon::Close,
         Codicon::Discard,
+        Codicon::Trash,
         Codicon::ListFlat,
         Codicon::ListTree,
         Codicon::DiffUnified,
@@ -536,7 +539,7 @@ mod tests {
         });
         output.textures_delta.clear();
 
-        assert_eq!(ALL_CODICONS.len(), 54);
+        assert_eq!(ALL_CODICONS.len(), 55);
         assert!(output.shapes.len() >= ALL_CODICONS.len());
     }
 

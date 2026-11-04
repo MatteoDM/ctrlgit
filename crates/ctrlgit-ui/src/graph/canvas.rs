@@ -58,6 +58,10 @@ pub const AVATAR_RADIUS: f32 = 9.0;
 pub const AVATAR_RING: f32 = 2.0;
 
 const MIN_GRAPH_COLUMN_WIDTH: f32 = 48.0;
+/// As wide as the lanes' column grows by itself: past that, branches' lanes are cut off.
+const MAX_AUTO_GRAPH_WIDTH: f32 = 320.0;
+/// As much of the view as the column may take to show the lanes of many stashes.
+const STASH_GRAPH_SHARE: f32 = 0.5;
 /// The share of the graph's width its lanes keep before the metadata columns narrow.
 const GRAPH_SHARE: f32 = 0.25;
 const MIN_MESSAGE_COLUMN_WIDTH: f32 = 96.0;
@@ -714,6 +718,14 @@ fn remote_tag_menu(ui: &mut Ui, t: &RemoteTag) -> Option<GraphAction> {
     action
 }
 
+/// The width of the lanes' column until it is dragged. Stashes can take it further than
+/// branches: each has a lane of its own, and with no label its dot is all the graph shows of it.
+fn auto_graph_width(lanes: usize, stashes: usize, lane_width: f32, lane_offset: f32, available_width: f32) -> f32 {
+    let width_of = |lanes: usize| (lanes + 1) as f32 * lane_width + lane_offset;
+    let for_stashes = width_of(stashes + 1).min(available_width * STASH_GRAPH_SHARE);
+    width_of(lanes.max(1)).clamp(MIN_GRAPH_COLUMN_WIDTH, MAX_AUTO_GRAPH_WIDTH.max(for_stashes))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GraphColumns {
     refs_width: f32,
@@ -1075,6 +1087,8 @@ pub struct GraphCanvasState {
     pub scroll_anim_start_time: Option<std::time::Instant>,
     pub scroll_anim_duration: f32,
     pub max_lanes: usize,
+    /// The stashes the graph shows, each on a lane of its own.
+    pub stash_lanes: usize,
     pub last_refs_hash: u64,
     pub last_clicked_index: Option<usize>,
     pub custom_graph_width: Option<f32>,
@@ -1152,6 +1166,7 @@ impl Default for GraphCanvasState {
             scroll_anim_start_time: None,
             scroll_anim_duration: 0.20,
             max_lanes: 0,
+            stash_lanes: 0,
             last_refs_hash: 0,
             last_clicked_index: None,
             custom_graph_width: None,
@@ -1191,6 +1206,7 @@ impl GraphCanvasState {
         self.lanes = None;
         self.last_row_hash.clear();
         self.max_lanes = 0;
+        self.stash_lanes = 0;
         self.last_repo_root.clear();
         self.last_rows_len = 0;
         self.last_head.clear();
@@ -1237,6 +1253,7 @@ impl GraphCanvasState {
                 .filter(|s| !crate::branch_menu::is_stash_muted(repo, &s.r#ref, &s.hash))
                 .map(|s| s.hash.clone())
                 .collect();
+            self.stash_lanes = stash_hashes.len();
             // More commits loaded: the rows laid out are still the first ones.
             let laid_out = self.last_rows_len;
             let appended = same_top
@@ -1477,8 +1494,7 @@ pub fn render_graph_canvas(
     let lane_width = state.lane_width();
     let lane_offset_x = state.lane_offset_x();
     let show_avatars = state.show_avatars;
-    let default_graph_w =
-        ((state.max_lanes.max(1) + 1) as f32 * state.lane_width() + state.lane_offset_x()).clamp(48.0, 320.0);
+    let default_graph_w = auto_graph_width(state.max_lanes, state.stash_lanes, lane_width, lane_offset_x, available_w);
     // The date and the hash are as wide as they need at the interface's font size; a name is
     // shortened instead, so the commit message keeps its room.
     let scale = ui_font_scale();
@@ -3325,6 +3341,20 @@ mod tests {
         let (hover_fill, hover_stroke, _) = local_branch_chip_colors(color, false, true);
         assert_ne!(hover_fill, Color32::TRANSPARENT);
         assert_eq!(hover_stroke.color, color);
+    }
+
+    #[test]
+    fn many_stashes_widen_the_lanes_column_up_to_half_of_the_view() {
+        let lane = LANE_WIDTH;
+        // A few lanes take what they need, stashes or not.
+        assert_eq!(auto_graph_width(3, 2, lane, 0.0, 1600.0), 4.0 * lane);
+        // Many lanes of branches stop where they always did.
+        assert_eq!(auto_graph_width(60, 0, lane, 0.0, 1600.0), MAX_AUTO_GRAPH_WIDTH);
+        // Every stash has room on a wide view...
+        assert_eq!(auto_graph_width(31, 30, lane, 0.0, 1600.0), 32.0 * lane);
+        // ...and leaves half of it to the rest, without narrowing what a small view had.
+        assert_eq!(auto_graph_width(61, 60, lane, 0.0, 1600.0), 800.0);
+        assert_eq!(auto_graph_width(31, 30, lane, 0.0, 600.0), MAX_AUTO_GRAPH_WIDTH);
     }
 
     #[test]

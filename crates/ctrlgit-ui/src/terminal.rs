@@ -1,6 +1,7 @@
-//! The integrated terminal: a shell in a pseudo-terminal, drawn in a drawer that slides up over
-//! the bottom of the graph area. It starts in the root of the open repository (or submodule)
-//! and starts again there when another one is opened.
+//! The integrated terminal: shells in pseudo-terminals, drawn in a drawer that slides up over
+//! the bottom of the graph area. Each shell belongs to the repository (or submodule) it started
+//! in: the drawer shows that repository's shells, and those of the others go on running unseen.
+//! A shell ends when it is killed from the drawer or when CtrlGit closes, never before.
 
 use crate::icons::{Codicon, codicon_icon_button, paint_codicon};
 use crate::theme::*;
@@ -18,6 +19,9 @@ const MIN_HEIGHT: f32 = 120.0;
 const MAX_HEIGHT: f32 = 700.0;
 const HEADER_HEIGHT: f32 = 26.0;
 const PADDING: f32 = 6.0;
+/// What the header keeps for the kill and hide buttons and a little of the shell's folder.
+const HEADER_RIGHT_WIDTH: f32 = 160.0;
+const MIN_TABS_WIDTH: f32 = 40.0;
 const SCROLLBACK: usize = 5000;
 
 /// The text the terminal draws with: the editor's monospace font, at its size.
@@ -28,16 +32,21 @@ fn terminal_font() -> FontId {
 pub struct TerminalDrawerState {
     pub is_open: bool,
     pub height: f32,
-    session: Option<TerminalSession>,
+    /// The shells of every repository, in the order they started.
+    sessions: Vec<TerminalSession>,
+    /// The repository in view: the drawer shows the shell of this folder last used.
+    cwd: String,
+    /// Stamps [`TerminalSession::last_used`].
+    uses: u64,
     /// Keys and clipboard events taken from the frame before the app's shortcuts saw them.
     pending: Vec<Event>,
-    /// The cells dragged over, as (row, column) on the screen in view: anchor, then head.
-    selection: Option<((u16, u16), (u16, u16))>,
     error: Option<String>,
     /// Wheel movement not yet worth a whole row.
     scroll_rest: f32,
     /// Give the terminal the keyboard once it is drawn (it is not, the frame it opens).
     focus_pending: bool,
+    /// Bring the number of the shell just shown into the header's view.
+    reveal_pending: bool,
 }
 
 impl Default for TerminalDrawerState {
@@ -45,12 +54,14 @@ impl Default for TerminalDrawerState {
         Self {
             is_open: false,
             height: DEFAULT_HEIGHT,
-            session: None,
+            sessions: Vec::new(),
+            cwd: String::new(),
+            uses: 0,
             pending: Vec::new(),
-            selection: None,
             error: None,
             scroll_rest: 0.0,
             focus_pending: false,
+            reveal_pending: false,
         }
     }
 }
@@ -76,16 +87,58 @@ impl TerminalDrawerState {
         }
     }
 
-    /// The text on the terminal's screen, row by row.
-    pub fn screen_text(&self) -> Option<String> {
-        self.session
-            .as_ref()
-            .map(|s| lock(&s.parser).screen().contents())
+    /// The shell in view: the one of this repository last used.
+    fn shown_index(&self) -> Option<usize> {
+        self.sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.cwd == self.cwd)
+            .max_by_key(|(_, s)| s.last_used)
+            .map(|(index, _)| index)
     }
 
-    /// The directory the running shell started in.
+    /// Starts a shell in the repository in view and shows it.
+    fn start_shell(&mut self, ctx: &egui::Context, rows: u16, cols: u16) {
+        match TerminalSession::spawn(ctx, &self.cwd, rows, cols) {
+            Ok(mut session) => {
+                let shells = self.sessions.iter().filter(|s| s.cwd == self.cwd);
+                session.number = shells.map(|s| s.number).max().unwrap_or(0) + 1;
+                self.sessions.push(session);
+                self.show(self.sessions.len() - 1);
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn show(&mut self, index: usize) {
+        self.uses += 1;
+        self.sessions[index].last_used = self.uses;
+        self.reveal_pending = true;
+    }
+
+    /// Ends a shell, without making the window wait for one that ignores the hangup.
+    fn kill(&mut self, index: usize) {
+        let session = self.sessions.remove(index);
+        let _ = std::thread::Builder::new()
+            .name("terminal-kill".into())
+            .spawn(move || drop(session));
+    }
+
+    /// The text on the screen of the shell in view, row by row.
+    pub fn screen_text(&self) -> Option<String> {
+        self.shown_index()
+            .map(|index| lock(&self.sessions[index].parser).screen().contents())
+    }
+
+    /// The directory the shell in view started in.
     pub fn session_cwd(&self) -> Option<&str> {
-        self.session.as_ref().map(|s| s.cwd.as_str())
+        self.shown_index().map(|index| self.sessions[index].cwd.as_str())
+    }
+
+    /// How many shells the repository in view has, and how many there are in all.
+    pub fn shell_count(&self) -> (usize, usize) {
+        let here = self.sessions.iter().filter(|s| s.cwd == self.cwd).count();
+        (here, self.sessions.len())
     }
 
     /// While the terminal has the keyboard, takes this frame's keys, text and clipboard events
@@ -155,7 +208,15 @@ struct TerminalSession {
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     exited: Arc<AtomicBool>,
+    /// Whether the window shows this shell: only then does its output repaint the window.
+    in_view: Arc<AtomicBool>,
     size: (u16, u16),
+    /// The cells dragged over, as (row, column) on the screen in view: anchor, then head.
+    selection: Option<((u16, u16), (u16, u16))>,
+    /// When this shell was last in view, on [`TerminalDrawerState::uses`]'s count.
+    last_used: u64,
+    /// The number in its tab's name, which stays when the shells before it end.
+    number: u32,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -199,9 +260,10 @@ impl TerminalSession {
             Replies::default(),
         )));
         let exited = Arc::new(AtomicBool::new(false));
+        let in_view = Arc::new(AtomicBool::new(true));
 
-        let (thread_parser, thread_writer, thread_exited) =
-            (parser.clone(), writer.clone(), exited.clone());
+        let (thread_parser, thread_writer, thread_exited, thread_in_view) =
+            (parser.clone(), writer.clone(), exited.clone(), in_view.clone());
         let ctx = ctx.clone();
         std::thread::Builder::new()
             .name("terminal-reader".into())
@@ -221,12 +283,16 @@ impl TerminalSession {
                                 let _ = writer.write_all(&replies);
                                 let _ = writer.flush();
                             }
-                            ctx.request_repaint();
+                            if thread_in_view.load(Ordering::Relaxed) {
+                                ctx.request_repaint();
+                            }
                         }
                     }
                 }
                 thread_exited.store(true, Ordering::Relaxed);
-                ctx.request_repaint();
+                if thread_in_view.load(Ordering::Relaxed) {
+                    ctx.request_repaint();
+                }
             })
             .map_err(|e| format!("Could not start the terminal reader: {e}"))?;
 
@@ -237,7 +303,11 @@ impl TerminalSession {
             master: pair.master,
             child,
             exited,
+            in_view,
             size: (rows, cols),
+            selection: None,
+            last_used: 0,
+            number: 0,
         })
     }
 
@@ -383,14 +453,62 @@ fn key_bytes(key: Key, modifiers: Modifiers, app_cursor: bool) -> Option<Vec<u8>
     }
 }
 
+/// What was done with a shell's tab.
+struct ShellTab {
+    response: egui::Response,
+    selected: bool,
+    killed: bool,
+}
+
+/// A shell's tab, as the repositories' tabs: its name, and the ✕ that kills that shell.
+fn shell_tab(ui: &mut Ui, name: &str, title: Option<&str>, selected: bool) -> ShellTab {
+    let (mut clicked, mut killed) = (false, false);
+    let frame = egui::Frame::new()
+        .fill(if selected { chrome() } else { bg_secondary() })
+        .stroke(Stroke::new(1.0, if selected { accent() } else { border_subtle() }))
+        .corner_radius(egui::CornerRadius { nw: 4, ne: 4, sw: 2, se: 2 })
+        .inner_margin(egui::Margin { left: 8, right: 2, top: 0, bottom: 0 });
+    let response = frame
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let color = if selected { text_bright() } else { text_muted() };
+            let label = egui::Label::new(egui::RichText::new(name).font(font_small()).color(color))
+                .sense(Sense::click())
+                .selectable(false);
+            let label = ui.add(label);
+            let label = match title.filter(|t| !t.trim().is_empty()) {
+                Some(title) => label.on_hover_text(title),
+                None => label,
+            };
+            if label.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            clicked = label.clicked();
+            killed = codicon_icon_button(ui, Codicon::Close, 10.0, &format!("Kill {name}")).clicked();
+        })
+        .response;
+    ShellTab { response, selected: clicked, killed }
+}
+
 fn ordered(selection: ((u16, u16), (u16, u16))) -> ((u16, u16), (u16, u16)) {
     let (a, b) = selection;
     if a <= b { (a, b) } else { (b, a) }
 }
 
-/// Shows the terminal at the bottom of `ui` (the graph area), sliding it in and out. The shell
-/// starts in `cwd`, the root of the open repository or submodule.
+/// Shows the terminal at the bottom of `ui` (the graph area), sliding it in and out, with the
+/// shells of `cwd`, the root of the open repository or submodule. Those of other repositories
+/// are kept, for when their repository is open again.
 pub fn render_terminal_drawer(ui: &mut Ui, state: &mut TerminalDrawerState, cwd: &str) {
+    if state.cwd != cwd {
+        state.cwd = cwd.to_string();
+        state.error = None;
+        state.scroll_rest = 0.0;
+    }
+    let shown = state.shown_index().filter(|_| state.is_open);
+    for (index, session) in state.sessions.iter().enumerate() {
+        session.in_view.store(shown == Some(index), Ordering::Relaxed);
+    }
+
     let max_height = (ui.available_height() - 60.0).min(MAX_HEIGHT).max(MIN_HEIGHT);
     let height = state.height.clamp(MIN_HEIGHT, max_height);
     let mut is_open = state.is_open;
@@ -407,7 +525,7 @@ pub fn render_terminal_drawer(ui: &mut Ui, state: &mut TerminalDrawerState, cwd:
             let panel_rect = ui.max_rect();
             let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(panel_rect));
             content_ui.shrink_clip_rect(panel_rect);
-            render_contents(&mut content_ui, state, cwd, max_height);
+            render_contents(&mut content_ui, state, max_height);
             ui.advance_cursor_after_rect(panel_rect);
         });
     if !is_open {
@@ -418,7 +536,7 @@ pub fn render_terminal_drawer(ui: &mut Ui, state: &mut TerminalDrawerState, cwd:
     }
 }
 
-fn render_contents(ui: &mut Ui, state: &mut TerminalDrawerState, cwd: &str, max_height: f32) {
+fn render_contents(ui: &mut Ui, state: &mut TerminalDrawerState, max_height: f32) {
     let rect = ui.max_rect();
     let ctx = ui.ctx().clone();
 
@@ -446,13 +564,6 @@ fn render_contents(ui: &mut Ui, state: &mut TerminalDrawerState, cwd: &str, max_
         state.height = DEFAULT_HEIGHT;
     }
 
-    // A shell for this repository: the first time, after it exited and Enter was pressed, or
-    // when another repository or submodule was opened.
-    if state.session.as_ref().is_some_and(|s| s.cwd != cwd) {
-        state.session = None;
-        state.selection = None;
-    }
-
     let font = terminal_font();
     let (cell_w, cell_h) = ctx.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
     let grid_rect = Rect::from_min_max(
@@ -462,21 +573,22 @@ fn render_contents(ui: &mut Ui, state: &mut TerminalDrawerState, cwd: &str, max_
     let cols = ((grid_rect.width() / cell_w).floor() as u16).max(10);
     let rows = ((grid_rect.height() / cell_h).floor() as u16).max(2);
 
-    if state.session.is_none() && state.error.is_none() && state.is_open {
-        match TerminalSession::spawn(&ctx, cwd, rows, cols) {
-            Ok(session) => state.session = Some(session),
-            Err(e) => state.error = Some(e),
-        }
+    // A shell for this repository: the first time the drawer shows it.
+    if state.shown_index().is_none() && state.error.is_none() && state.is_open {
+        state.start_shell(&ctx, rows, cols);
     }
 
-    let exited = state.session.as_mut().is_some_and(|s| s.has_exited());
-    let title = state
-        .session
-        .as_ref()
-        .and_then(|s| lock(&s.parser).callbacks().title.clone())
+    let shown = state.shown_index();
+    let shells: Vec<usize> = (0..state.sessions.len())
+        .filter(|&index| state.sessions[index].cwd == state.cwd)
+        .collect();
+    let exited = shown.is_some_and(|index| state.sessions[index].has_exited());
+    let title = shown
+        .and_then(|index| lock(&state.sessions[index].parser).callbacks().title.clone())
         .filter(|t| !t.trim().is_empty());
 
-    // Header: icon, title, the folder the shell started in, and the close button.
+    // Header: icon, a tab for each shell of this repository, a new shell, the folder the shell
+    // in view started in, kill and hide.
     let header_rect = Rect::from_min_max(
         pos2(rect.left() + PADDING, rect.top() + 4.0),
         pos2(rect.right() - PADDING, rect.top() + HEADER_HEIGHT - 2.0),
@@ -488,36 +600,80 @@ fn render_contents(ui: &mut Ui, state: &mut TerminalDrawerState, cwd: &str, max_
     );
     let (icon_rect, _) = header.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
     paint_codicon(header.painter(), icon_rect, Codicon::Terminal, accent());
-    header.label(
-        egui::RichText::new("Terminal")
-            .font(font_body())
-            .strong()
-            .color(text_bright()),
-    );
+    let (mut select, mut kill, mut hide) = (None, None, false);
+    // However many tabs there are, the buttons after them stay in the header.
+    let tabs_width = (header.available_width() - HEADER_RIGHT_WIDTH).max(MIN_TABS_WIDTH);
+    egui::ScrollArea::horizontal()
+        .id_salt("terminal_shells")
+        .max_width(tabs_width)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(&mut header, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for &index in &shells {
+                    let session = &state.sessions[index];
+                    let tooltip = lock(&session.parser).callbacks().title.clone();
+                    let name = format!("Terminal {}", session.number);
+                    let selected = shown == Some(index);
+                    let tab = shell_tab(ui, &name, tooltip.as_deref(), selected);
+                    if tab.selected {
+                        select = Some(index);
+                    }
+                    if tab.killed {
+                        kill = Some(index);
+                    }
+                    if selected && std::mem::take(&mut state.reveal_pending) {
+                        tab.response.scroll_to_me(None);
+                    }
+                }
+            });
+        });
+    let add = codicon_icon_button(&mut header, Codicon::Add, 14.0, "New terminal").clicked();
     header.add_space(6.0);
-    let mut close = false;
     header.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if codicon_icon_button(ui, Codicon::Close, 14.0, "Close the terminal").clicked() {
-            close = true;
+        hide = codicon_icon_button(ui, Codicon::ChevronDown, 14.0, "Hide the terminal").clicked();
+        if codicon_icon_button(ui, Codicon::Trash, 14.0, "Kill the terminal").clicked() {
+            kill = shown;
         }
-        let detail = if exited {
-            "exited — press Enter to start it again".to_string()
-        } else {
-            title.unwrap_or_else(|| cwd.to_string())
+        let error = state.error.as_ref().filter(|_| shown.is_some());
+        let detail = match error {
+            Some(error) => error.clone(),
+            None if exited => "exited — press Enter to start it again".to_string(),
+            None => title.unwrap_or_else(|| state.cwd.clone()),
         };
         ui.add(
             egui::Label::new(
                 egui::RichText::new(detail)
                     .font(font_small())
-                    .color(text_muted()),
+                    .color(if error.is_some() { danger() } else { text_muted() }),
             )
             .truncate(),
         );
     });
-    if close {
+    if add {
+        state.error = None;
+        state.start_shell(&ctx, rows, cols);
+        state.focus_pending = true;
+    }
+    if let Some(index) = select {
+        state.error = None;
+        state.show(index);
+        state.focus_pending = true;
+    }
+    if let Some(index) = kill {
+        state.error = None;
+        state.kill(index);
+        // The last shell of this repository goes with the drawer, not with a new one.
+        hide |= state.shown_index().is_none();
+        state.focus_pending = !hide;
+    }
+    if hide {
         state.is_open = false;
         ctx.memory_mut(|m| m.surrender_focus(TerminalDrawerState::id()));
         return;
+    }
+    if add || select.is_some() || kill.is_some() {
+        ctx.request_repaint();
     }
 
     // The grid: click to focus, drag to select, wheel to scroll back.
@@ -547,19 +703,20 @@ fn render_contents(ui: &mut Ui, state: &mut TerminalDrawerState, cwd: &str, max_
         ctx.set_cursor_icon(CursorIcon::Text);
     }
 
-    if let Some(error) = &state.error {
-        ui.painter().text(
-            grid_rect.left_top(),
-            egui::Align2::LEFT_TOP,
-            error,
-            font_small(),
-            danger(),
-        );
-        return;
-    }
-    let Some(session) = state.session.as_mut() else {
+    let Some(index) = state.shown_index() else {
+        if let Some(error) = &state.error {
+            ui.painter().text(
+                grid_rect.left_top(),
+                egui::Align2::LEFT_TOP,
+                error,
+                font_small(),
+                danger(),
+            );
+        }
         return;
     };
+    let session = &mut state.sessions[index];
+    let exited = session.has_exited();
     // Sized for the drawer fully open: the slide only moves it, so the shell is not resized
     // on every frame of the animation.
     session.resize(rows, cols);
@@ -577,14 +734,14 @@ fn render_contents(ui: &mut Ui, state: &mut TerminalDrawerState, cwd: &str, max_
         && let Some(pos) = response.interact_pointer_pos()
     {
         let cell = cell_at(pos);
-        state.selection = Some((cell, cell));
+        session.selection = Some((cell, cell));
     } else if response.dragged()
         && let Some(pos) = response.interact_pointer_pos()
-        && let Some((_, head)) = state.selection.as_mut()
+        && let Some((_, head)) = session.selection.as_mut()
     {
         *head = cell_at(pos);
     } else if response.clicked() {
-        state.selection = None;
+        session.selection = None;
     }
 
     // Input: the keys taken before the shortcuts, then the wheel.
@@ -593,7 +750,7 @@ fn render_contents(ui: &mut Ui, state: &mut TerminalDrawerState, cwd: &str, max_
     {
         let parser = lock(&session.parser);
         let screen = parser.screen();
-        let selected_text = state.selection.map(|sel| {
+        let selected_text = session.selection.map(|sel| {
             let ((r0, c0), (r1, c1)) = ordered(sel);
             screen.contents_between(r0, c0, r1, c1 + 1)
         });
@@ -633,7 +790,7 @@ fn render_contents(ui: &mut Ui, state: &mut TerminalDrawerState, cwd: &str, max_
     }
     if let Some(text) = copy {
         ctx.copy_text(text);
-        state.selection = None;
+        session.selection = None;
     }
 
     if response.hovered() {
@@ -653,23 +810,29 @@ fn render_contents(ui: &mut Ui, state: &mut TerminalDrawerState, cwd: &str, max_
                 } else {
                     let offset = parser.screen().scrollback() as i32 + lines;
                     parser.screen_mut().set_scrollback(offset.max(0) as usize);
-                    state.selection = None;
+                    session.selection = None;
                 }
             }
         }
     }
 
     if exited && input.contains(&b'\r') {
-        // Enter on a shell that exited starts a new one, next frame.
-        state.session = None;
-        state.selection = None;
+        // Enter on a shell that exited starts a new one, in its place.
+        match TerminalSession::spawn(&ctx, &session.cwd, rows, cols) {
+            Ok(mut new_session) => {
+                new_session.last_used = session.last_used;
+                new_session.number = session.number;
+                *session = new_session;
+            }
+            Err(e) => state.error = Some(e),
+        }
         ctx.request_repaint();
         return;
     }
     if !input.is_empty() && !exited {
         // Typing goes back to the bottom, as in any terminal.
         lock(&session.parser).screen_mut().set_scrollback(0);
-        state.selection = None;
+        session.selection = None;
         session.write(&input);
     }
 
@@ -681,11 +844,9 @@ fn render_contents(ui: &mut Ui, state: &mut TerminalDrawerState, cwd: &str, max_
         cell_h,
         &font,
         focused && !exited,
-        state.selection,
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn paint_grid(
     ui: &Ui,
     session: &TerminalSession,
@@ -694,7 +855,6 @@ fn paint_grid(
     cell_h: f32,
     font: &FontId,
     focused: bool,
-    selection: Option<((u16, u16), (u16, u16))>,
 ) {
     let painter = ui.painter_at(grid_rect.expand(PADDING));
     let parser = lock(&session.parser);
@@ -702,7 +862,7 @@ fn paint_grid(
     let (rows, cols) = screen.size();
     let default_fg = text_primary();
     let default_bg = diff_code_bg();
-    let selection = selection.map(ordered);
+    let selection = session.selection.map(ordered);
     let is_selected = |row: u16, col: u16| {
         selection.is_some_and(|(start, end)| (row, col) >= start && (row, col) <= end)
     };

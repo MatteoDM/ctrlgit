@@ -382,3 +382,60 @@ fn a_muted_scope_walks_the_branches_there_are_now_not_the_ones_it_was_chosen_on(
     }
     inproc::set_enabled(true);
 }
+
+#[test]
+fn every_stash_is_in_the_graph_however_many_there_are() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let repo = TestRepo::new("many_stashes");
+    repo.commit("main.txt", "first", 1_700_000_000);
+    for i in 0..30 {
+        std::fs::write(repo.0.join("main.txt"), format!("edit {i}\n")).expect("edit");
+        repo.git(&["stash", "push", "-q", "-m", &format!("stash {i}")]);
+    }
+    let stashes: Vec<String> = repo
+        .git(&["log", "-g", "--format=%H", "refs/stash"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(stashes.len(), 30);
+
+    let solo = Scope::Refs {
+        refs: vec!["refs/heads/main".to_string()],
+    };
+    let path = Filter::Path {
+        path: "main.txt".to_string(),
+        renamed_from: Vec::new(),
+    };
+    let muted = Scope::Muted {
+        visible_refs: vec!["refs/heads/main".to_string()],
+        muted_branches: Vec::new(),
+        muted_tags: Vec::new(),
+        muted_stashes: Vec::new(),
+        hide_tags: false,
+        hide_stashes: false,
+    };
+    let reads = [
+        (None, None),
+        (None, Some(&Scope::Current)),
+        (None, Some(&Scope::Local)),
+        (None, Some(&solo)),
+        (None, Some(&muted)),
+        (Some(&path), None),
+    ];
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        for (filter, scope) in reads {
+            let state = full_read(&repo, 100, filter, scope);
+            let missing = stashes
+                .iter()
+                .filter(|hash| !state.rows.iter().any(|r| &r.hash == *hash))
+                .count();
+            assert_eq!(missing, 0, "in process {in_process}, {filter:?}, {scope:?}");
+            assert!(
+                state.rows.iter().all(|r| !r.subject.starts_with("index on main")),
+                "the snapshots stay out"
+            );
+        }
+    }
+    inproc::set_enabled(true);
+}

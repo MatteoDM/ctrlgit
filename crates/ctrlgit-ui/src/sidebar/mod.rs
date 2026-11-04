@@ -342,7 +342,11 @@ struct RepoDragPayload {
 
 pub struct SidebarState {
     pub tab: SidebarTab,
-    pub filter: String,
+    /// What the repository list, the files tab and the refs tab are filtered by: one apart
+    /// from the others, as they filter different things.
+    pub repos_filter: String,
+    pub files_filter: String,
+    pub refs_filter: String,
     pub muted_branches: HashSet<String>,
     pub muted_tags: HashSet<String>,
     pub muted_stashes: HashSet<String>,
@@ -394,7 +398,9 @@ impl Default for SidebarState {
     fn default() -> Self {
         Self {
             tab: SidebarTab::Refs,
-            filter: String::new(),
+            repos_filter: String::new(),
+            files_filter: String::new(),
+            refs_filter: String::new(),
             muted_branches: HashSet::new(),
             muted_tags: HashSet::new(),
             muted_stashes: HashSet::new(),
@@ -905,15 +911,15 @@ pub fn render_sidebar(
         ui.horizontal(|ui| {
             let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
             paint_codicon(ui.painter(), icon_rect, Codicon::Search, text_muted());
-            let clear_w = if state.filter.is_empty() { 0.0 } else { 22.0 };
+            let clear_w = if state.repos_filter.is_empty() { 0.0 } else { 22.0 };
             let input_w = (ui.available_width() - 26.0 - clear_w).max(40.0);
             ui.add(
-                egui::TextEdit::singleline(&mut state.filter)
+                egui::TextEdit::singleline(&mut state.repos_filter)
                     .desired_width(input_w)
                     .hint_text("Filter repos..."),
             );
-            if !state.filter.is_empty() && ui.small_button("✕").clicked() {
-                state.filter.clear();
+            if !state.repos_filter.is_empty() && ui.small_button("✕").clicked() {
+                state.repos_filter.clear();
             }
         });
 
@@ -921,7 +927,7 @@ pub fn render_sidebar(
         ui.separator();
 
         egui::ScrollArea::vertical().show(ui, |ui| {
-            let filter_lower = state.filter.to_lowercase();
+            let filter_lower = state.repos_filter.to_lowercase();
             let mut group_to_delete = None;
             let mut group_rename = None;
             let mut repo_to_remove = None;
@@ -1412,7 +1418,7 @@ pub fn render_sidebar(
             }
         }
 
-        let filter_lower = state.filter.to_lowercase();
+        let filter_lower = state.files_filter.to_lowercase();
         let needs_rebuild = state.cached_tree.is_none()
             || state.cached_filter != filter_lower
             || state.cached_files_len != state.repo_files.len();
@@ -1450,18 +1456,18 @@ pub fn render_sidebar(
             let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
             paint_codicon(ui.painter(), icon_rect, Codicon::Search, text_muted());
 
-            let clear_w = if state.filter.is_empty() { 0.0 } else { 20.0 };
+            let clear_w = if state.files_filter.is_empty() { 0.0 } else { 20.0 };
             let buttons_w = 66.0;
             let input_w = (ui.available_width() - 24.0 - clear_w - buttons_w).max(40.0);
             ui.add(
-                egui::TextEdit::singleline(&mut state.filter)
+                egui::TextEdit::singleline(&mut state.files_filter)
                     .desired_width(input_w)
                     .hint_text("Filter files..."),
             );
 
-            if !state.filter.is_empty() {
+            if !state.files_filter.is_empty() {
                 if ui.small_button("✕").clicked() {
-                    state.filter.clear();
+                    state.files_filter.clear();
                 }
             }
 
@@ -1577,17 +1583,17 @@ pub fn render_sidebar(
         let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
         paint_codicon(ui.painter(), icon_rect, Codicon::Search, text_muted());
 
-        let clear_w = if state.filter.is_empty() { 0.0 } else { 22.0 };
+        let clear_w = if state.refs_filter.is_empty() { 0.0 } else { 22.0 };
         let input_w = (ui.available_width() - 26.0 - clear_w).max(40.0);
         ui.add(
-            egui::TextEdit::singleline(&mut state.filter)
+            egui::TextEdit::singleline(&mut state.refs_filter)
                 .desired_width(input_w)
                 .hint_text("Filter refs..."),
         );
 
-        if !state.filter.is_empty() {
+        if !state.refs_filter.is_empty() {
             if ui.small_button("✕").clicked() {
-                state.filter.clear();
+                state.refs_filter.clear();
             }
         }
 
@@ -1619,7 +1625,7 @@ pub fn render_sidebar(
     ui.add_space(6.0);
     ui.separator();
 
-    let filter_lower = state.filter.to_lowercase();
+    let filter_lower = state.refs_filter.to_lowercase();
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         // Active Branch summary

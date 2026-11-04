@@ -1,6 +1,6 @@
 use crate::config::CtrlGitConfig;
 use crate::error::{AppError, AppResult};
-use crate::git::exec::git_exec;
+use crate::git::exec::{git_exec, git_exec_stdin};
 use crate::git::inproc_state;
 use crate::git::inproc_state::LogWalk;
 use crate::git::parse::*;
@@ -378,6 +378,9 @@ fn assemble_repo_state_with_status(
     } else {
         let start = |scope: Option<&Scope>| -> HistoryWalk {
             let mut log_args: Vec<String> = Vec::new();
+            // Stashes and solo tips go through standard input: a repository can have more
+            // of them than a command line holds (32 767 characters on Windows).
+            let mut stdin_tips: Vec<String> = Vec::new();
 
             let mut path_arg: Option<String> = None;
             if let Some(f) = filter {
@@ -413,21 +416,13 @@ fn assemble_repo_state_with_status(
                 match scope {
                     Some(Scope::Current) => {
                         log_args.push("HEAD".to_string());
-                        for s in stashes.iter().take(25) {
-                            log_args.push(s.hash.clone());
-                        }
+                        stdin_tips.extend(stashes.iter().map(|s| s.hash.clone()));
                     }
                     Some(Scope::Local) => {
                         log_args.push("--branches".to_string());
-                        for s in stashes.iter().take(25) {
-                            log_args.push(s.hash.clone());
-                        }
+                        stdin_tips.extend(stashes.iter().map(|s| s.hash.clone()));
                     }
-                    Some(Scope::Refs { refs }) => {
-                        for r in refs {
-                            log_args.push(r.clone());
-                        }
-                    }
+                    Some(Scope::Refs { refs }) => stdin_tips.extend(refs.iter().cloned()),
                     Some(Scope::Muted {
                         visible_refs,
                         hide_tags,
@@ -449,19 +444,23 @@ fn assemble_repo_state_with_status(
                             }
                         }
                         log_args.push("HEAD".to_string());
-                        for s in stashes.iter().take(25) {
+                        for s in stashes.iter() {
                             let listed = muted_stashes.contains(&s.r#ref) || muted_stashes.contains(&s.hash);
                             if *hide_stashes == listed {
-                                log_args.push(s.hash.clone());
+                                stdin_tips.push(s.hash.clone());
                             }
                         }
                     }
                     None => {
-                        add_user_history_refs(&mut log_args, &stashes[..stashes.len().min(25)]);
+                        add_user_history_refs(&mut log_args, &[]);
+                        stdin_tips.extend(stashes.iter().map(|s| s.hash.clone()));
                     }
                 }
             }
 
+            if !stdin_tips.is_empty() {
+                log_args.push("--stdin".to_string());
+            }
             if let Some(p) = path_arg {
                 log_args.push("--".to_string());
                 log_args.push(p);
@@ -477,6 +476,7 @@ fn assemble_repo_state_with_status(
                 fingerprint,
                 source,
                 git_args: log_args,
+                git_stdin: stdin_tips.join("\n"),
                 walked: 0,
                 exhausted: false,
                 pending: VecDeque::new(),
@@ -500,7 +500,6 @@ fn assemble_repo_state_with_status(
             }
             walk.solo_stashes = stashes
                 .iter()
-                .take(25)
                 .filter(|s| !based.contains(&s.hash))
                 .cloned()
                 .collect();
@@ -644,6 +643,8 @@ struct HistoryWalk {
     source: WalkSource,
     /// The `git log` arguments after the count and the format: revisions, filter and path.
     git_args: Vec<String>,
+    /// The revisions `git_args` reads with `--stdin`, one per line.
+    git_stdin: String,
     /// Commits the walk gave, shown or not: where git's `--skip` resumes.
     walked: usize,
     /// The walk gave fewer commits than asked: there are no more.
@@ -713,7 +714,7 @@ impl HistoryWalk {
                     log_args.push(format!("--format={}", LOG_FORMAT));
                     log_args.extend(self.git_args.iter().cloned());
                     let str_log_args: Vec<&str> = log_args.iter().map(String::as_str).collect();
-                    parse_log(&git_exec(root, &str_log_args).unwrap_or_default())
+                    parse_log(&git_exec_stdin(root, &str_log_args, &self.git_stdin).unwrap_or_default())
                 }
             };
             self.exhausted = commits.len() < want;
@@ -755,8 +756,7 @@ impl HistoryWalk {
             .any(|p| !in_page.contains(p.as_str()) && shown_before(p))
     }
 
-    /// The stashes (of the first 25, as the other scopes walk) based on a commit of `page`
-    /// or waiting to be shown.
+    /// The stashes based on a commit of `page` or waiting to be shown.
     fn stashes_based_on(&self, stashes: &[Stash], page: &[Commit]) -> Vec<String> {
         let walked: HashSet<&str> = page
             .iter()
@@ -765,7 +765,6 @@ impl HistoryWalk {
             .collect();
         stashes
             .iter()
-            .take(25)
             .filter(|s| s.parent_hash.as_deref().is_some_and(|p| walked.contains(p)))
             .map(|s| s.hash.clone())
             .collect()
@@ -889,7 +888,7 @@ fn graph_walk_inproc(
     if !crate::git::inproc::enabled() {
         return None;
     }
-    let stashes = stashes.iter().take(25).map(|s| s.hash.as_str());
+    let stashes = stashes.iter().map(|s| s.hash.as_str());
     let tips: Vec<LogTip<'_>> = match (filter, scope) {
         (Some(Filter::Ref { r#ref, .. }), _) => vec![LogTip::Required(r#ref)],
         (Some(_), _) => return None,

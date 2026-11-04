@@ -8023,10 +8023,166 @@ fn e2e_the_status_bar_terminal_runs_a_shell_in_the_repository_over_the_graph() {
         });
         assert!(d.app.terminal_state.is_open, "Escape reaches the shell and leaves the terminal open");
 
-        d.click_label("Close the terminal");
-        assert!(!d.app.terminal_state.is_open, "the X closes it");
+        d.click_label("Hide the terminal");
+        assert!(!d.app.terminal_state.is_open, "the X hides it");
+        assert_eq!(d.app.terminal_state.shell_count(), (1, 1), "the shell goes on running");
         d.settle_until_still();
-        assert!(!d.has("Close the terminal"), "it slid away");
+        assert!(!d.has("Hide the terminal"), "it slid away");
+    });
+}
+
+#[test]
+fn e2e_the_refs_and_files_filters_keep_their_own_text() {
+    run_isolated("e2e_the_refs_and_files_filters_keep_their_own_text", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+
+        d.click_label("Filter refs...");
+        d.type_text("main");
+        d.settle();
+        assert_eq!(d.app.sidebar_state.refs_filter, "main");
+
+        // The files tab shows all its files: what was typed for the refs is not its filter.
+        d.click_label("Files");
+        d.run_until("the file list", |app| app.sidebar_state.files_loaded);
+        d.settle();
+        assert!(d.has("Filter files..."), "its box is empty: {:?}", d.visible_labels());
+        assert!(d.has("a.txt"), "{:?}", d.visible_labels());
+
+        d.click_label("Filter files...");
+        d.type_text("a.txt");
+        d.settle();
+        assert_eq!(d.app.sidebar_state.files_filter, "a.txt");
+        assert_eq!(d.app.sidebar_state.refs_filter, "main", "the refs keep theirs");
+        assert!(!d.has("c.txt"), "{:?}", d.visible_labels());
+
+        d.click_label("Git Refs");
+        d.settle();
+        assert!(!d.has("Filter refs..."), "its box holds what was typed for it");
+        assert_eq!(d.app.sidebar_state.files_filter, "a.txt", "the files keep theirs");
+    });
+}
+
+/// The status bar's Terminal, not the toolbar's one that opens the system terminal.
+fn open_terminal_drawer(d: &mut Driver) {
+    let status_bar_terminal = d
+        .widget_matches("Terminal")
+        .iter()
+        .map(|w| w.center)
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("a Terminal button in the status bar");
+    d.click(status_bar_terminal);
+    d.run_until("the shell to start", |app| app.terminal_state.screen_text().is_some());
+}
+
+/// Types `command` in the shell in view and waits for what it prints: `marker` on a line of its
+/// own, which the echo of the command line does not give.
+fn run_in_terminal(d: &mut Driver, command: &str, marker: &'static str) {
+    d.type_text(command);
+    d.key(Key::Enter, Modifiers::NONE);
+    d.run_until("the shell to answer", move |app| {
+        app.terminal_state.screen_text().is_some_and(|t| t.lines().any(|l| l.trim() == marker))
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn e2e_terminals_keep_running_across_repositories_until_killed() {
+    run_isolated("e2e_terminals_keep_running_across_repositories_until_killed", |area| {
+        let repo = fixture_repo(area);
+        let other = fixture_repo(&area.join("other"));
+        let mut d = Driver::open(&repo);
+        let root = d.app.repo_root.clone();
+
+        open_terminal_drawer(&mut d);
+        run_in_terminal(&mut d, "x=first-shell; echo mark-$((1+1))", "mark-2");
+
+        // A second shell, beside the first one.
+        d.click_label("New terminal");
+        d.run_until("the second shell", |app| app.terminal_state.shell_count() == (2, 2));
+        run_in_terminal(&mut d, "x=second-shell; echo mark-$((2+1))", "mark-3");
+
+        // Another repository: its own shell, with the others still running behind it.
+        d.app.open_repository(other.to_string_lossy().into_owned());
+        d.run_until("the other repository", |app| app.repo_state.as_ref().is_some_and(|r| r.root != root));
+        d.run_until("a shell for it", |app| app.terminal_state.shell_count() == (1, 3));
+        let other_root = d.app.repo_root.clone();
+        assert_eq!(d.app.terminal_state.session_cwd(), Some(other_root.as_str()));
+        run_in_terminal(&mut d, "echo mark-$((3+1))", "mark-4");
+
+        // Back: the shell last used, with what it remembers.
+        d.app.open_repository(root.clone());
+        d.run_until("the repository again", |app| app.repo_state.as_ref().is_some_and(|r| r.root == root));
+        d.run_until("its shells", |app| app.terminal_state.shell_count() == (2, 3));
+        assert_eq!(d.app.terminal_state.session_cwd(), Some(root.as_str()));
+        run_in_terminal(&mut d, "echo $x-$((4+1))", "second-shell-5");
+
+        // Hiding kills nothing, and the first shell is one click away.
+        d.click_label("Hide the terminal");
+        assert_eq!(d.app.terminal_state.shell_count(), (2, 3));
+        open_terminal_drawer(&mut d);
+        d.click_label("Terminal 1");
+        d.settle();
+        run_in_terminal(&mut d, "echo $x-$((5+1))", "first-shell-6");
+
+        // Kill ends the shell in view and shows the one used before it.
+        d.click_label("Kill the terminal");
+        d.run_until("the first shell to go", |app| app.terminal_state.shell_count() == (1, 2));
+        run_in_terminal(&mut d, "echo $x-$((6+1))", "second-shell-7");
+
+        // Each tab kills its own shell, the one in view or not.
+        d.click_label("New terminal");
+        d.run_until("the third shell", |app| app.terminal_state.shell_count() == (2, 3));
+        d.settle();
+        assert!(d.has("Terminal 2") && d.has("Terminal 3"), "{:?}", d.visible_labels());
+        assert_eq!(d.layout_problems(), Vec::<String>::new());
+        d.click_label("Kill Terminal 2");
+        d.run_until("the second shell to go", |app| app.terminal_state.shell_count() == (1, 2));
+        d.settle();
+        assert!(!d.has("Terminal 2") && d.has("Terminal 3"), "{:?}", d.visible_labels());
+
+        // The last one of a repository takes the drawer with it, and no new shell starts.
+        d.click_label("Kill the terminal");
+        d.run_until("the last shell to go", |app| app.terminal_state.shell_count() == (0, 1));
+        assert!(!d.app.terminal_state.is_open);
+        d.settle_until_still();
+        assert_eq!(d.app.terminal_state.shell_count(), (0, 1), "the other repository's shell lives on");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn e2e_closing_ctrlgit_ends_the_terminals_of_every_repository() {
+    run_isolated("e2e_closing_ctrlgit_ends_the_terminals_of_every_repository", |area| {
+        let repo = fixture_repo(area);
+        let other = fixture_repo(&area.join("other"));
+        let pid_file = area.join("shells");
+        let write_pid = format!("echo $$ >> '{}'; echo mark-$((1+1))", pid_file.display());
+        let mut d = Driver::open(&repo);
+        let root = d.app.repo_root.clone();
+
+        open_terminal_drawer(&mut d);
+        run_in_terminal(&mut d, &write_pid, "mark-2");
+        d.app.open_repository(other.to_string_lossy().into_owned());
+        d.run_until("the other repository", |app| app.repo_state.as_ref().is_some_and(|r| r.root != root));
+        d.run_until("a shell for it", |app| app.terminal_state.shell_count() == (1, 2));
+        run_in_terminal(&mut d, &write_pid, "mark-2");
+
+        let pids = fs::read_to_string(&pid_file).expect("the shells' process ids");
+        let pids: Vec<&str> = pids.lines().collect();
+        assert_eq!(pids.len(), 2);
+        let alive = |pid: &str| std::path::Path::new("/proc").join(pid).exists();
+        if cfg!(target_os = "linux") {
+            assert!(pids.iter().all(|pid| alive(pid)));
+        }
+
+        drop(d);
+
+        if cfg!(target_os = "linux") {
+            for pid in pids {
+                assert!(!alive(pid), "shell {pid} ended with the window");
+            }
+        }
     });
 }
 

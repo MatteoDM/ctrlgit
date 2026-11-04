@@ -12,6 +12,21 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- More than one integrated terminal, in tabs: **+** after the tabs starts another shell, a click
+  on a tab shows that shell and its ✕ ends it. The bin ends the shell in view, and with the last
+  one the drawer closes; the arrow only hides the drawer.
+
+### Changed
+- Terminals keep running when another repository is opened: each repository has its own, they are
+  there as they were left on coming back, and they end only with the bin or when CtrlGit closes.
+
+### Fixed
+- The graph draws every stash, not only the 25 most recent ones, and its column grows by itself
+  to show them, up to half of the view, until it is dragged to a width of your own.
+- *Filter refs...*, *Filter files...* and *Filter repos...* keep a text each: typing in one no
+  longer filters the others.
+
 ## [0.13.0] - 2026-11-04
 
 ### Added
