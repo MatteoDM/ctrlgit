@@ -470,22 +470,7 @@ pub fn render_inspector(
                             );
                             paint_file_status(ui.painter(), s_rect, &file.status);
 
-                            let text_clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
-                                egui::pos2(row_rect.left() + 24.0, row_rect.top()),
-                                row_rect.max,
-                            ));
-                            let text_color = if is_selected {
-                                text_bright()
-                            } else {
-                                text_primary()
-                            };
-                            text_clip.text(
-                                egui::pos2(row_rect.left() + 24.0, row_rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                file.display_path(),
-                                font_small(),
-                                text_color,
-                            );
+                            paint_row_path(ui, &resp, row_rect, 24.0, 0.0, file, is_selected);
 
                             let f_path = file.path.clone();
                             resp.context_menu(|ui| {
@@ -992,21 +977,7 @@ pub fn render_inspector(
                                 vec2(18.0, 16.0),
                             );
                             paint_file_status(ui.painter(), badge_rect, "C");
-                            let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
-                                pos2(row_rect.left() + 26.0, row_rect.top()),
-                                row_rect.max,
-                            ));
-                            text_clip.text(
-                                pos2(row_rect.left() + 26.0, row_rect.center().y),
-                                Align2::LEFT_CENTER,
-                                file.display_path(),
-                                font_small(),
-                                if is_selected {
-                                    text_bright()
-                                } else {
-                                    text_primary()
-                                },
-                            );
+                            paint_row_path(ui, &response, row_rect, 26.0, 0.0, file, is_selected);
                         }
                         ui.add_space(4.0);
                         ui.separator();
@@ -1399,21 +1370,7 @@ pub fn render_inspector(
                             paint_file_status(ui.painter(), s_rect, &file.status);
 
                             // File path text
-                            let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
-                                pos2(row_rect.left() + 22.0, row_rect.top()),
-                                pos2(row_rect.right() - 44.0, row_rect.bottom()),
-                            ));
-                            text_clip.text(
-                                pos2(row_rect.left() + 22.0, row_rect.center().y),
-                                Align2::LEFT_CENTER,
-                                file.display_path(),
-                                font_small(),
-                                if is_selected {
-                                    text_bright()
-                                } else {
-                                    text_primary()
-                                },
-                            );
+                            paint_row_path(ui, &resp, row_rect, 22.0, 44.0, file, is_selected);
 
                             // Discard (✕) and Stage (+) buttons
                             let disc_rect = Rect::from_min_size(
@@ -1783,21 +1740,7 @@ pub fn render_inspector(
                             paint_file_status(ui.painter(), s_rect, &file.status);
 
                             // File path text
-                            let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
-                                pos2(row_rect.left() + 22.0, row_rect.top()),
-                                pos2(row_rect.right() - 24.0, row_rect.bottom()),
-                            ));
-                            text_clip.text(
-                                pos2(row_rect.left() + 22.0, row_rect.center().y),
-                                Align2::LEFT_CENTER,
-                                file.display_path(),
-                                font_small(),
-                                if is_selected {
-                                    text_bright()
-                                } else {
-                                    text_primary()
-                                },
-                            );
+                            paint_row_path(ui, &resp, row_rect, 22.0, 24.0, file, is_selected);
 
                             // Unstage button (-)
                             let btn_rect = Rect::from_min_size(
@@ -2043,6 +1986,26 @@ impl From<FileRowAction> for InspectorAction {
     }
 }
 
+/// The path of a flat list's row, between `left` and `right` from the row's edges: the folders
+/// quieter than the file's name, which stays whole when the path has to be shortened.
+fn paint_row_path(ui: &Ui, resp: &egui::Response, row_rect: Rect, left: f32, right: f32, file: &FileChange, is_selected: bool) {
+    let path = file.display_path();
+    let shortened = crate::fit::paint_path(
+        ui.painter(),
+        row_rect.left() + left,
+        row_rect.center().y,
+        row_rect.width() - left - right,
+        &path,
+        font_small(),
+        text_muted(),
+        if is_selected { text_bright() } else { text_primary() },
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &*path));
+    if shortened {
+        resp.clone().on_hover_text(&*path);
+    }
+}
+
 /// One file of the commit details' flat list, `stash` when the commit is a stash; returns what
 /// a click or its menu asked for.
 fn commit_file_row(ui: &mut Ui, file: &FileChange, selected: Option<&FileChange>, stash: bool, scroll_to_selected: &mut bool) -> Option<FileRowAction> {
@@ -2068,18 +2031,7 @@ fn commit_file_row(ui: &mut Ui, file: &FileChange, selected: Option<&FileChange>
     );
     paint_file_status(ui.painter(), s_rect, &file.status);
 
-    let text_clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
-        egui::pos2(row_rect.left() + 24.0, row_rect.top()),
-        row_rect.max,
-    ));
-    let text_color = if is_selected { text_bright() } else { text_primary() };
-    text_clip.text(
-        egui::pos2(row_rect.left() + 24.0, row_rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        file.display_path(),
-        font_small(),
-        text_color,
-    );
+    paint_row_path(ui, &resp, row_rect, 24.0, 0.0, file, is_selected);
     let mut action = resp.clicked().then(|| FileRowAction::Open(file.clone()));
     resp.context_menu(|ui| file_tree::commit_file_menu(ui, file, stash, &mut action));
     action
@@ -2278,6 +2230,7 @@ mod tests {
             email: String::new(),
             date: 0,
             subject: String::new(),
+            description: String::new(),
             graph: GraphRow { col: 0, color: 0, top: Vec::new(), bottom: Vec::new() },
         };
         let mut repo = RepoState {

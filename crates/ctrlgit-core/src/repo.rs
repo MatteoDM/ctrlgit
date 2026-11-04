@@ -563,6 +563,7 @@ fn commit_row(commit: Commit) -> Row {
         email: commit.email,
         date: commit.date,
         subject: commit.subject,
+        description: commit.description,
         graph: GraphRow {
             col: 0,
             color: 0,

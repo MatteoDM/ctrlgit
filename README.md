@@ -33,14 +33,14 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
 - **Full-Height Column Splitters**: Drag interactive column dividers to customize widths for Branch / Tag, Commit Graph, Author, Date, and SHA with automatic persistent layout.
 - **Smooth Animated Scrolling**: Click any reference or search result to trigger smooth animated navigation to the target commit.
 
-### 🌿 Interactive Branch & Stash Chips
+### 🌿 Interactive Branch Chips & Stash Rows
 - **One-Click Branch Checkout**: Click any branch badge chip (local or remote) to switch branches immediately **without opening the diff viewer or hiding the graph canvas**.
 - **Auto-Tracking & Fast-Forward on `origin/XXX`**:
   - If a local branch does not exist: automatically creates a local tracking branch `XXX` (`git checkout -b XXX --track origin/XXX`).
   - If a local branch already exists: checks out `XXX` and runs `git merge --ff-only origin/XXX` to cleanly align local and remote branches without merge commit clutter.
-- **Interactive Stash Chips**: Dashed purple badges with hover highlight, pointing-hand cursor, and helpful tooltips.
-  - **Left-Click**: Inspects the stash diff in the stage panel immediately.
-  - **Right-Click**: Opens dedicated stash actions (*Apply*, *Pop*, *Branch from Stash*, *Drop*, *View Diff*).
+- **Stash Rows**: A stash has no label: its row has a purple node, a dashed line and its message, what was typed first and what Git added after it.
+  - **Left-Click**: Shows the stash in the inspector.
+  - **Right-Click**: Opens dedicated stash actions (*Apply*, *Pop*, *Branch from Stash*, *Drop*, *Hide in Graph*, *View Diff*).
 - **Interactive Tag Badges**: Warning-yellow badges with one-click checkout.
 - **Remote Tags**: Tags that exist on a remote but not locally (e.g. deleted only locally) appear as dashed badges with a cloud icon in the graph and the sidebar, ready to restore or delete from the remote.
 - **Worktree Badges**: Cyan chips displaying linked worktrees with quick jump.
@@ -207,8 +207,8 @@ ctrlgit-app/
 | **Pick Several Refs** | `Ctrl + Click` / `Shift + Click`, then `Delete` | Sidebar (Stashes, Local, Remote, Tags) |
 | **Edit a File from Compare** | Pencil in the bar or file header; `Ctrl + S` saves, `Esc` back | Compare |
 | **Checkout Branch** | Left-Click Branch Chip | Commit Graph |
-| **Inspect Stash Diff** | Left-Click Stash Chip | Commit Graph |
-| **Stash Actions Menu** | Right-Click Stash Chip / Node | Commit Graph |
+| **Inspect Stash Diff** | Left-Click Stash Row | Commit Graph |
+| **Stash Actions Menu** | Right-Click Stash Row | Commit Graph |
 | **Select Diff Lines** | Left Click + Drag | Diff Viewer |
 | **Stage Selected Lines** | Right-Click Selection → Stage | Diff Viewer |
 | **Discard Selected Lines**| Right-Click Selection → Discard | Diff Viewer |

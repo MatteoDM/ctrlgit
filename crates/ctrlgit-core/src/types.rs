@@ -91,6 +91,10 @@ pub struct Commit {
     pub email: String,
     pub date: i64,
     pub subject: String,
+    /// The message after the subject on one line, bounded: see [`description_preview`].
+    ///
+    /// [`description_preview`]: crate::git::parse::description_preview
+    pub description: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,6 +105,7 @@ pub struct Row {
     pub email: String,
     pub date: i64,
     pub subject: String,
+    pub description: String,
     pub graph: GraphRow,
 }
 
@@ -175,6 +180,23 @@ pub struct Stash {
     pub snapshot_parents: Vec<String>,
     pub message: String,
     pub date: i64,
+}
+
+/// A stash's message in what names it and what git added around it: `On main: fix` is the
+/// title `fix`, after `On main`; without a message of its own, `WIP on main: 1a2b3c subject` is
+/// `WIP on main`, after which comes the commit it was saved on. Any other message, from
+/// `git stash store` for one, is all title.
+pub fn split_stash_message(message: &str) -> (&str, &str) {
+    if let Some((place, typed)) = message.split_once(": ") {
+        let branch = place.strip_prefix("On ").filter(|branch| !branch.contains(' '));
+        if branch.is_some() {
+            return (typed, place);
+        }
+        if place.starts_with("WIP on ") {
+            return (place, typed);
+        }
+    }
+    (message, "")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -685,6 +707,35 @@ pub struct ReflogEntry {
     pub timestamp: i64,
     /// Who moved it: the reflog's identity (`%gn`), not the commit's author.
     pub author_name: String,
+}
+
+#[cfg(test)]
+mod stash_message_tests {
+    use super::split_stash_message;
+
+    #[test]
+    fn a_typed_message_is_the_title() {
+        assert_eq!(split_stash_message("On main: fix: the login"), ("fix: the login", "On main"));
+        assert_eq!(split_stash_message("On (no branch): try"), ("On (no branch): try", ""));
+    }
+
+    #[test]
+    fn git_s_own_message_names_the_commit_after_the_title() {
+        assert_eq!(
+            split_stash_message("WIP on feature/x: 1a2b3c4 Add it"),
+            ("WIP on feature/x", "1a2b3c4 Add it")
+        );
+        assert_eq!(
+            split_stash_message("WIP on (no branch): 1a2b3c4 Add it"),
+            ("WIP on (no branch)", "1a2b3c4 Add it")
+        );
+    }
+
+    #[test]
+    fn any_other_message_is_all_title() {
+        assert_eq!(split_stash_message("autostash"), ("autostash", ""));
+        assert_eq!(split_stash_message("On the road: again"), ("On the road: again", ""));
+    }
 }
 
 #[cfg(test)]

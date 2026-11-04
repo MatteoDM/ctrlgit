@@ -309,6 +309,18 @@ fn merges_and_stashes_match_git() {
     fx.write("a.txt", "a1\nmain\na3\n");
     fx.commit("Main change");
     fx.git(&["merge", "-q", "--no-ff", "-m", "Merge side", "side"]);
+    fx.git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "A subject\non two lines",
+        "-m",
+        "Why it changed,\n  in a body\n\nof two paragraphs.",
+        "-m",
+        "Signed-off-by: Someone <someone@example.invalid>",
+    ]);
+    fx.git(&["commit", "-q", "--allow-empty", "-m", "\n\nOnly a subject after blank lines\n\n"]);
 
     fx.write("a.txt", "a1\nstashed\na3\n");
     fx.write("untracked.txt", "not tracked yet\n");
@@ -882,13 +894,14 @@ fn logs_match_git(fx: &Fixture, max_count: usize) {
         let ours = log(fx.root(), &tips, max_count).expect("in-process log");
         let line = |c: &ctrlgit_core::Commit| {
             format!(
-                "{} {:?} {} <{}> {} {:?}",
+                "{} {:?} {} <{}> {} {:?} {:?}",
                 &c.hash[..7],
                 c.parents.iter().map(|p| &p[..7]).collect::<Vec<_>>(),
                 c.author,
                 c.email,
                 c.date,
-                c.subject
+                c.subject,
+                c.description
             )
         };
         let git: Vec<String> = git.iter().map(line).collect();

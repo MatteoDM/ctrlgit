@@ -85,12 +85,14 @@ fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, selected: bool) -> egui
     }
     let badge_rect = Rect::from_min_size(pos2(row.left() + 3.0, row.center().y - 8.0), vec2(18.0, 16.0));
     paint_file_status(ui.painter(), badge_rect, badge);
-    let clipped = ui.painter().with_clip_rect(Rect::from_min_max(pos2(row.left() + 26.0, row.top()), row.max));
-    crate::fit::paint_elided_clipped(
-        &clipped,
-        pos2(row.left() + 26.0, row.center().y),
+    crate::fit::paint_path(
+        ui.painter(),
+        row.left() + 26.0,
+        row.center().y,
+        row.width() - 26.0,
         &file.path,
         font_small(),
+        text_muted(),
         if selected { text_bright() } else { text_primary() },
     );
     accessible(response, egui::Role::Button, Some(selected), &format!("{badge} {}", file.path))

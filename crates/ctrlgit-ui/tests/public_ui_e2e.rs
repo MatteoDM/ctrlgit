@@ -118,7 +118,7 @@ fn drawing_and_graph_public_apis_render_without_a_window() {
             rect.right_bottom(),
             Stroke::new(1.0, accent()),
         );
-        assert!(render_graph_canvas(ui, &mut canvas_state, &repo, &selected, true, true).is_none());
+        assert!(render_graph_canvas(ui, &mut canvas_state, &repo, &selected, true, true, ("", "")).is_none());
     });
 }
 

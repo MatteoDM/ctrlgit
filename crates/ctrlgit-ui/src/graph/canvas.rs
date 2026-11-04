@@ -117,7 +117,6 @@ enum RefLabel<'a> {
     /// A tag that exists only on a remote.
     RemoteTag(&'a RemoteTag),
     Worktree(&'a Worktree),
-    Stash(&'a Stash),
 }
 
 impl<'a> RefLabel<'a> {
@@ -127,7 +126,6 @@ impl<'a> RefLabel<'a> {
             RefLabel::Head { .. } => "HEAD".into(),
             RefLabel::Remote(r) | RefLabel::Tag(r) => r.name.as_str().into(),
             RefLabel::RemoteTag(t) => t.name.as_str().into(),
-            RefLabel::Stash(s) => s.r#ref.as_str().into(),
             RefLabel::Worktree(wt) => {
                 let name = wt.branch.as_deref().unwrap_or_else(|| {
                     std::path::Path::new(&wt.path)
@@ -148,7 +146,6 @@ impl<'a> RefLabel<'a> {
             RefLabel::Remote(_) => Codicon::Cloud,
             RefLabel::Tag(_) | RefLabel::RemoteTag(_) => Codicon::Tag,
             RefLabel::Worktree(_) => Codicon::GitFork,
-            RefLabel::Stash(_) => Codicon::Stash,
         }
     }
 
@@ -160,7 +157,6 @@ impl<'a> RefLabel<'a> {
             RefLabel::Tag(_) => "Tag label",
             RefLabel::RemoteTag(_) => "Remote tag label",
             RefLabel::Worktree(_) => "Worktree label",
-            RefLabel::Stash(_) => "Stash label",
         };
         format!("{kind} {}", self.name())
     }
@@ -182,8 +178,8 @@ impl<'a> RefLabel<'a> {
             + cloud
     }
 
-    /// Fill, border, text colour, and whether the border is dashed: a stash, and a tag only on a
-    /// remote, are not refs of this repository's history.
+    /// Fill, border, text colour, and whether the border is dashed: a tag only on a remote is
+    /// not a ref of this repository's history.
     fn colors(&self, lane: Color32, hovered: bool) -> (Color32, Stroke, Color32, bool) {
         let border = |color: Color32| Stroke::new(if hovered { 1.5 } else { 1.0 }, color);
         let tint = |color: Color32| color.linear_multiply(if hovered { 0.38 } else { 0.2 });
@@ -211,12 +207,6 @@ impl<'a> RefLabel<'a> {
             RefLabel::Worktree(_) => {
                 (tint(info()), border(info()), mix(info(), text_bright(), 0.55), false)
             }
-            RefLabel::Stash(_) => (
-                purple().linear_multiply(if hovered { 0.42 } else { 0.22 }),
-                Stroke::new(1.0, if hovered { text_bright() } else { purple() }),
-                if hovered { text_bright() } else { mix(purple(), text_bright(), 0.55) },
-                true,
-            ),
         }
     }
 
@@ -245,15 +235,14 @@ impl<'a> RefLabel<'a> {
                 t.remotes.join(", ")
             ),
             RefLabel::Worktree(wt) => format!("Worktree at {}", wt.path),
-            RefLabel::Stash(s) => format!("Stash: {} ({}) - Click to inspect diff, right-click for actions", s.r#ref, s.message),
         }
     }
 }
 
 /// The labels of a commit in the order GitKraken lists them: the checked-out branch (or the
 /// detached HEAD), the other local branches, remote branches (an upstream on its branch's commit
-/// is a cloud on that branch's label), tags, tags only on a remote, worktrees and stashes. The
-/// first one is the one the Branch / Tag column shows; the others are counted next to it.
+/// is a cloud on that branch's label), tags, tags only on a remote and worktrees: a stash is
+/// not a name of the history, its row has the node and the message. The first one is the one the Branch / Tag column shows; the others are counted next to it.
 fn commit_ref_labels<'a>(state: &'a GraphCanvasState, hash: &str) -> Vec<RefLabel<'a>> {
     let mut labels = Vec::new();
     if let Some(detached) = state.detached_head.as_deref().filter(|&d| d == hash) {
@@ -279,7 +268,6 @@ fn commit_ref_labels<'a>(state: &'a GraphCanvasState, hash: &str) -> Vec<RefLabe
     // The worktree of this window is where the checked-out branch already is.
     let other_worktrees = state.worktrees_by_hash.get(hash).into_iter().flatten().filter(|wt| !wt.current);
     labels.extend(other_worktrees.map(RefLabel::Worktree));
-    labels.extend(state.stashes_by_hash.get(hash).into_iter().flatten().map(RefLabel::Stash));
     labels
 }
 
@@ -441,12 +429,6 @@ fn ref_label_chip(
         RefLabel::Worktree(_) => {
             if resp.clicked() {
                 action = Some(GraphAction::SelectCommit(row.hash.clone()));
-            }
-        }
-        RefLabel::Stash(s) => {
-            resp.context_menu(|ui| action = action.take().or(stash_label_menu(ui, s, row)));
-            if resp.clicked() {
-                action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
             }
         }
     }
@@ -729,29 +711,6 @@ fn remote_tag_menu(ui: &mut Ui, t: &RemoteTag) -> Option<GraphAction> {
             ui.close();
         }
     }
-    action
-}
-
-/// The menu of a stash's label.
-fn stash_label_menu(ui: &mut Ui, s: &Stash, row: &Row) -> Option<GraphAction> {
-    let mut action = None;
-    let mut item = |ui: &mut Ui, text: egui::RichText, then: GraphAction| {
-        if ui.button(text).clicked() {
-            action = Some(then);
-            ui.close();
-        }
-    };
-    ui.set_min_width(220.0);
-    ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(purple()));
-    ui.label(egui::RichText::new(&s.message).font(font_small()).color(text_dim()));
-    item(ui, format!("👁 Hide Stash '{}' in Graph (Mute)", s.r#ref).into(), GraphAction::ToggleMuteStash(s.hash.clone()));
-    ui.separator();
-    item(ui, format!("📥 Apply '{}' (keep stash)", s.r#ref).into(), GraphAction::ApplyStash(s.r#ref.clone()));
-    item(ui, format!("🍿 Pop '{}' (apply & remove)", s.r#ref).into(), GraphAction::PopStash(s.r#ref.clone()));
-    item(ui, format!("🌿 Branch from '{}'...", s.r#ref).into(), GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
-    item(ui, egui::RichText::new(format!("🗑 Drop '{}'", s.r#ref)).color(danger()), GraphAction::DropStash(s.r#ref.clone()));
-    ui.separator();
-    item(ui, "📄 View Diff in Stage".into(), GraphAction::OpenCommitDiff(row.hash.clone()));
     action
 }
 
@@ -1501,6 +1460,7 @@ pub fn render_graph_canvas(
     selected_hashes: &HashSet<String>,
     _branch_label_colors: bool,
     keyboard: bool,
+    wip_message: (&str, &str),
 ) -> Option<GraphAction> {
     let mut requested_action = None;
 
@@ -2092,18 +2052,34 @@ pub fn render_graph_canvas(
                             pos2(wip_text_x, rect.top()),
                             pos2(max_wip_x, rect.bottom()),
                         ));
-                        text_painter.text(pos2(wip_text_x, y_mid), Align2::LEFT_CENTER, "// WIP", font_body(), purple());
-                        let sub_text = format!(": Uncommitted changes ({} file{} modified)", repo.changes, if repo.changes == 1 { "" } else { "s" });
-                        let sub_x = wip_text_x + crate::fit::text_width(ui, "// WIP", font_body()) + 2.0;
-                        crate::fit::paint_elided(
-                            &text_painter,
-                            pos2(sub_x, y_mid),
-                            egui::Align::Min,
-                            &sub_text,
-                            font_body(),
-                            text_dim(),
-                            max_wip_x - sub_x,
-                        );
+                        // The commit being written, as GitKraken shows it, once it has a title.
+                        let wip_title = wip_message.0.trim();
+                        if wip_title.is_empty() {
+                            text_painter.text(pos2(wip_text_x, y_mid), Align2::LEFT_CENTER, "// WIP", font_body(), purple());
+                            let sub_text = format!(": Uncommitted changes ({} file{} modified)", repo.changes, if repo.changes == 1 { "" } else { "s" });
+                            let sub_x = wip_text_x + crate::fit::text_width(ui, "// WIP", font_body()) + 2.0;
+                            crate::fit::paint_elided(
+                                &text_painter,
+                                pos2(sub_x, y_mid),
+                                egui::Align::Min,
+                                &sub_text,
+                                font_body(),
+                                text_dim(),
+                                max_wip_x - sub_x,
+                            );
+                        } else {
+                            crate::fit::paint_title_and_tail(
+                                &text_painter,
+                                wip_text_x,
+                                y_mid,
+                                max_wip_x,
+                                wip_title,
+                                &ctrlgit_core::git::parse::description_preview(wip_message.1),
+                                font_body(),
+                                text_primary(),
+                                text_dim(),
+                            );
+                        }
                     }
 
                     continue;
@@ -2188,6 +2164,10 @@ pub fn render_graph_canvas(
                             ui.label(egui::RichText::new(&s.message).font(font_small()).color(text_dim()));
                             ui.add_space(4.0);
 
+                            if ui.button(format!("👁 Hide Stash '{}' in Graph (Mute)", s.r#ref)).clicked() {
+                                requested_action = Some(GraphAction::ToggleMuteStash(s.hash.clone()));
+                                ui.close();
+                            }
                             if ui.button(format!("📥 Apply '{}' (keep stash)", s.r#ref)).on_hover_text("Apply changes to working tree and keep stash in stash list").clicked() {
                                 requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
                                 ui.close();
@@ -3022,14 +3002,22 @@ pub fn render_graph_canvas(
                         pos2(content_x, rect.top()),
                         pos2(max_content_x, rect.bottom()),
                     ));
-                    crate::fit::paint_elided(
+                    // What the message says first, the rest after it and quieter, as GitKraken.
+                    let (title, tail) = if is_stash {
+                        ctrlgit_core::types::split_stash_message(&row.subject)
+                    } else {
+                        (row.subject.as_str(), row.description.as_str())
+                    };
+                    crate::fit::paint_title_and_tail(
                         &subject_painter,
-                        pos2(content_x, y_mid),
-                        egui::Align::Min,
-                        &row.subject,
+                        content_x,
+                        y_mid,
+                        max_content_x,
+                        title,
+                        tail,
                         font_body(),
                         subject_color,
-                        max_content_x - content_x,
+                        if is_selected { text_muted() } else { text_dim() },
                     );
                 }
 
@@ -3280,6 +3268,7 @@ mod tests {
             email: String::new(),
             date: 0,
             subject: String::new(),
+            description: String::new(),
             graph: GraphRow { col: 0, color: 0, top: vec![], bottom: vec![] },
         };
         // Newest first, as in the graph.
@@ -3300,6 +3289,7 @@ mod tests {
             email: String::new(),
             date: 0,
             subject: String::new(),
+            description: String::new(),
             graph: GraphRow { col: 0, color: 0, top: vec![], bottom: vec![] },
         };
         // main: base - m1 - m2, feature: base - f1 - f2, drawn interleaved.
@@ -3531,6 +3521,7 @@ mod tests {
             email: "author@test.com".to_string(),
             date: 1729000000,
             subject: "Initial commit".to_string(),
+            description: String::new(),
             graph: GraphRow {
                 col: 0,
                 color: 0,

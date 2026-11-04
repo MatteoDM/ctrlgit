@@ -842,6 +842,7 @@ mod tests {
             email: String::new(),
             date: 0,
             subject: String::new(),
+            description: String::new(),
             graph: GraphRow { col: 0, color: 0, top: Vec::new(), bottom: Vec::new() },
         }
     }

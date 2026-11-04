@@ -530,6 +530,10 @@ impl Driver {
         })
     }
 
+    fn has_text_starting_with(&self, start: &str) -> bool {
+        self.texts.iter().any(|hit| hit.text.starts_with(start))
+    }
+
     fn count_text(&self, label: &str) -> usize {
         self.texts
             .iter()
@@ -804,7 +808,7 @@ fn e2e_compare_steps_files_and_toggles_whole_file_and_whitespace() {
         assert!(d.has("Copy Folder Path"), "{:?}", d.visible_labels());
         d.click_label("Collapse Folder");
         assert!(d.app.compare_closed_folders.contains("dir"));
-        assert!(!d.has("ws.txt"), "{:?}", d.visible_labels());
+        assert!(d.widget_matches("ws.txt").is_empty(), "{:?}", d.visible_labels());
         d.context_click_label("dir");
         d.click_label("Expand Folder");
         assert!(!d.app.compare_closed_folders.contains("dir"));
@@ -812,7 +816,7 @@ fn e2e_compare_steps_files_and_toggles_whole_file_and_whitespace() {
         // Every folder at once, from the list's header.
         d.click_label("Collapse All Folders");
         assert!(d.app.compare_closed_folders.contains("dir"));
-        assert!(!d.has("ws.txt"), "{:?}", d.visible_labels());
+        assert!(d.widget_matches("ws.txt").is_empty(), "{:?}", d.visible_labels());
         d.click_label("Expand All Folders");
         assert!(d.app.compare_closed_folders.is_empty());
         assert!(d.has("ws.txt"));
@@ -5289,6 +5293,10 @@ fn e2e_layout_survives_very_long_names() {
             d.click_label("Changes");
             d.settle();
             check(&d, "changes", &mut problems);
+            d.app.inspector_state.tree_mode = false;
+            d.settle();
+            check(&d, "changes, path view", &mut problems);
+            d.app.inspector_state.tree_mode = true;
             d.click_label("Compare");
             d.settle();
             check(&d, "compare", &mut problems);
@@ -7037,6 +7045,77 @@ fn e2e_unstaging_a_rename_unstages_both_names() {
     });
 }
 
+/// A long path in the path view keeps the file's name whole, right after what fits of its folders.
+#[test]
+fn e2e_path_view_keeps_the_file_name_of_a_long_path_whole() {
+    run_isolated("e2e_path_view_keeps_the_file_name_of_a_long_path_whole", |area| {
+        let repo = fixture_repo(area);
+        let folders = "packages/a-rather-long-folder-name/another-rather-long-folder-name/one-more-for-good-measure/src";
+        fs::create_dir_all(repo.join(folders)).expect("create folders");
+        fs::write(repo.join(folders).join("the_file.rs"), "x\n").expect("write the file");
+        git(&repo, &["add", "-A"]);
+        let mut d = Driver::open_with(&repo, |app| app.inspector_state.tree_mode = false);
+        d.click_label("Changes");
+        d.settle();
+
+        let name = d.texts.iter().find(|hit| hit.text == "the_file.rs").expect("the name, whole").clone();
+        let cut = d.texts.iter().find(|hit| hit.text == folders).expect("what fits of the folders");
+        assert!(cut.rows[0] < folders.chars().count(), "the folders are shortened: {:?}", cut.rows);
+        assert!(cut.rect.right() < name.rect.left(), "the name follows them");
+        assert!(name.rect.right() <= name.clip.right(), "the name is not cut by the panel");
+        assert!(d.has(&format!("{folders}/the_file.rs")), "the row is named by its whole path");
+
+        d.key(Key::J, Modifiers::CTRL);
+        d.settle();
+        d.key(Key::J, Modifiers::CTRL);
+        d.settle();
+        // Short paths are left alone: folders and name, whole.
+        let short = d.texts.iter().find(|hit| hit.text == "dir/").expect("the folder of a short path");
+        assert_eq!(short.rows, ["dir/".len()]);
+    });
+}
+
+/// The graph and the sidebar put what a message says first and the rest after it; a stash has no
+/// label of its own, and the commit being written shows on the WIP row once it has a title.
+#[test]
+fn e2e_lists_show_the_title_and_the_rest_of_the_message_after_it() {
+    run_isolated("e2e_lists_show_the_title_and_the_rest_of_the_message_after_it", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["stash", "push", "-q", "-m", "my named stash"]);
+        git(&repo, &[
+            "commit", "-q", "--allow-empty", "-m", "A title",
+            "-m", "why it was done,\nin two lines",
+            "-m", "Signed-off-by: Someone <someone@example.invalid>",
+        ]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "Only a title"]);
+        fs::write(repo.join("a.txt"), "edited\n").expect("edit a.txt");
+        let branch = git_stdout(&repo, &["branch", "--show-current"]).trim().to_string();
+
+        let mut d = Driver::open_with(&repo, |app| app.sidebar_state.stashes_open = true);
+        d.settle();
+        let text = |d: &Driver, label: &str| {
+            d.texts.iter().find(|hit| hit.text == label).unwrap_or_else(|| panic!("`{label}` is drawn")).clone()
+        };
+
+        let (title, tail) = (text(&d, "A title"), text(&d, "why it was done, in two lines"));
+        assert_eq!(title.center.y, tail.center.y);
+        assert!(title.rect.right() < tail.rect.left());
+
+        // The sidebar's row and the graph's.
+        assert_eq!(d.texts.iter().filter(|hit| hit.text == "my named stash").count(), 2);
+        assert_eq!(d.texts.iter().filter(|hit| hit.text == format!("On {branch}")).count(), 2);
+        assert!(!d.has("Stash label stash@{0}"));
+
+        assert!(d.has_text_starting_with("// WIP"));
+        d.app.inspector_state.commit_message = "Draft title".to_string();
+        d.app.inspector_state.commit_description = "Draft why\nand more".to_string();
+        d.settle();
+        let tail = text(&d, "Draft why and more");
+        assert!(d.texts.iter().any(|hit| hit.text == "Draft title" && hit.center.y == tail.center.y), "on the WIP row");
+        assert!(!d.has_text_starting_with("// WIP"));
+    });
+}
+
 /// The Files tree's folder menu closes and opens the folder.
 #[test]
 fn e2e_files_folder_menu_expands_and_collapses_it() {
@@ -8256,8 +8335,9 @@ fn e2e_context_menu_filter_graph_by_file() {
         d.key(Key::Escape, Modifiers::NONE);
         d.run_until("path filter cleared", |app| app.graph_path_filter.is_none());
 
-        // Re-apply path filter
-        d.context_click_label("b.txt");
+        // Re-apply path filter, from the row of the list: the diff's header names the file too.
+        let row = d.texts.iter().filter(|hit| hit.text == "b.txt").map(|hit| hit.center).max_by(|a, b| a.x.total_cmp(&b.x));
+        d.click_with(row.expect("the file's row"), PointerButton::Secondary);
         d.settle();
         d.click_label("Filter Graph by 'dir/b.txt'");
         d.run_until("graph filtered by dir/b.txt", |app| {
@@ -10467,7 +10547,7 @@ fn e2e_a_stash_and_its_files_are_named_where_they_are_shown() {
         d.click_label("Stash stash@{0}");
         d.run_until("the stash's details", |app| app.commit_detail.as_ref().is_some_and(|c| c.subject.contains("named stash")));
         d.settle();
-        assert!(d.count_text("stash@{0}") >= 2, "the graph's label and the inspector's title: {:?}", d.visible_labels());
+        assert!(d.count_text("stash@{0}") >= 1, "the inspector's title: {:?}", d.visible_labels());
         assert!(d.has("Apply") && d.has("Drop stash@{0}..."), "{:?}", d.visible_labels());
         assert!(d.has("Saved on"));
         assert!(!d.has("Merge of"), "its index snapshot is not a merge parent");

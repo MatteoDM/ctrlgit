@@ -3330,14 +3330,17 @@ Right-click for options",
                         pos2(row_rect.left() + 24.0, row_rect.top()),
                         pos2(row_rect.right() - 24.0, row_rect.bottom()),
                     ));
-                    crate::fit::paint_elided(
+                    let (title, tail) = ctrlgit_core::types::split_stash_message(&s.message);
+                    crate::fit::paint_title_and_tail(
                         &text_clip,
-                        pos2(row_rect.left() + 24.0, row_rect.center().y),
-                        egui::Align::Min,
-                        &format!("{} - {}", s.r#ref, s.message),
+                        row_rect.left() + 24.0,
+                        row_rect.center().y,
+                        row_rect.right() - 24.0,
+                        title,
+                        tail,
                         font_small(),
                         if is_muted { text_muted() } else { text_primary() },
-                        row_rect.right() - 24.0 - (row_rect.left() + 24.0),
+                        text_dim(),
                     );
 
                     let show_eye = is_muted || resp.hovered() || eye_resp.hovered();

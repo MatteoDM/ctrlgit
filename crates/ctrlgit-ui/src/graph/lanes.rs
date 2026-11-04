@@ -362,6 +362,7 @@ mod tests {
                 email: "".into(),
                 date: 0,
                 subject: "".into(),
+                description: String::new(),
                 graph: ctrlgit_core::types::GraphRow {
                     col: 0,
                     color: 0,
@@ -376,6 +377,7 @@ mod tests {
                 email: "".into(),
                 date: 0,
                 subject: "".into(),
+                description: String::new(),
                 graph: ctrlgit_core::types::GraphRow {
                     col: 0,
                     color: 0,
@@ -407,6 +409,7 @@ mod tests {
             email: "".into(),
             date: 0,
             subject: "".into(),
+            description: String::new(),
             graph: ctrlgit_core::types::GraphRow {
                 col: 0,
                 color: 0,

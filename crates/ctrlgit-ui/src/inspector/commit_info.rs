@@ -160,6 +160,12 @@ pub fn render_commit_info(
     // of the card (and the file list) out of view.
     let panel_height = ui.available_height();
     let subject_room = (panel_height * 0.2).clamp(MESSAGE_MIN_HEIGHT, 120.0);
+    // A stash's title is what was typed for it; what git adds goes below, quieter.
+    let (title, git_part) = if repo.stashes.iter().any(|stash| stash.hash == d.hash) {
+        ctrlgit_core::types::split_stash_message(&d.subject)
+    } else {
+        (d.subject.as_str(), "")
+    };
     ui.scope(|ui| {
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         egui::ScrollArea::vertical()
@@ -169,10 +175,13 @@ pub fn render_commit_info(
             .show(ui, |ui| {
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(&d.subject).font(font_heading()).strong().color(text_bright()),
+                        egui::RichText::new(title).font(font_heading()).strong().color(text_bright()),
                     )
                     .wrap(),
                 );
+                if !git_part.is_empty() {
+                    ui.add(egui::Label::new(egui::RichText::new(git_part).font(font_small()).color(text_dim())).wrap());
+                }
             });
     });
     let description = message_description(&d.body);

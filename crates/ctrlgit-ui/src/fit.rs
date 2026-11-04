@@ -3,6 +3,9 @@
 //!
 //! - **One line, shortened**: [`elided`] / [`paint_elided`] cut the text with "…" to a width;
 //!   a widget built on them shows the full text on hover.
+//! - **Paths**: [`paint_path`] keeps the file's name whole and shortens the folders before it.
+//! - **Title and tail**: [`paint_title_and_tail`] gives a title its room, then what is left to
+//!   the rest of the text.
 //! - **Chips**: [`chip`] never wraps inside; in a wrapping row it moves whole to the next line,
 //!   and a chip wider than the row is shortened to the row's width.
 //! - **Trailing controls first**: [`row_with_trailing`] lays out the buttons on the right before
@@ -108,6 +111,109 @@ pub fn paint_name_and_suffix(
     painter.galley(egui::pos2(left, center_y - name_galley.size().y / 2.0), name_galley, color);
     let suffix_pos = egui::pos2(left + name_width + GAP, center_y - suffix_galley.size().y / 2.0);
     painter.galley(suffix_pos, suffix_galley, suffix_color);
+}
+
+/// The folders of a path as a file list shows it and the file's name, whole: the name of a
+/// rename or a copy (`old → new`) is the new one.
+pub fn split_path(path: &str) -> (&str, &str) {
+    let name_start = match (path.rfind('/'), path.rfind(" → ")) {
+        (Some(slash), Some(arrow)) => (slash + 1).max(arrow + " → ".len()),
+        (Some(slash), None) => slash + 1,
+        (None, Some(arrow)) => arrow + " → ".len(),
+        (None, None) => 0,
+    };
+    path.split_at(name_start)
+}
+
+/// Paints `path` on one line from `left`: the folders in `folder_color`, the file's name in
+/// `name_color`. When it is wider than `max_width` the folders are cut with "…" as far as they
+/// reach and the name stays whole; a name too long by itself is cut too. Returns whether it
+/// was shortened, for the row to show the whole path on hover.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_path(
+    painter: &egui::Painter,
+    left: f32,
+    center_y: f32,
+    max_width: f32,
+    path: &str,
+    font: FontId,
+    folder_color: Color32,
+    name_color: Color32,
+) -> bool {
+    if max_width < 6.0 || path.is_empty() {
+        return false;
+    }
+    let (folders, name) = split_path(path);
+    let line = |galley: Arc<Galley>, x: f32, color: Color32| {
+        painter.galley(egui::pos2(x, center_y - galley.size().y / 2.0), galley, color);
+    };
+    let full = painter.layout_no_wrap(folders.to_owned(), font.clone(), folder_color);
+    let name_galley = painter.layout_no_wrap(name.to_owned(), font.clone(), name_color);
+    if full.size().x + name_galley.size().x <= max_width {
+        let name_left = left + full.size().x;
+        line(full, left, folder_color);
+        line(name_galley, name_left, name_color);
+        return false;
+    }
+    // "…/" stays with the name, so what is left of the folders reads as a cut path.
+    let slash = if folders.ends_with('/') { "/" } else { "" };
+    let slash_galley = painter.layout_no_wrap(slash.to_owned(), font.clone(), folder_color);
+    let ellipsis = painter.layout_no_wrap("…".to_owned(), font.clone(), folder_color).size().x;
+    let folders_room = max_width - name_galley.size().x - slash_galley.size().x;
+    if folders_room < ellipsis {
+        line(elided_with(painter, name, font, name_color, max_width), left, name_color);
+        return true;
+    }
+    let cut = elided_with(painter, folders.trim_end_matches('/'), font, folder_color, folders_room);
+    let slash_left = left + cut.size().x;
+    let name_left = slash_left + slash_galley.size().x;
+    line(cut, left, folder_color);
+    line(slash_galley, slash_left, folder_color);
+    line(name_galley, name_left, name_color);
+    true
+}
+
+/// [`paint_path`] as a widget no wider than `max_width` that shows the whole path on hover.
+pub fn path_label(
+    ui: &mut Ui,
+    path: &str,
+    font: FontId,
+    folder_color: Color32,
+    name_color: Color32,
+    max_width: f32,
+) -> Response {
+    let full = ui.painter().layout_no_wrap(path.to_owned(), font.clone(), name_color).size();
+    let (rect, response) = ui.allocate_exact_size(vec2((full.x + 1.0).min(max_width), full.y), Sense::hover());
+    paint_path(ui.painter(), rect.left(), rect.center().y, rect.width(), path, font, folder_color, name_color);
+    response
+}
+
+/// A title and, after it in a quieter colour, the rest of its text, as GitKraken lists commits:
+/// the title takes the room it needs and the tail what is left of it before `right`, when that
+/// is enough to read something.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_title_and_tail(
+    painter: &egui::Painter,
+    left: f32,
+    center_y: f32,
+    right: f32,
+    title: &str,
+    tail: &str,
+    font: FontId,
+    title_color: Color32,
+    tail_color: Color32,
+) {
+    const GAP: f32 = 8.0;
+    const MIN_TAIL: f32 = 24.0;
+    if right - left < 6.0 {
+        return;
+    }
+    let title_galley = elided_with(painter, title, font.clone(), title_color, right - left);
+    let tail_left = left + title_galley.size().x + GAP;
+    painter.galley(egui::pos2(left, center_y - title_galley.size().y / 2.0), title_galley, title_color);
+    if right - tail_left >= MIN_TAIL {
+        paint_elided(painter, egui::pos2(tail_left, center_y), egui::Align::Min, tail, font, tail_color, right - tail_left);
+    }
 }
 
 const CHIP_PAD_X: f32 = 5.0;
@@ -223,5 +329,24 @@ pub fn row_with_trailing<R>(
             },
         );
         inner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_path;
+
+    #[test]
+    fn a_path_splits_at_its_last_folder() {
+        assert_eq!(split_path("src/ui/main.rs"), ("src/ui/", "main.rs"));
+        assert_eq!(split_path("main.rs"), ("", "main.rs"));
+        assert_eq!(split_path("a b/c d.txt"), ("a b/", "c d.txt"));
+    }
+
+    #[test]
+    fn a_rename_keeps_the_new_name_whole() {
+        assert_eq!(split_path("old/a.rs → new/b.rs"), ("old/a.rs → new/", "b.rs"));
+        assert_eq!(split_path("a.rs → b.rs"), ("a.rs → ", "b.rs"));
+        assert_eq!(split_path("src/a.rs → b.rs"), ("src/a.rs → ", "b.rs"));
     }
 }

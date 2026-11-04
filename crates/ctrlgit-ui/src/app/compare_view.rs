@@ -1658,9 +1658,7 @@ impl CtrlGitApp {
                     paint_file_status(ui.painter(), b_rect, &file.status);
                 }
                 let room = (ui.available_width() - 4.0).max(10.0);
-                let galley = crate::fit::elided(ui, path, font_heading(), text_bright(), room);
-                let (p_rect, p_resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
-                ui.painter().galley(p_rect.min, galley, text_bright());
+                let p_resp = crate::fit::path_label(ui, path, font_heading(), text_muted(), text_bright(), room);
                 p_resp.on_hover_text(format!(
                     "{path}\nThe copy in the working tree, not the one in '{target}': saving changes the file on disk."
                 ));
@@ -1813,14 +1811,15 @@ fn file_header(
     paint_file_status(ui.painter(), b_r, &file.status);
     let right_edge = h_rect.right().min(ui.clip_rect().right());
     // File path, shortened to the header's width leaving room for quick action icons
-    crate::fit::paint_elided(
+    crate::fit::paint_path(
         ui.painter(),
-        pos2(h_rect.left() + 48.0, h_rect.center().y),
-        egui::Align::Min,
+        h_rect.left() + 48.0,
+        h_rect.center().y,
+        (right_edge - 76.0 - (h_rect.left() + 48.0)).max(24.0),
         &file.display_path(),
         font_body(),
+        text_muted(),
         text_bright(),
-        (right_edge - 76.0 - (h_rect.left() + 48.0)).max(24.0),
     );
     let edit_r = Rect::from_center_size(pos2(right_edge - 14.0, h_rect.center().y), vec2(20.0, 20.0));
     let reveal_r = Rect::from_center_size(pos2(right_edge - 36.0, h_rect.center().y), vec2(20.0, 20.0));
@@ -1949,14 +1948,18 @@ fn paint_file_row(ui: &mut egui::Ui, name: &str, status: &str, depth: usize, sel
         ui.clip_rect()
             .intersect(Rect::from_min_max(pos2(text_left, row_rect.top()), row_rect.max)),
     );
-    crate::fit::paint_elided_clipped(
+    let shortened = crate::fit::paint_path(
         &text_clip,
-        pos2(text_left, row_rect.center().y),
+        text_left,
+        row_rect.center().y,
+        text_clip.clip_rect().right() - text_left,
         name,
         font_small(),
+        text_muted(),
         if selected { text_bright() } else { text_primary() },
     );
-    resp
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    if shortened { resp.on_hover_text(name) } else { resp }
 }
 
 enum CompareFileMenuAction {

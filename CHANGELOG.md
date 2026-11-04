@@ -68,6 +68,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   locks again each time it opens, and on *Refresh*.
 
 ### Changed
+- Long paths in the path view of the file lists, in the conflicts panel and in the headers of a
+  diff read as in GitKraken: the folders in a lighter grey, cut with "…" as far as they reach,
+  and the file's name, with its extension, always whole. The whole path shows on hover.
+- The graph lists a commit's title and, after it in a darker grey, the rest of its message when
+  it has any (`Signed-off-by:`-like lines are left out). The WIP row shows the commit being
+  written once it has a title.
+- Stashes have no label in the graph, as they are not names of the history: their row keeps the
+  purple node and dashed line, and its menu has what the label's had (*Hide Stash in Graph*
+  included). In the graph, the sidebar and the inspector the title of a stash is the message
+  typed for it, followed in a darker grey by what Git added (`On main`).
 - Files are listed in the order people read names, `f2` before `f10`, in every file list and
   tree, in the Compare stream and when stepping through them with the keyboard, which all follow
   the same order.

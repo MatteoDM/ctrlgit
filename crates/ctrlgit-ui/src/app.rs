@@ -8974,9 +8974,7 @@ impl eframe::App for CtrlGitApp {
 
                                 let disp_path = file.display_path();
                                 let path_room = (ui.available_width() - 4.0).max(10.0);
-                                let galley = crate::fit::elided(ui, &disp_path, font_heading(), text_bright(), path_room);
-                                let (p_rect, p_resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
-                                ui.painter().galley(p_rect.min, galley, text_bright());
+                                let p_resp = crate::fit::path_label(ui, &disp_path, font_heading(), text_muted(), text_bright(), path_room);
                                 p_resp.on_hover_text(&*disp_path);
                             });
 
@@ -9525,6 +9523,7 @@ impl eframe::App for CtrlGitApp {
                             &self.selected_hashes,
                             branch_colors,
                             keyboard,
+                            (&self.inspector_state.commit_message, &self.inspector_state.commit_description),
                         ) {
                             match action {
                                 GraphAction::SelectCommit(hash) => {

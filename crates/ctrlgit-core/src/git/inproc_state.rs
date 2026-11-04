@@ -128,6 +128,7 @@ impl LogWalk {
                 email: lossy(author.email),
                 date: author.seconds(),
                 subject: subject(decoded.message),
+                description: crate::git::parse::description_preview(&lossy(body(decoded.message))),
             });
             for parent in parents {
                 self.push(&repo, parent)?;
@@ -213,6 +214,21 @@ fn subject(message: &BStr) -> String {
         out.extend_from_slice(line);
     }
     lossy(out.as_bstr())
+}
+
+/// `%b`: what follows the paragraph of the subject (git's `skip_blank_lines` around it).
+fn body(message: &BStr) -> &BStr {
+    let blank = |line: &[u8]| line.iter().all(|b| b" \t\n\r".contains(b));
+    let mut offset = 0;
+    let mut in_subject = false;
+    for line in message.lines_with_terminator() {
+        if in_subject && blank(line) {
+            break;
+        }
+        in_subject |= !blank(line);
+        offset += line.len();
+    }
+    message[offset..].as_bstr()
 }
 
 /// `git rev-parse --verify --quiet HEAD`: the checked-out commit, `None` on an unborn branch.

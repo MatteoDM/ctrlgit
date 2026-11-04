@@ -2,7 +2,7 @@ use crate::types::*;
 use std::collections::{HashMap, HashSet};
 
 pub const FIELD_SEP: char = '\x1f';
-pub const LOG_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s";
+pub const LOG_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b";
 pub const DETAIL_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%G?%x1f%GS%x1f%GK%x1f%B";
 pub const STASH_FORMAT: &str = "%H%x1f%gd%x1f%gs%x1f%at%x1f%P";
 pub const REF_FORMAT: &str = "%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream)%1f%(upstream:remotename)%1f%(upstream:remoteref)%1f%(upstream:track)%1f%(HEAD)";
@@ -27,6 +27,7 @@ pub fn parse_log(output: &str) -> Vec<Commit> {
             let email = parts[3].to_string();
             let date = parts[4].parse::<i64>().unwrap_or(0);
             let subject = parts.get(5).copied().unwrap_or("").to_string();
+            let description = description_preview(parts.get(6).copied().unwrap_or(""));
 
             Some(Commit {
                 hash,
@@ -35,9 +36,43 @@ pub fn parse_log(output: &str) -> Vec<Commit> {
                 email,
                 date,
                 subject,
+                description,
             })
         })
         .collect()
+}
+
+/// How much of a description a row keeps: the graph holds one per commit in memory, and more
+/// than this doesn't fit a line.
+const DESCRIPTION_PREVIEW_BYTES: usize = 200;
+
+/// The description of a commit (`%b`) as one line for a list, cut to a bounded length. The
+/// `Signed-off-by:`-like trailers say nothing about the change, so a description of only those
+/// gives nothing to show.
+pub fn description_preview(description: &str) -> String {
+    let is_by_trailer = |line: &str| {
+        line.split_once(':').is_some_and(|(key, _)| {
+            !key.contains(' ') && key.to_ascii_lowercase().ends_with("-by")
+        })
+    };
+    let mut preview = String::new();
+    for line in description.lines().filter(|line| !is_by_trailer(line)) {
+        for word in line.split_whitespace() {
+            if !preview.is_empty() {
+                preview.push(' ');
+            }
+            preview.push_str(word);
+            if preview.len() >= DESCRIPTION_PREVIEW_BYTES {
+                let end = (0..=DESCRIPTION_PREVIEW_BYTES)
+                    .rev()
+                    .find(|&end| preview.is_char_boundary(end))
+                    .unwrap_or(0);
+                preview.truncate(end);
+                return preview;
+            }
+        }
+    }
+    preview
 }
 
 /// Parses detailed commit output using `DETAIL_FORMAT`.
@@ -969,6 +1004,29 @@ pub fn parse_reflog(stdout: &str, target: &str) -> Vec<crate::types::ReflogEntry
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_description_preview_is_one_bounded_line_without_by_trailers() {
+        let body = "Why it changed,\n  in two lines.\n\n- and a list\n\nSigned-off-by: A <a@b.c>\nCo-Authored-By: B <b@c.d>\n";
+        assert_eq!(description_preview(body), "Why it changed, in two lines. - and a list");
+        assert_eq!(description_preview("Reviewed-by: A <a@b.c>\n"), "");
+        assert_eq!(description_preview("Bug: the by-line: is kept\n"), "Bug: the by-line: is kept");
+        assert_eq!(description_preview(""), "");
+
+        let long = "è ".repeat(500);
+        let preview = description_preview(&long);
+        assert!(preview.len() <= 200 && preview.len() > 190, "{}", preview.len());
+    }
+
+    #[test]
+    fn the_log_gives_the_description_of_each_commit() {
+        let log = format!(
+            "h1{FIELD_SEP}{FIELD_SEP}A{FIELD_SEP}a@b{FIELD_SEP}1{FIELD_SEP}Subject{FIELD_SEP}Why\nit changed\n\0h2{FIELD_SEP}{FIELD_SEP}A{FIELD_SEP}a@b{FIELD_SEP}1{FIELD_SEP}Only{FIELD_SEP}\n"
+        );
+        let commits = parse_log(&log);
+        assert_eq!(commits[0].description, "Why it changed");
+        assert_eq!(commits[1].description, "");
+    }
 
     #[test]
     fn test_parse_remotes_v() {

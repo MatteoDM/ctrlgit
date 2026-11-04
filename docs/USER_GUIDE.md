@@ -199,14 +199,14 @@ In the **Unstaged** list, the ✕ on a row, *Discard Changes...* in its right-cl
 
 ## 5. Stash Operations & Management
 
-### Graph Stash Badges & Context Menu
-Stashes are rendered in the graph as distinct dashed purple branches off their base commit:
-- **Hover on Stash Chip**: Shows tooltip with `stash@{N}` ref and stash message.
-- **Left-Click on Stash Chip**: Instantly displays the full stash diff in the stage inspector. Files that were untracked when the stash was saved (`git stash -u`) are listed separately under *Untracked Files*; applying the stash restores them as untracked files.
+### Graph Stash Rows & Context Menu
+Stashes are rendered in the graph as distinct dashed purple branches off their base commit, with no label of their own. Their row, like their line in the sidebar and their title in the inspector, starts with the message typed for the stash, followed in a darker grey by what Git added (`On main`):
+- **Left-Click on a Stash Row**: Shows the stash in the inspector. Files that were untracked when the stash was saved (`git stash -u`) are listed separately under *Untracked Files*; applying the stash restores them as untracked files.
 - **Right-Click on a File of the Stash** (in its changed or untracked files): **Apply This File from Stash** brings only that file's stashed changes back into the working tree and leaves the stash as it is, so you can take its files one at a time. Like `git stash apply`, the change goes in unstaged, a file the stash added is added to the index again, and an untracked file comes back untracked (Git refuses if a file of that name is already there). When the file has changed since the stash was saved, Git merges it in three ways: a clean merge is staged, a clash leaves the file under **Conflicts** in the Working Changes panel. If the file has uncommitted changes the stashed ones don't fit with, nothing is changed and the status bar says why.
 - **The Stash in the Inspector**: its header names it (`stash@{N}`, the message on hover) with **Apply**, **Pop**, *Branch from stash* and *Drop*, and says which commit it was *Saved on*; its row in the sidebar stays highlighted, and the bar of one of its files' diffs shows the stash too.
 - **Several Stashes at Once**: `Ctrl + Click` stashes in the sidebar to pick them one by one, `Shift + Click` to pick a run, then right-click one of them for **Drop N stashes**, or press `Delete`; one confirmation drops them all. Local branches (*Delete N branches*, the checked-out one kept), remote branches (*Delete on the remote*) and tags (*Push* / *Delete N tags*) are picked the same way. `Esc` drops the picks.
-- **Right-Click on Stash Chip or Row**:
+- **Right-Click on a Stash Row**:
+  - **👁 Hide Stash in Graph**: Hides this stash from the graph; the sidebar shows it again.
   - **📥 Apply Stash**: Applies the stash changes to your current working tree while retaining the stash entry (`git stash apply stash@{N}`).
   - **🍿 Pop Stash**: Applies the stash changes and immediately deletes it from the stash list (`git stash pop stash@{N}`).
   - **🌿 Branch from Stash...**: Opens a modal to enter a new branch name and checks out a new branch starting from the stash commit (`git stash branch <name> stash@{N}`).
