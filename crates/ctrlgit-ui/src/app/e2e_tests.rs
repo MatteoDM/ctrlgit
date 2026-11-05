@@ -4627,9 +4627,9 @@ fn e2e_a_commit_message_names_who_gets_the_diff() {
 
 #[cfg(unix)]
 #[test]
-fn e2e_antigravity_is_named_with_its_tools_on_before_anything_goes() {
+fn e2e_antigravity_is_named_with_the_tools_it_keeps_before_anything_goes() {
     use std::os::unix::fs::PermissionsExt;
-    run_isolated("e2e_antigravity_is_named_with_its_tools_on_before_anything_goes", |area| {
+    run_isolated("e2e_antigravity_is_named_with_the_tools_it_keeps_before_anything_goes", |area| {
         // A stand-in, in the temporary home: nothing in this test may reach the real one.
         let bin = area.join("home/.local/bin");
         let home_bin = std::env::var_os("HOME").map(std::path::PathBuf::from).map_or(bin, |home| home.join(".local/bin"));
@@ -4653,10 +4653,18 @@ fn e2e_antigravity_is_named_with_its_tools_on_before_anything_goes() {
         let Some(PromptModal::ResolveWithAi { send, .. }) = &d.app.prompt_modal else { panic!("a confirmation") };
         assert!(send.who.starts_with("Antigravity CLI (Google)"), "{}", send.who);
         assert!(!send.local);
-        assert!(d.visible_labels().iter().any(|label| label.contains("keeps its tools on")), "{:?}", d.visible_labels());
+        assert!(d.visible_labels().iter().any(|label| label.contains("keeps web search")), "{:?}", d.visible_labels());
         d.key(Key::Escape, Modifiers::NONE);
         d.settle();
         assert!(!d.app.inspector_state.conflict_editor.as_ref().expect("open").ai_running(), "Cancel sends nothing");
+
+        // Its note is long, and wraps: it does not widen the page and push the fields away.
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.settle();
+        d.click_label("AI Commit Assistant");
+        d.settle();
+        let note = d.texts.iter().find(|hit| hit.text.starts_with("Goes to Antigravity")).expect("the note");
+        assert!(note.rect.right() <= d.viewport.x, "{:?} in {:?}", note.rect, d.viewport);
     });
 }
 
@@ -10376,7 +10384,8 @@ fn e2e_ai_commit_assistant_config_and_actions() {
         d.settle();
         assert!(d.has("AI Provider & Model"), "AI settings page must show provider header: {:?}", d.visible_labels());
         assert!(d.has("Ollama (Local Offline)"), "must show Ollama option");
-        assert!(d.has("OpenAI / Copilot Pro"), "must show OpenAI option");
+        assert!(d.has("OpenAI / Codex"), "must show OpenAI option");
+        assert!(d.has("GitHub Copilot"), "must show Copilot option");
         assert!(d.has("Anthropic Claude"), "must show Claude option");
         assert!(d.has("Google Gemini"), "must show Gemini option");
         assert!(d.has("Custom Endpoint / BYOK"), "must show BYOK option");

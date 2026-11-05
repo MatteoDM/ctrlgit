@@ -100,12 +100,12 @@ refused with a sentence. Tests: `keeping_the_base_goes_through_the_filters_and_k
 **AI on conflicts.** The content of a conflicted file leaves the machine only after a confirmation
 for that file, every time (`PromptModal::ResolveWithAi`), never on a thread of the UI, and with
 only the conflicts still open. `ai::prepare_conflicts` decides everything before asking: one
-recipient (`AiRecipient`, no falling back to another vendor after a failure; Antigravity, whose tools
-cannot be turned off, only when chosen and with `AiRecipient::caution` in the dialog) and the exact text, which the dialog can show and which
+recipient (`AiRecipient`, no falling back to another vendor after a failure; Antigravity, which keeps web
+search and subagents, only when chosen and with `AiRecipient::caution` in the dialog) and the exact text, which the dialog can show and which
 is what goes. What cannot go is said then, not after the user agreed: more than 100 KB, a file of
 credentials, a conflict with a secret (it stays, the others go); lockfiles and generated files are
 refused for any model. A model of Ollama's cloud is not local, whatever its address. A CLI gets
-the prompt on stdin, never as an argument, runs with its tools off in an empty folder of its own
+the prompt on stdin, never as an argument (but Antigravity on Windows), runs with its tools off in an empty folder of its own
 (`ai::cli_command`), and has a timeout. The tags of the prompt are random for each request, so a
 file cannot fake its structure. The user's rules go in the system prompt and come from the
 settings, never from the repository, which any branch can change. Long files go in several

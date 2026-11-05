@@ -1084,13 +1084,16 @@ rifiuto con il motivo, senza essere spostato su un altro fornitore (la configura
 distingue una scelta da un default). Costo accettato: con il solo `agy` niente messaggi con AI
 finché non si sceglie un altro provider.
 
-**Provato dal vivo**: `claude`, con un diff di prova. **Non verificato dal vivo**: Codex, Copilot e
-Gemini CLI in questo percorso; i loro comandi sono quelli del caso 30. Antigravity non è installato
-qui: quanto dice sui suoi flag viene da fonti di terzi.
+**Provato dal vivo** nella finestra vera: `claude` 2.1.318, `agy` 1.5.1 su Linux, con diff e
+conflitti di prova. `agy` senza `-p` legge lo standard input (250 KB, UTF-8); in headless nega
+`read_file`, `write_file` e i comandi, e i `deny` di `--settings` vincono sugli `allow` delle
+stesse impostazioni. `search_web` e i subagent non chiedono permessi e `deny` per nome non li
+ferma. **Non verificato dal vivo**: Codex e Gemini CLI in questo percorso; i loro comandi sono
+quelli del caso 30. `agy` su Windows, che per questo riceve ancora il testo come argomento.
 
 **Resta aperto**: il clic non chiede conferma e il diff non viene controllato per i segreti, a
 differenza dei conflitti. Con OpenAI senza chiave e Codex installato ma senza login, Copilot non
-viene provato.
+viene provato: per Copilot c'è il provider **GitHub Copilot**.
 
 ---
 

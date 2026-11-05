@@ -173,7 +173,8 @@ fn in_the_child() {
         "not Copilot, Antigravity or Claude"
     );
 
-    // Antigravity gets the diff as an argument, the one way known to reach it, in an empty folder.
+    // Antigravity gets the diff on its standard input, or as an argument on Windows, in an empty
+    // folder, refused the tools that have a permission.
     clear(&log);
     let config = settings(AiProvider::Antigravity);
     let recipient = ai::ai_recipient(&config).expect("its CLI");
@@ -182,8 +183,10 @@ fn in_the_child() {
     assert_eq!(message.0, "feat: from agy");
     assert_eq!(started(&log), ["agy"]);
     let args = std::fs::read_to_string(log.join("agy.args")).expect("its arguments");
-    assert!(args.contains(IN_THE_DIFF) && args.contains("--model"), "{args}");
-    assert_eq!(std::fs::read_to_string(log.join("agy.stdin")).expect("its input"), "");
+    assert!(args.contains("--model") && args.contains("read_file(*)"), "{args}");
+    let input = std::fs::read_to_string(log.join("agy.stdin")).expect("its input");
+    assert_eq!(args.contains(IN_THE_DIFF), cfg!(windows), "{args}");
+    assert_eq!(input.contains(IN_THE_DIFF), !cfg!(windows), "{input}");
     let folder = std::fs::read_to_string(log.join("agy.folder")).expect("its folder");
     assert_ne!(Path::new(folder.trim()), root.as_path(), "away from the repository");
 

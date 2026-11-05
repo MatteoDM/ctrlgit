@@ -16,8 +16,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **Auto-resolve with AI** in the merge tool: after a confirmation for each file, which says how
   much is sent and to whom and can show the exact text, the conflicts still open go to that
   recipient alone, never to another one after a failure. CLIs run with their tools off, in an
-  empty folder, with the text on their standard input and a timeout; Antigravity keeps its tools
-  on, which the confirmation says. Lockfiles and generated files never go, and neither do files
+  empty folder, with the text on their standard input and a timeout; Antigravity is refused files
+  and commands but keeps web search and subagents, which the confirmation says. Lockfiles and generated files never go, and neither do files
   of credentials or conflicts with a secret unless the model is on this computer. The request can
   be cancelled. The answers go in the Output on lines marked until reviewed, with a summary, a
   level of confidence, **Accept**, **Discard** and **Ask again…** per conflict, **Next to review**
@@ -65,9 +65,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Codex, Copilot, Antigravity or Claude, whichever answered. CLIs run with their tools off, in an
   empty folder, with the diff on their standard input and a timeout. **Test Connection** takes the
   same route and names who answered.
-- Antigravity is no longer chosen by default, as its tools cannot be turned off, and Claude and
-  Gemini without a key no longer go through it. When chosen it runs in an empty folder with a
-  timeout, and Settings and the status bar say its tools stay on.
+- Antigravity is no longer chosen by default, as it keeps web search and subagents, and Claude
+  and Gemini without a key no longer go through it. When chosen it runs in an empty folder with a
+  timeout, is refused files and commands whatever its settings allow, gets the text on its
+  standard input (as an argument on Windows), and Settings and the status bar say what it keeps.
+- **GitHub Copilot** is a provider of its own: with Codex installed, even without a login,
+  **OpenAI / Codex** always went to Codex and Copilot could not be reached.
 - In the merge tool **A**, **B** and the **Output** scroll as one, from whichever of the three you
   scroll: the lines they share stay together, a conflict passes in all of them at once, and they
   reach both ends of the file together. Sideways too, with the same column of the text at the

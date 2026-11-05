@@ -18,6 +18,7 @@ pub enum AiProvider {
     Claude,
     Gemini,
     Custom,
+    Copilot,
 }
 
 pub fn is_agy_installed() -> bool {
@@ -62,8 +63,10 @@ fn best_provider_among(installed: impl Fn(AiCli) -> bool) -> AiProvider {
         AiProvider::Claude
     } else if installed(AiCli::Gemini) {
         AiProvider::Gemini
-    } else if installed(AiCli::Codex) || installed(AiCli::Copilot) {
+    } else if installed(AiCli::Codex) {
         AiProvider::OpenAi
+    } else if installed(AiCli::Copilot) {
+        AiProvider::Copilot
     } else {
         AiProvider::Ollama
     }
@@ -75,6 +78,7 @@ impl AiProvider {
             AiProvider::Antigravity,
             AiProvider::Claude,
             AiProvider::Gemini,
+            AiProvider::Copilot,
             AiProvider::OpenAi,
             AiProvider::Ollama,
             AiProvider::Custom,
@@ -86,7 +90,8 @@ impl AiProvider {
             AiProvider::Antigravity => "Antigravity (Gemini Pro / Claude)",
             AiProvider::Claude => "Anthropic Claude",
             AiProvider::Gemini => "Google Gemini",
-            AiProvider::OpenAi => "OpenAI / Copilot Pro",
+            AiProvider::Copilot => "GitHub Copilot",
+            AiProvider::OpenAi => "OpenAI / Codex",
             AiProvider::Ollama => "Ollama (Local Offline)",
             AiProvider::Custom => "Custom Endpoint / BYOK",
         }
@@ -95,6 +100,7 @@ impl AiProvider {
     pub fn default_endpoint(&self) -> &'static str {
         match self {
             AiProvider::Antigravity => "cli://agy",
+            AiProvider::Copilot => "cli://copilot",
             AiProvider::Ollama => "http://127.0.0.1:11434",
             AiProvider::OpenAi => "https://api.openai.com/v1",
             AiProvider::Claude => "https://api.anthropic.com/v1",
@@ -110,7 +116,7 @@ impl AiProvider {
             AiProvider::OpenAi => "gpt-4o-mini",
             AiProvider::Claude => "claude-haiku-5-5",
             AiProvider::Gemini => "gemini-2.5-flash",
-            AiProvider::Custom => "default",
+            AiProvider::Copilot | AiProvider::Custom => "default",
         }
     }
 
@@ -123,7 +129,7 @@ impl AiProvider {
             AiProvider::OpenAi => "gpt-4o",
             AiProvider::Gemini => "gemini-2.5-pro",
             AiProvider::Antigravity => "gemini-4-argon-medium",
-            AiProvider::Ollama | AiProvider::Custom => self.default_model(),
+            AiProvider::Ollama | AiProvider::Custom | AiProvider::Copilot => self.default_model(),
         }
     }
 
@@ -160,13 +166,13 @@ impl AiProvider {
                 "deepseek-coder",
                 "mistral",
             ],
-            AiProvider::Custom => &["default"],
+            AiProvider::Copilot | AiProvider::Custom => &["default"],
         }
     }
 
     pub fn requires_api_key(&self) -> bool {
         match self {
-            AiProvider::Ollama | AiProvider::Antigravity => false,
+            AiProvider::Ollama | AiProvider::Antigravity | AiProvider::Copilot => false,
             AiProvider::OpenAi | AiProvider::Claude | AiProvider::Gemini | AiProvider::Custom => true,
         }
     }
@@ -177,7 +183,7 @@ impl AiProvider {
             AiProvider::Claude => Some("ANTHROPIC_API_KEY"),
             AiProvider::Gemini => Some("GEMINI_API_KEY"),
             AiProvider::Custom => Some("AI_API_KEY"),
-            AiProvider::Ollama | AiProvider::Antigravity => None,
+            AiProvider::Ollama | AiProvider::Antigravity | AiProvider::Copilot => None,
         }
     }
 }
@@ -434,6 +440,7 @@ fn query_endpoint(
 
     match config.provider {
         AiProvider::Antigravity => Err("Antigravity has no endpoint: it only runs as a CLI.".to_string()),
+        AiProvider::Copilot => Err("GitHub Copilot has no endpoint: it only runs as a CLI.".to_string()),
         AiProvider::Ollama => {
             let url = if endpoint.ends_with("/api/generate") {
                 endpoint.to_string()
@@ -1005,12 +1012,15 @@ pub enum AiRecipient {
 }
 
 impl AiRecipient {
-    /// What the user has to know about this recipient before anything goes to it. Nothing
-    /// documents how to run Antigravity without its tools, or that it reads its standard input.
+    /// What the user has to know about this recipient before anything goes to it: Antigravity
+    /// has no way to give up all its tools ([`AGY_NO_TOOLS`]), and on Windows, where its reading
+    /// standard input was not tried, the text goes on the command line ([`query_cli`]).
     pub fn caution(self) -> Option<&'static str> {
-        (self == AiRecipient::Cli(AiCli::Antigravity)).then_some(
-            "Antigravity keeps its tools on: it runs in an empty folder, but what the text says could lead it to read other files, and the text shows in the list of running programs.",
-        )
+        (self == AiRecipient::Cli(AiCli::Antigravity)).then_some(if cfg!(windows) {
+            "Antigravity is refused files and commands, but keeps web search and subagents, which what the text says could lead it to use, and the text shows in the list of running programs."
+        } else {
+            "Antigravity is refused files and commands, but keeps web search and subagents, which what the text says could lead it to use."
+        })
     }
 
     /// Who this is, for the user: the program, or the address the request really goes to.
@@ -1030,6 +1040,7 @@ impl AiRecipient {
             AiRecipient::Endpoint => {
                 let (who, model) = match config.provider {
                     AiProvider::Antigravity => ("Antigravity", model),
+                    AiProvider::Copilot => ("GitHub Copilot", model),
                     AiProvider::Ollama => ("Ollama", model),
                     AiProvider::OpenAi => ("OpenAI", model),
                     AiProvider::Claude => ("Anthropic", model),
@@ -1070,6 +1081,13 @@ fn recipient_with(config: &AiConfig, keyless: bool, installed: impl Fn(AiCli) ->
             Err("The Antigravity CLI ('agy') is not installed: nothing was sent.".to_string())
         }
     };
+    let copilot = || {
+        if installed(AiCli::Copilot) {
+            Ok(AiRecipient::Cli(AiCli::Copilot))
+        } else {
+            Err("The GitHub Copilot CLI ('copilot') is not installed: nothing was sent.".to_string())
+        }
+    };
     let needs_key = || {
         format!(
             "No API key for {} and its CLI is not installed: nothing was sent. Configure it in Settings > AI Commit Assistant{}.",
@@ -1082,6 +1100,7 @@ fn recipient_with(config: &AiConfig, keyless: bool, installed: impl Fn(AiCli) ->
     };
     match config.provider {
         AiProvider::Antigravity => antigravity(),
+        AiProvider::Copilot => copilot(),
         AiProvider::Custom if config.endpoint.trim() == "cli://agy" => antigravity(),
         AiProvider::Claude if keyless => first(&[AiCli::Claude]),
         AiProvider::Gemini if keyless => first(&[AiCli::Gemini]),
@@ -1541,6 +1560,12 @@ impl Drop for RunFolder {
     }
 }
 
+/// What Antigravity is refused, as `--settings` for this run alone: a refusal wins over what its
+/// own settings allow. These are the permissions it has names for. It asks none for web search
+/// and subagents, and refusing those by name does nothing, so they stay; it says so
+/// ([`AiRecipient::caution`]).
+const AGY_NO_TOOLS: &str = r#"{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)"]}}"#;
+
 /// The command that has `cli` answer what it reads on its standard input, with no tool it could
 /// use: the text of a conflict or a diff can come from anyone, and it can ask for anything. It runs in
 /// `folder`, empty, so that even a tool that got through finds nothing of the repository, and
@@ -1551,7 +1576,7 @@ fn cli_command(cli: AiCli, binary: &Path, model: &str, folder: &Path) -> Result<
     cmd.current_dir(folder);
     match cli {
         AiCli::Antigravity => {
-            cmd.arg("--disable-slash-commands").args(["--model", normalize_agy_model(Some(model))]);
+            cmd.arg("--disable-slash-commands").args(["--model", normalize_agy_model(Some(model))]).args(["--settings", AGY_NO_TOOLS]);
         }
         AiCli::Claude => {
             cmd.args(["-p", "--tools", "", "--disable-slash-commands", "--strict-mcp-config", "--no-session-persistence"]);
@@ -1585,13 +1610,14 @@ fn cli_command(cli: AiCli, binary: &Path, model: &str, folder: &Path) -> Result<
     Ok(cmd)
 }
 
-/// Has `cli` answer `prompt`, which goes on its standard input and never on its command line.
+/// Has `cli` answer `prompt`, which goes on its standard input and not on its command line, but
+/// for Antigravity on Windows.
 fn query_cli(cli: AiCli, model: &str, prompt: &str, timeout_seconds: u32, cancel: &AtomicBool) -> Result<String, String> {
     let binary = find_cli_binary(cli.binary()).ok_or_else(|| format!("{} was not found.", cli.name()))?;
     let folder = RunFolder::new()?;
     let mut cmd = cli_command(cli, &binary, model, &folder.0)?;
-    // Only an argument is known to reach Antigravity.
-    let input: &[u8] = if cli == AiCli::Antigravity {
+    // Tried up to 250 KB with agy 1.5 on Linux, not on Windows.
+    let input: &[u8] = if cli == AiCli::Antigravity && cfg!(windows) {
         cmd.arg("-p").arg(prompt);
         b""
     } else {
@@ -2123,6 +2149,9 @@ mod tests {
         assert_eq!(recipient_among(&keyless(AiProvider::Antigravity), all), Ok(AiRecipient::Cli(AiCli::Antigravity)));
         assert_eq!(recipient_among(&config(AiProvider::Custom, "cli://agy"), all), Ok(AiRecipient::Cli(AiCli::Antigravity)));
         assert!(recipient_among(&keyless(AiProvider::Antigravity), only(AiCli::Claude)).is_err(), "no other vendor instead");
+        // Copilot is chosen by name, so that Codex being here without a login does not stand in the way.
+        assert_eq!(recipient_among(&keyless(AiProvider::Copilot), all), Ok(AiRecipient::Cli(AiCli::Copilot)));
+        assert!(recipient_among(&keyless(AiProvider::Copilot), only(AiCli::Codex)).is_err(), "no other vendor instead");
 
         let mut keyed = keyless(AiProvider::OpenAi);
         keyed.api_key = "key".into();
@@ -2181,11 +2210,11 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_is_told_to_keep_its_tools_on_and_no_one_else_is() {
+    fn antigravity_is_refused_its_tools_and_the_user_told_of_the_ones_it_keeps() {
         let settings = config(AiProvider::Antigravity, "cli://agy");
         let send = prepare_conflicts_among(&settings, &request(vec![conflict(1)]), |_| true).expect("prepared");
         assert_eq!(send.who, "Antigravity CLI (Google), model gemini-4-argon-medium", "the stronger model for conflicts");
-        assert!(send.caution.is_some_and(|caution| caution.contains("tools on")));
+        assert!(send.caution.is_some_and(|caution| caution.contains("keeps web search")));
         assert!(!send.local);
         let mut secret = conflict(2);
         secret.current = format!("{}{}\n", "ghp_", "a1".repeat(18));
@@ -2199,7 +2228,7 @@ mod tests {
         let folder = RunFolder::new().expect("a folder");
         let cmd = cli_command(AiCli::Antigravity, Path::new("the-cli"), "pro", &folder.0).expect("a command");
         let args: Vec<_> = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
-        assert_eq!(args, ["--disable-slash-commands", "--model", "gemini-4-argon-medium"]);
+        assert_eq!(args, ["--disable-slash-commands", "--model", "gemini-4-argon-medium", "--settings", AGY_NO_TOOLS]);
         assert_eq!(cmd.get_current_dir(), Some(folder.0.as_path()), "away from the repository");
     }
 
@@ -2207,7 +2236,8 @@ mod tests {
     fn antigravity_is_never_the_default_and_a_saved_choice_stays_as_it_is() {
         assert_eq!(best_provider_among(|cli| cli == AiCli::Claude), AiProvider::Claude);
         assert_eq!(best_provider_among(|cli| cli != AiCli::Claude), AiProvider::Gemini);
-        assert_eq!(best_provider_among(|cli| cli == AiCli::Copilot), AiProvider::OpenAi);
+        assert_eq!(best_provider_among(|cli| cli == AiCli::Copilot), AiProvider::Copilot);
+        assert_eq!(best_provider_among(|cli| cli == AiCli::Codex || cli == AiCli::Copilot), AiProvider::OpenAi);
         assert_eq!(best_provider_among(|_| false), AiProvider::Ollama, "with only agy here");
         assert_ne!(detect_best_default_provider(), AiProvider::Antigravity);
 

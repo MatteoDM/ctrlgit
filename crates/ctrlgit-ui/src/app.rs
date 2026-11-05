@@ -1339,7 +1339,7 @@ impl CtrlGitApp {
         };
 
         self.ai_generating = true;
-        let tools = if recipient.caution().is_some() { ", which keeps its tools on," } else { "" };
+        let tools = if recipient.caution().is_some() { ", which keeps web search and subagents," } else { "" };
         self.set_status(format!("✨ Sending the changes to {}{tools} for a commit message...", recipient.describe(&self.config.ai)));
 
         let tx = self.ai_commit_tx.clone();
