@@ -4,11 +4,11 @@
 //! as they are typed, and Ctrl+S to save with the file's own line endings.
 
 use super::code_view::char_width;
+use super::word_completion::{Completion, byte_of, set_caret, show_completion};
 use crate::syntax::{self, Highlights, SyntaxLine};
 use crate::theme::*;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::{Event, Id, Key, Modifiers, Sense, Ui, pos2, vec2};
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -20,19 +20,6 @@ pub const MAX_EDITABLE_BYTES: usize = 1 << 20;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorAction {
     Save,
-}
-
-/// Completion offered at the caret: the word being typed and the words of the file that
-/// start like it.
-#[derive(Debug, Clone, PartialEq)]
-struct Completion {
-    /// The characters of the word before the caret.
-    prefix: String,
-    /// Where it starts and ends (the caret), in characters.
-    start: usize,
-    end: usize,
-    items: Vec<String>,
-    selected: usize,
 }
 
 /// A working-tree file open for editing.
@@ -193,42 +180,6 @@ fn layout_job(text: &str, colours: Option<&(Arc<str>, Arc<Highlights>)>, wrap_wi
     job
 }
 
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-/// The byte where character `index` of `text` starts.
-fn byte_of(text: &str, index: usize) -> usize {
-    text.char_indices().nth(index).map_or(text.len(), |(i, _)| i)
-}
-
-/// The words of `text` that start like `prefix` (itself left out), the ones starting with
-/// the same case first, then the most frequent.
-pub fn completions(text: &str, prefix: &str, limit: usize) -> Vec<String> {
-    if prefix.is_empty() {
-        return Vec::new();
-    }
-    let lower = prefix.to_lowercase();
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for word in text.split(|c: char| !is_word_char(c)) {
-        if word.chars().count() > prefix.chars().count()
-            && !word.starts_with(|c: char| c.is_ascii_digit())
-            && word.to_lowercase().starts_with(&lower)
-        {
-            *counts.entry(word).or_default() += 1;
-        }
-    }
-    let mut words: Vec<(&str, usize)> = counts.into_iter().collect();
-    words.sort_by(|a, b| {
-        b.0.starts_with(prefix)
-            .cmp(&a.0.starts_with(prefix))
-            .then(b.1.cmp(&a.1))
-            .then(a.0.len().cmp(&b.0.len()))
-            .then(a.0.cmp(b.0))
-    });
-    words.into_iter().take(limit).map(|(w, _)| w.to_string()).collect()
-}
-
 /// The pairs closed as their opening character is typed.
 fn closer(c: char) -> Option<char> {
     match c {
@@ -356,19 +307,8 @@ pub fn render_code_editor(ui: &mut Ui, editor: &mut CodeEditor, wrap: bool) -> O
                     action = Some(EditorAction::Save);
                     consumed.push(index);
                 }
-                Event::Key { key, pressed: true, .. } if editor.completion.is_some() && matches!(key, Key::ArrowDown | Key::ArrowUp | Key::Enter | Key::Tab | Key::Escape) => {
-                    let completion = editor.completion.as_mut().unwrap();
-                    match key {
-                        Key::ArrowDown => completion.selected = (completion.selected + 1) % completion.items.len(),
-                        Key::ArrowUp => completion.selected = (completion.selected + completion.items.len() - 1) % completion.items.len(),
-                        Key::Escape => editor.completion = None,
-                        _ => {
-                            let Completion { start, end, items, selected, .. } = editor.completion.take().unwrap();
-                            let (from, to) = (byte_of(&editor.text, start), byte_of(&editor.text, end));
-                            editor.text.replace_range(from..to, &items[selected]);
-                            changed = Some(start + items[selected].chars().count());
-                        }
-                    }
+                Event::Key { key, pressed: true, .. } if editor.completion.is_some() && Completion::uses_key(*key) => {
+                    changed = Completion::take_key(&mut editor.completion, *key, &mut editor.text).or(changed);
                     consumed.push(index);
                 }
                 _ => {
@@ -394,11 +334,8 @@ pub fn render_code_editor(ui: &mut Ui, editor: &mut CodeEditor, wrap: bool) -> O
             });
             ui.input_mut(|i| i.events = events);
         }
-        if let Some(at) = changed
-            && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit_id)
-        {
-            state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(at))));
-            state.store(ui.ctx(), edit_id);
+        if let Some(at) = changed {
+            set_caret(ui.ctx(), edit_id, at);
         }
     }
 
@@ -501,55 +438,8 @@ pub fn render_code_editor(ui: &mut Ui, editor: &mut CodeEditor, wrap: bool) -> O
     });
     ui.advance_cursor_after_rect(available);
 
-    // Completion from the words of the file, after a word character is typed.
     if let Some(shown) = output {
-        let typed_word = ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Text(t) if t.chars().all(is_word_char))));
-        let caret = shown.cursor_range.filter(|r| r.is_empty()).map(|r| r.primary.index.0);
-        if shown.response.changed() || typed_word {
-            editor.completion = caret.and_then(|end| {
-                let before: Vec<char> = editor.text.chars().take(end).collect();
-                let start = before.iter().rposition(|c| !is_word_char(*c)).map_or(0, |i| i + 1);
-                let prefix: String = before[start..].iter().collect();
-                if prefix.chars().count() < 2 || !typed_word {
-                    return None;
-                }
-                let items = completions(&editor.text, &prefix, 12);
-                (!items.is_empty()).then_some(Completion { prefix, start, end, items, selected: 0 })
-            });
-        } else if editor.completion.as_ref().is_some_and(|c| caret != Some(c.end)) {
-            editor.completion = None;
-        }
-        if let (Some(completion), Some(caret)) = (editor.completion.as_mut(), caret) {
-            let at = shown.galley.pos_from_cursor(CCursor::new(caret)).translate(shown.galley_pos.to_vec2());
-            let mut accept = None;
-            egui::Area::new(editor.id.with("completion"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(pos2(at.left(), at.bottom() + 2.0))
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.set_min_width(180.0);
-                        for (index, item) in completion.items.iter().enumerate() {
-                            let label = egui::RichText::new(item).font(font_editor());
-                            if ui.add(egui::Button::selectable(index == completion.selected, label)).clicked() {
-                                accept = Some(index);
-                            }
-                        }
-                        ui.label(egui::RichText::new("↑↓ choose · Enter/Tab insert · Esc close").font(font_small()).color(text_dim()));
-                    });
-                });
-            if let Some(index) = accept {
-                let (start, end) = (completion.start, completion.end);
-                let word = completion.items[index].clone();
-                let (from, to) = (byte_of(&editor.text, start), byte_of(&editor.text, end));
-                editor.text.replace_range(from..to, &word);
-                editor.completion = None;
-                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
-                    state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(start + word.chars().count()))));
-                    state.store(ui.ctx(), edit_id);
-                }
-                ui.memory_mut(|m| m.request_focus(edit_id));
-            }
-        }
+        show_completion(ui, &mut editor.completion, &mut editor.text, &shown, editor.id.with("completion"), edit_id);
     }
     action
 }
@@ -591,14 +481,6 @@ mod tests {
         assert_eq!(indented, "  a\n  b\n  c");
         let (outdented, _) = edit_for(&indented, CCursorRange::two(CCursor::new(0), CCursor::new(11)), &shift_tab, "  ").unwrap();
         assert_eq!(outdented, "a\nb\nc");
-    }
-
-    #[test]
-    fn completion_offers_the_words_of_the_file() {
-        let text = "let total_price = 1;\nlet total_count = total_price + Total;\nfn tot() {}\n";
-        assert_eq!(completions(text, "tot", 10), ["total_price", "total_count", "Total"]);
-        assert!(completions(text, "zz", 10).is_empty());
-        assert!(completions(text, "", 10).is_empty());
     }
 
     #[test]

@@ -85,12 +85,10 @@ gestita in `app.rs`). Controllare con `git-semantics` cosa farebbe git prima di 
 Fatto quando: scegliere la base scrive e mette in stage il contenuto di stage 1, testato in
 `crates/ctrlgit-core/tests/test_conflict_ops.rs` e in un e2e.
 
-### 6. Autocompletamento nell'Output
+### [x] 6. Autocompletamento nell'Output
 
-Parole già presenti nel file, come Monaco in GitKraken. Priorità bassa.
-
-**Chiedere** se farlo, dopo aver misurato il costo: il `TextEdit` di egui non ha un completamento
-pronto, e l'editor di file ne ha uno da cui partire.
+Fatto, su richiesta dell'utente dopo la misura: 4 ms per tasto su 22 000 righe (583 KB), solo
+quando si digita una parola. Il codice dell'editor di file è ora in `inspector/word_completion.rs`.
 
 ### 7. Risoluzione con AI
 

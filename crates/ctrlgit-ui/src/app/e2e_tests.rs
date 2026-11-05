@@ -4400,6 +4400,50 @@ fn e2e_ctrl_f_searches_the_merge_tool_and_esc_closes_the_search_first() {
     });
 }
 
+#[test]
+fn e2e_the_output_of_the_merge_tool_completes_the_words_of_the_file() {
+    run_isolated("e2e_the_output_of_the_merge_tool_completes_the_words_of_the_file", |area| {
+        let repo = merge_conflict_repo_with(
+            area,
+            "alpha_value\nalpha_other\nbase\n",
+            "alpha_value\nalpha_other\ncurrent\n",
+            "alpha_value\nalpha_other\nincoming\n",
+        );
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+        d.click_label("C conflict.txt");
+        d.click_label("Merge output");
+        assert!(d.ctx.text_edit_focused(), "the click focused the output");
+        let text = |d: &Driver| d.app.inspector_state.conflict_editor.as_ref().expect("the merge tool stays open").proposal.clone();
+
+        let list = "↑↓ choose · Enter/Tab insert · Esc close";
+        d.type_text("a");
+        assert!(!d.has(list), "not from a single letter");
+        d.type_text("l");
+        assert!(d.has(list), "{:?}", d.visible_labels());
+
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(d.app.inspector_state.conflict_editor.is_some(), "Esc closes the list before the merge tool");
+        assert!(!d.has(list));
+        assert!(d.ctx.text_edit_focused(), "the caret stays in the output");
+
+        d.type_text("p");
+        assert!(d.has(list), "the next letter offers the words again");
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.key(Key::Tab, Modifiers::NONE);
+        assert!(!d.has(list));
+        let inserted = text(&d);
+        assert!(inserted.contains("alpha_other"), "{inserted}");
+        assert!(!inserted.contains("alp\t"), "Tab inserted the word, not a tab: {inserted}");
+        d.type_text("Z");
+        assert!(text(&d).contains("Z"), "the caret stays in the text");
+
+        d.key(Key::Enter, Modifiers::NONE);
+        assert!(text(&d).contains("Z\n"), "with the list closed Enter is a new line");
+    });
+}
+
 /// `main` deleted `conflict.txt` and `incoming` changed it; `git merge incoming` stopped there.
 fn deleted_file_merge_repo(area: &Path) -> PathBuf {
     let repo = area.join("merge");

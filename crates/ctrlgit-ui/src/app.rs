@@ -7791,6 +7791,8 @@ impl eframe::App for CtrlGitApp {
                 if let Some(editor) = &mut self.inspector_state.conflict_editor {
                     editor.close_find();
                 }
+            } else if self.inspector_state.conflict_editor.as_mut().is_some_and(|editor| editor.close_completion(&ctx)) {
+                // And the list of words in its output.
             } else if (self.diff_file_mode || self.editor_edit_mode) && ui.ctx().egui_wants_keyboard_input() {
                 // Typing in the file: Esc leaves the text (or closes its completion) first.
             } else if self.inspector_state.selected_file.is_some()

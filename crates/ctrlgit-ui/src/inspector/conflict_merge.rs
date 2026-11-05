@@ -1,3 +1,4 @@
+use super::word_completion::{Completion, set_caret, show_completion};
 use super::code_view::{
     CodeDocument, CodeViewState, FindAction, MarkKind, MatchKey, MatchList, RULER_W, RulerContent, RulerMark, RulerView, find_all,
     find_bar, find_match_bg, find_query_id, overview_ruler, reveal_offset,
@@ -97,6 +98,8 @@ pub struct ConflictEditorState {
     /// as it is dragged, and `panes_share_dropped` says it is time to save.
     pub panes_share: f32,
     pub panes_share_dropped: bool,
+    /// The words offered at the caret of the output.
+    completion: Option<Completion>,
     /// How the output follows the panes, and the panes the output.
     output_sync: OutputSync,
     /// The Ctrl+F search.
@@ -200,6 +203,7 @@ impl ConflictEditorState {
             pane_scroll_x: 0.0,
             panes_share: ctrlgit_core::config::default_conflicts_panes_share(),
             panes_share_dropped: false,
+            completion: None,
             output_sync: OutputSync { off_by_stale: true, ..OutputSync::default() },
             find: MergeFind::default(),
             fresh_output: true,
@@ -266,6 +270,16 @@ impl ConflictEditorState {
         ctx.memory(|memory| {
             memory.has_focus(output_text_id()) || self.find.query_id.is_some_and(|id| memory.has_focus(id))
         })
+    }
+
+    /// Closes the list of words offered in the output, and returns whether it was open. egui
+    /// takes the keyboard from a text box on Esc: the caret goes back to where it was typing.
+    pub fn close_completion(&mut self, ctx: &egui::Context) -> bool {
+        let open = self.completion.take().is_some();
+        if open {
+            ctx.memory_mut(|memory| memory.request_focus(output_text_id()));
+        }
+        open
     }
 
     pub fn close_find(&mut self) {
@@ -2286,6 +2300,27 @@ fn output_text_id() -> egui::Id {
     egui::Id::unique("merge-output-text")
 }
 
+/// While the list of words is open it has the keys it uses, before the text box sees them.
+fn take_completion_keys(ui: &Ui, state: &mut ConflictEditorState, text_id: egui::Id) {
+    if state.completion.is_none() {
+        return;
+    }
+    let caret = ui.input_mut(|input| {
+        let mut caret = None;
+        input.events.retain(|event| match event {
+            egui::Event::Key { key, pressed: true, .. } if Completion::uses_key(*key) => {
+                caret = Completion::take_key(&mut state.completion, *key, &mut state.proposal).or(caret);
+                false
+            }
+            _ => true,
+        });
+        caret
+    });
+    if let Some(at) = caret {
+        set_caret(ui.ctx(), text_id, at);
+    }
+}
+
 /// The output as an editable code editor. Each line keeps the colour and letter of where it came
 /// from (A, B, common, or typed by hand) and unresolved conflicts are marked in the gutter.
 fn render_output_editor(
@@ -2357,6 +2392,7 @@ fn render_output_editor(
                 ui.fonts_mut(|fonts| fonts.layout_job(job))
             };
             let text_id = output_text_id();
+            take_completion_keys(ui, state, text_id);
             if std::mem::take(&mut state.fresh_output) {
                 ui.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(text_id));
             }
@@ -2378,6 +2414,7 @@ fn render_output_editor(
                 // Typing invalidates where unresolved conflicts sat; the layout is rebuilt next frame.
                 ui.ctx().request_repaint();
             }
+            show_completion(ui, &mut state.completion, &mut state.proposal, &output, text_id.with("completion"), text_id);
 
             // Ctrl+F starts from the text selected here, when it is part of a line.
             if std::mem::take(&mut state.find.view.find.prefill)
