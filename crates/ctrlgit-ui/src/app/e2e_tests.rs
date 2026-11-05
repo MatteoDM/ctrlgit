@@ -1424,6 +1424,11 @@ fn e2e_cherry_pick_without_prompt_applies_right_away() {
     });
 }
 
+/// Runs git, which may fail on purpose (a merge stopping at a conflict): whether it succeeded.
+fn git_output_ok(dir: &Path, args: &[&str]) -> bool {
+    Command::new("git").arg("-C").arg(dir).args(args).output().expect("run git").status.success()
+}
+
 fn git_stdout(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
@@ -4274,10 +4279,10 @@ fn e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel() {
                 labels.iter().filter(|label| label.starts_with("Commit ")).count() >= 2
                     && d.has("main")
                     && d.has("incoming")
-                    && d.widget_matches("Take all").len() == 2,
+                    && d.widget_matches("Take all of B").len() == 1,
                 "each pane names its commit and branch: {labels:?}"
             );
-            d.click_label("B only");
+            d.click_label("Take all of B");
             d.click_label("Save and mark resolved");
             d.run_until("the conflict to be resolved", |app| {
                 app.repo_state.as_ref().is_some_and(|r| r.working.conflicts.is_empty())
@@ -4319,10 +4324,10 @@ fn e2e_opening_and_saving_a_conflict_runs_only_git_add() {
         let before = last_git_command_id();
         d.click_label("C conflict.txt");
         assert!(d.app.inspector_state.conflict_editor.is_some());
-        assert_eq!(d.widget_matches("Take all").len(), 2, "the editor shows both sides");
+        assert_eq!(d.widget_matches("Take all of B").len(), 1, "the editor shows both sides");
         assert_eq!(git_commands_since(&repo, before), Vec::<String>::new(), "opening reads in process");
 
-        d.click_label("B only");
+        d.click_label("Take all of B");
         let before = last_git_command_id();
         d.click_label("Save and mark resolved");
         d.run_until("the refresh after saving", |app| {
@@ -4607,7 +4612,7 @@ fn e2e_rebase_stop_lets_the_replayed_commit_message_be_edited() {
         assert_eq!(d.app.inspector_state.operation_summary, "feature change");
 
         d.click_label("C f.txt");
-        d.click_label("B only");
+        d.click_label("Take all of B");
         d.click_label("Save and mark resolved");
         d.run_until("the conflict to be resolved", |app| {
             app.repo_state.as_ref().is_some_and(|r| r.working.conflicts.is_empty()) && !app.is_refreshing
@@ -4827,7 +4832,7 @@ fn e2e_rebase_in_progress_shows_a_bar_to_resolve_or_abort_it() {
 
         d.click_label("Resolve Conflicts (1)");
         assert!(d.app.inspector_state.conflict_editor.is_some(), "the next conflict opens");
-        d.click_label("B only");
+        d.click_label("Take all of B");
         d.click_label("Save and mark resolved");
         d.run_until("the conflict to be resolved", |app| {
             app.repo_state.as_ref().is_some_and(|r| r.working.conflicts.is_empty()) && !app.is_refreshing
@@ -6384,12 +6389,12 @@ fn bench_conflicts() {
     report("big conflict, scrolling the output", scroll);
     let picks: Vec<_> = (0..10)
         .map(|i| {
-            let pick = click(&mut d, if i % 2 == 0 { "B only" } else { "A only" }, false);
+            let pick = click(&mut d, &format!("{} conflict {}", if i % 2 == 0 { "B" } else { "A" }, i + 1), false);
             pick + click(&mut d, "Next conflict (after the last, the first)", false)
         })
         .collect();
     report("big conflict, pick a side and go to the next one (4 frames)", picks);
-    let take_all = click(&mut d, "Take all", true);
+    let take_all = click(&mut d, "Take all of B", true);
     eprintln!("big conflict, take all of B: {:.1} ms", ms(take_all));
     let idle: Vec<_> = (0..30).map(|_| time(&mut d, Vec::new())).collect();
     report("big conflict, idle with every conflict resolved", idle);
@@ -6401,7 +6406,7 @@ fn bench_conflicts() {
     let mut processes = 0;
     for _ in 0..5 {
         let path = d.app.inspector_state.conflict_editor.as_ref().map(|e| e.path.clone());
-        click(&mut d, "Take all", true);
+        click(&mut d, "Take all of B", true);
         d.step(Vec::new());
         let before = last_git_command_id();
         let took = click(&mut d, "Save and mark resolved", false);
@@ -6440,7 +6445,7 @@ fn e2e_leaving_a_repository_with_unsaved_merge_tool_picks_asks_first() {
         d.run_until("the merge to be detected", in_merge_with_conflicts);
         d.settle();
         d.click_label("C conflict.txt");
-        d.click_label("B only");
+        d.click_label("Take all of B");
         assert!(d.app.inspector_state.conflict_editor.as_ref().is_some_and(|e| e.has_unsaved_work()));
 
         // Stay: nothing changes, the picks are still there.
@@ -6826,7 +6831,7 @@ fn e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts(
             );
 
             // Resolve commit 1, then test "Restart Conflicts" before continuing.
-            d.click_label("B only");
+            d.click_label("Take all of B");
             d.click_label("Save and mark resolved");
             d.run_until("commit 1 conflict resolved", |app| {
                 app.repo_state
@@ -6861,7 +6866,7 @@ fn e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts(
             assert!(!d.app.is_sidebar_visible());
 
             // Resolve commit 1 again and continue to commit 2 using the top banner button.
-            d.click_label("B only");
+            d.click_label("Take all of B");
             d.click_label("Save and mark resolved");
             d.run_until("commit 1 conflict resolved again", |app| {
                 app.repo_state
@@ -11027,5 +11032,225 @@ fn e2e_the_files_filter_row_keeps_its_buttons_in_place() {
         d.click(pos2(fold, y));
         d.settle();
         assert!(d.app.sidebar_state.expanded_folders.contains("dir"));
+    });
+}
+
+#[test]
+fn e2e_each_repository_keeps_its_own_searches_drafts_and_comparison() {
+    run_isolated("e2e_each_repository_keeps_its_own_searches_drafts_and_comparison", |area| {
+        let repo = fixture_repo(area);
+        let other = area.join("other");
+        fs::create_dir_all(&other).expect("create second repository");
+        git(&other, &["init", "-q", "-b", "main"]);
+        git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+        fs::write(other.join("o.txt"), "other\n").expect("write o.txt");
+        git(&other, &["add", "-A"]);
+        git(&other, &["commit", "-qm", "other base"]);
+        let other = canonical_path(&other).expect("canonicalize second repository");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("the first repository to load", |app| !app.is_refreshing);
+        d.app.search_query = "ciao".to_string();
+        d.app.graph_search_open = true;
+        d.app.sidebar_state.refs_filter = "feat".to_string();
+        d.app.sidebar_state.files_filter = "src".to_string();
+        d.app.sidebar_state.repos_filter = "work".to_string();
+        d.app.inspector_state.commit_message = "summary of the first".to_string();
+        d.app.inspector_state.commit_description = "body of the first".to_string();
+        d.app.inspector_state.signoff = true;
+        d.app.compare_base = "first-base".to_string();
+        d.app.compare_files_filter = "lib".to_string();
+        d.app.reflog_state.filter = "reset".to_string();
+        d.app.reflog_state.selected_ref = "main".to_string();
+        d.app.file_encodings.insert("a.txt".to_string(), "windows-1252".to_string());
+        d.app.editor_view.find.query = "needle".to_string();
+        d.app.active_tab = AppTab::Compare;
+
+        d.app.open_repository(other.to_string_lossy().into_owned());
+        d.run_until("the second repository to load", |app| {
+            !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 1)
+        });
+        assert_eq!(d.app.search_query, "", "the search stayed behind");
+        assert!(!d.app.graph_search_open);
+        assert_eq!(d.app.sidebar_state.refs_filter, "");
+        assert_eq!(d.app.sidebar_state.files_filter, "");
+        assert_eq!(d.app.sidebar_state.repos_filter, "work", "it lists every repository");
+        assert_eq!(d.app.inspector_state.commit_message, "", "the draft stayed behind");
+        assert_eq!(d.app.inspector_state.commit_description, "");
+        assert!(!d.app.inspector_state.signoff);
+        assert_eq!(d.app.compare_base, "HEAD~1", "the other repository's refs stayed behind");
+        assert_eq!(d.app.compare_files_filter, "");
+        assert_eq!(d.app.reflog_state.filter, "");
+        assert_eq!(d.app.reflog_state.selected_ref, "HEAD");
+        assert!(d.app.file_encodings.is_empty(), "paths are relative to a repository");
+        assert_eq!(d.app.editor_view.find.query, "");
+        assert_eq!(d.app.active_tab, AppTab::Graph);
+
+        d.app.search_query = "hello".to_string();
+        d.app.graph_search_open = true;
+        d.app.inspector_state.commit_message = "summary of the second".to_string();
+
+        d.app.open_repository(repo.to_string_lossy().into_owned());
+        assert_eq!(d.app.search_query, "ciao", "its own search is back");
+        assert!(d.app.graph_search_open);
+        assert_eq!(d.app.sidebar_state.refs_filter, "feat");
+        assert_eq!(d.app.sidebar_state.files_filter, "src");
+        assert_eq!(d.app.inspector_state.commit_message, "summary of the first");
+        assert_eq!(d.app.inspector_state.commit_description, "body of the first");
+        assert!(d.app.inspector_state.signoff);
+        assert_eq!(d.app.compare_base, "first-base");
+        assert_eq!(d.app.compare_files_filter, "lib");
+        assert_eq!(d.app.reflog_state.filter, "reset");
+        assert_eq!(d.app.reflog_state.selected_ref, "main");
+        assert_eq!(d.app.file_encodings.get("a.txt").map(String::as_str), Some("windows-1252"));
+        assert_eq!(d.app.active_tab, AppTab::Compare);
+
+        d.app.open_repository(other.to_string_lossy().into_owned());
+        assert_eq!(d.app.search_query, "hello");
+        assert_eq!(d.app.inspector_state.commit_message, "summary of the second");
+    });
+}
+
+#[test]
+fn e2e_a_repository_left_filtered_is_read_filtered_on_the_way_back() {
+    run_isolated("e2e_a_repository_left_filtered_is_read_filtered_on_the_way_back", |area| {
+        let repo = fixture_repo(area);
+        let other = area.join("other");
+        fs::create_dir_all(&other).expect("create second repository");
+        git(&other, &["init", "-q", "-b", "main"]);
+        git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+        fs::write(other.join("o.txt"), "other\n").expect("write o.txt");
+        git(&other, &["add", "-A"]);
+        git(&other, &["commit", "-qm", "other base"]);
+        let other = canonical_path(&other).expect("canonicalize second repository");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("the first repository to load", |app| !app.is_refreshing);
+        let everything = d.app.repo_state.as_ref().expect("repository state").rows.len();
+        let subject = d.app.repo_state.as_ref().expect("repository state").rows.iter().find(|row| row.hash != "WORKTREE")
+            .expect("a commit").subject.clone();
+        d.app.search_query = subject.clone();
+        d.app.graph_search_open = true;
+        d.app.graph_search_filter = true;
+        d.app.refresh_state();
+        d.run_until("the filtered history", |app| {
+            !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.rows.len() < everything)
+        });
+        let filtered = d.app.repo_state.as_ref().expect("repository state").rows.len();
+
+        d.app.open_repository(other.to_string_lossy().into_owned());
+        d.run_until("the second repository to load", |app| {
+            !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 1)
+        });
+        assert!(!d.app.graph_filter_active(), "the second one is not filtered");
+
+        d.app.open_repository(repo.to_string_lossy().into_owned());
+        d.run_until("the first repository again, filtered", |app| {
+            !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.rows.len() == filtered)
+        });
+        assert!(d.app.graph_filter_active());
+    });
+}
+
+/// Wherever the window is when a merge stops on a conflict, it ends up in the merge tool with
+/// the conflicts panel beside it.
+#[test]
+fn e2e_a_conflict_from_a_terminal_opens_the_merge_tool_from_any_view() {
+    run_isolated("e2e_a_conflict_from_a_terminal_opens_the_merge_tool_from_any_view", |area| {
+        type Prepare = fn(&mut CtrlGitApp);
+        let views: [(&str, Prepare); 5] = [
+            ("the graph", |_| {}),
+            ("Compare", |app| app.active_tab = AppTab::Compare),
+            ("Reflog", |app| app.active_tab = AppTab::Reflog),
+            ("a file", |app| app.editor_file_path = Some("conflict.txt".to_string())),
+            ("no right panel", |app| app.config.show_inspector = false),
+        ];
+        for (index, (name, prepare)) in views.into_iter().enumerate() {
+            let place = area.join(index.to_string());
+            fs::create_dir_all(&place).expect("create folder");
+            let repo = merge_conflict_repo(&place);
+            git(&repo, &["merge", "--abort"]);
+            fs::write(repo.join("untracked.txt"), "a change for the driver to wait for\n").expect("write");
+            let mut d = Driver::open(&repo);
+            d.run_until("the repository to load", |app| !app.is_refreshing);
+            prepare(&mut d.app);
+            d.settle();
+            assert!(!git_output_ok(&repo, &["merge", "incoming"]), "the merge stops at a conflict");
+            d.app.refresh_state();
+            d.run_until("the merge tool", |app| app.inspector_state.conflict_editor.is_some());
+            d.settle();
+            assert_eq!(d.app.active_tab, AppTab::Graph, "from {name}");
+            assert!(d.app.config.show_inspector, "from {name}");
+            assert!(d.has("Merge Conflicts"), "the conflicts panel, from {name}: {:?}", d.visible_labels());
+        }
+    });
+}
+
+/// The merge tool does not wait for the repository to be read again.
+#[test]
+fn e2e_a_merge_stopped_on_a_conflict_opens_the_merge_tool_before_any_refresh() {
+    run_isolated("e2e_a_merge_stopped_on_a_conflict_opens_the_merge_tool_before_any_refresh", |area| {
+        let repo = merge_conflict_repo(area);
+        git(&repo, &["merge", "--abort"]);
+        fs::write(repo.join("untracked.txt"), "a change for the driver to wait for\n").expect("write");
+        let mut d = Driver::open(&repo);
+        d.run_until("the repository to load", |app| !app.is_refreshing);
+        d.app.git_action_running = true;
+        let merge = git_output_ok(&repo, &["merge", "incoming"]);
+        assert!(!merge, "the merge stops at a conflict");
+        d.app
+            .git_action_tx
+            .send((
+                repo.to_string_lossy().into_owned(),
+                "Merge".to_string(),
+                Err("CONFLICT (content): Merge conflict in conflict.txt".to_string()),
+            ))
+            .expect("send the outcome");
+        d.step(Vec::new());
+        assert!(
+            d.app.inspector_state.conflict_editor.is_some(),
+            "open on the frame the merge came back, the repository not read yet"
+        );
+        d.run_until("the panel around it", in_merge_with_conflicts);
+        d.settle();
+        assert!(d.app.inspector_state.conflict_editor.is_some(), "the refresh leaves it open");
+        assert!(d.has("Merge Conflicts"));
+    });
+}
+
+#[test]
+fn e2e_the_merge_tool_steps_through_the_conflicted_files() {
+    run_isolated("e2e_the_merge_tool_steps_through_the_conflicted_files", |area| {
+        let repo = area.join("two-files");
+        fs::create_dir_all(&repo).expect("create repository");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        fs::write(repo.join("a.txt"), "base\n").unwrap();
+        fs::write(repo.join("b.txt"), "base\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "base"]);
+        git(&repo, &["checkout", "-q", "-b", "incoming"]);
+        fs::write(repo.join("a.txt"), "incoming\n").unwrap();
+        fs::write(repo.join("b.txt"), "incoming\n").unwrap();
+        git(&repo, &["commit", "-qam", "incoming"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        fs::write(repo.join("a.txt"), "current\n").unwrap();
+        fs::write(repo.join("b.txt"), "current\n").unwrap();
+        git(&repo, &["commit", "-qam", "current"]);
+        assert!(!git_output_ok(&repo, &["merge", "incoming"]));
+        let repo = canonical_path(&repo).expect("canonicalize");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge tool", |app| app.inspector_state.conflict_editor.is_some());
+        d.settle();
+        assert!(d.has("file 1 of 2"), "{:?}", d.visible_labels());
+        d.click_label("Next conflicted file (Alt+Down)");
+        d.settle();
+        assert_eq!(d.app.inspector_state.conflict_editor.as_ref().map(|e| e.path.as_str()), Some("b.txt"));
+        assert!(d.has("file 2 of 2"), "{:?}", d.visible_labels());
     });
 }

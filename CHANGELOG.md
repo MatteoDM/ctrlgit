@@ -13,6 +13,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- A tick beside **A** and **B** in the titles of the merge tool, as GitKraken has: it takes that
+  whole side for every conflict of the file, and ticking one and then the other keeps both, one
+  after the other in the order ticked, which the title shows as *1st* and *2nd*. It replaces the
+  *Take all* buttons and the *A only* and *B only* buttons of the output.
+- Each conflict has a row of its own in A and in B with the same tick for that conflict alone,
+  and the whole row of a line can be clicked, not only its box.
+- **Combine** in the output's toolbar, when the two sides of a conflict have lines alike: the
+  changes of both, those lines once.
+- The merge tool steps through the conflicted files (`Alt+Up` / `Alt+Down`, *file 1 of 3*).
 - More than one integrated terminal, in tabs: **+** after the tabs starts another shell, a click
   on a tab shows that shell and its ✕ ends it. The bin ends the shell in view, and with the last
   one the drawer closes; the arrow only hides the drawer.
@@ -24,6 +33,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   edited from the diff, as the file view and Compare have.
 
 ### Changed
+- Every repository keeps its own searches and filters, for as long as CtrlGit runs: the graph
+  search, the path and branch filters, the refs and files filters, the commit message being
+  written, the two sides of Compare and its filter, the Reflog's reference and filter, the
+  encodings picked, the sidebar tab, the open tab and the graph's scroll position. They used to
+  follow you to the next repository, a commit message or a Compare ref included; the repository
+  list's filter, the console and Settings stay shared.
+- The lines of A and B that are alike in a conflict sit on the same row, dimmed, so what differs
+  stands out.
 - The diff, the file view and Compare have one toolbar: the same actions with the same icon, name
   and place, the file's steps next to its name. Chevrons go from file to file and arrows move
   inside what is shown, in Compare and in the merge tool too.
@@ -38,6 +55,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   there as they were left on coming back, and they end only with the bin or when CtrlGit closes.
 
 ### Fixed
+- Keeping both sides of a conflict no longer loses lines. Git moves the lines both sides open or
+  close alike out of a conflict, so of two functions added at one place the output kept a single
+  closing brace, and a blank line went the same way; a stretch shared by both split the conflict
+  in two, and keeping both sides interleaved them. The merge tool now works out each conflict
+  with both sides whole, as `git merge-file --diff3` does, without starting git. If the file was
+  edited since git wrote it, or the two merges would differ, git's text is used as before.
+- The merge tool opens as soon as git stops on a conflict, without waiting for the repository to
+  be read again, which takes seconds on a long history.
+- A line of `=======` inside the incoming side of a conflict no longer disappears from it.
+- Keeping both sides of a conflict at the end of a file without a final newline no longer joins
+  the two sides' last lines.
 - The graph draws every stash, not only the 25 most recent ones, and its column grows by itself
   to show them, up to half of the view, until it is dragged to a width of your own.
 - *Filter refs...*, *Filter files...* and *Filter repos...* keep a text each: typing in one no

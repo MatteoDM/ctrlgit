@@ -83,6 +83,17 @@ pub fn file_steps(ui: &mut Ui) -> Option<bool> {
     )
 }
 
+/// Chevrons: the previous or the next conflicted file.
+pub fn conflict_file_steps(ui: &mut Ui, enabled: bool) -> Option<bool> {
+    steps(
+        ui,
+        ICON,
+        enabled,
+        (Codicon::ChevronUp, "Previous conflicted file (Alt+Up)"),
+        (Codicon::ChevronDown, "Next conflicted file (Alt+Down)"),
+    )
+}
+
 /// Arrows: the previous or the next change.
 pub fn change_steps(ui: &mut Ui, enabled: bool) -> Option<bool> {
     arrow_steps(ui, ICON, enabled, "Previous Change (Shift+F7)", "Next Change (F7)")

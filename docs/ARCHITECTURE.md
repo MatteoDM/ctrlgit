@@ -41,6 +41,7 @@ ctrlgit-app/
     │   │   │   └── parse.rs      # High-performance zero-copy parsers
     │   │   ├── interactive_rebase.rs # Interactive cherry-pick / rebase plans run as one `git rebase -i`
     │   │   ├── ops.rs            # Atomic Git operations & partial patch generator
+    │   │   ├── conflict_text.rs  # Conflict markers, and conflicts with each side whole (in process)
     │   │   ├── repo.rs           # State assembler & commit graph builder
     │   │   ├── types.rs          # Domain data models
     │   │   └── watcher.rs        # Crossbeam filesystem event listener

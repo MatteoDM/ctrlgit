@@ -798,6 +798,8 @@ pub struct CtrlGitApp {
     pub more_commits_epoch: Option<u64>,
     /// Recently left repositories, most recent last.
     pub repo_cache: Vec<CachedRepo>,
+    /// How each repository left was looking, by root: its searches, drafts and comparison.
+    repo_views: HashMap<String, repo_view::RepoView>,
     /// Open repository paths in window tabs, ordered from left to right.
     pub open_repo_tabs: Vec<String>,
 
@@ -1086,8 +1088,8 @@ impl CtrlGitApp {
             askpass,
             askpass_dialog: None,
 
-            compare_base: "HEAD~1".to_string(),
-            compare_target: "HEAD".to_string(),
+            compare_base: repo_view::DEFAULT_COMPARE_BASE.to_string(),
+            compare_target: repo_view::DEFAULT_COMPARE_TARGET.to_string(),
             compare_error: None,
             compare_base_open: false,
             compare_target_open: false,
@@ -1185,6 +1187,7 @@ impl CtrlGitApp {
             more_commits_rx,
             more_commits_epoch: None,
             repo_cache: Vec::new(),
+            repo_views: HashMap::new(),
             open_repo_tabs,
             diff_tx,
             diff_rx,
@@ -3658,6 +3661,27 @@ impl CtrlGitApp {
         }
     }
 
+    /// Goes to the first conflicted file as soon as git stops on it, not once the whole
+    /// repository is read again, which takes seconds on a long history. The refresh then fills
+    /// in the conflicts panel around it.
+    fn open_first_conflict_now(&mut self) {
+        if self.inspector_state.conflict_editor.is_some() {
+            return;
+        }
+        let Some(path) = get_unresolved_conflict_paths(&self.repo_root).ok().and_then(|paths| paths.into_iter().next()) else {
+            return;
+        };
+        if !self.config.show_inspector {
+            self.config.show_inspector = true;
+            let _ = ctrlgit_core::config::save_config(&self.config);
+        }
+        self.open_conflict_file(FileChange {
+            status: "C".to_string(),
+            path,
+            old_path: None,
+        });
+    }
+
     /// Automatically opens the conflict resolution view as soon as a conflict is detected on a
     /// commit or working tree, without reopening it on periodic refreshes if the user closed it.
     fn maybe_auto_open_conflict_view(&mut self) {
@@ -3729,6 +3753,22 @@ impl CtrlGitApp {
         } else {
             self.config.show_sidebar = !self.config.show_sidebar;
             let _ = ctrlgit_core::config::save_config(&self.config);
+        }
+    }
+
+    /// What the history is read through: the path filter, or the search filtering it.
+    fn history_filter(&self) -> Option<Filter> {
+        if let Some(path) = &self.graph_path_filter {
+            Some(Filter::Path {
+                path: path.clone(),
+                renamed_from: Vec::new(),
+            })
+        } else if self.graph_filter_active() {
+            Some(Filter::Message {
+                query: self.search_query.trim().to_string(),
+            })
+        } else {
+            None
         }
     }
 
@@ -4738,18 +4778,7 @@ impl CtrlGitApp {
         };
 
         let scope = self.solo_scope();
-        let filter = if let Some(path) = &self.graph_path_filter {
-            Some(Filter::Path {
-                path: path.clone(),
-                renamed_from: Vec::new(),
-            })
-        } else if self.graph_filter_active() {
-            Some(Filter::Message {
-                query: self.search_query.trim().to_string(),
-            })
-        } else {
-            None
-        };
+        let filter = self.history_filter();
 
         std::thread::Builder::new()
             .name("ctrlgit-bg-refresh".into())
@@ -5004,6 +5033,7 @@ impl CtrlGitApp {
         }
         let removed = self.open_repo_tabs.remove(index);
         self.repo_cache.retain(|c| c.root != removed);
+        self.repo_views.remove(&removed);
         if is_active {
             let next_index = if index >= self.open_repo_tabs.len() {
                 self.open_repo_tabs.len().saturating_sub(1)
@@ -5369,7 +5399,7 @@ impl CtrlGitApp {
         let previous_state = self.repo_state.take();
         let previous_cursor = self.refresh_cursor.take();
         if let (Some(state), Some(cursor)) = (previous_state, previous_cursor) {
-            let unfiltered = !self.graph_filter_active() && self.solo_ref.is_none();
+            let unfiltered = self.history_filter().is_none() && self.solo_ref.is_none();
             if unfiltered && self.commit_limit == initial_limit && self.repo_root != path {
                 self.repo_cache.retain(|cached| cached.root != self.repo_root);
                 self.repo_cache.push(CachedRepo {
@@ -5401,14 +5431,14 @@ impl CtrlGitApp {
                 None => state.operation_message_key = None,
             }
         }
+        if path != self.repo_root {
+            self.swap_repo_view(&path);
+        }
         self.repo_root = path.clone();
         self.rebase_editor = None;
         self.last_periodic_refresh = Instant::now();
-        self.solo_ref = None; // a branch filter from another repository would hide everything
         // What this repository hides, as it was left (here, in another tab, before a restart).
         self.restore_hidden_refs();
-        self.graph_path_filter = None;
-        self.reflog_state = reflog_view::ReflogState::default();
         self.active_diff_source = None;
         self.image_diff_state.reset_cache();
         self.hex_diff_state.reset_cache();
@@ -5503,11 +5533,12 @@ impl CtrlGitApp {
             let limit = self.commit_limit;
             let config = self.config.clone();
             let refresh_tx = self.refresh_tx.clone();
+            let filter = self.history_filter();
 
             std::thread::Builder::new()
                 .name("ctrlgit-bg-refresh".into())
                 .spawn(move || {
-                    let res = refresh_repo_state(&root, limit, None, scope.as_ref(), &config, None);
+                    let res = refresh_repo_state(&root, limit, filter.as_ref(), scope.as_ref(), &config, None);
                     let _ = refresh_tx.send((epoch, root, res.ok(), true));
                 })
                 .ok();
@@ -6715,6 +6746,9 @@ impl eframe::App for CtrlGitApp {
         self.maybe_start_auto_fetch(ctx);
         while let Ok((root, result)) = self.ai_commit_rx.try_recv() {
             if root != self.repo_root {
+                if let Ok((summary, description)) = result {
+                    self.keep_generated_message(&root, summary, description);
+                }
                 continue;
             }
             self.ai_generating = false;
@@ -6792,7 +6826,11 @@ impl eframe::App for CtrlGitApp {
                     if is_lock_file_error(&message) {
                         self.offer_stale_lock_removal();
                     }
-                    let message = self.conflict_stop_message(&message).unwrap_or(message);
+                    let stopped = self.conflict_stop_message(&message);
+                    if stopped.is_some() {
+                        self.open_first_conflict_now();
+                    }
+                    let message = stopped.unwrap_or(message);
                     self.set_status(message)
                 }
             }
@@ -7178,6 +7216,7 @@ impl eframe::App for CtrlGitApp {
                         && get_unresolved_conflict_paths(&self.repo_root)
                             .is_ok_and(|paths| !paths.is_empty()) =>
                 {
+                    self.open_first_conflict_now();
                     Some(
                         "Rebase paused at conflicts in the next commit; resolve them and continue"
                             .to_string(),
@@ -7199,10 +7238,13 @@ impl eframe::App for CtrlGitApp {
                         "{label} failed: {error} — if a repository hook stopped it, use Continue without hooks"
                     ))
                 }
-                Err(error) => Some(
-                    self.conflict_stop_message(&error)
-                        .unwrap_or_else(|| format!("{} failed: {}", label, error)),
-                ),
+                Err(error) => {
+                    let stopped = self.conflict_stop_message(&error);
+                    if stopped.is_some() {
+                        self.open_first_conflict_now();
+                    }
+                    Some(stopped.unwrap_or_else(|| format!("{} failed: {}", label, error)))
+                }
             };
             self.status_after_refresh = status;
             self.refresh_after_git_action();
@@ -8813,12 +8855,18 @@ impl eframe::App for CtrlGitApp {
                         self.inspector_state.conflict_editor.as_mut(),
                     ) {
                         let mut close_conflict = false;
+                        let conflicts = self.repo_state.as_ref().map_or(&[][..], |repo| repo.working.conflicts.as_slice());
+                        editor.file_position = conflicts
+                            .iter()
+                            .position(|conflict| conflict.path == editor.path)
+                            .map(|position| (position, conflicts.len()));
                         let conflict_action = render_conflict_merge(ui, editor);
 
                         match conflict_action {
                             Some(ConflictMergeAction::OpenExternal) => {
                                 self.launch_merge_tool(ui.ctx(), file.path.clone());
                             }
+                            Some(ConflictMergeAction::StepFile(forward)) => self.step_inspector_file(forward),
                             Some(ConflictMergeAction::Close) => close_conflict = true,
                             Some(ConflictMergeAction::UseSide(side)) => {
                                 let use_current = side == Side::Current;
@@ -14116,6 +14164,7 @@ mod tests {
 
 mod compare_view;
 pub mod reflog_view;
+mod repo_view;
 pub use reflog_view::ReflogState;
 #[cfg(test)]
 mod e2e_tests;

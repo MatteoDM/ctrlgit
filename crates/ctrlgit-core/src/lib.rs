@@ -4,6 +4,7 @@ pub mod askpass;
 pub mod avatars;
 pub mod bisect;
 pub mod config;
+pub mod conflict_text;
 pub mod credential_cache;
 pub mod encoding;
 pub mod error;

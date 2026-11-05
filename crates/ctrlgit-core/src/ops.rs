@@ -1038,6 +1038,9 @@ pub struct ConflictVersions {
     pub incoming: Option<String>,
     pub working: Option<String>,
     pub working_error: Option<String>,
+    /// The conflicts of `working` with each side whole (see `conflict_text`), when they could
+    /// be worked out.
+    pub whole_conflicts: Option<Vec<crate::conflict_text::ConflictPiece>>,
 }
 
 /// Labels for the two merge sides, e.g. `Commit 9b67bc on dev`.
@@ -1818,6 +1821,7 @@ fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
             working_error: is_gitlink.then(|| {
                 "The working-tree entry is a submodule; choose one of its commits.".into()
             }),
+            whole_conflicts: None,
         });
     }
     let working_result = if is_gitlink {
@@ -1862,12 +1866,21 @@ fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
         }
     };
 
+    let (base, current, incoming) = (stage_content(1)?, stage_content(2)?, stage_content(3)?);
+    // Both sides must exist; a file both added has no base.
+    let whole_conflicts = match (working_result.0.as_deref(), current.as_deref(), incoming.as_deref()) {
+        (Some(working), Some(current), Some(incoming)) if working.contains("<<<<<<<") => {
+            crate::conflict_text::widen_conflicts(working, base.as_deref().unwrap_or_default(), current, incoming)
+        }
+        _ => None,
+    };
     Ok(ConflictVersions {
-        base: stage_content(1)?,
-        current: stage_content(2)?,
-        incoming: stage_content(3)?,
+        base,
+        current,
+        incoming,
         working: working_result.0,
         working_error: working_result.1,
+        whole_conflicts,
     })
 }
 

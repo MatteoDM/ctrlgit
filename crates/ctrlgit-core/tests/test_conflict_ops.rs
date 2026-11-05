@@ -1,3 +1,4 @@
+use ctrlgit_core::conflict_text::{ConflictPiece, parse_conflict_pieces, widen_conflicts};
 use ctrlgit_core::git::parse::detect_submodules;
 use ctrlgit_core::ops::{
     get_conflict_versions, get_merge_side_labels, get_unresolved_conflict_paths,
@@ -870,4 +871,206 @@ fn test_am_conflict_detection_abort_and_continue() {
     let last_msg = git(path, &["log", "-1", "--format=%B"]);
     assert!(last_msg.contains("add feature (resolved)"));
     assert_eq!(std::fs::read_to_string(path.join("file.txt")).unwrap(), "resolved content\n");
+}
+
+/// A merge of `current` and `incoming` (`None`: the file is added by both), stopped at its
+/// conflict in `a.txt`.
+fn merge_of(base: Option<&str>, current: &str, incoming: &str, config: &[(&str, &str)]) -> TestRepo {
+    let repo = TestRepo::new();
+    let root = repo.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "user.name", "CtrlGit Test"]);
+    git(root, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(root, &["config", "core.autocrlf", "false"]);
+    for (key, value) in config {
+        git(root, &["config", key, value]);
+    }
+    std::fs::write(root.join("seed.txt"), "seed\n").expect("write seed");
+    if let Some(base) = base {
+        std::fs::write(root.join("a.txt"), base).expect("write base");
+    }
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "base"]);
+    git(root, &["checkout", "-qb", "incoming"]);
+    std::fs::write(root.join("a.txt"), incoming).expect("write incoming");
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "incoming"]);
+    git(root, &["checkout", "-q", "main"]);
+    std::fs::write(root.join("a.txt"), current).expect("write current");
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "current"]);
+    let merge = Command::new("git").args(["merge", "incoming"]).current_dir(root).output().expect("start git");
+    assert!(!merge.status.success(), "the merge stops at a conflict");
+    repo
+}
+
+fn whole_sides(repo: &TestRepo) -> Vec<(String, String)> {
+    let root = repo.path().to_str().expect("UTF-8 path");
+    get_conflict_versions(root, "a.txt")
+        .expect("read conflict versions")
+        .whole_conflicts
+        .expect("the conflicts with each side whole")
+        .into_iter()
+        .filter_map(|piece| match piece {
+            ConflictPiece::Conflict { current, incoming, .. } => Some((current.concat(), incoming.concat())),
+            ConflictPiece::Context(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_long_shared_stretch_does_not_split_two_functions_added_together() {
+    let shared = "    let a = 1;\n    let b = 2;\n    let c = 3;\n    let d = 4;\n    let e = 5;\n";
+    let current = format!("top\nfn current() {{\n{shared}    current();\n}}\n");
+    let incoming = format!("top\nfn incoming() {{\n{shared}    incoming();\n}}\n");
+    let repo = merge_of(Some("top\n"), &current, &incoming, &[]);
+    let written = std::fs::read_to_string(repo.path().join("a.txt")).expect("read the conflict");
+    assert_eq!(written.matches("<<<<<<<").count(), 2, "git splits them around what they share: {written}");
+    assert_eq!(
+        whole_sides(&repo),
+        vec![(current["top\n".len()..].to_string(), incoming["top\n".len()..].to_string())]
+    );
+}
+
+#[test]
+fn a_file_added_by_both_sides_is_one_conflict_of_both_files() {
+    let repo = merge_of(None, "same\nours\nend\n", "same\ntheirs\nend\n", &[]);
+    assert_eq!(whole_sides(&repo), vec![("same\nours\nend\n".to_string(), "same\ntheirs\nend\n".to_string())]);
+}
+
+#[test]
+fn whole_conflicts_do_not_depend_on_the_conflict_style_configured() {
+    let repo = merge_of(
+        Some("top\nmiddle\n"),
+        "top\nmiddle\nours\nend\n",
+        "top\nmiddle\ntheirs\nend\n",
+        &[("merge.conflictStyle", "zdiff3")],
+    );
+    assert_eq!(whole_sides(&repo), vec![("ours\nend\n".to_string(), "theirs\nend\n".to_string())]);
+}
+
+#[test]
+fn parts_git_merged_by_itself_stay_merged_around_a_whole_conflict() {
+    let base = "1\n2\n3\n4\n5\n6\n7\n8\n";
+    let repo = merge_of(Some(base), "1 ours\n2\n3\n4\n5\n6\n7\n8\nours\nend\n", "1\n2\n3\n4\n5\n6\n7\n8 theirs\ntheirs\nend\n", &[]);
+    let root = repo.path().to_str().expect("UTF-8 path");
+    let versions = get_conflict_versions(root, "a.txt").expect("read conflict versions");
+    let pieces = versions.whole_conflicts.expect("the conflicts with each side whole");
+    assert_eq!(pieces[0], ConflictPiece::Context("1 ours\n2\n3\n4\n5\n6\n7\n".to_string()));
+}
+
+#[test]
+fn a_file_edited_after_git_wrote_its_conflict_keeps_what_was_edited() {
+    let repo = merge_of(Some("top\n"), "top\nours\nend\n", "top\ntheirs\nend\n", &[]);
+    let file = repo.path().join("a.txt");
+    let written = std::fs::read_to_string(&file).expect("read the conflict");
+    std::fs::write(&file, written.replace("top\n", "edited top\n")).expect("edit the file");
+    let root = repo.path().to_str().expect("UTF-8 path");
+    let versions = get_conflict_versions(root, "a.txt").expect("read conflict versions");
+    assert_eq!(versions.whole_conflicts, None, "the working tree wins");
+}
+
+#[test]
+fn crlf_in_the_working_tree_is_kept_in_whole_conflicts() {
+    let repo = merge_of(Some("top\n"), "top\nours\nend\n", "top\ntheirs\nend\n", &[]);
+    let file = repo.path().join("a.txt");
+    let written = std::fs::read_to_string(&file).expect("read the conflict");
+    std::fs::write(&file, written.replace('\n', "\r\n")).expect("write CRLF");
+    assert_eq!(whole_sides(&repo), vec![("ours\r\nend\r\n".to_string(), "theirs\r\nend\r\n".to_string())]);
+}
+
+/// A small pseudo-random generator: the same cases on every run and every platform.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.0 >> 33) as usize) % limit.max(1)
+    }
+
+    fn file(&mut self, lines: usize) -> Vec<String> {
+        (0..lines).map(|_| format!("line {}\n", self.below(6))).collect()
+    }
+
+    fn edited(&mut self, base: &[String]) -> Vec<String> {
+        let mut lines = base.to_vec();
+        for _ in 0..=self.below(4) {
+            let at = self.below(lines.len() + 1);
+            match self.below(3) {
+                0 => lines.insert(at, format!("new {}\n", self.below(3))),
+                1 if at < lines.len() => {
+                    lines.remove(at);
+                }
+                _ if at < lines.len() => lines[at] = format!("changed {}\n", self.below(3)),
+                _ => lines.push("last\n".to_string()),
+            }
+        }
+        lines
+    }
+}
+
+fn merge_file(dir: &Path, extra: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(["merge-file", "-p", "--diff-algorithm=histogram"])
+        .args(extra)
+        .args(["current", "base", "incoming"])
+        .current_dir(dir)
+        .output()
+        .expect("start git");
+    assert!(output.status.code().is_some_and(|code| (0..128).contains(&code)), "git merge-file failed");
+    String::from_utf8(output.stdout).expect("UTF-8 output")
+}
+
+fn sides(pieces: &[ConflictPiece]) -> (String, String) {
+    let mut sides = (String::new(), String::new());
+    for piece in pieces {
+        match piece {
+            ConflictPiece::Context(text) => {
+                sides.0.push_str(text);
+                sides.1.push_str(text);
+            }
+            ConflictPiece::Conflict { current, incoming, .. } => {
+                sides.0.push_str(&current.concat());
+                sides.1.push_str(&incoming.concat());
+            }
+        }
+    }
+    sides
+}
+
+/// Against git itself, on lines that repeat far more than code does, where two histogram
+/// diffs can see different changes: `widen_conflicts` then gives up and git's text stands.
+/// What it does give is always the same merge as git's.
+#[test]
+fn whole_conflicts_agree_with_git_on_random_merges() {
+    let repo = TestRepo::new();
+    let dir = repo.path();
+    let mut random = Random(0x5eed);
+    let (mut conflicted, mut same_as_git, mut gave_up) = (0, 0, 0);
+    for _ in 0..600 {
+        let lines = 4 + random.below(30);
+        let base = random.file(lines);
+        let (current, incoming) = (random.edited(&base), random.edited(&base));
+        let (base, current, incoming) = (base.concat(), current.concat(), incoming.concat());
+        for (name, text) in [("base", &base), ("current", &current), ("incoming", &incoming)] {
+            std::fs::write(dir.join(name), text).expect("write a version");
+        }
+        let written = merge_file(dir, &[]);
+        if !written.contains("<<<<<<<") {
+            continue;
+        }
+        conflicted += 1;
+        let Some(pieces) = widen_conflicts(&written, &base, &current, &incoming) else {
+            gave_up += 1;
+            continue;
+        };
+        assert_eq!(sides(&pieces), sides(&parse_conflict_pieces(&written)), "base {base:?}\nA {current:?}\nB {incoming:?}");
+        let diff3 = parse_conflict_pieces(&merge_file(dir, &["--diff3"]));
+        if pieces == diff3 {
+            same_as_git += 1;
+        }
+    }
+    let summary = format!("{conflicted} conflicted, {same_as_git} as git merge-file --diff3, {gave_up} left to git");
+    assert!(conflicted > 200, "the cases are worth something: {summary}");
+    assert!(same_as_git * 10 >= conflicted * 9, "{summary}");
 }

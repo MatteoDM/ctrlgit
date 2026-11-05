@@ -1,5 +1,6 @@
 use crate::theme::*;
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Stroke, Ui, Vec2, vec2};
+pub use ctrlgit_core::conflict_text::{ConflictPiece, parse_conflict_pieces};
 use ctrlgit_core::ops::ConflictVersions;
 use ctrlgit_core::text_diff::{LineHunk, line_hunks};
 use std::borrow::Cow;
@@ -27,16 +28,6 @@ const CELL_GAP: f32 = 8.0;
 const HEADER_HEIGHT: f32 = 30.0;
 const FRAME_MARGIN: i8 = 4;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConflictPiece {
-    Context(String),
-    Conflict {
-        current: Vec<String>,
-        base: Vec<String>,
-        incoming: Vec<String>,
-    },
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Current,
@@ -48,6 +39,14 @@ pub enum Side {
 pub struct LineRef {
     pub side: Side,
     pub index: usize,
+}
+
+/// How much of a conflict's side is in the output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    Nothing,
+    Partly,
+    All,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -76,6 +75,8 @@ pub struct ConflictEditorState {
     pub external_tool: Option<String>,
     /// Set while the external merge tool is open on this file.
     pub external_running: bool,
+    /// This file's place among the conflicted ones and how many there are.
+    pub file_position: Option<(usize, usize)>,
     pending_pane_y: Option<f32>,
     /// Output lines `(first, count, frames left)` to centre. The request is repeated for a few
     /// frames: on the first one the scroll area does not know the content height yet and would
@@ -94,8 +95,12 @@ pub struct ConflictEditorState {
     conflict_pieces: Vec<usize>,
     rows: Arc<[AlignedRow]>,
     longest_line: usize,
+    /// Per conflict, its lines side by side.
+    blocks: Vec<Vec<BlockRow>>,
     /// Per conflict and side (A, B), whether each line is picked: `choices` as a lookup.
     chosen: Vec<[Vec<bool>; 2]>,
+    /// Per conflict, the one-click resolution its picks amount to.
+    combined: Vec<bool>,
     /// Bumped whenever the selections change; with the text it was built from, it tells
     /// whether `layout` is still the output's.
     selections_version: u64,
@@ -109,14 +114,16 @@ pub enum ConflictMergeAction {
     OpenExternal,
     Close,
     UseSide(Side),
+    /// Go to the next conflicted file, or the previous one.
+    StepFile(bool),
 }
 
 impl ConflictEditorState {
     pub fn new(path: String, versions: ConflictVersions) -> Self {
         let mut pieces = versions
-            .working
-            .as_deref()
-            .map(parse_conflict_pieces)
+            .whole_conflicts
+            .clone()
+            .or_else(|| versions.working.as_deref().map(parse_conflict_pieces))
             .unwrap_or_default();
         let has_text_conflict = pieces
             .iter()
@@ -165,6 +172,7 @@ impl ConflictEditorState {
             incoming_label: "Incoming (theirs)".to_string(),
             external_tool: None,
             external_running: false,
+            file_position: None,
             pending_pane_y: None,
             pending_output_lines: None,
             needs_pane_sync: None,
@@ -175,7 +183,9 @@ impl ConflictEditorState {
             conflict_pieces: Vec::new(),
             rows: Arc::from(Vec::new()),
             longest_line: 0,
+            blocks: Vec::new(),
             chosen: Vec::new(),
+            combined: Vec::new(),
             selections_version: 0,
             layout: OutputLayout::default(),
             layout_key: None,
@@ -186,6 +196,14 @@ impl ConflictEditorState {
             .enumerate()
             .filter(|(_, piece)| matches!(piece, ConflictPiece::Conflict { .. }))
             .map(|(index, _)| index)
+            .collect();
+        state.blocks = state
+            .pieces
+            .iter()
+            .filter_map(|piece| match piece {
+                ConflictPiece::Conflict { current, incoming, .. } => Some(align_block(current, incoming)),
+                ConflictPiece::Context(_) => None,
+            })
             .collect();
         let rows = aligned_rows(&state);
         state.longest_line = rows
@@ -320,27 +338,130 @@ impl ConflictEditorState {
             .unwrap_or(false)
     }
 
-    /// An empty side is represented by its placeholder row, selectable as index 0.
-    fn side_fully_chosen(&self, conflict: usize, side: Side) -> bool {
-        self.chosen
-            .get(conflict)
-            .is_some_and(|sides| sides[side_slot(side)].iter().all(|picked| *picked))
+    /// How much of `side` is in the output for `conflict`. An empty side counts through its
+    /// placeholder row, selectable as index 0.
+    fn taken(&self, conflict: usize, side: Side) -> Taken {
+        let picked = self.chosen.get(conflict).map_or(&[][..], |sides| &sides[side_slot(side)]);
+        match (picked.iter().any(|line| *line), picked.iter().all(|line| *line)) {
+            (false, _) => Taken::Nothing,
+            (true, true) => Taken::All,
+            (true, false) => Taken::Partly,
+        }
     }
 
-    fn side_all_chosen(&self, side: Side) -> bool {
-        self.conflict_count() > 0
-            && (0..self.conflict_count()).all(|conflict| self.side_fully_chosen(conflict, side))
+    /// How much of `side` is in the output across the conflicts not `locked`: what the tick in
+    /// a pane's title shows.
+    fn taken_everywhere(&self, side: Side, locked: &[bool]) -> Taken {
+        let (mut any, mut all) = (false, true);
+        for conflict in unlocked(self.conflict_count(), locked) {
+            let taken = self.taken(conflict, side);
+            any |= taken != Taken::Nothing;
+            all &= taken == Taken::All;
+        }
+        match (any, all) {
+            (false, _) => Taken::Nothing,
+            (true, true) => Taken::All,
+            (true, false) => Taken::Partly,
+        }
     }
 
-    fn choose_side(&mut self, active: usize, side: Side) {
-        if self.is_locked(active) {
+    /// Whether `side` comes first in the output, with both sides in it for `conflict`.
+    fn goes_first(&self, conflict: usize, side: Side) -> Option<bool> {
+        let choices = self.choices.get(conflict)?;
+        let first = choices.first()?.side;
+        choices.iter().any(|choice| choice.side != first).then_some(first == side)
+    }
+
+    /// The lines `conflict` has on both sides alike.
+    fn shared_lines(&self, conflict: usize) -> usize {
+        self.blocks.get(conflict).map_or(0, |rows| rows.iter().filter(|row| row.shared).count())
+    }
+
+    /// Whether `side` comes first in every conflict not `locked`, if they all agree.
+    fn order_everywhere(&self, side: Side, locked: &[bool]) -> Option<bool> {
+        let mut orders = unlocked(self.conflict_count(), locked).map(|conflict| self.goes_first(conflict, side));
+        let first = orders.next()??;
+        orders.all(|order| order == Some(first)).then_some(first)
+    }
+
+    /// All of `side` in `conflict`. An empty side counts through its placeholder row.
+    fn whole_side(&self, conflict: usize, side: Side) -> Vec<LineRef> {
+        let count = self.side_lines(conflict, side).len().max(1);
+        (0..count).map(|index| LineRef { side, index }).collect()
+    }
+
+    /// A's and B's changes in `conflict`, the lines both sides have only once.
+    fn combined_lines(&self, conflict: usize) -> Vec<LineRef> {
+        let mut lines = Vec::new();
+        let mut incoming_run = Vec::new();
+        for row in self.blocks.get(conflict).map_or(&[][..], Vec::as_slice) {
+            if row.shared {
+                lines.append(&mut incoming_run);
+            }
+            if let Some(index) = row.current {
+                lines.push(LineRef { side: Side::Current, index });
+            }
+            if let (Some(index), false) = (row.incoming, row.shared) {
+                incoming_run.push(LineRef { side: Side::Incoming, index });
+            }
+        }
+        lines.append(&mut incoming_run);
+        lines
+    }
+
+    /// Resolves `conflict` with [`Self::combined_lines`].
+    fn combine(&mut self, conflict: usize) {
+        if conflict >= self.conflict_count() || self.is_locked(conflict) {
             return;
         }
-        self.pick_side(active, side);
+        self.choices[conflict] = self.combined_lines(conflict);
+        self.completed[conflict] = true;
+        self.delete_on_resolution = None;
         self.apply_selections();
     }
 
-    /// [`Self::choose_side`] without rebuilding the output, for picks made many at a time.
+    /// Puts all of `side` in the output of `conflict`, after what is there, or takes it out.
+    /// Does not rebuild the output, for ticks that change many conflicts at a time.
+    fn set_side(&mut self, conflict: usize, side: Side, take: bool) {
+        let lines = self.whole_side(conflict, side);
+        let choices = &mut self.choices[conflict];
+        choices.retain(|choice| choice.side != side);
+        if take {
+            choices.extend(lines);
+        }
+        self.completed[conflict] = false;
+        self.delete_on_resolution = None;
+        // One whole side left of a deleted file decides between keeping it and deleting it.
+        let only_side = self.choices[conflict].first().map(|choice| choice.side);
+        if let Some(only) = only_side.filter(|only| self.synthetic_conflict && self.choices[conflict].iter().all(|choice| choice.side == *only)) {
+            self.pick_side(conflict, only);
+        }
+    }
+
+    /// The tick of a whole side of `conflict`: ticking A and then B keeps both, in that order.
+    /// Ticked again, the side leaves the output.
+    fn toggle_block(&mut self, conflict: usize, side: Side) {
+        if conflict >= self.conflict_count() || self.is_locked(conflict) {
+            return;
+        }
+        self.set_side(conflict, side, self.taken(conflict, side) != Taken::All);
+        self.apply_selections();
+    }
+
+    /// The tick in a pane's title: [`Self::toggle_block`] for every conflict of the file, except
+    /// those edited by hand. Conflicts that already have the whole side keep their order.
+    fn toggle_side(&mut self, side: Side) {
+        let locked = self.current_layout().edited.clone();
+        let take = self.taken_everywhere(side, &locked) != Taken::All;
+        for conflict in unlocked(self.conflict_count(), &locked) {
+            if !take || self.taken(conflict, side) != Taken::All {
+                self.set_side(conflict, side, take);
+            }
+        }
+        self.apply_selections();
+    }
+
+    /// Resolves `conflict` with `side` alone. Does not rebuild the output.
     fn pick_side(&mut self, active: usize, side: Side) {
         if active >= self.conflict_count() {
             return;
@@ -357,17 +478,6 @@ impl ConflictEditorState {
         } else {
             None
         };
-    }
-
-    /// Picks `side` for every conflict, except those whose lines were edited by hand.
-    fn choose_side_everywhere(&mut self, side: Side) {
-        let locked = self.current_layout().edited.clone();
-        for conflict in 0..self.conflict_count() {
-            if !locked.get(conflict).copied().unwrap_or(false) {
-                self.pick_side(conflict, side);
-            }
-        }
-        self.apply_selections();
     }
 
     fn toggle_line(&mut self, conflict: usize, line: LineRef) {
@@ -421,7 +531,7 @@ impl ConflictEditorState {
             })
             .filter(|(index, _)| !self.is_resolved(*index))
             .collect();
-        // The same as clicking "Take all" on that side, empty sides included.
+        // The same as ticking that side alone, empty sides included.
         for &(index, side) in &picks {
             self.pick_side(index, side);
         }
@@ -456,7 +566,14 @@ impl ConflictEditorState {
                 sides
             })
             .collect();
+        self.combined = (0..self.conflict_count()).map(|conflict| self.is_combined(conflict)).collect();
         self.selections_version += 1;
+    }
+
+    /// Whether the picks of `conflict` are what [`Self::combine`] makes of it.
+    fn is_combined(&self, conflict: usize) -> bool {
+        self.shared_lines(conflict) > 0
+            && self.choices.get(conflict).is_some_and(|choices| *choices == self.combined_lines(conflict))
     }
 
     /// Brings the output up to date after the selections changed. Text typed by hand stays: the
@@ -524,76 +641,6 @@ fn has_conflict_markers(text: &str) -> bool {
     })
 }
 
-pub fn parse_conflict_pieces(text: &str) -> Vec<ConflictPiece> {
-    let mut pieces = Vec::new();
-    let mut context = String::new();
-    let mut current = Vec::new();
-    let mut base = Vec::new();
-    let mut incoming = Vec::new();
-    let mut side = None;
-    let mut has_base = false;
-
-    for line in text.split_inclusive('\n') {
-        let marker = line.trim_end_matches(['\r', '\n']);
-        if side.is_none() && marker.starts_with("<<<<<<<") {
-            if !context.is_empty() {
-                pieces.push(ConflictPiece::Context(std::mem::take(&mut context)));
-            }
-            side = Some(0_u8);
-            has_base = false;
-        } else if side == Some(0) && marker.starts_with("|||||||") {
-            side = Some(1);
-            has_base = true;
-        } else if side.is_some() && marker == "=======" {
-            side = Some(2);
-        } else if side == Some(2) && marker.starts_with(">>>>>>>") {
-            pieces.push(ConflictPiece::Conflict {
-                current: std::mem::take(&mut current),
-                base: if has_base {
-                    std::mem::take(&mut base)
-                } else {
-                    Vec::new()
-                },
-                incoming: std::mem::take(&mut incoming),
-            });
-            side = None;
-            has_base = false;
-        } else if let Some(active_side) = side {
-            match active_side {
-                0 => current.push(line.to_string()),
-                1 => base.push(line.to_string()),
-                _ => incoming.push(line.to_string()),
-            }
-        } else {
-            context.push_str(line);
-        }
-    }
-
-    if side.is_some() {
-        context.push_str("<<<<<<< ");
-        for line in current {
-            context.push_str(&line);
-        }
-        if has_base {
-            context.push_str("||||||| \n");
-            for line in base {
-                context.push_str(&line);
-            }
-        }
-        context.push_str("=======\n");
-        for line in incoming {
-            context.push_str(&line);
-        }
-        if !context.is_empty() {
-            pieces.push(ConflictPiece::Context(context));
-        }
-    } else if !context.is_empty() {
-        pieces.push(ConflictPiece::Context(context));
-    }
-
-    pieces
-}
-
 fn split_lines(text: Option<&str>) -> Vec<String> {
     text.unwrap_or_default()
         .split_inclusive('\n')
@@ -607,8 +654,9 @@ struct PaneLine {
     text: String,
     number: usize,
     index_in_conflict: usize,
-    block_start: bool,
     placeholder: bool,
+    /// The other side has this line too, on the same row.
+    shared: bool,
 }
 
 /// One row shared by both panes. Inside a conflict the shorter side gets empty
@@ -616,8 +664,49 @@ struct PaneLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AlignedRow {
     conflict: Option<usize>,
+    /// The row above a conflict's lines, with the tick of the whole side.
+    header: bool,
     current: Option<PaneLine>,
     incoming: Option<PaneLine>,
+}
+
+/// One row of a conflict: a line of each side, by its position in that side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BlockRow {
+    current: Option<usize>,
+    incoming: Option<usize>,
+    /// Both lines are the same.
+    shared: bool,
+}
+
+/// The lines of a conflict's two sides, side by side: the lines they have alike on one row, so
+/// what differs stands out.
+fn align_block(current: &[String], incoming: &[String]) -> Vec<BlockRow> {
+    let shared = |a, b| BlockRow { current: Some(a), incoming: Some(b), shared: true };
+    let mut rows = Vec::new();
+    let (mut a, mut b) = (0, 0);
+    for hunk in line_hunks(&current.concat(), &incoming.concat()) {
+        while a < hunk.before.start {
+            rows.push(shared(a, b));
+            a += 1;
+            b += 1;
+        }
+        for offset in 0..hunk.before.len().max(hunk.after.len()) {
+            rows.push(BlockRow {
+                current: (offset < hunk.before.len()).then(|| hunk.before.start + offset),
+                incoming: (offset < hunk.after.len()).then(|| hunk.after.start + offset),
+                shared: false,
+            });
+        }
+        a = hunk.before.end;
+        b = hunk.after.end;
+    }
+    while a < current.len() {
+        rows.push(shared(a, b));
+        a += 1;
+        b += 1;
+    }
+    rows
 }
 
 fn aligned_rows(state: &ConflictEditorState) -> Vec<AlignedRow> {
@@ -631,75 +720,64 @@ fn aligned_rows(state: &ConflictEditorState) -> Vec<AlignedRow> {
                 for line in text.split_inclusive('\n') {
                     current_number += 1;
                     incoming_number += 1;
+                    let pane_line = |number| PaneLine {
+                        text: line.to_string(),
+                        number,
+                        index_in_conflict: 0,
+                        placeholder: false,
+                        shared: false,
+                    };
                     rows.push(AlignedRow {
                         conflict: None,
-                        current: Some(PaneLine {
-                            text: line.to_string(),
-                            number: current_number,
-                            index_in_conflict: 0,
-                            block_start: false,
-                            placeholder: false,
-                        }),
-                        incoming: Some(PaneLine {
-                            text: line.to_string(),
-                            number: incoming_number,
-                            index_in_conflict: 0,
-                            block_start: false,
-                            placeholder: false,
-                        }),
+                        header: false,
+                        current: Some(pane_line(current_number)),
+                        incoming: Some(pane_line(incoming_number)),
                     });
                 }
             }
             ConflictPiece::Conflict {
                 current, incoming, ..
             } => {
-                let height = current.len().max(incoming.len()).max(1);
-                for index in 0..height {
-                    let block_start = index == 0;
-                    let current_line = match current.get(index) {
-                        Some(text) => {
-                            current_number += 1;
-                            Some(PaneLine {
-                                text: text.clone(),
-                                number: current_number,
-                                index_in_conflict: index,
-                                block_start,
-                                placeholder: false,
-                            })
+                let conflict = Some(conflict_index);
+                rows.push(AlignedRow { conflict, header: true, current: None, incoming: None });
+                let side_line = |lines: &[String], index: Option<usize>, number: &mut usize, shared: bool| {
+                    index.map(|index| {
+                        *number += 1;
+                        PaneLine {
+                            text: lines[index].clone(),
+                            number: *number,
+                            index_in_conflict: index,
+                            placeholder: false,
+                            shared,
                         }
-                        None if block_start => Some(PaneLine {
-                            text: String::new(),
-                            number: 0,
-                            index_in_conflict: 0,
-                            block_start,
-                            placeholder: true,
-                        }),
-                        None => None,
-                    };
-                    let incoming_line = match incoming.get(index) {
-                        Some(text) => {
-                            incoming_number += 1;
-                            Some(PaneLine {
-                                text: text.clone(),
-                                number: incoming_number,
-                                index_in_conflict: index,
-                                block_start,
-                                placeholder: false,
-                            })
-                        }
-                        None if block_start => Some(PaneLine {
-                            text: String::new(),
-                            number: 0,
-                            index_in_conflict: 0,
-                            block_start,
-                            placeholder: true,
-                        }),
-                        None => None,
-                    };
+                    })
+                };
+                // A side with no lines at all still gets a row to pick it by.
+                let placeholder = |lines: &[String], first: bool| {
+                    (lines.is_empty() && first).then(|| PaneLine {
+                        text: String::new(),
+                        number: 0,
+                        index_in_conflict: 0,
+                        placeholder: true,
+                        shared: false,
+                    })
+                };
+                for (row, block) in state.blocks[conflict_index].iter().enumerate() {
                     rows.push(AlignedRow {
-                        conflict: Some(conflict_index),
-                        current: current_line,
-                        incoming: incoming_line,
+                        conflict,
+                        header: false,
+                        current: side_line(current, block.current, &mut current_number, block.shared)
+                            .or_else(|| placeholder(current, row == 0)),
+                        incoming: side_line(incoming, block.incoming, &mut incoming_number, block.shared)
+                            .or_else(|| placeholder(incoming, row == 0)),
+                    });
+                }
+                if state.blocks[conflict_index].is_empty() {
+                    rows.push(AlignedRow {
+                        conflict,
+                        header: false,
+                        current: placeholder(current, true),
+                        incoming: placeholder(incoming, true),
                     });
                 }
                 conflict_index += 1;
@@ -776,6 +854,14 @@ fn output_rows(state: &ConflictEditorState) -> (Vec<OutputRow>, Vec<Range<usize>
                 ranges.push(start..rows.len());
                 conflict_index += 1;
             }
+        }
+    }
+    // A side ending the file may have no final newline; another line after it would join it.
+    let eol = if rows.iter().any(|row| row.text.ends_with("\r\n")) { "\r\n" } else { "\n" };
+    let last = rows.len().saturating_sub(1);
+    for row in &mut rows[..last] {
+        if !row.text.ends_with('\n') {
+            row.text.push_str(eol);
         }
     }
     (rows, ranges)
@@ -894,7 +980,8 @@ fn output_layout(state: &ConflictEditorState) -> OutputLayout {
 #[derive(Default)]
 struct PaneEvents {
     toggle_line: Option<(usize, LineRef)>,
-    take_all: Option<Side>,
+    toggle_block: Option<(usize, Side)>,
+    toggle_side: Option<Side>,
 }
 
 struct PaneSpec<'a> {
@@ -912,7 +999,7 @@ struct PaneSpec<'a> {
     apply_x: Option<f32>,
 }
 
-/// A filled button in the style of the merge tool's toolbar ("Take all", "A only", ...).
+/// A filled button in the style of the merge tool's toolbar ("Combine", "Save and mark resolved").
 fn tool_button(ui: &mut Ui, text: &str, fill: Color32, enabled: bool) -> egui::Response {
     let text_color = text_on(fill);
     ui.add_enabled(
@@ -924,7 +1011,7 @@ fn tool_button(ui: &mut Ui, text: &str, fill: Color32, enabled: bool) -> egui::R
 }
 
 /// The boxed side letter of the pane headers and the output gutter.
-fn side_letter(ui: &mut Ui, letter: &str, color: Color32) {
+fn side_letter(ui: &mut Ui, letter: &str, color: Color32) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
     ui.painter().rect_stroke(
         rect,
@@ -939,6 +1026,7 @@ fn side_letter(ui: &mut Ui, letter: &str, color: Color32) {
         FontId::proportional(15.0),
         color,
     );
+    rect
 }
 
 pub fn render_conflict_merge(
@@ -1013,8 +1101,13 @@ pub fn render_conflict_merge(
             state.last_scrolled_conflict = Some(conflict);
             state.toggle_line(conflict, line);
         }
-        if let Some(side) = events.take_all {
-            state.choose_side_everywhere(side);
+        if let Some((conflict, side)) = events.toggle_block {
+            state.active_conflict = conflict;
+            state.last_scrolled_conflict = Some(conflict);
+            state.toggle_block(conflict, side);
+        }
+        if let Some(side) = events.toggle_side {
+            state.toggle_side(side);
         }
 
         ui.add_space(6.0);
@@ -1064,7 +1157,7 @@ pub fn render_conflict_merge(
 /// File name, conflict count and the file-level actions, like the merge tool's title bar.
 fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<ConflictMergeAction>) {
     let count = state.conflict_count();
-    crate::fit::row_with_trailing(
+    let step = crate::fit::row_with_trailing(
         ui,
         "merge_tool_header",
         180.0,
@@ -1109,6 +1202,17 @@ fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<C
             }
         },
         |ui| {
+            let mut step = None;
+            if let Some((position, files)) = state.file_position.filter(|(_, files)| *files > 1) {
+                step = crate::toolbar::conflict_file_steps(ui, !state.has_unsaved_work());
+                ui.label(egui::RichText::new(format!("file {} of {files}", position + 1)).color(conflict()))
+                    .on_hover_text(if state.has_unsaved_work() {
+                        "Save this file before going to another one: your picks are not saved"
+                    } else {
+                        "The conflicted files"
+                    });
+                ui.add_space(8.0);
+            }
             let (badge, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
             crate::icons::paint_file_status(ui.painter(), badge, "C");
             let count_text = (count > 0).then(|| {
@@ -1131,11 +1235,15 @@ fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<C
             if let Some(text) = count_text {
                 ui.label(egui::RichText::new(text).color(conflict()));
             }
+            step
         },
     );
+    if let Some(forward) = step {
+        *action = Some(ConflictMergeAction::StepFile(forward));
+    }
 }
 
-/// "Output", the conflict navigator and the per-conflict shortcuts.
+/// "Output" and the conflict navigator, with what ticks alone do not do.
 fn render_output_toolbar(ui: &mut Ui, state: &mut ConflictEditorState, selections_enabled: bool) {
     let total = state.conflict_count();
     let active = state.active_conflict;
@@ -1152,17 +1260,14 @@ fn render_output_toolbar(ui: &mut Ui, state: &mut ConflictEditorState, selection
             {
                 state.clear_conflict(active);
             }
-            if tool_button(ui, "B only", incoming_color(), selections_enabled)
-                .on_hover_text("Resolve this conflict with B's lines")
-                .clicked()
-            {
-                state.choose_side(active, Side::Incoming);
-            }
-            if tool_button(ui, "A only", current_color(), selections_enabled)
-                .on_hover_text("Resolve this conflict with A's lines")
-                .clicked()
-            {
-                state.choose_side(active, Side::Current);
+            if state.shared_lines(active) > 0 {
+                let label = if state.combined.get(active).copied().unwrap_or(false) { "✓ Combine" } else { "Combine" };
+                if tool_button(ui, label, purple(), selections_enabled)
+                    .on_hover_text("Keep the changes of both sides, with the lines they have alike only once")
+                    .clicked()
+                {
+                    state.combine(active);
+                }
             }
             ui.add_space(24.0);
             if let Some(forward) = crate::toolbar::arrow_steps(
@@ -1348,7 +1453,10 @@ fn render_pane(
                             spec.content_width,
                             spec.row_height,
                             egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| pane_cell(ui, state, spec, row.conflict, line, events),
+                            |ui| match row.conflict {
+                                Some(conflict) if row.header => block_header_cell(ui, state, spec, conflict, events),
+                                _ => pane_cell(ui, state, spec, row.conflict, line, events),
+                            },
                         );
                     }
                 });
@@ -1359,69 +1467,195 @@ fn render_pane(
     offset
 }
 
-/// "[A] Commit abc on main ........ Take all"
+/// "[✓] [A] 1st  Commit abc on main": the tick takes the whole side, as GitKraken has beside A and
+/// B. Tick one and then the other to keep both: the output follows the order of the ticks.
 fn render_pane_header(
     ui: &mut Ui,
     state: &ConflictEditorState,
     spec: &PaneSpec<'_>,
     events: &mut PaneEvents,
 ) {
-    let (letter, name) = match spec.side {
-        Side::Current => ("A", "A"),
-        Side::Incoming => ("B", "B"),
-    };
+    let letter = side_name(spec.side);
     fixed_cell(
         ui,
         ui.available_width(),
         HEADER_HEIGHT,
-        egui::Layout::right_to_left(egui::Align::Center),
+        egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            // "Take all" first, so the commit and branch get what is left and truncate.
-            let taken = state.side_all_chosen(spec.side);
-            let button = tool_button(
-                ui,
-                if taken { "✓ Taken" } else { "Take all" },
-                diff_add(),
-                !taken && spec.locked.iter().any(|locked| !locked),
+            let (cell, _) = ui.allocate_exact_size(vec2(SELECT_WIDTH, HEADER_HEIGHT), egui::Sense::hover());
+            ui.add_space(2.0);
+            let letter_rect = side_letter(ui, letter, spec.color);
+            let enabled = spec.locked.iter().any(|locked| !locked);
+            let taken = state.taken_everywhere(spec.side, spec.locked);
+            let response = ui.interact(
+                cell.union(letter_rect),
+                egui::Id::unique(("merge-side", side_slot(spec.side))),
+                if enabled { egui::Sense::click() } else { egui::Sense::hover() },
+            );
+            paint_check(ui, cell, taken, spec.color, enabled && response.hovered());
+            if enabled && response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let response = crate::icons::accessible(
+                response,
+                egui::Role::CheckBox,
+                Some(taken == Taken::All),
+                &format!("Take all of {letter}"),
             )
-            .on_hover_text(format!("Resolve every conflict with {name}'s lines"));
-            if button.clicked() {
-                events.take_all = Some(spec.side);
+            .on_hover_text(if !enabled {
+                "Every conflict was edited by hand in the output; discard the edits to pick lines again".to_string()
+            } else if taken == Taken::All {
+                format!("Remove all of {letter} from the output")
+            } else {
+                format!("Add all of {letter} to the output, after what is there. Tick A and B to keep both, in the order you tick them")
+            });
+            if response.clicked() {
+                events.toggle_side = Some(spec.side);
             }
             ui.add_space(6.0);
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                side_letter(ui, letter, spec.color);
-                ui.add_space(6.0);
-                // "Commit abc on main": the branch gets the side's colour, like a ref label.
-                let (commit, joiner, place) = match spec.label.rsplit_once(" on ") {
-                    Some((commit, place)) => (commit, "on", Some(place)),
-                    None => match spec.label.rsplit_once(" from ") {
-                        Some((commit, place)) => (commit, "from", Some(place)),
-                        None => (spec.label, "", None),
-                    },
-                };
-                // The commit keeps its full width if it can; the branch takes what is left,
-                // shortened, and is left out when not even a few characters would fit.
-                let body = egui::TextStyle::Body.resolve(ui.style());
-                let spacing = ui.spacing().item_spacing.x;
-                let commit_width = crate::fit::text_width(ui, commit, body.clone());
-                if commit_width > ui.available_width() {
-                    ui.add(egui::Label::new(egui::RichText::new(commit).color(text_primary())).truncate())
-                        .on_hover_text(spec.label);
-                } else {
-                    ui.label(egui::RichText::new(commit).color(text_primary())).on_hover_text(spec.label);
-                    if let Some(place) = place {
-                        let joiner_width = crate::fit::text_width(ui, joiner, body.clone()) + spacing;
-                        let room = ui.available_width() - joiner_width;
-                        if room >= 40.0 {
-                            ui.label(egui::RichText::new(joiner).color(Color32::GRAY));
-                            crate::fit::chip_within(ui, None, place, spec.color, body, ui.available_width());
-                        }
+            if taken == Taken::All
+                && let Some(first) = state.order_everywhere(spec.side, spec.locked)
+            {
+                ui.label(egui::RichText::new(if first { "1st" } else { "2nd" }).size(12.0).color(text_primary()));
+                ui.add_space(2.0);
+            }
+            // "Commit abc on main": the branch gets the side's colour, like a ref label.
+            let (commit, joiner, place) = match spec.label.rsplit_once(" on ") {
+                Some((commit, place)) => (commit, "on", Some(place)),
+                None => match spec.label.rsplit_once(" from ") {
+                    Some((commit, place)) => (commit, "from", Some(place)),
+                    None => (spec.label, "", None),
+                },
+            };
+            // The commit keeps its full width if it can; the branch takes what is left,
+            // shortened, and is left out when not even a few characters would fit.
+            let body = egui::TextStyle::Body.resolve(ui.style());
+            let spacing = ui.spacing().item_spacing.x;
+            let commit_width = crate::fit::text_width(ui, commit, body.clone());
+            if commit_width > ui.available_width() {
+                ui.add(egui::Label::new(egui::RichText::new(commit).color(text_primary())).truncate())
+                    .on_hover_text(spec.label);
+            } else {
+                ui.label(egui::RichText::new(commit).color(text_primary())).on_hover_text(spec.label);
+                if let Some(place) = place {
+                    let joiner_width = crate::fit::text_width(ui, joiner, body.clone()) + spacing;
+                    let room = ui.available_width() - joiner_width;
+                    if room >= 40.0 {
+                        ui.label(egui::RichText::new(joiner).color(Color32::GRAY));
+                        crate::fit::chip_within(ui, None, place, spec.color, body, ui.available_width());
                     }
                 }
-            });
+            }
         },
     );
+}
+
+/// A tick: an outline, filled green with a tick once taken, a dash when only some lines are.
+fn paint_check(ui: &Ui, cell: egui::Rect, taken: Taken, color: Color32, hovered: bool) {
+    let check = egui::Rect::from_center_size(cell.center(), vec2(14.0, 14.0));
+    if taken == Taken::Nothing {
+        ui.painter().rect_stroke(
+            check,
+            CornerRadius::same(3),
+            Stroke::new(1.2, if hovered { text_bright() } else { color.linear_multiply(0.9) }),
+            egui::epaint::StrokeKind::Inside,
+        );
+        return;
+    }
+    ui.painter().rect_filled(check, CornerRadius::same(3), diff_add());
+    ui.painter().text(
+        check.center(),
+        egui::Align2::CENTER_CENTER,
+        if taken == Taken::All { "✓" } else { "–" },
+        FontId::proportional(12.0),
+        text_on(diff_add()),
+    );
+}
+
+/// The band behind a conflict's rows and the side's colour along its left edge.
+fn paint_block_row(ui: &Ui, rect: egui::Rect, color: Color32, strength: f32) {
+    ui.painter().rect_filled(rect, CornerRadius::same(0), color.linear_multiply(strength));
+    let bar = egui::Rect::from_min_size(rect.min, vec2(ACCENT_BAR_WIDTH, rect.height()));
+    ui.painter().rect_filled(bar, CornerRadius::same(0), color);
+}
+
+/// The row above a conflict's lines: the tick of the whole side for this conflict alone. Ticking
+/// both sides keeps both, in the order they were ticked.
+fn block_header_cell(
+    ui: &mut Ui,
+    state: &ConflictEditorState,
+    spec: &PaneSpec<'_>,
+    conflict: usize,
+    events: &mut PaneEvents,
+) {
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let row_rect = ui.max_rect();
+    paint_block_row(ui, row_rect, spec.color, if conflict == spec.active { 0.34 } else { 0.18 });
+    let locked = spec.locked.get(conflict).copied().unwrap_or(false);
+    let response = ui.interact(
+        row_rect,
+        egui::Id::unique(("merge-block", side_slot(spec.side), conflict)),
+        if locked { egui::Sense::hover() } else { egui::Sense::click() },
+    );
+    ui.add_space(ACCENT_BAR_WIDTH + 2.0 + LINE_NUMBER_WIDTH);
+    let (cell, _) = ui.allocate_exact_size(vec2(SELECT_WIDTH, spec.row_height), egui::Sense::hover());
+    let taken = state.taken(conflict, spec.side);
+    paint_check(ui, cell, taken, spec.color, response.hovered());
+    ui.add_space(4.0);
+
+    let letter = side_name(spec.side);
+    let lines = state.side_lines(conflict, spec.side).len();
+    let mut text = format!(
+        "Conflict {}: {}",
+        conflict + 1,
+        match lines {
+            0 => "no lines".to_string(),
+            1 => "1 line".to_string(),
+            lines => format!("{lines} lines"),
+        }
+    );
+    let shared = state.shared_lines(conflict);
+    if shared > 0 {
+        text.push_str(&format!(", {shared} alike"));
+    }
+    match state.goes_first(conflict, spec.side) {
+        Some(true) => text.push_str("  ·  1st in the output"),
+        Some(false) => text.push_str("  ·  2nd in the output"),
+        None => {}
+    }
+    ui.add(egui::Label::new(egui::RichText::new(text).size(12.0).color(text_primary())).selectable(false).extend());
+
+    if response.hovered() && !locked {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let response = crate::icons::accessible(
+        response,
+        egui::Role::CheckBox,
+        Some(taken == Taken::All),
+        &format!("{letter} conflict {}", conflict + 1),
+    )
+    .on_hover_text(if locked {
+        "This conflict was edited by hand in the output; discard the edits to pick its lines again"
+    } else if taken == Taken::All {
+        "Remove all of this side from the output"
+    } else {
+        "Add all of this side to the output, after what is already there"
+    });
+    if response.clicked() {
+        events.toggle_block = Some((conflict, spec.side));
+    }
+}
+
+/// The conflicts out of `count` that `locked` leaves pickable.
+fn unlocked(count: usize, locked: &[bool]) -> impl Iterator<Item = usize> + '_ {
+    (0..count).filter(|conflict| !locked.get(*conflict).copied().unwrap_or(false))
+}
+
+fn side_name(side: Side) -> &'static str {
+    match side {
+        Side::Current => "A",
+        Side::Incoming => "B",
+    }
 }
 
 fn pane_cell(
@@ -1436,11 +1670,13 @@ fn pane_cell(
     ui.spacing_mut().item_spacing.x = 0.0;
     let row_rect = ui.max_rect();
     if let Some(conflict) = conflict {
-        let strength = if conflict == spec.active { 0.20 } else { 0.09 };
-        ui.painter()
-            .rect_filled(row_rect, CornerRadius::same(0), spec.color.linear_multiply(strength));
-        let bar = egui::Rect::from_min_size(row_rect.min, vec2(ACCENT_BAR_WIDTH, row_rect.height()));
-        ui.painter().rect_filled(bar, CornerRadius::same(0), spec.color);
+        let strength = match (conflict == spec.active, line.is_some_and(|line| line.shared)) {
+            (true, false) => 0.20,
+            (false, false) => 0.09,
+            (true, true) => 0.08,
+            (false, true) => 0.04,
+        };
+        paint_block_row(ui, row_rect, spec.color, strength);
     }
     ui.add_space(ACCENT_BAR_WIDTH + 2.0);
     let Some(line) = line else {
@@ -1468,61 +1704,9 @@ fn pane_cell(
         },
     );
 
-    // The line's checkbox: an outline, filled green with a tick once picked.
+    // The tick: the whole row of a conflict's line answers, not only the box.
     let locked = conflict.is_some_and(|conflict| spec.locked.get(conflict).copied().unwrap_or(false));
-    let (cell, response) = ui.allocate_exact_size(
-        vec2(SELECT_WIDTH, spec.row_height),
-        if conflict.is_some() && !locked {
-            egui::Sense::click()
-        } else {
-            egui::Sense::hover()
-        },
-    );
-    if let Some(conflict) = conflict {
-        let check = egui::Rect::from_center_size(cell.center(), vec2(14.0, 14.0));
-        let hovered = response.hovered();
-        if selected {
-            ui.painter().rect_filled(check, CornerRadius::same(3), diff_add());
-            ui.painter().text(
-                check.center(),
-                egui::Align2::CENTER_CENTER,
-                "✓",
-                FontId::proportional(12.0),
-                text_on(diff_add()),
-            );
-        } else {
-            let stroke_color = if hovered { text_bright() } else { spec.color.linear_multiply(0.9) };
-            ui.painter().rect_stroke(
-                check,
-                CornerRadius::same(3),
-                Stroke::new(1.2, stroke_color),
-                egui::epaint::StrokeKind::Inside,
-            );
-        }
-        let response = crate::icons::accessible(
-            response,
-            egui::Role::CheckBox,
-            Some(selected),
-            &format!(
-                "{} line {}",
-                match spec.side {
-                    Side::Current => "A",
-                    Side::Incoming => "B",
-                },
-                if line.placeholder { "(empty)".to_string() } else { line.number.to_string() }
-            ),
-        )
-        .on_hover_text(if locked {
-            "This conflict was edited by hand in the output; discard the edits to pick its lines again"
-        } else if selected {
-            "Remove this line from the output"
-        } else {
-            "Add this line to the output"
-        });
-        if response.clicked() {
-            events.toggle_line = Some((conflict, line_ref));
-        }
-    }
+    let (cell, _) = ui.allocate_exact_size(vec2(SELECT_WIDTH, spec.row_height), egui::Sense::hover());
     ui.add_space(4.0);
 
     if line.placeholder {
@@ -1531,12 +1715,46 @@ fn pane_cell(
                 .italics()
                 .color(Color32::GRAY),
         );
-        return;
+    } else {
+        let text = line.text.trim_end_matches(['\r', '\n']);
+        let color = match (selected, line.shared) {
+            (true, _) => text_bright(),
+            (false, true) => text_muted(),
+            (false, false) => text_primary(),
+        };
+        ui.add(egui::Label::new(egui::RichText::new(text).monospace().color(color)).extend());
     }
 
-    let text = line.text.trim_end_matches(['\r', '\n']);
-    let color = if selected { text_bright() } else { text_primary() };
-    ui.add(egui::Label::new(egui::RichText::new(text).monospace().color(color)).extend());
+    if let Some(conflict) = conflict {
+        let response = ui.interact(
+            row_rect,
+            egui::Id::unique(("merge-line", side_slot(spec.side), conflict, line.index_in_conflict)),
+            if locked { egui::Sense::hover() } else { egui::Sense::click() },
+        );
+        let hovered = response.hovered();
+        paint_check(ui, cell, if selected { Taken::All } else { Taken::Nothing }, spec.color, hovered);
+        if hovered && !locked {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let response = crate::icons::accessible(
+            response,
+            egui::Role::CheckBox,
+            Some(selected),
+            &format!(
+                "{} line {}",
+                side_name(spec.side),
+                if line.placeholder { "(empty)".to_string() } else { line.number.to_string() }
+            ),
+        );
+        let response = if locked {
+            response.on_hover_text("This conflict was edited by hand in the output; discard the edits to pick its lines again")
+        } else {
+            response
+        };
+        if response.clicked() {
+            events.toggle_line = Some((conflict, line_ref));
+        }
+    }
 }
 
 /// The output as an editable code editor. Each line keeps the colour and letter of where it came
@@ -1699,11 +1917,18 @@ mod tests {
             incoming: None,
             working: Some(working.into()),
             working_error: None,
+            whole_conflicts: None,
         }
     }
 
     fn line(side: Side, index: usize) -> LineRef {
         LineRef { side, index }
+    }
+
+    /// `side` alone in the output of `conflict`.
+    fn only(state: &mut ConflictEditorState, conflict: usize, side: Side) {
+        state.clear_conflict(conflict);
+        state.toggle_block(conflict, side);
     }
 
     #[test]
@@ -1731,6 +1956,158 @@ mod tests {
                 "<<<<<<< A\nleft\n=======\nright\n>>>>>>> B\n",
             )
         );
+    }
+
+    /// Two sides adding a function each, as `git merge-file --diff3` leaves them.
+    fn two_functions() -> ConflictEditorState {
+        let whole = vec![
+            ConflictPiece::Context("first\n".to_string()),
+            ConflictPiece::Conflict {
+                current: ["\n", "fn a() {\n", "    one();\n", "}\n"].map(String::from).to_vec(),
+                base: Vec::new(),
+                incoming: ["\n", "fn b() {\n", "    two();\n", "}\n"].map(String::from).to_vec(),
+            },
+        ];
+        let mut versions = versions("first\n\n<<<<<<< a\nfn a() {\n    one();\n=======\nfn b() {\n    two();\n>>>>>>> b\n}\n");
+        versions.whole_conflicts = Some(whole);
+        ConflictEditorState::new("file.rs".into(), versions)
+    }
+
+    #[test]
+    fn keeping_both_sides_keeps_the_lines_they_share() {
+        let mut state = two_functions();
+        state.toggle_side(Side::Current);
+        state.toggle_side(Side::Incoming);
+        assert_eq!(state.proposal, "first\n\nfn a() {\n    one();\n}\n\nfn b() {\n    two();\n}\n");
+        assert!(state.can_save());
+
+        state.clear_conflict(0);
+        state.toggle_side(Side::Incoming);
+        state.toggle_side(Side::Current);
+        assert_eq!(state.proposal, "first\n\nfn b() {\n    two();\n}\n\nfn a() {\n    one();\n}\n");
+    }
+
+    #[test]
+    fn combining_keeps_each_change_and_the_shared_lines_once() {
+        let mut state = two_functions();
+        state.combine(0);
+        assert_eq!(state.proposal, "first\n\nfn a() {\n    one();\nfn b() {\n    two();\n}\n");
+        assert!(state.combined[0]);
+        state.toggle_line(0, line(Side::Current, 0));
+        assert!(!state.combined[0], "lines picked by hand are not the combination any more");
+    }
+
+    #[test]
+    fn ticking_both_sides_cascades_in_the_order_clicked() {
+        let mut state = two_functions();
+        state.toggle_block(0, Side::Incoming);
+        assert_eq!(state.taken(0, Side::Incoming), Taken::All);
+        assert_eq!(state.goes_first(0, Side::Incoming), None, "only one side so far");
+        state.toggle_block(0, Side::Current);
+        assert_eq!(state.goes_first(0, Side::Incoming), Some(true));
+        assert_eq!(state.goes_first(0, Side::Current), Some(false));
+        assert_eq!(state.proposal, "first\n\nfn b() {\n    two();\n}\n\nfn a() {\n    one();\n}\n");
+
+        state.toggle_block(0, Side::Incoming);
+        assert_eq!(state.proposal, "first\n\nfn a() {\n    one();\n}\n");
+        state.toggle_block(0, Side::Current);
+        assert!(!state.can_save(), "nothing is ticked any more");
+        assert!(state.proposal.contains("<<<<<<< A"));
+    }
+
+    #[test]
+    fn a_line_unticked_shows_as_a_partly_taken_block() {
+        let mut state = two_functions();
+        only(&mut state, 0, Side::Current);
+        state.toggle_line(0, line(Side::Current, 0));
+        assert_eq!(state.taken(0, Side::Current), Taken::Partly);
+        state.toggle_block(0, Side::Current);
+        assert_eq!(state.taken(0, Side::Current), Taken::All, "the whole side, in its order");
+        assert_eq!(state.proposal, "first\n\nfn a() {\n    one();\n}\n");
+    }
+
+    #[test]
+    fn lines_both_sides_have_sit_on_one_row() {
+        let state = two_functions();
+        let shared: Vec<_> = state.blocks[0].iter().map(|row| row.shared).collect();
+        assert_eq!(shared, vec![true, false, false, true]);
+        assert_eq!(state.shared_lines(0), 2);
+        let rows = aligned_rows(&state);
+        let closing = rows.iter().rfind(|row| row.conflict == Some(0)).expect("the conflict's rows");
+        let number = |line: &Option<PaneLine>| line.as_ref().map(|line| line.number);
+        assert_eq!(number(&closing.current), Some(5));
+        assert_eq!(number(&closing.incoming), Some(5));
+    }
+
+    #[test]
+    fn lines_only_one_side_has_leave_a_gap_on_the_other() {
+        let rows = align_block(
+            &["x\n", "y\n", "z\n"].map(String::from),
+            &["x\n", "z\n"].map(String::from),
+        );
+        assert_eq!(
+            rows,
+            vec![
+                BlockRow { current: Some(0), incoming: Some(0), shared: true },
+                BlockRow { current: Some(1), incoming: None, shared: false },
+                BlockRow { current: Some(2), incoming: Some(1), shared: true },
+            ]
+        );
+    }
+
+    #[test]
+    fn both_sides_ending_the_file_without_a_newline_stay_on_their_own_lines() {
+        let mut state = ConflictEditorState::new(
+            "file.txt".into(),
+            versions("top\n<<<<<<< a\none\n=======\ntwo\n>>>>>>> b\n"),
+        );
+        state.pieces = vec![
+            ConflictPiece::Context("top\n".to_string()),
+            ConflictPiece::Conflict {
+                current: vec!["one".to_string()],
+                base: Vec::new(),
+                incoming: vec!["two".to_string()],
+            },
+        ];
+        state.toggle_block(0, Side::Current);
+        state.toggle_block(0, Side::Incoming);
+        assert_eq!(state.proposal, "top\none\ntwo");
+    }
+
+    #[test]
+    fn the_tick_of_a_pane_title_goes_through_every_conflict_in_the_order_ticked() {
+        let mut state = ConflictEditorState::new(
+            "file.txt".into(),
+            versions("<<<<<<< a\n1\n=======\n2\n>>>>>>> b\nmid\n<<<<<<< a\n3\n=======\n4\n>>>>>>> b\n"),
+        );
+        let open = [false, false];
+        state.toggle_side(Side::Current);
+        assert_eq!(state.proposal, "1\nmid\n3\n");
+        assert_eq!(state.taken_everywhere(Side::Current, &open), Taken::All);
+        assert_eq!(state.order_everywhere(Side::Current, &open), None, "one side only");
+        assert!(state.can_save(), "one tick is what Take all was");
+
+        state.toggle_side(Side::Incoming);
+        assert_eq!(state.proposal, "1\n2\nmid\n3\n4\n");
+        assert_eq!(state.order_everywhere(Side::Current, &open), Some(true));
+        assert_eq!(state.order_everywhere(Side::Incoming, &open), Some(false));
+
+        // Unticked and ticked again, A goes after B.
+        state.toggle_side(Side::Current);
+        assert_eq!(state.proposal, "2\nmid\n4\n");
+        state.toggle_side(Side::Current);
+        assert_eq!(state.proposal, "2\n1\nmid\n4\n3\n");
+        assert_eq!(state.order_everywhere(Side::Incoming, &open), Some(true));
+
+        // A conflict set apart leaves the title with no order to tell, and a dash if partly taken.
+        state.toggle_block(1, Side::Incoming);
+        assert_eq!(state.taken_everywhere(Side::Incoming, &open), Taken::Partly);
+        assert_eq!(state.order_everywhere(Side::Current, &open), None);
+
+        // The title's tick fills in what is missing and leaves the rest in its order.
+        state.toggle_side(Side::Incoming);
+        assert_eq!(state.proposal, "2\n1\nmid\n3\n4\n");
+        assert_eq!(state.order_everywhere(Side::Current, &open), None, "the conflicts disagree");
     }
 
     #[test]
@@ -1788,6 +2165,7 @@ mod tests {
             incoming: Some("theirs\n".into()),
             working: Some("ours\n".into()),
             working_error: None,
+            whole_conflicts: None,
         };
         let state = ConflictEditorState::new("file.txt".into(), versions);
         assert_eq!(state.conflict_count(), 1);
@@ -1820,13 +2198,9 @@ mod tests {
             ]
         );
         assert_eq!(rows[1].conflict, Some(0));
-        assert!(
-            rows[1]
-                .current
-                .as_ref()
-                .is_some_and(|line| line.block_start)
-        );
-        assert_eq!(rows[1].incoming.as_ref().map(|line| line.number), Some(2));
+        assert!(rows[1].header, "the row with the tick of the whole side");
+        assert_eq!(rows[2].conflict, Some(0));
+        assert_eq!(rows[2].incoming.as_ref().map(|line| line.number), Some(2));
     }
 
     #[test]
@@ -1837,21 +2211,21 @@ mod tests {
         );
         let rows = aligned_rows(&state);
 
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         assert_eq!(
-            rows[0].current.as_ref().map(|l| l.text.as_str()),
+            rows[1].current.as_ref().map(|l| l.text.as_str()),
             Some("a\n")
         );
         assert_eq!(
-            rows[0].incoming.as_ref().map(|l| l.text.as_str()),
+            rows[1].incoming.as_ref().map(|l| l.text.as_str()),
             Some("c\n")
         );
         assert_eq!(
-            rows[1].current.as_ref().map(|l| l.text.as_str()),
+            rows[2].current.as_ref().map(|l| l.text.as_str()),
             Some("b\n")
         );
-        assert!(rows[1].incoming.is_none());
-        assert_eq!(rows[2].conflict, None);
+        assert!(rows[2].incoming.is_none());
+        assert_eq!(rows[3].conflict, None);
     }
 
     #[test]
@@ -1862,14 +2236,15 @@ mod tests {
         );
         let rows = aligned_rows(&state);
 
+        assert!(rows[0].header);
         assert!(
-            rows[0]
+            rows[1]
                 .current
                 .as_ref()
                 .is_some_and(|line| line.placeholder)
         );
         assert!(
-            rows[0]
+            rows[1]
                 .incoming
                 .as_ref()
                 .is_some_and(|line| !line.placeholder)
@@ -1882,11 +2257,11 @@ mod tests {
             "file.txt".into(),
             versions("before\n<<<<<<< ours\nours\n=======\n>>>>>>> theirs\nafter\n"),
         );
-        assert!(!state.side_fully_chosen(0, Side::Incoming));
+        assert_eq!(state.taken(0, Side::Incoming), Taken::Nothing);
 
-        state.choose_side(0, Side::Incoming);
-        assert!(state.side_fully_chosen(0, Side::Incoming));
-        assert!(state.completed[0]);
+        only(&mut state, 0, Side::Incoming);
+        assert_eq!(state.taken(0, Side::Incoming), Taken::All);
+        assert!(state.is_picked(0));
         assert_eq!(state.proposal, "before\nafter\n");
         let (rows, _) = output_rows(&state);
         assert!(
@@ -1895,8 +2270,8 @@ mod tests {
         );
 
         state.toggle_line(0, line(Side::Incoming, 0));
-        assert!(!state.side_fully_chosen(0, Side::Incoming));
-        assert!(!state.completed[0]);
+        assert_eq!(state.taken(0, Side::Incoming), Taken::Nothing);
+        assert!(!state.is_picked(0));
         let (rows, _) = output_rows(&state);
         assert_eq!(rows[1].origin, Origin::Unresolved(0));
     }
@@ -2006,22 +2381,17 @@ mod tests {
             .windows(2)
             .map(|pair| pair[1].y - pair[0].y)
             .collect();
-        let (min, max) = pitches
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(min, max), pitch| {
-                (min.min(*pitch), max.max(*pitch))
-            });
-        // Text is positioned on whole pixels, so allow rounding; a row gap would add ~3px per row.
-        assert!(
-            max - min < 0.75,
-            "block checkbox rows must share the pane row pitch: {pitches:?}"
-        );
-        assert!(
-            pitches
-                .iter()
-                .all(|pitch| (pitch - row_height).abs() < 0.75),
-            "pane rows must be stacked without gaps: pitches={pitches:?}, row height={row_height}"
-        );
+        // A conflict's first line has its block's row above it; the context lines after it do
+        // not. Text is positioned on whole pixels, so allow rounding; a row gap would add ~3px
+        // per row.
+        for (index, pitch) in pitches.iter().enumerate() {
+            let rows = if index % 2 == 0 { 2.0 } else { 1.0 };
+            let expected = if index == pitches.len() - 1 { row_height } else { rows * row_height };
+            assert!(
+                (pitch - expected).abs() < 0.75 * rows,
+                "pane rows must be stacked without gaps: pitches={pitches:?}, row height={row_height}"
+            );
+        }
 
         // A block checkbox must not push its row's text sideways.
         let top_x = positions[0].x;
@@ -2044,7 +2414,7 @@ mod tests {
         assert_eq!(rows[1].origin, Origin::Unresolved(0));
         assert_eq!(ranges, vec![1..6]);
 
-        state.choose_side(0, Side::Incoming);
+        only(&mut state, 0, Side::Incoming);
         let (rows, ranges) = output_rows(&state);
         assert_eq!(
             rows.iter().map(|row| row.origin).collect::<Vec<_>>(),
@@ -2074,7 +2444,7 @@ mod tests {
             "file.txt".into(),
             versions("a\n<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\nb\n<<<<<<< ours\nz\n=======\nw\n>>>>>>> theirs\nc\n"),
         );
-        state.choose_side(0, Side::Current);
+        only(&mut state, 0, Side::Current);
         let layout = output_layout(&state);
         let unresolved = Origin::Unresolved(1);
         assert_eq!(
@@ -2129,18 +2499,19 @@ mod tests {
         state.toggle_line(1, line(Side::Incoming, 0));
         assert!(state.proposal.starts_with("a\nx\njjjj\nb\nw\nc\n<<<<<<< A\n"), "{:?}", state.proposal);
         assert!(!state.can_save());
-        state.choose_side(2, Side::Current);
+        only(&mut state, 2, Side::Current);
         assert_eq!(state.proposal, "a\nx\njjjj\nb\nw\nc\nm\nd\n");
         assert!(state.can_save());
 
-        // Changing a picked line locks that conflict: picks there are ignored, "Take all"
-        // skips it and the others still follow.
+        // Changing a picked line locks that conflict: picks there are ignored, the tick in a
+        // pane's title skips it and the others still follow.
         state.proposal = state.proposal.replacen("x\n", "x edited\n", 1);
         assert!(state.is_locked(0) && !state.is_locked(1) && !state.is_locked(2));
         state.toggle_line(0, line(Side::Incoming, 0));
         assert_eq!(state.choices[0], vec![line(Side::Current, 0)]);
-        state.choose_side_everywhere(Side::Incoming);
-        assert_eq!(state.proposal, "a\nx edited\njjjj\nb\nw\nc\nn\nd\n");
+        state.toggle_side(Side::Incoming);
+        assert_eq!(state.proposal, "a\nx edited\njjjj\nb\nw\nc\nm\nn\nd\n");
+        assert_eq!(state.taken_everywhere(Side::Incoming, &[true, false, false]), Taken::All);
         assert!(state.is_locked(0) && state.can_save());
 
         // Discarding the edits unlocks it.
@@ -2154,7 +2525,7 @@ mod tests {
             "file.txt".into(),
             versions("a\n<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\nb\n<<<<<<< ours\nz\n=======\nw\n>>>>>>> theirs\nc\n"),
         );
-        state.choose_side(1, Side::Current);
+        only(&mut state, 1, Side::Current);
         // Writing inside the markers is not a resolution yet.
         state.proposal = state.proposal.replacen("x\n", "x\nmerged\n", 1);
         assert!(state.is_locked(0));
@@ -2196,20 +2567,22 @@ n
         );
         state.refresh_layout();
         assert_eq!(state.layout, output_layout(&state));
-        state.choose_side(0, Side::Incoming);
+        only(&mut state, 0, Side::Incoming);
         state.refresh_layout();
         assert_eq!(state.layout, output_layout(&state));
         assert!(state.is_selected(0, line(Side::Incoming, 0)));
         assert!(!state.is_selected(0, line(Side::Current, 0)) && !state.is_selected(1, line(Side::Incoming, 0)));
-        assert!(state.side_fully_chosen(0, Side::Incoming) && !state.side_all_chosen(Side::Incoming));
+        assert_eq!(state.taken(0, Side::Incoming), Taken::All);
+        assert_eq!(state.taken_everywhere(Side::Incoming, &[false, false]), Taken::Partly);
 
-        state.choose_side_everywhere(Side::Current);
+        state.clear_conflict(0);
+        state.toggle_side(Side::Current);
         let mut one_by_one = state.clone();
         for conflict in 0..2 {
-            one_by_one.choose_side(conflict, Side::Current);
+            only(&mut one_by_one, conflict, Side::Current);
         }
         assert_eq!(state.proposal, one_by_one.proposal);
-        assert!(state.side_all_chosen(Side::Current));
+        assert_eq!(state.taken_everywhere(Side::Current, &[false, false]), Taken::All);
 
         // Typing changes the text without going through the selections.
         state.proposal.push_str("typed
@@ -2220,17 +2593,17 @@ n
     }
 
     #[test]
-    fn take_all_and_clear_update_every_conflict() {
+    fn the_side_tick_and_clear_update_every_conflict() {
         let mut state = ConflictEditorState::new(
             "file.txt".into(),
             versions(
                 "<<<<<<< ours\none\n=======\nuno\n>>>>>>> theirs\nmid\n<<<<<<< ours\ntwo\n=======\ndos\n>>>>>>> theirs\n",
             ),
         );
-        state.choose_side_everywhere(Side::Current);
+        state.toggle_side(Side::Current);
         assert_eq!(state.proposal, "one\nmid\ntwo\n");
-        assert!(state.completed.iter().all(|done| *done));
-        assert!(state.side_all_chosen(Side::Current));
+        assert!((0..2).all(|conflict| state.is_picked(conflict)));
+        assert_eq!(state.taken_everywhere(Side::Current, &[false, false]), Taken::All);
 
         state.clear_conflict(0);
         state.clear_conflict(1);
@@ -2249,6 +2622,7 @@ n
             incoming: Some("theirs\n".into()),
             working: None,
             working_error: None,
+            whole_conflicts: None,
         };
         let mut state = ConflictEditorState::new("file.txt".into(), versions);
 
@@ -2260,7 +2634,7 @@ n
             &["theirs\n".to_string()]
         );
         assert!(state.side_lines(0, Side::Current).is_empty());
-        state.choose_side(0, Side::Current);
+        only(&mut state, 0, Side::Current);
         assert_eq!(state.delete_on_resolution, Some(true));
         assert!(state.completed[0]);
     }
@@ -2275,6 +2649,7 @@ n
             incoming: None,
             working: Some("one\ntwo\n".into()),
             working_error: None,
+            whole_conflicts: None,
         };
         let mut state = ConflictEditorState::new("file.txt".into(), versions);
         assert!(state.synthetic_conflict);
@@ -2300,12 +2675,12 @@ n
         assert_eq!(layout.conflict_lines, vec![0..0]);
         draw(&mut state);
 
-        state.choose_side(0, Side::Incoming);
+        only(&mut state, 0, Side::Incoming);
         assert_eq!(state.proposal, "");
         assert_eq!(state.delete_on_resolution, Some(false));
         draw(&mut state);
 
-        state.choose_side_everywhere(Side::Incoming);
+        state.toggle_side(Side::Incoming);
         draw(&mut state);
     }
 
@@ -2346,6 +2721,7 @@ n
                 incoming: incoming.map(Into::into),
                 working: current.map(Into::into),
                 working_error: None,
+                whole_conflicts: None,
             });
         }
 
@@ -2355,9 +2731,9 @@ n
             |s| s.toggle_line(0, LineRef { side: Side::Current, index: 1 }),
             |s| s.toggle_line(0, LineRef { side: Side::Incoming, index: 0 }),
             |s| s.toggle_line(0, LineRef { side: Side::Incoming, index: 1 }),
-            |s| s.choose_side(0, Side::Current),
-            |s| s.choose_side(0, Side::Incoming),
-            |s| s.choose_side_everywhere(Side::Incoming),
+            |s| only(s, 0, Side::Current),
+            |s| only(s, 0, Side::Incoming),
+            |s| s.toggle_side(Side::Incoming),
             |s| s.clear_conflict(0),
             |s| {
                 s.auto_resolve_trivial();
@@ -2556,8 +2932,9 @@ n
         let frames: Vec<Drawn> =
             (0..120).map(|_| draw_frame(&ctx, &mut long, &mut time, Vec::new())).collect();
         let panes: Vec<f32> = frames.iter().map(|frame| frame.pane).collect();
+        // The block is centred, with the row of its ticks: the line itself sits half a row low.
         assert!(
-            panes.iter().all(|offset| offset.abs() < 0.5),
+            panes.iter().all(|offset| offset.abs() <= 1.0),
             "the panes jump to the conflict and stay there: {panes:?}"
         );
         let output = frames.last().map(|frame| frame.output);
@@ -2570,7 +2947,7 @@ n
             (0..120).map(|_| draw_frame(&ctx, &mut long, &mut time, Vec::new())).collect();
         let last = frames.last().expect("drawn");
         assert!(
-            last.pane.abs() < 0.5 && last.output.abs() < 0.5,
+            last.pane.abs() <= 1.0 && last.output.abs() < 0.5,
             "the last conflict is centred: pane {}, output {}",
             last.pane,
             last.output
@@ -2651,6 +3028,7 @@ n
             incoming: None,
             working: None,
             working_error: Some("Binary file".into()),
+            whole_conflicts: None,
         };
         let mut state = ConflictEditorState::new("image.png".into(), versions);
         let ctx = egui::Context::default();

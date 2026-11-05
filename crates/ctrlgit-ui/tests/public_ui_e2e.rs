@@ -173,6 +173,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             incoming: Some("theirs\n".into()),
             working: Some("<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n".into()),
             working_error: None,
+            whole_conflicts: None,
         },
     );
 

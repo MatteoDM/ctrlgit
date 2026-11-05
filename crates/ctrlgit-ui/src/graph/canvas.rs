@@ -1082,6 +1082,8 @@ pub struct GraphCanvasState {
     pub worktrees_by_hash: HashMap<String, Vec<Worktree>>,
     pub scroll_to_hash: Option<String>,
     pub current_scroll_y: f32,
+    /// The scroll position to put the graph at on the next frame (back on a repository).
+    pub pending_scroll_y: Option<f32>,
     pub target_scroll_y: Option<f32>,
     pub scroll_anim_start_y: f32,
     pub scroll_anim_start_time: Option<std::time::Instant>,
@@ -1161,6 +1163,7 @@ impl Default for GraphCanvasState {
             worktrees_by_hash: HashMap::new(),
             scroll_to_hash: None,
             current_scroll_y: 0.0,
+            pending_scroll_y: None,
             target_scroll_y: None,
             scroll_anim_start_y: 0.0,
             scroll_anim_start_time: None,
@@ -1769,8 +1772,10 @@ pub fn render_graph_canvas(
         }
     }
 
+    // Back on a repository: its own position. The scroll area itself is shared by all of them.
+    let mut scroll_offset_y = state.pending_scroll_y.take();
+
     // 3. Advance scroll animation if active
-    let mut scroll_offset_y = None;
     if let (Some(target_y), Some(start_time)) =
         (state.target_scroll_y, state.scroll_anim_start_time)
     {

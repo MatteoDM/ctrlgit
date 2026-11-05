@@ -12,6 +12,33 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const VIEWPORT: Vec2 = vec2(1440.0, 900.0);
 
+/// `main` and `incoming` each add a function at the end of a file: the merge stops with git's
+/// conflict around the first lines only, the closing brace outside it.
+fn two_functions_merge() -> TestRepo {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock is after Unix epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("ctrlgit_conflict_e2e_fn_{}_{}", std::process::id(), nonce));
+    std::fs::create_dir_all(&root).expect("create temporary repository");
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.name", "CtrlGit E2E"]);
+    git(&root, &["config", "core.autocrlf", "false"]);
+    git(&root, &["config", "user.email", "ctrlgit-e2e@example.invalid"]);
+    let base = "fn first() {\n    1\n}\n";
+    std::fs::write(root.join("a.rs"), base).expect("write base version");
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    git(&root, &["checkout", "-qb", "incoming"]);
+    std::fs::write(root.join("a.rs"), format!("{base}\nfn incoming() {{\n    let v = compute();\n    b(v);\n}}\n")).expect("write incoming");
+    git(&root, &["commit", "-qam", "incoming"]);
+    git(&root, &["checkout", "-q", "main"]);
+    std::fs::write(root.join("a.rs"), format!("{base}\nfn current() {{\n    let v = compute();\n    a(v);\n}}\n")).expect("write current");
+    git(&root, &["commit", "-qam", "current"]);
+    assert!(!git_output(&root, &["merge", "incoming"]).status.success(), "the merge stops at a conflict");
+    TestRepo(root)
+}
+
 struct TestRepo(PathBuf);
 
 impl TestRepo {
@@ -319,6 +346,31 @@ fn click_at(
     render(ctx, state, vec![Event::PointerMoved(position), released]).0
 }
 
+/// Clicks the tick of a whole side, in the title of its pane.
+fn tick_side(
+    ctx: &egui::Context,
+    state: &mut ConflictEditorState,
+    letter: &str,
+) -> Option<ConflictMergeAction> {
+    let (_, frame) = render(ctx, state, Vec::new());
+    let title = text_centers(&frame, letter)
+        .into_iter()
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap_or_else(|| panic!("no side {letter}"));
+    click_at(ctx, state, title)
+}
+
+/// Clicks the row of a conflict in the pane of `side`.
+fn tick_block(ctx: &egui::Context, state: &mut ConflictEditorState, row: &str, side: Side) {
+    let (_, frame) = render(ctx, state, Vec::new());
+    let rows = text_centers(&frame, row);
+    let at = match side {
+        Side::Current => rows[0],
+        Side::Incoming => rows[1],
+    };
+    click_at(ctx, state, at);
+}
+
 #[test]
 fn binary_conflict_ui_can_choose_current_and_incoming_versions() {
     let repo = TestRepo::conflicting_binary_merge();
@@ -494,8 +546,8 @@ fn save_stays_disabled_until_every_conflict_section_is_resolved() {
         "incomplete resolutions must not create a stage-0 index entry"
     );
 
-    // "Take all" resolves every remaining conflict from one side.
-    assert_eq!(click(&ctx, &mut editor, "Take all"), None);
+    // The tick in a pane's title resolves every remaining conflict from one side.
+    assert_eq!(tick_side(&ctx, &mut editor, "A"), None);
     assert_eq!(editor.resolved_count(), 4);
     assert!(editor.can_save());
 }
@@ -533,8 +585,8 @@ fn typing_in_one_conflict_keeps_the_others_pickable_and_unsavable() {
     assert_eq!(editor.resolved_count(), 2);
     assert!(!editor.can_save());
 
-    // "Take all" resolves the rest and leaves the edited conflict alone.
-    assert_eq!(click(&ctx, &mut editor, "Take all"), None);
+    // The tick in a pane's title resolves the rest and leaves the edited conflict alone.
+    assert_eq!(tick_side(&ctx, &mut editor, "A"), None);
     assert!(editor.can_save());
     assert_eq!(
         click(&ctx, &mut editor, "Save and mark resolved"),
@@ -564,9 +616,8 @@ fn conflict_editor_selects_side_and_stages_resolution_from_real_git_conflict() {
         current_y < output_y && incoming_y < output_y,
         "both source panels should appear above the output editor: A={current_y}, B={incoming_y}, output={output_y}"
     );
-    for (letter, label) in [("A", "A only"), ("B", "B only")] {
+    for letter in ["A", "B"] {
         assert!(!text_centers(&frame, letter).is_empty(), "side letter {letter}");
-        assert!(!text_centers(&frame, label).is_empty(), "{label} button");
     }
     assert!(!text_centers(&frame, "conflict 1 of 1").is_empty());
     let current = pane_line_pos(&frame, Side::Current, "current");
@@ -578,8 +629,8 @@ fn conflict_editor_selects_side_and_stages_resolution_from_real_git_conflict() {
     let before_y = pane_line_pos(&frame, Side::Current, "before").y;
     let row_gap = (current.y - before_y).abs();
     assert!(
-        row_gap < 40.0,
-        "consecutive source rows must be one line apart, not a full pane apart: gap={row_gap}"
+        row_gap < 60.0,
+        "the context line and the conflict's first line have only the conflict's row between them, not a pane: gap={row_gap}"
     );
     let output_before = output_line_center(&frame, "before");
     assert!(output_before.y < VIEWPORT.y, "the output is visible below its heading");
@@ -600,12 +651,8 @@ fn conflict_editor_selects_side_and_stages_resolution_from_real_git_conflict() {
             _ => None,
         })
         .collect();
-    assert_eq!(checks.len(), 1, "a selected source line should be visibly checked");
-    assert!(
-        !text_centers(&selected_frame, "✓ Taken").is_empty(),
-        "with its only line picked, B's Take all shows it is taken"
-    );
-    let selected_line = checks[0];
+    assert_eq!(checks.len(), 3, "the line is ticked, and its block and its pane's title, being all of that side");
+    let selected_line = checks[2];
     assert_eq!(click_at(&ctx, &mut editor, selected_line), None);
     let unresolved = "before\n<<<<<<< A\ncurrent\n=======\nincoming\n>>>>>>> B\nafter\n";
     assert_eq!(
@@ -614,12 +661,21 @@ fn conflict_editor_selects_side_and_stages_resolution_from_real_git_conflict() {
     );
     assert!(!editor.can_save());
 
-    // A only / B only / Clear Selections act on the active conflict.
-    assert_eq!(click(&ctx, &mut editor, "A only"), None);
+    // The ticks in the titles of A and B follow the order they are clicked in.
+    assert_eq!(tick_side(&ctx, &mut editor, "A"), None);
     assert_eq!(editor.proposal, "before\ncurrent\nafter\n");
+    assert_eq!(tick_side(&ctx, &mut editor, "B"), None);
+    assert_eq!(editor.proposal, "before\ncurrent\nincoming\nafter\n");
+    let (_, both) = render(&ctx, &mut editor, Vec::new());
+    assert!(!text_centers(&both, "1st").is_empty() && !text_centers(&both, "2nd").is_empty());
+    assert_eq!(tick_side(&ctx, &mut editor, "A"), None);
+    assert_eq!(tick_side(&ctx, &mut editor, "A"), None);
+    assert_eq!(editor.proposal, "before\nincoming\ncurrent\nafter\n");
+
+    // Clear Selections acts on the active conflict.
     assert_eq!(click(&ctx, &mut editor, "Clear Selections"), None);
     assert_eq!(editor.proposal, unresolved);
-    assert_eq!(click(&ctx, &mut editor, "B only"), None);
+    assert_eq!(tick_side(&ctx, &mut editor, "B"), None);
     assert_eq!(editor.proposal, "before\nincoming\nafter\n");
 
     assert_eq!(
@@ -652,7 +708,7 @@ fn the_output_can_be_edited_by_hand_and_saved() {
     let mut editor = ConflictEditorState::new("conflict.txt".into(), versions);
     let ctx = egui::Context::default();
 
-    assert_eq!(click(&ctx, &mut editor, "B only"), None);
+    assert_eq!(tick_side(&ctx, &mut editor, "B"), None);
     let (_, frame) = render(&ctx, &mut editor, Vec::new());
     // Click at the end of the "incoming" output line and type.
     let line = output_line_center(&frame, "incoming");
@@ -700,6 +756,7 @@ fn the_output_can_be_edited_by_hand_and_saved() {
             incoming: None,
             working: Some("a\n<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\nb\n".into()),
             working_error: None,
+            whole_conflicts: None,
         },
     );
     fresh.proposal = "typed\n".into();
@@ -744,6 +801,7 @@ fn the_output_centres_the_active_conflict_even_far_down_a_long_file() {
             incoming: None,
             working: Some(text),
             working_error: None,
+            whole_conflicts: None,
         },
     );
     let ctx = egui::Context::default();
@@ -759,7 +817,7 @@ fn the_output_centres_the_active_conflict_even_far_down_a_long_file() {
 
     // The editor scrolls once it has laid the rows out, with egui's scroll animation: let a
     // second of frames go by.
-    assert_eq!(click(&ctx, &mut editor, "A only"), None);
+    tick_block(&ctx, &mut editor, "Conflict 1: 1 line", Side::Current);
     let mut frame = render(&ctx, &mut editor, Vec::new()).1;
     for _ in 0..60 {
         frame = render(&ctx, &mut editor, Vec::new()).1;
@@ -767,10 +825,90 @@ fn the_output_centres_the_active_conflict_even_far_down_a_long_file() {
     assert_centred(&frame, "first ours");
 
     assert_eq!(click(&ctx, &mut editor, NEXT_CONFLICT), None);
-    assert_eq!(click(&ctx, &mut editor, "B only"), None);
+    for _ in 0..60 {
+        render(&ctx, &mut editor, Vec::new());
+    }
+    tick_block(&ctx, &mut editor, "Conflict 2: 1 line", Side::Incoming);
     for _ in 0..60 {
         frame = render(&ctx, &mut editor, Vec::new()).1;
     }
     assert_eq!(editor.active_conflict, 1);
     assert_centred(&frame, "second theirs");
+}
+
+/// The whole function of each side reaches the output: git alone leaves the shared `}` out of
+/// its conflict, and keeping both sides of that loses one.
+#[test]
+fn keeping_both_new_functions_loses_no_line_of_either() {
+    let repo = two_functions_merge();
+    let root = repo.root().to_string_lossy().to_string();
+    let written = std::fs::read_to_string(repo.root().join("a.rs")).expect("read the conflict");
+    assert!(written.contains(">>>>>>> incoming\n}\n"), "git keeps the brace out of its conflict: {written}");
+
+    let versions = get_conflict_versions(&root, "a.rs").expect("read conflict versions");
+    assert!(versions.whole_conflicts.is_some());
+    let ctx = egui::Context::default();
+    let mut editor = ConflictEditorState::new("a.rs".into(), versions);
+    render(&ctx, &mut editor, Vec::new());
+    let output = render(&ctx, &mut editor, Vec::new()).1;
+    let rows = text_centers(&output, "Conflict 1: 5 lines, 3 alike");
+    assert!(rows[0].x < rows[1].x, "A's block is on the left");
+    tick_side(&ctx, &mut editor, "A");
+    tick_side(&ctx, &mut editor, "B");
+
+    let expected = "fn first() {\n    1\n}\n\nfn current() {\n    let v = compute();\n    a(v);\n}\n\nfn incoming() {\n    let v = compute();\n    b(v);\n}\n";
+    assert_eq!(editor.proposal, expected);
+    assert!(editor.can_save());
+    save_conflict_resolution(&root, "a.rs", &editor.proposal).expect("save the resolution");
+    assert_eq!(std::fs::read_to_string(repo.root().join("a.rs")).expect("read the result"), expected);
+    assert!(get_unresolved_conflict_paths(&root).expect("list conflicts").is_empty());
+}
+
+/// A whole side taken from a pane's title is only a start: each conflict keeps a tick of its own
+/// for each side, and that tick concatenates in the order clicked too.
+#[test]
+fn every_conflict_can_go_its_own_way_after_taking_a_whole_side() {
+    let repo = TestRepo::conflicting_four_sections_merge();
+    let root = repo.root().to_str().expect("UTF-8 temp path");
+    let versions = get_conflict_versions(root, "conflict.txt").expect("read conflict stages");
+    let mut editor = ConflictEditorState::new("conflict.txt".into(), versions);
+    let ctx = egui::Context::default();
+    let go_to_next = |editor: &mut ConflictEditorState| {
+        assert_eq!(click(&ctx, editor, NEXT_CONFLICT), None);
+        for _ in 0..60 {
+            render(&ctx, editor, Vec::new());
+        }
+    };
+
+    assert_eq!(tick_side(&ctx, &mut editor, "A"), None);
+    assert_eq!(editor.resolved_count(), 4);
+
+    // The second conflict keeps A and adds B after it.
+    go_to_next(&mut editor);
+    tick_block(&ctx, &mut editor, "Conflict 2:", Side::Incoming);
+
+    // The third one has B first: A goes out and back in after B.
+    go_to_next(&mut editor);
+    tick_block(&ctx, &mut editor, "Conflict 3:", Side::Current);
+    tick_block(&ctx, &mut editor, "Conflict 3:", Side::Incoming);
+    tick_block(&ctx, &mut editor, "Conflict 3:", Side::Current);
+
+    // The fourth one is B alone.
+    go_to_next(&mut editor);
+    tick_block(&ctx, &mut editor, "Conflict 4:", Side::Current);
+    tick_block(&ctx, &mut editor, "Conflict 4:", Side::Incoming);
+
+    let context = |index: usize| (1..=5).map(|line| format!("context-{index}-{line}\n")).collect::<String>();
+    let expected = format!(
+        "before\ncurrent-1-one\ncurrent-1-two\n{}current-2-one\ncurrent-2-two\nincoming-2-one\nincoming-2-two\n{}incoming-3-one\nincoming-3-two\ncurrent-3-one\ncurrent-3-two\n{}incoming-4-one\nincoming-4-two\nafter\n",
+        context(1),
+        context(2),
+        context(3),
+    );
+    assert_eq!(editor.proposal, expected);
+    assert_eq!(editor.active_conflict, 3, "the ticks act where they were clicked");
+    assert!(editor.can_save());
+    assert_eq!(click(&ctx, &mut editor, "Save and mark resolved"), Some(ConflictMergeAction::Save));
+    save_conflict_resolution(root, "conflict.txt", &editor.proposal).expect("save the resolution");
+    assert_eq!(std::fs::read_to_string(repo.root().join("conflict.txt")).expect("read the result"), expected);
 }

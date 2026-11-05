@@ -1,0 +1,187 @@
+//! What belongs to one repository rather than to the window: its searches and filters, the
+//! commit being written, the comparison. Each repository keeps its own for as long as CtrlGit
+//! runs, as its terminals do (`terminal.rs`), so what was typed in one never shows in another.
+//!
+//! The rest stays shared on purpose: the repository list's filter (it lists all of them), the
+//! console (one log of every repository), Settings, panels and column widths.
+
+use super::{AppTab, CtrlGitApp};
+use crate::inspector::code_view::{CodeViewState, FindState};
+use crate::sidebar::SidebarTab;
+use std::collections::{HashMap, HashSet};
+
+/// How a repository was left. The default is a repository seen for the first time.
+pub(super) struct RepoView {
+    active_tab: AppTab,
+    bisect_open: bool,
+    search_query: String,
+    graph_search_open: bool,
+    graph_search_filter: bool,
+    graph_path_filter: Option<String>,
+    solo_ref: Option<String>,
+    graph_scroll_y: f32,
+    commit_message: String,
+    commit_description: String,
+    amend: bool,
+    amend_prefill: Option<(String, String)>,
+    amend_published: bool,
+    signoff: bool,
+    sidebar_tab: SidebarTab,
+    files_filter: String,
+    refs_filter: String,
+    compare_base: String,
+    compare_target: String,
+    compare_files_filter: String,
+    compare_collapsed_files: HashSet<String>,
+    compare_closed_folders: HashSet<String>,
+    reflog_ref: String,
+    reflog_filter: String,
+    file_encodings: HashMap<String, String>,
+}
+
+impl Default for RepoView {
+    fn default() -> Self {
+        Self {
+            active_tab: AppTab::Graph,
+            bisect_open: false,
+            search_query: String::new(),
+            graph_search_open: false,
+            graph_search_filter: false,
+            graph_path_filter: None,
+            solo_ref: None,
+            graph_scroll_y: 0.0,
+            commit_message: String::new(),
+            commit_description: String::new(),
+            amend: false,
+            amend_prefill: None,
+            amend_published: false,
+            signoff: false,
+            sidebar_tab: SidebarTab::Refs,
+            files_filter: String::new(),
+            refs_filter: String::new(),
+            compare_base: DEFAULT_COMPARE_BASE.to_string(),
+            compare_target: DEFAULT_COMPARE_TARGET.to_string(),
+            compare_files_filter: String::new(),
+            compare_collapsed_files: HashSet::new(),
+            compare_closed_folders: HashSet::new(),
+            reflog_ref: "HEAD".to_string(),
+            reflog_filter: String::new(),
+            file_encodings: HashMap::new(),
+        }
+    }
+}
+
+pub(super) const DEFAULT_COMPARE_BASE: &str = "HEAD~1";
+pub(super) const DEFAULT_COMPARE_TARGET: &str = "HEAD";
+
+impl CtrlGitApp {
+    /// Keeps how the open repository looks for the return to it, then shows `next` as it was
+    /// left. Runs while switching, before the new repository is read: the read depends on
+    /// the filters restored here.
+    pub(super) fn swap_repo_view(&mut self, next: &str) {
+        let left = self.take_repo_view();
+        self.repo_views.insert(self.repo_root.clone(), left);
+        let view = self.repo_views.remove(next).unwrap_or_default();
+        self.put_repo_view(view);
+    }
+
+    fn take_repo_view(&mut self) -> RepoView {
+        let inspector = &mut self.inspector_state;
+        let sidebar = &mut self.sidebar_state;
+        RepoView {
+            active_tab: self.active_tab,
+            bisect_open: self.bisect_open,
+            search_query: std::mem::take(&mut self.search_query),
+            graph_search_open: self.graph_search_open,
+            graph_search_filter: self.graph_search_filter,
+            graph_path_filter: self.graph_path_filter.take(),
+            solo_ref: self.solo_ref.take(),
+            graph_scroll_y: self.graph_state.current_scroll_y,
+            commit_message: std::mem::take(&mut inspector.commit_message),
+            commit_description: std::mem::take(&mut inspector.commit_description),
+            amend: inspector.amend,
+            amend_prefill: inspector.amend_prefill.take(),
+            amend_published: inspector.amend_published,
+            signoff: inspector.signoff,
+            sidebar_tab: sidebar.tab,
+            files_filter: std::mem::take(&mut sidebar.files_filter),
+            refs_filter: std::mem::take(&mut sidebar.refs_filter),
+            compare_base: std::mem::take(&mut self.compare_base),
+            compare_target: std::mem::take(&mut self.compare_target),
+            compare_files_filter: std::mem::take(&mut self.compare_files_filter),
+            compare_collapsed_files: std::mem::take(&mut self.compare_collapsed_files),
+            compare_closed_folders: std::mem::take(&mut self.compare_closed_folders),
+            reflog_ref: std::mem::take(&mut self.reflog_state.selected_ref),
+            reflog_filter: std::mem::take(&mut self.reflog_state.filter),
+            file_encodings: std::mem::take(&mut self.file_encodings),
+        }
+    }
+
+    fn put_repo_view(&mut self, view: RepoView) {
+        // Settings is not a repository's: it stays open over the switch.
+        if self.active_tab != AppTab::Settings {
+            self.active_tab = view.active_tab;
+        }
+        self.bisect_open = view.bisect_open;
+        self.search_query = view.search_query;
+        self.graph_search_open = view.graph_search_open;
+        self.graph_search_filter = view.graph_search_filter;
+        self.graph_search_focus = false;
+        self.graph_search_hits.clear();
+        self.graph_search_current = None;
+        // The hits are found again without selecting the first: the commit in view stays.
+        self.graph_search_key = Some((
+            self.search_query.trim().to_lowercase(),
+            self.graph_rows_epoch.wrapping_sub(1),
+        ));
+        self.graph_state.search_matches = None;
+        self.graph_path_filter = view.graph_path_filter;
+        self.solo_ref = view.solo_ref;
+        self.graph_state.current_scroll_y = view.graph_scroll_y;
+        self.graph_state.pending_scroll_y = Some(view.graph_scroll_y);
+        self.graph_state.target_scroll_y = None;
+        self.graph_state.scroll_to_hash = None;
+
+        let inspector = &mut self.inspector_state;
+        inspector.commit_message = view.commit_message;
+        inspector.commit_description = view.commit_description;
+        inspector.amend = view.amend;
+        inspector.amend_prefill = view.amend_prefill;
+        inspector.amend_published = view.amend_published;
+        inspector.signoff = view.signoff;
+
+        self.sidebar_state.tab = view.sidebar_tab;
+        self.sidebar_state.files_filter = view.files_filter;
+        self.sidebar_state.refs_filter = view.refs_filter;
+
+        self.compare_base = view.compare_base;
+        self.compare_target = view.compare_target;
+        self.compare_base_open = false;
+        self.compare_target_open = false;
+        self.compare_files_filter = view.compare_files_filter;
+        self.compare_collapsed_files = view.compare_collapsed_files;
+        self.compare_closed_folders = view.compare_closed_folders;
+
+        self.reflog_state = super::reflog_view::ReflogState {
+            selected_ref: view.reflog_ref,
+            filter: view.reflog_filter,
+            ..Default::default()
+        };
+
+        self.file_encodings = view.file_encodings;
+
+        // The searches in a file close with the file: none of them is there to come back to.
+        self.editor_view = CodeViewState::default();
+        self.diff_file_view = CodeViewState::default();
+        self.inspector_state.diff_selection.view.find = FindState::default();
+    }
+
+    /// The message generated for a repository left meanwhile waits there, unless one was written.
+    pub(super) fn keep_generated_message(&mut self, root: &str, summary: String, description: String) {
+        let view = self.repo_views.entry(root.to_string()).or_default();
+        if view.commit_message.trim().is_empty() && view.commit_description.trim().is_empty() {
+            view.commit_message = summary;
+            view.commit_description = description;
+        }
+    }
+}
