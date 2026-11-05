@@ -64,7 +64,7 @@ finestra; il limite di 560 px non c'è più. Un doppio clic rimette il divisore 
 Fatto quando: l'altezza scelta resta dopo un riavvio, e lo scroll sincronizzato continua a funzionare
 mentre si trascina.
 
-### 4. Righello dei conflitti
+### [x] 4. Righello dei conflitti
 
 Una striscia accanto ai pannelli con i conflitti e i risultati di ricerca, cliccabile. Riusare
 `overview_ruler` e `RulerMark` di `code_view.rs`; oggi `render_find` passa a `find_all` un `span`
@@ -101,12 +101,6 @@ fornitore scelto. Conferma esplicita, e quale comportamento di default.
 Vincoli: il risultato va nell'Output come proposta da rivedere, i conflitti toccati si comportano
 come modifiche a mano, il salvataggio resta sempre all'utente, e l'AI non gira mai sul thread della
 UI.
-
-## Fuori piano, da segnalare
-
-`bench_conflicts` si ferma con `no B conflict 1` dopo aver stampato i numeri di scroll: succedeva
-già prima di `a6dc7ca`. Probabilmente la riga di spunta è fuori dalla vista dopo lo scroll. Da
-correggere quando si tocca il benchmark, così tornano misurabili anche i passi dopo.
 
 ## Fonti su GitKraken
 

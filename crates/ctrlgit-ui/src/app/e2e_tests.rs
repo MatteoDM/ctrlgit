@@ -6513,6 +6513,11 @@ fn bench_conflicts() {
     d.step(vec![Event::PointerMoved(pos2(500.0, 800.0))]);
     let scroll: Vec<_> = (0..100).map(|i| time(&mut d, wheel(if i < 80 { -400.0 } else { 400.0 }))).collect();
     report("big conflict, scrolling the output", scroll);
+    // The scrolling left the first conflict out of view: back to it.
+    let editor = d.app.inspector_state.conflict_editor.as_mut().expect("the big file is open");
+    editor.active_conflict = 1;
+    editor.step_conflict(false);
+    d.settle();
     let picks: Vec<_> = (0..10)
         .map(|i| {
             let pick = click(&mut d, &format!("{} conflict {}", if i % 2 == 0 { "B" } else { "A" }, i + 1), false);

@@ -1,6 +1,6 @@
 use super::code_view::{
-    CodeDocument, CodeViewState, FindAction, MarkKind, MatchKey, MatchList, find_all, find_bar, find_match_bg, find_query_id,
-    reveal_offset,
+    CodeDocument, CodeViewState, FindAction, MarkKind, MatchKey, MatchList, RULER_W, RulerContent, RulerMark, RulerView, find_all,
+    find_bar, find_match_bg, find_query_id, overview_ruler, reveal_offset,
 };
 use crate::theme::*;
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Stroke, Ui, Vec2, vec2};
@@ -953,6 +953,9 @@ struct OutputLayout {
     resolved_by_hand: Vec<bool>,
     /// Whether a conflict marker was typed by hand, anywhere in the output.
     typed_markers: bool,
+    /// The conflicts in the overview ruler, in rows of the panes: the lane of what was removed
+    /// while one waits for a resolution, the lane of what was added once it has one.
+    ruler_marks: Vec<RulerMark>,
 }
 
 /// Matches the edited output against the one built from the selections, line by line: lines
@@ -1018,14 +1021,20 @@ fn output_layout(state: &ConflictEditorState) -> OutputLayout {
         .filter(|conflict| !edited[*conflict] && !state.is_picked(*conflict))
         .map(|conflict| (conflict_lines[conflict].start, conflict))
         .collect();
-    OutputLayout {
+    let mut layout = OutputLayout {
         origins,
         unresolved,
         conflict_lines,
         edited,
         resolved_by_hand,
         typed_markers,
+        ruler_marks: Vec::with_capacity(state.conflict_rows.len()),
+    };
+    for (conflict, rows) in state.conflict_rows.iter().enumerate() {
+        let kind = if state.resolved_in(&layout, conflict) { MarkKind::Added } else { MarkKind::Removed };
+        layout.ruler_marks.push(RulerMark { top: rows.start as f32, bottom: rows.end as f32, kind });
     }
+    layout
 }
 
 /// The panes and the output scroll as one. The line in view in one is the line in view in the
@@ -1046,6 +1055,8 @@ struct OutputSync {
     pane_view: Vec2,
     output_view: Vec2,
     output_x: f32,
+    /// Where the overview ruler is on screen.
+    ruler: Option<egui::Rect>,
     /// How tall the panes and the output were: a new size moves them with nobody scrolling.
     pane_height: f32,
     output_height: f32,
@@ -1070,29 +1081,30 @@ struct OutputSync {
 
 /// A pane row and the output line that goes with it, at both ends of the file and of each
 /// conflict. Between two of them the text runs alike or, within a conflict, evenly.
-fn scroll_anchors(state: &ConflictEditorState, lines: &OutputLayout) -> Vec<(f32, f32)> {
-    let mut anchors = Vec::with_capacity(2 * state.conflict_rows.len() + 2);
+fn scroll_anchors(conflict_rows: &[Range<usize>], rows: usize, lines: &OutputLayout) -> Vec<(f32, f32)> {
+    let mut anchors = Vec::with_capacity(2 * conflict_rows.len() + 2);
     anchors.push((0.0, 0.0));
-    for (rows, lines) in state.conflict_rows.iter().zip(&lines.conflict_lines) {
+    for (rows, lines) in conflict_rows.iter().zip(&lines.conflict_lines) {
         anchors.push((rows.start as f32, lines.start as f32));
         anchors.push((rows.end as f32, lines.end as f32));
     }
-    anchors.push((state.rows.len() as f32, lines.origins.len() as f32));
+    anchors.push((rows as f32, lines.origins.len() as f32));
     anchors
 }
 
 /// The value at `at` of the line through `points`, sorted by their first number. Where it jumps,
 /// the value before the jump.
-fn along(points: impl Iterator<Item = (f32, f32)>, at: f32) -> f32 {
-    let mut before = (0.0, 0.0);
-    for point in points {
-        if at <= point.0 {
-            let run = point.0 - before.0;
-            return if run > 0.0 { before.1 + (at - before.0) / run * (point.1 - before.1) } else { before.1 };
-        }
-        before = point;
-    }
-    before.1
+fn along(points: &[(f32, f32)], at: f32) -> f32 {
+    let next = points.partition_point(|point| point.0 < at);
+    let before = next.checked_sub(1).map_or((0.0, 0.0), |index| points[index]);
+    let Some(point) = points.get(next) else { return before.1 };
+    let run = point.0 - before.0;
+    if run > 0.0 { before.1 + (at - before.0) / run * (point.1 - before.1) } else { before.1 }
+}
+
+/// `scroll_anchors` the other way round, to look an output line up in with `along`.
+fn output_anchors(conflict_rows: &[Range<usize>], rows: usize, lines: &OutputLayout) -> Vec<(f32, f32)> {
+    scroll_anchors(conflict_rows, rows, lines).into_iter().map(|(row, line)| (line, row)).collect()
 }
 
 /// Where the output goes sideways for the panes at `pane_x`: the same column of the text at the
@@ -1116,15 +1128,16 @@ fn scrolled(offset: f32, range: f32) -> f32 {
 /// view to its bottom: both ends of the file meet, and files alike scroll in proportion.
 fn output_y_for(state: &ConflictEditorState, layout: &OutputLayout, pane_y: f32) -> f32 {
     let (rows, lines) = (state.rows.len() as f32, layout.origins.len() as f32);
-    let line = along(scroll_anchors(state, layout).into_iter(), scrolled(pane_y, state.output_sync.pane_range) * rows);
+    let anchors = scroll_anchors(&state.conflict_rows, state.rows.len(), layout);
+    let line = along(&anchors, scrolled(pane_y, state.output_sync.pane_range) * rows);
     scrolled(line, lines) * state.output_sync.output_range
 }
 
 /// Where the panes go for the output at `output_y`.
 fn pane_y_for(state: &ConflictEditorState, layout: &OutputLayout, output_y: f32) -> f32 {
     let (rows, lines) = (state.rows.len() as f32, layout.origins.len() as f32);
-    let anchors = scroll_anchors(state, layout).into_iter().map(|(row, line)| (line, row));
-    let row = along(anchors, scrolled(output_y, state.output_sync.output_range) * lines);
+    let anchors = output_anchors(&state.conflict_rows, state.rows.len(), layout);
+    let row = along(&anchors, scrolled(output_y, state.output_sync.output_range) * lines);
     scrolled(row, rows) * state.output_sync.pane_range
 }
 
@@ -1258,12 +1271,19 @@ fn search_merge(state: &mut ConflictEditorState, ctx: &egui::Context) {
     if find.searched.as_ref().is_some_and(|(zone, searched)| *zone == find.zone && *searched == key) {
         return;
     }
+    // The ruler beside the panes counts in their rows.
     let list = match find.zone {
         FindZone::Pane(side) => {
-            find_all(&PaneDocument { rows: &state.rows, side }, &key, &|_| None, MarkKind::FindMatch)
+            let span = |row: u32| Some((row as f32, row as f32 + 1.0));
+            find_all(&PaneDocument { rows: &state.rows, side }, &key, &span, MarkKind::FindMatch)
         }
         FindZone::Output => {
-            find_all(&OutputDocument { text: &find.text, lines: &find.lines }, &key, &|_| None, MarkKind::FindMatch)
+            let anchors = output_anchors(&state.conflict_rows, state.rows.len(), &state.layout);
+            let span = |line: u32| {
+                let row = along(&anchors, line as f32);
+                Some((row, row + 1.0))
+            };
+            find_all(&OutputDocument { text: &find.text, lines: &find.lines }, &key, &span, MarkKind::FindMatch)
         }
     };
     find.found = Some(Arc::new(list));
@@ -1778,7 +1798,8 @@ fn render_panes(
     let char_width = monospace_char_width(ui);
     let longest = state.longest_line as f32;
     let fixed_width = ACCENT_BAR_WIDTH + LINE_NUMBER_WIDTH + SELECT_WIDTH + 16.0;
-    let width = ((ui.available_width() - CELL_GAP) / 2.0).max(0.0);
+    let gap = CELL_GAP + ui.spacing().item_spacing.x;
+    let width = ((ui.available_width() - 2.0 * gap - RULER_W) / 2.0).max(0.0);
     let inner_width = (width - 2.0 * f32::from(FRAME_MARGIN) - 2.0).max(0.0);
     let content_width = inner_width.max(longest * char_width + fixed_width);
     let resized = (height - std::mem::replace(&mut state.output_sync.pane_height, height)).abs() > 0.5;
@@ -1802,6 +1823,7 @@ fn render_panes(
     let mut offsets = (Vec2::ZERO, Vec2::ZERO);
     let mut range = 0.0;
     let mut views = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+    let mut ruler_y = None;
     ui.horizontal_top(|ui| {
         let left = PaneSpec {
             side: Side::Current,
@@ -1831,6 +1853,8 @@ fn render_panes(
             ..left
         };
         (offsets.1, _, views.1) = render_pane(ui, state, rows, &right, events);
+        ui.add_space(CELL_GAP);
+        ruler_y = render_ruler(ui, state, height, row_height);
     });
 
     // Both panes scroll together: whichever moved last drives the other one.
@@ -1857,6 +1881,28 @@ fn render_panes(
     }
     state.pane_scroll_x = driver_x;
     state.output_sync.panes_moved_x = !led_x && (driver_x - previous_x).abs() > 0.5;
+    if let Some(y) = ruler_y {
+        // As a scroll by hand: the output and A and B follow.
+        state.needs_pane_sync = Some(y);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The conflicts and the matches of the search over the whole file, in rows of the panes, which
+/// is what they are kept in: a change of font doesn't have to find them again. Returns where a
+/// click sends the panes.
+fn render_ruler(ui: &mut Ui, state: &mut ConflictEditorState, height: f32, row_height: f32) -> Option<f32> {
+    let (rect, _) = ui.allocate_exact_size(vec2(RULER_W, height), egui::Sense::hover());
+    state.output_sync.ruler = Some(rect);
+    let view = RulerView {
+        content_h: state.rows.len() as f32,
+        view_h: state.output_sync.pane_view.y / row_height,
+        offset: state.pane_scroll_y / row_height,
+    };
+    let matches = state.find.found.as_deref().filter(|_| state.find.view.find.open);
+    let matches: &[&[RulerMark]] = &[matches.map_or(&[], |found| found.marks.as_slice())];
+    let content = RulerContent { changes: Some(&state.layout.ruler_marks), matches, cursor: None };
+    overview_ruler(ui, ui.make_persistent_id("merge-ruler"), rect, &view, &content).map(|row| row * row_height)
 }
 
 fn render_pane(
@@ -3623,10 +3669,10 @@ n
     #[test]
     fn a_conflict_that_takes_no_room_in_the_output_is_jumped_over() {
         let anchors = [(0.0, 0.0), (10.0, 10.0), (30.0, 10.0), (40.0, 20.0)];
-        assert_eq!(along(anchors.into_iter(), 20.0), 10.0, "the block passes with the output still");
+        assert_eq!(along(&anchors, 20.0), 10.0, "the block passes with the output still");
         let back = anchors.map(|(row, line)| (line, row));
-        assert_eq!(along(back.into_iter(), 10.0), 10.0, "before the block");
-        assert!((along(back.into_iter(), 10.1) - 30.1).abs() < 0.001, "and just past it");
+        assert_eq!(along(&back, 10.0), 10.0, "before the block");
+        assert!((along(&back, 10.1) - 30.1).abs() < 0.001, "and just past it");
     }
 
     #[test]
@@ -3806,6 +3852,87 @@ n
         assert!(most < 100.0, "the output moved {most} in a frame");
         settle(&ctx, &mut state, &mut time);
         assert!(state.pane_scroll_y > before.0 + 5.0 && state.output_sync.output_y > before.1 + 5.0);
+    }
+
+    #[test]
+    fn the_ruler_marks_the_conflicts_and_the_matches_by_row() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut state = sync_file(150, 60);
+        settle(&ctx, &mut state, &mut time);
+        let rows = state.conflict_rows[0].clone();
+        let mark = |state: &ConflictEditorState| state.layout.ruler_marks[0];
+        assert_eq!(state.layout.ruler_marks.len(), 1);
+        assert_eq!((mark(&state).top, mark(&state).bottom), (rows.start as f32, rows.end as f32));
+        assert_eq!(mark(&state).kind, MarkKind::Removed, "red until it is resolved");
+        only(&mut state, 0, Side::Current);
+        settle(&ctx, &mut state, &mut time);
+        assert_eq!(mark(&state).kind, MarkKind::Added, "green once it is");
+
+        // A match of B, and of the output: the same line of context, at its row in the panes.
+        search(&ctx, &mut state, &mut time, egui::pos2(1000.0, 300.0), "line 500");
+        let found = state.find.found.clone().expect("searched");
+        let row = found.hits[0].0 as f32;
+        assert_eq!((found.marks[0].top, found.marks[0].kind), (row, MarkKind::FindMatch));
+        state.close_find();
+        search(&ctx, &mut state, &mut time, egui::pos2(500.0, 750.0), "line 500");
+        assert_eq!(state.find.zone, FindZone::Output);
+        let found = state.find.found.clone().expect("searched");
+        assert!((found.marks[0].top - row).abs() < 0.01, "{} and {row}", found.marks[0].top);
+    }
+
+    #[test]
+    fn a_click_on_the_ruler_brings_the_three_zones_there() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut state = sync_file(150, 60);
+        only(&mut state, 0, Side::Current);
+        settle(&ctx, &mut state, &mut time);
+        assert!(state.pane_scroll_y < state.output_sync.pane_range * 0.5);
+
+        let ruler = state.output_sync.ruler.expect("drawn");
+        let at = egui::pos2(ruler.center().x, ruler.top() + ruler.height() * 0.75);
+        assert!(ruler.right() <= 1440.5, "the ruler fits in the window: {ruler:?}");
+        draw_frame(&ctx, &mut state, &mut time, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            draw_frame(&ctx, &mut state, &mut time, vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        settle(&ctx, &mut state, &mut time);
+        let pitch = pane_pitch(&ctx);
+        let view = state.output_sync.pane_view.y;
+        let middle = (state.pane_scroll_y + view / 2.0) / pitch / state.rows.len() as f32;
+        assert!((middle - 0.75).abs() < 0.02, "the middle of the panes at {middle}");
+        let (panes, output) = lines_on_top(&state);
+        assert!((panes - output).abs() < 3.0, "the output came too: {panes} and {output}");
+    }
+
+    #[test]
+    fn the_ruler_costs_its_pixels_however_many_matches() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let text: String = (0..15_000).map(|index| format!("hit {index}\nother {index}\n")).collect();
+        let mut state = ConflictEditorState::new("many".into(), versions(&format!("{text}<<<<<<< a\nx\n=======\ny\n>>>>>>> b\n{text}")));
+        settle(&ctx, &mut state, &mut time);
+        search(&ctx, &mut state, &mut time, egui::pos2(300.0, 300.0), "hit");
+        assert!(state.find.found.as_ref().is_some_and(|found| found.marks.len() > 10_000));
+        let rects = ctx
+            .run_ui(egui::RawInput::default(), |ui| {
+                let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(RULER_W, 400.0));
+                let view = RulerView { content_h: state.rows.len() as f32, view_h: 20.0, offset: 0.0 };
+                let marks = &state.find.found.as_ref().expect("searched").marks;
+                let content = RulerContent { changes: Some(&state.layout.ruler_marks), matches: &[marks], cursor: None };
+                overview_ruler(ui, egui::Id::unique("ruler-test"), rect, &view, &content);
+            })
+            .shapes
+            .iter()
+            .filter(|clipped| matches!(clipped.shape, egui::Shape::Rect(_)))
+            .count();
+        assert!(rects < 450, "{rects} rectangles on a ruler of 400 pixels");
     }
 
     /// A conflict centred by the arrows, a line away from where scrolling would put the others,
