@@ -1,12 +1,12 @@
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitCommandLogEntry {
@@ -301,29 +301,18 @@ fn git_exec_internal<S: AsRef<str>>(
         .map(|(stdout, _)| String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
-/// Runs git. With `prompts`, git and ssh may ask the user through CtrlGit's dialog
-/// (`askpass.rs`); without, they may ask nothing.
-fn git_exec_raw<S: AsRef<str>>(
-    repo_path: &Path,
-    args: &[S],
-    stdin_data: Option<&[u8]>,
-    envs: &[(&str, &str)],
-    prompts: bool,
-) -> AppResult<(Vec<u8>, Vec<u8>)> {
-    let start_time = Instant::now();
-    let git_bin = find_git()?;
-    let str_args: Vec<&str> = args.iter().map(|s| s.as_ref()).collect();
-
+/// The `git` process for `args`, with everything each run of git gets. Prints it to the trace.
+fn git_command(git_bin: &Path, repo_path: &Path, str_args: &[&str], envs: &[(&str, &str)], prompts: bool) -> Command {
     // Not println!: it panics when stdout is a pipe the reader already closed (`ctrlgit | head`).
     let _ = writeln!(std::io::stdout(), "[git] {} $ git {}", repo_path.display(), str_args.join(" "));
 
-    let mut cmd = Command::new(&git_bin);
+    let mut cmd = Command::new(git_bin);
     hide_console_window(&mut cmd);
     cmd.current_dir(repo_path);
     if let Some(dir) = str_args.first().filter(|first| skip_hooks_when_replaying() && replays_commits(first)).and_then(|_| no_hooks_dir()) {
         cmd.arg("-c").arg(format!("core.hooksPath={}", dir.display()));
     }
-    cmd.args(&str_args);
+    cmd.args(str_args);
 
     // No terminal prompts: questions go to CtrlGit's dialog, or nowhere.
     cmd.env("GIT_TERMINAL_PROMPT", "0");
@@ -341,6 +330,96 @@ fn git_exec_raw<S: AsRef<str>>(
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
         }
     }
+    cmd
+}
+
+/// Runs git and hands over what it writes as it comes, for a read too long to wait for. Setting
+/// `cancel`, also from `on_output`, ends git at once, even while it writes nothing, and is not an
+/// error. The console logs the command, not what it wrote.
+pub fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
+    repo_path: P,
+    args: &[S],
+    envs: &[(&str, &str)],
+    cancel: &AtomicBool,
+    on_output: &mut dyn FnMut(&[u8]),
+) -> AppResult<()> {
+    let start_time = Instant::now();
+    let repo_path = repo_path.as_ref();
+    let git_bin = find_git()?;
+    let str_args: Vec<&str> = args.iter().map(|s| s.as_ref()).collect();
+    let mut cmd = git_command(&git_bin, repo_path, &str_args, envs, true);
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    let spawned = cmd.spawn().map_err(|e| {
+        let message = format!("Failed to start git process: {e}");
+        log_git_command(repo_path, &str_args, start_time.elapsed().as_millis() as u64, false, None, "", &message);
+        AppError::GitError(message)
+    });
+    let mut child = spawned?;
+    let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(AppError::General("git started without its output".to_string()));
+    };
+
+    let (status, errors) = std::thread::scope(|scope| {
+        // Read aside: git would stop when a full pipe of messages went unread.
+        let errors = scope.spawn(move || {
+            let mut text = Vec::new();
+            let _ = stderr.read_to_end(&mut text);
+            text
+        });
+        // Apart from the reading, which can't see `cancel` while git writes nothing.
+        let child = &mut child;
+        let watcher = scope.spawn(move || loop {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                return child.wait();
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(e) => return Err(e),
+            }
+        });
+        let mut buffer = vec![0; 64 * 1024];
+        while !cancel.load(Ordering::Relaxed) {
+            match stdout.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => on_output(&buffer[..read]),
+            }
+        }
+        drop(stdout);
+        (watcher.join(), errors.join())
+    });
+
+    let stderr = String::from_utf8_lossy(&errors.unwrap_or_default()).into_owned();
+    let status = status.ok().and_then(Result::ok);
+    let cancelled = cancel.load(Ordering::Relaxed);
+    let success = cancelled || status.is_some_and(|s| s.success());
+    let code = status.and_then(|s| s.code());
+    log_git_command(repo_path, &str_args, start_time.elapsed().as_millis() as u64, success, code, "", &stderr);
+    if success {
+        Ok(())
+    } else if stderr.trim().is_empty() {
+        Err(AppError::GitError(format!("git {} exited with status {}", str_args.first().unwrap_or(&""), code.unwrap_or(-1))))
+    } else {
+        Err(AppError::GitError(stderr.trim().to_string()))
+    }
+}
+
+/// Runs git. With `prompts`, git and ssh may ask the user through CtrlGit's dialog
+/// (`askpass.rs`); without, they may ask nothing.
+fn git_exec_raw<S: AsRef<str>>(
+    repo_path: &Path,
+    args: &[S],
+    stdin_data: Option<&[u8]>,
+    envs: &[(&str, &str)],
+    prompts: bool,
+) -> AppResult<(Vec<u8>, Vec<u8>)> {
+    let start_time = Instant::now();
+    let git_bin = find_git()?;
+    let str_args: Vec<&str> = args.iter().map(|s| s.as_ref()).collect();
+    let mut cmd = git_command(&git_bin, repo_path, &str_args, envs, prompts);
 
     if stdin_data.is_some() {
         cmd.stdin(Stdio::piped());
@@ -509,6 +588,7 @@ fn is_read_only(cmd: &str) -> bool {
             | "rev-list"
             | "symbolic-ref"
             | "for-each-ref"
+            | "merge-base"
             | "show"
             | "blame"
             | "config"

@@ -4,60 +4,143 @@
 use super::commit_info::avatar;
 use super::diff_view::{DiffMode, DiffSelectionState, DiffViewOptions, render_diff_viewer};
 use crate::theme::*;
-use ctrlgit_core::types::FileHistoryEntry;
+use ctrlgit_core::types::{FileHistoryEntry, FileHistoryStart};
 use egui::{Key, Modifiers, Sense, Ui, vec2};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-/// At most this many commits are listed.
-pub const HISTORY_LIMIT: usize = 2000;
+/// How long the first diff waits for the commit it was opened from to come along, instead of
+/// reading the newest commit's diff for an instant.
+pub const VIEWED_COMMIT_WAIT: Duration = Duration::from_millis(250);
 
-/// The history of one file and the diff of the commit selected in it.
+/// The history of one file, as it is read, and the diff of the commit selected in it. Dropping
+/// it ends the reading.
 pub struct FileHistoryState {
     pub path: String,
     /// The commit whose diff it was opened from, selected in the list; `None` from the working
     /// tree or the file view, which see the history of `HEAD`.
     pub at: Option<String>,
-    /// `None` while git reads it.
-    pub entries: Option<Result<Vec<FileHistoryEntry>, String>>,
+    /// Where it is read from, once known.
+    pub start: Option<FileHistoryStart>,
+    /// The commits read so far; `None` until the first one, or the end of the reading. In an
+    /// `Arc` for the frames to look at it without copying it.
+    pub entries: Option<Result<Arc<Vec<FileHistoryEntry>>, String>>,
+    /// Git is still walking the history.
+    pub loading: bool,
     pub selected: usize,
     /// The selected commit's diff of the file: (commit, diff or why there is none); `None`
     /// while it is read.
     pub diff: Option<(String, Result<Arc<str>, String>)>,
     pub diff_selection: DiffSelectionState,
-    /// Bumped by each request, so that late answers are dropped.
+    /// This reading of the history, so that the answers of an earlier one are dropped.
     pub request: u64,
+    /// The same for the diff of the selected commit.
+    pub diff_request: u64,
+    /// Ends the reading.
+    pub cancel: Arc<AtomicBool>,
     /// Scroll the list to the selected row on the next frame.
     reveal: bool,
     /// Scroll the list to the selected row wherever it is: one that isn't drawn can't reveal
     /// itself, as the commit opened from can be anywhere in the list.
     jump: bool,
+    /// `at` is still to be found, and the user hasn't chosen another commit meanwhile.
+    awaiting_viewed: bool,
+    /// How far `at` was looked for.
+    searched: usize,
+    /// A diff was asked for.
+    diff_started: bool,
+    opened: Instant,
+}
+
+impl Drop for FileHistoryState {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 impl FileHistoryState {
-    pub fn new(path: &str, at: Option<String>) -> Self {
+    pub fn new(path: &str, at: Option<String>, request: u64) -> Self {
+        let awaiting_viewed = at.is_some();
         Self {
             path: path.to_string(),
             at,
+            start: None,
             entries: None,
+            loading: true,
             selected: 0,
             diff: None,
             diff_selection: DiffSelectionState::default(),
-            request: 0,
+            request,
+            diff_request: 0,
+            cancel: Arc::new(AtomicBool::new(false)),
             reveal: true,
             jump: true,
+            awaiting_viewed,
+            searched: 0,
+            diff_started: false,
+            opened: Instant::now(),
         }
     }
 
-    /// Takes the history as read, with the commit it was opened from selected.
-    pub fn set_entries(&mut self, entries: Result<Vec<FileHistoryEntry>, String>) {
-        let viewed = entries.as_ref().ok().and_then(|e| e.iter().position(|entry| Some(&entry.hash) == self.at.as_ref()));
-        self.selected = viewed.unwrap_or(0);
-        self.entries = Some(entries);
-    }
-
-    /// The entry selected, once the history is read.
+    /// The entry selected, once it is read.
     pub fn selected_entry(&self) -> Option<&FileHistoryEntry> {
         self.entries.as_ref()?.as_ref().ok()?.get(self.selected)
+    }
+
+    /// Adds commits that were read.
+    pub fn append(&mut self, new: Vec<FileHistoryEntry>) {
+        match &mut self.entries {
+            Some(Ok(entries)) => Arc::make_mut(entries).extend(new),
+            _ => self.entries = Some(Ok(Arc::new(new))),
+        }
+    }
+
+    /// The reading ended. An error after some commits is for the caller to tell.
+    pub fn finish(&mut self, result: Result<(), String>) -> Option<String> {
+        self.loading = false;
+        match (result, &self.entries) {
+            (Err(error), Some(Ok(entries))) if !entries.is_empty() => return Some(error),
+            (Err(error), _) => self.entries = Some(Err(error)),
+            (Ok(()), None) => self.entries = Some(Ok(Arc::default())),
+            (Ok(()), Some(_)) => {}
+        }
+        None
+    }
+
+    /// Moves the selection to the commit opened from once it comes along. True when the
+    /// selected commit's diff is to be read: a commit that shows up after it gets there.
+    pub fn settle(&mut self) -> bool {
+        let Some(Ok(entries)) = &self.entries else { return false };
+        if self.awaiting_viewed {
+            let viewed = entries[self.searched..].iter().position(|e| Some(&e.hash) == self.at.as_ref());
+            if let Some(found) = viewed {
+                self.selected = self.searched + found;
+                self.awaiting_viewed = false;
+                self.diff_started = true;
+                self.reveal = true;
+                self.jump = true;
+                return true;
+            }
+            self.searched = entries.len();
+        }
+        if self.diff_started || entries.is_empty() || self.waits_for_viewed() {
+            return false;
+        }
+        self.diff_started = true;
+        true
+    }
+
+    /// The first diff is held back for the commit opened from.
+    pub fn waits_for_viewed(&self) -> bool {
+        self.awaiting_viewed && !self.diff_started && self.loading && self.opened.elapsed() < VIEWED_COMMIT_WAIT
+    }
+
+    /// The user went to another commit, which stays selected whatever is read next.
+    fn select(&mut self, index: usize) {
+        self.selected = index;
+        self.awaiting_viewed = false;
+        self.diff_started = true;
     }
 }
 
@@ -68,6 +151,13 @@ pub enum HistoryAction {
     LoadDiff,
     /// Show this commit in the graph.
     ShowCommit(String),
+    /// Read the history from this reference instead.
+    ReadFrom(String),
+}
+
+/// A reference's name as the graph shows it.
+fn branch_name(reference: &str) -> &str {
+    reference.strip_prefix("refs/heads/").or_else(|| reference.strip_prefix("refs/remotes/")).unwrap_or(reference)
 }
 
 fn relative_date(seconds: i64) -> String {
@@ -83,6 +173,40 @@ fn relative_date(seconds: i64) -> String {
         _ => chrono::DateTime::from_timestamp(seconds, 0)
             .map(|d| d.format("%Y-%m-%d").to_string())
             .unwrap_or_default(),
+    }
+}
+
+/// Says what the history is read from when it isn't `HEAD`, where the choice is not obvious, and
+/// lets another branch that holds the commit be chosen.
+fn render_history_source(ui: &mut Ui, state: &FileHistoryState) -> Option<String> {
+    let start = state.start.as_ref()?;
+    match &start.branches[..] {
+        [] if start.rev == "HEAD" => None,
+        [] => {
+            let short = &start.rev[..7.min(start.rev.len())];
+            ui.label(egui::RichText::new(format!("up to {short}")).font(font_small()).color(text_dim()))
+                .on_hover_text("No branch holds this commit: the history is the one it has behind it");
+            None
+        }
+        [branch] => {
+            ui.add(egui::Label::new(egui::RichText::new(format!("on {}", branch_name(branch))).font(font_small()).color(text_dim())).truncate());
+            None
+        }
+        branches => {
+            let mut chosen = None;
+            let combo = egui::ComboBox::from_id_salt("file_history_branch")
+                .selected_text(egui::RichText::new(branch_name(&start.rev)).font(font_small()))
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for branch in branches {
+                        if ui.selectable_label(*branch == start.rev, branch_name(branch)).clicked() && *branch != start.rev {
+                            chosen = Some(branch.clone());
+                        }
+                    }
+                });
+            combo.response.on_hover_text("The history is read from this branch: others hold the commit too");
+            chosen
+        }
     }
 }
 
@@ -109,23 +233,27 @@ pub fn render_file_history(
             return None;
         }
         Some(Ok(entries)) if entries.is_empty() => {
-            ui.vertical_centered(|ui| {
-                ui.add_space(40.0);
-                ui.label(egui::RichText::new("No commit has this file yet.").font(font_body()).color(text_muted()));
-            });
+            if state.loading {
+                ui.centered_and_justified(|ui| ui.spinner());
+            } else {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(40.0);
+                    ui.label(egui::RichText::new("No commit has this file yet.").font(font_body()).color(text_muted()));
+                });
+            }
             return None;
         }
-        Some(Ok(entries)) => entries.clone(),
+        Some(Ok(entries)) => Arc::clone(entries),
     };
 
     if !ui.ctx().egui_wants_keyboard_input() {
         ui.input_mut(|i| {
             if i.consume_key(Modifiers::NONE, Key::ArrowDown) && state.selected + 1 < entries.len() {
-                state.selected += 1;
+                state.select(state.selected + 1);
                 state.reveal = true;
                 action = Some(HistoryAction::LoadDiff);
             } else if i.consume_key(Modifiers::NONE, Key::ArrowUp) && state.selected > 0 {
-                state.selected -= 1;
+                state.select(state.selected - 1);
                 state.reveal = true;
                 action = Some(HistoryAction::LoadDiff);
             }
@@ -139,16 +267,16 @@ pub fn render_file_history(
     ui.painter().vline(list_rect.right() + 0.5, available.y_range(), egui::Stroke::new(1.0, diff_gutter_sep()));
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
-        ui.label(
-            egui::RichText::new(format!(
-                "{} commit{}{}",
-                entries.len(),
-                if entries.len() == 1 { "" } else { "s" },
-                if entries.len() >= HISTORY_LIMIT { " (the most recent)" } else { "" }
-            ))
-            .font(font_small())
-            .color(text_dim()),
-        );
+        ui.horizontal(|ui| {
+            let count = format!("{} commit{}", entries.len(), if entries.len() == 1 { "" } else { "s" });
+            ui.label(egui::RichText::new(count).font(font_small()).color(text_dim()));
+            if state.loading {
+                ui.add(egui::Spinner::new().size(ui_px(12.0))).on_hover_text("Reading the rest of the history");
+            }
+            if let Some(chosen) = render_history_source(ui, state) {
+                action = Some(HistoryAction::ReadFrom(chosen));
+            }
+        });
         let row_h = ui_px(44.0);
         let mut list = egui::ScrollArea::vertical().id_salt(("file_history_list", &state.path)).auto_shrink([false, false]);
         if std::mem::take(&mut state.jump) {
@@ -190,7 +318,7 @@ pub fn render_file_history(
                     });
                     let response = response.on_hover_text(format!("{}\n{}\nDouble-click to show it in the graph", entry.hash, entry.subject));
                     if response.clicked() && !selected {
-                        state.selected = index;
+                        state.select(index);
                         action = Some(HistoryAction::LoadDiff);
                     }
                     if response.double_clicked() {

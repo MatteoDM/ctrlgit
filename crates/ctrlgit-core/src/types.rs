@@ -603,6 +603,16 @@ pub enum DiffSource {
     Compare { from: String, to: String },
 }
 
+/// Where a file's history is read from (`ops::file_history_start`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileHistoryStart {
+    /// `HEAD`, a full reference name, or a commit that no branch holds.
+    pub rev: String,
+    /// Off `HEAD`, the branches that hold the commit on screen, as full reference names, `rev`
+    /// among them: the ones it could as well be read from.
+    pub branches: Vec<String>,
+}
+
 /// A commit that changed a file, from its history (`ops::file_history`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileHistoryEntry {

@@ -8028,16 +8028,16 @@ fn e2e_the_history_opened_from_a_commit_on_another_branch_is_not_empty() {
         d.run_until("the file's three commits", |app| history_subjects(app).len() == 3);
 
         // The commit the diff came from is selected, with that diff beside it.
-        let history = d.app.file_history.as_ref().unwrap();
-        assert_eq!(history.selected, 1);
         d.run_until("the selected commit's diff", |app| {
             app.file_history.as_ref().is_some_and(|h| {
                 h.diff.as_ref().is_some_and(|(hash, diff)| *hash == commits[1] && diff.as_deref().is_ok_and(|d| d.contains("+beta")))
             })
         });
         d.settle();
+        assert_eq!(d.app.file_history.as_ref().unwrap().selected, 1);
         assert!(d.has("feature 1") && d.has("feature 2") && d.has("feature 3"), "{:?}", d.visible_labels());
         assert!(!d.has("No commit has this file yet."));
+        assert!(d.has_text_starting_with("on feature"), "where it is read from: {:?}", d.visible_labels());
 
         d.key(Key::ArrowUp, Modifiers::NONE);
         d.run_until("the diff of the newest", |app| {
@@ -8120,6 +8120,137 @@ fn e2e_a_commit_deep_in_the_history_is_brought_into_view() {
         d.settle();
         assert_eq!(d.app.file_history.as_ref().unwrap().selected, 59);
         assert!(d.has("step 0") && !d.has("step 59"), "{:?}", d.visible_labels());
+    });
+}
+
+#[test]
+fn e2e_the_history_can_be_read_from_another_branch_that_holds_the_commit() {
+    run_isolated("e2e_the_history_can_be_read_from_another_branch_that_holds_the_commit", |area| {
+        let (repo, commits) = repo_with_a_file_on_another_branch(area);
+        git(&repo, &["branch", "-q", "short", &commits[1]]);
+        let mut d = Driver::open(&repo);
+        open_diff_in_commit(&mut d, &commits[0], "new.txt");
+        d.click_label("File History");
+        d.run_until("the history of the newest branch", |app| !app.file_history.as_ref().is_some_and(|h| h.loading) && app.file_history.is_some());
+        d.settle();
+
+        let start = d.app.file_history.as_ref().unwrap().start.clone().expect("where it was read from");
+        assert_eq!(start.branches.len(), 2, "{:?}", start.branches);
+        let shown = start.rev.trim_start_matches("refs/heads/").to_string();
+        let other = if shown == "short" { "feature" } else { "short" };
+        d.click_label(&shown);
+        d.settle();
+        d.click_label(other);
+        let expected = if other == "short" { vec!["feature 2", "feature 1"] } else { vec!["feature 3", "feature 2", "feature 1"] };
+        d.run_until("the other branch's commits", |app| history_subjects(app) == expected);
+
+        // The choice stays, with the commit on screen selected.
+        d.run_until("the commit opened from", |app| {
+            app.file_history.as_ref().is_some_and(|h| h.selected_entry().is_some_and(|e| e.hash == commits[0]) && !h.loading)
+        });
+        assert!(d.app.file_history.as_ref().unwrap().start.as_ref().is_some_and(|s| s.rev.ends_with(other) && s.branches.len() == 2));
+    });
+}
+
+#[test]
+fn e2e_a_closed_history_stops_reading_and_lets_go_of_its_commits() {
+    run_isolated("e2e_a_closed_history_stops_reading_and_lets_go_of_its_commits", |area| {
+        let (repo, commits) = repo_with_a_file_on_another_branch(area);
+        let mut d = Driver::open(&repo);
+        open_diff_in_commit(&mut d, &commits[1], "new.txt");
+        d.click_label("File History");
+        let cancel = d.app.file_history.as_ref().expect("the history").cancel.clone();
+        d.run_until("the history", |app| history_subjects(app).len() == 3);
+        assert!(!cancel.load(std::sync::atomic::Ordering::Relaxed));
+
+        d.click_label("File History");
+        d.settle();
+        assert!(d.app.file_history.is_none(), "a closed view keeps nothing");
+        assert!(cancel.load(std::sync::atomic::Ordering::Relaxed), "and git is told to stop");
+
+        // Back in the same place.
+        d.click_label("File History");
+        d.run_until("the history again", |app| history_subjects(app).len() == 3 && app.file_history.as_ref().is_some_and(|h| h.selected == 1));
+    });
+}
+
+#[test]
+fn e2e_opening_a_history_starts_a_few_git_commands() {
+    run_isolated("e2e_opening_a_history_starts_a_few_git_commands", |area| {
+        let (repo, commits) = repo_with_a_file_on_another_branch(area);
+        let mut d = Driver::open(&repo);
+        open_diff_in_commit(&mut d, &commits[1], "new.txt");
+        let before = last_git_command_id();
+        d.click_label("File History");
+        d.run_until("the history and its diff", |app| {
+            app.file_history.as_ref().is_some_and(|h| h.diff.is_some() && !h.loading)
+        });
+        let commands = git_commands_since(&repo, before);
+        assert!(commands.len() <= 3, "{commands:?}");
+    });
+}
+
+#[test]
+fn e2e_blame_from_a_commit_is_of_the_file_that_commit_has() {
+    run_isolated("e2e_blame_from_a_commit_is_of_the_file_that_commit_has", |area| {
+        // The file isn't in HEAD: blaming the working tree failed.
+        let (repo, commits) = repo_with_a_file_on_another_branch(area);
+        let mut d = Driver::open(&repo);
+        open_diff_in_commit(&mut d, &commits[1], "new.txt");
+        d.click_label("Toggle Git Blame");
+        d.run_until("the blame of the commit", |app| {
+            app.diff_blame_result.as_ref().is_some_and(|b| b.content == ["alpha", "beta"] && b.revision.as_deref() == Some(commits[1].as_str()))
+        });
+        assert!(d.app.diff_blame_active);
+
+        // Another commit's version of the file, then another file: its blame, not the last one.
+        d.app.select_commit_in_graph(commits[2].clone());
+        d.run_until("the newer commit", |app| app.commit_detail.as_ref().is_some_and(|c| c.hash == commits[2]));
+        d.settle();
+        let file = d.app.commit_detail.as_ref().unwrap().files[0].clone();
+        assert_eq!(file.path, "new.txt");
+        d.app.inspector_state.selected_file = Some(file.clone());
+        d.app.request_file_diff(d.app.commit_detail.as_ref().unwrap().diff_source_for(&file), &file, true);
+        d.run_until("the newer version", |app| app.diff_blame_result.as_ref().is_some_and(|b| b.content.len() == 3));
+
+        d.app.step_inspector_file(true);
+        d.run_until("the other file's blame", |app| {
+            app.diff_blame_active && app.diff_blame_result.as_ref().is_some_and(|b| b.path == "other.txt" && b.content == ["other"])
+        });
+    });
+}
+
+#[test]
+fn e2e_blame_of_a_deleted_file_is_of_the_version_that_went() {
+    run_isolated("e2e_blame_of_a_deleted_file_is_of_the_version_that_went", |area| {
+        let repo = fixture_repo(area);
+        fs::remove_file(repo.join("a.txt")).expect("delete");
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "delete a"]);
+        let deleted = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        fs::remove_file(repo.join("dir/c.txt")).expect("delete in the working tree");
+
+        let mut d = Driver::open(&repo);
+        // In a commit: the file as it was before it.
+        open_diff_in_commit(&mut d, &deleted, "a.txt");
+        d.click_label("Toggle Git Blame");
+        d.run_until("the blame of the parent's file", |app| {
+            app.diff_blame_result.as_ref().is_some_and(|b| b.content == ["one", "two"])
+        });
+        d.click_label("Toggle Git Blame");
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+
+        // In the working tree: `git blame` can't find it there, `HEAD` has it.
+        d.app.show_working_changes();
+        d.settle();
+        d.click_label("c.txt");
+        d.run_until("the working tree's diff", |app| app.inspector_state.selected_file.as_ref().is_some_and(|f| f.path == "dir/c.txt"));
+        d.settle();
+        d.click_label("Toggle Git Blame");
+        d.run_until("the blame of HEAD's file", |app| {
+            app.diff_blame_result.as_ref().is_some_and(|b| b.content == ["cee"])
+        });
     });
 }
 

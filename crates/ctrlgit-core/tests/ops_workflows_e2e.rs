@@ -2443,7 +2443,7 @@ fn file_history_follows_the_file_across_a_rename() {
     git(&repo, &["commit", "-qm", "rename"]);
     commit_file(&repo, "new [name].txt", "one\ntwo\nTHREE\nfour\nfive\nsix\n", "edit");
 
-    let history = ctrlgit_core::ops::file_history(root(&repo), "new [name].txt", None, 100).expect("history");
+    let history = ctrlgit_core::ops::file_history(root(&repo), "new [name].txt", None).expect("history");
     let summary: Vec<(&str, &str, &str)> =
         history.iter().map(|e| (e.subject.as_str(), e.status.as_str(), e.path.as_str())).collect();
     assert_eq!(
@@ -2459,7 +2459,6 @@ fn file_history_follows_the_file_across_a_rename() {
     assert_eq!(history[1].old_path.as_deref(), Some("old name.txt"));
     assert_eq!(history[3].hash, created);
     assert_eq!(history[0].parents.len(), 1);
-    assert_eq!(ctrlgit_core::ops::file_history(root(&repo), "new [name].txt", None, 2).unwrap().len(), 2);
 
     // Each entry gives the file's diff in that commit.
     let grow = &history[2];
@@ -2470,7 +2469,7 @@ fn file_history_follows_the_file_across_a_rename() {
 }
 
 fn history_subjects(repo: &Path, path: &str, at: Option<&str>) -> Vec<String> {
-    let history = ctrlgit_core::ops::file_history(root(repo), path, at, 100).expect("history");
+    let history = ctrlgit_core::ops::file_history(root(repo), path, at).expect("history");
     history.into_iter().map(|e| e.subject).collect()
 }
 
@@ -2501,7 +2500,7 @@ fn file_history_of_a_commit_on_another_branch_is_the_history_of_that_branch() {
     }
 
     // The diff of each entry can be read: this is what the history shows beside the list.
-    let history = ctrlgit_core::ops::file_history(root(&repo), "new.txt", Some(&second), 100).unwrap();
+    let history = ctrlgit_core::ops::file_history(root(&repo), "new.txt", Some(&second)).unwrap();
     let entry = &history[1];
     assert_eq!(entry.hash, second);
     let source = DiffSource::Commit { hash: entry.hash.clone(), parent: entry.parents.first().cloned() };
@@ -2570,23 +2569,206 @@ fn file_history_of_a_commit_follows_the_name_it_had_there() {
 }
 
 #[test]
-fn file_history_from_a_rev_and_past_the_limit() {
+fn file_history_from_a_name_and_what_is_no_revision() {
     let area = TestArea::new("file_history_at");
-    let (repo, [first, second, _]) = repo_with_a_file_only_on_another_branch(&area);
+    let (repo, _) = repo_with_a_file_only_on_another_branch(&area);
 
-    // A name is as good as a hash, as Compare has them, and it may have touched nothing.
+    // A name is as good as a hash, as Compare has them.
     assert_eq!(history_subjects(&repo, "new.txt", Some("feature")), ["new three", "new two", "new one"]);
 
-    // A commit older than the `limit` newest ones is still in the list: it is the one on screen.
-    let limited = ctrlgit_core::ops::file_history(root(&repo), "new.txt", Some(&first), 2).unwrap();
-    assert_eq!(limited.iter().map(|e| e.hash.as_str()).collect::<Vec<_>>(), [first.as_str()]);
-    let limited = ctrlgit_core::ops::file_history(root(&repo), "new.txt", Some(&second), 2).unwrap();
-    assert_eq!(limited.len(), 2);
-    assert_eq!(limited[1].hash, second);
-
     // Not a revision: said so, not an empty history.
-    assert!(ctrlgit_core::ops::file_history(root(&repo), "new.txt", Some("--all"), 10).is_err());
-    assert!(ctrlgit_core::ops::file_history(root(&repo), "new.txt", Some("no-such-rev"), 10).is_err());
+    assert!(ctrlgit_core::ops::file_history(root(&repo), "new.txt", Some("--all")).is_err());
+    assert!(ctrlgit_core::ops::file_history(root(&repo), "new.txt", Some("no-such-rev")).is_err());
+}
+
+#[test]
+fn file_history_start_says_where_it_reads_from_and_what_else_holds_the_commit() {
+    use ctrlgit_core::ops::file_history_start;
+    let area = TestArea::new("file_history_start");
+    let (repo, [first, _, third]) = repo_with_a_file_only_on_another_branch(&area);
+    let start = |at: Option<&str>| file_history_start(root(&repo), at).expect("start");
+
+    // The working tree, and a commit on HEAD, whatever else holds it.
+    assert_eq!((start(None).rev.as_str(), start(None).branches.len()), ("HEAD", 0));
+    let base = git(&repo, &["rev-parse", "main~1"]);
+    assert_eq!((start(Some(&base)).rev.as_str(), start(Some(&base)).branches.len()), ("HEAD", 0));
+
+    // Off HEAD: local branches before remote ones, without `origin/HEAD`, which only names one.
+    git(&repo, &["branch", "-q", "fork", &first]);
+    git(&repo, &["update-ref", "refs/remotes/origin/feature", &third]);
+    git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature"]);
+    let found = start(Some(&first));
+    assert_eq!(found.branches.len(), 3, "{:?}", found.branches);
+    assert_eq!(found.branches[2], "refs/remotes/origin/feature");
+    assert!(found.branches[..2].contains(&"refs/heads/feature".to_string()));
+    assert!(found.branches[..2].contains(&"refs/heads/fork".to_string()));
+    assert_eq!(found.rev, found.branches[0]);
+
+    // Another branch reads its own commits.
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut subjects = Vec::new();
+    ctrlgit_core::ops::read_file_history(root(&repo), "refs/heads/fork", "new.txt", &cancel, &mut |entries| {
+        subjects.extend(entries.into_iter().map(|e| e.subject));
+    })
+    .expect("history");
+    assert_eq!(subjects, ["new one"]);
+
+    // On no branch: the commit itself.
+    git(&repo, &["update-ref", "-d", "refs/remotes/origin/HEAD"]);
+    for reference in ["refs/remotes/origin/feature", "refs/heads/feature", "refs/heads/fork"] {
+        git(&repo, &["update-ref", "-d", reference]);
+    }
+    let found = start(Some(&third));
+    assert_eq!((found.rev, found.branches.len()), (third, 0));
+}
+
+#[test]
+fn file_history_of_branches_made_in_the_same_second_starts_at_the_furthest() {
+    // By date they tie, and by name the branch further back would win and hide a commit.
+    let area = TestArea::new("file_history_tie");
+    let repo = area.repo("history");
+    commit_file(&repo, "base.txt", "base\n", "base");
+    git(&repo, &["checkout", "-qb", "feature"]);
+    let commit = |text: &str, message: &str| {
+        fs::write(repo.join("new.txt"), text).expect("write");
+        git(&repo, &["add", "-A"]);
+        let status = Command::new("git")
+            .args(["commit", "-qm", message])
+            .current_dir(&repo)
+            .env("GIT_COMMITTER_DATE", "1700000000 +0000")
+            .status()
+            .expect("commit");
+        assert!(status.success());
+        git(&repo, &["rev-parse", "HEAD"])
+    };
+    let first = commit("one\n", "one");
+    let second = commit("one\ntwo\n", "two");
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["branch", "-q", "aaa", &first]);
+    git(&repo, &["branch", "-q", "zzz", &second]);
+    git(&repo, &["branch", "-qD", "feature"]);
+
+    let start = ctrlgit_core::ops::file_history_start(root(&repo), Some(&first)).expect("start");
+    assert_eq!(start.rev, "refs/heads/zzz");
+    assert_eq!(start.branches, ["refs/heads/zzz", "refs/heads/aaa"]);
+    assert_eq!(history_subjects(&repo, "new.txt", Some(&first)), ["two", "one"]);
+
+    // The same among remote branches, when no local one holds the commit.
+    git(&repo, &["update-ref", "refs/remotes/origin/aaa", &first]);
+    git(&repo, &["update-ref", "refs/remotes/origin/zzz", &second]);
+    git(&repo, &["branch", "-qD", "aaa", "zzz"]);
+    let start = ctrlgit_core::ops::file_history_start(root(&repo), Some(&first)).expect("start");
+    assert_eq!(start.rev, "refs/remotes/origin/zzz");
+}
+
+/// A repository whose `long.txt` changes in each of `commits` commits, built in one process.
+fn repo_with_a_long_file_history(area: &TestArea, commits: usize) -> PathBuf {
+    use std::io::Write;
+    let repo = area.repo("history");
+    let mut import = String::new();
+    for number in 1..=commits {
+        let (text, message) = (format!("{number}\n"), format!("step {number}"));
+        import.push_str(&format!(
+            "commit refs/heads/main\ncommitter Test <test@example.invalid> {number} +0000\ndata {}\n{message}\nM 100644 inline long.txt\ndata {}\n{text}\n",
+            message.len(),
+            text.len(),
+        ));
+    }
+    let mut child = Command::new("git")
+        .args(["fast-import", "--quiet", "--force"])
+        .current_dir(&repo)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start fast-import");
+    child.stdin.take().expect("stdin").write_all(import.as_bytes()).expect("write the import");
+    assert!(child.wait().expect("fast-import").success());
+    git(&repo, &["reset", "-q", "--hard", "refs/heads/main"]);
+    repo
+}
+
+#[test]
+fn file_history_has_no_limit_and_starts_before_git_is_done() {
+    // It stopped at the 2000 newest commits: those of a file changed all the time.
+    let area = TestArea::new("file_history_long");
+    let repo = repo_with_a_long_file_history(&area, 2500);
+    let history = ctrlgit_core::ops::file_history(root(&repo), "long.txt", None).expect("history");
+    assert_eq!(history.len(), 2500);
+    assert_eq!((history[0].subject.as_str(), history[2499].subject.as_str()), ("step 2500", "step 1"));
+    assert_eq!(history[2499].status, "A");
+    assert_eq!(history[0].status, "M");
+
+    // The commits come in several times, not all at the end.
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut batches = 0;
+    ctrlgit_core::ops::read_file_history(root(&repo), "HEAD", "long.txt", &cancel, &mut |_| batches += 1).expect("history");
+    assert!(batches > 1, "{batches}");
+}
+
+#[test]
+fn file_history_ends_when_it_is_cancelled() {
+    let area = TestArea::new("file_history_cancel");
+    let repo = repo_with_a_long_file_history(&area, 2500);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut read = 0;
+    let result = ctrlgit_core::ops::read_file_history(root(&repo), "HEAD", "long.txt", &cancel, &mut |entries| {
+        read += entries.len();
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    assert!(result.is_ok(), "stopping is not a failure: {result:?}");
+    assert!(read > 0 && read < 2500, "{read}");
+
+    // Already cancelled: nothing comes.
+    let result = ctrlgit_core::ops::read_file_history(root(&repo), "HEAD", "long.txt", &cancel, &mut |_| panic!("cancelled"));
+    assert!(result.is_ok());
+}
+
+#[test]
+fn a_file_history_that_fails_says_why() {
+    let area = TestArea::new("file_history_fails");
+    let repo = area.repo("history");
+    commit_file(&repo, "a.txt", "a\n", "first");
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let error = ctrlgit_core::ops::read_file_history(root(&repo), "no-such-rev", "a.txt", &cancel, &mut |_| {}).expect_err("no such revision");
+    assert!(error.to_string().contains("no-such-rev"), "{error}");
+}
+
+#[test]
+fn blame_of_a_commit_is_the_file_as_that_commit_has_it() {
+    use ctrlgit_core::ops::get_file_blame_at;
+    let area = TestArea::new("blame_at");
+    let (repo, [first, second, third]) = repo_with_a_file_only_on_another_branch(&area);
+
+    // On a branch not checked out: the file isn't even in the working tree.
+    let blame = get_file_blame_at(root(&repo), &second, "new.txt", false).expect("blame");
+    assert_eq!(blame.content, ["one", "two"]);
+    assert_eq!(blame.lines.iter().map(|l| l.hash.as_str()).collect::<Vec<_>>(), [first.as_str(), second.as_str()]);
+    assert_eq!(blame.revision.as_deref(), Some(second.as_str()));
+    assert_eq!(blame.path, "new.txt");
+
+    // A name resolves, and each commit has its own, in the working tree's spite.
+    git(&repo, &["checkout", "-q", "feature"]);
+    fs::write(repo.join("new.txt"), "changed on disk\n").expect("edit");
+    let blame = get_file_blame_at(root(&repo), "feature~2", "new.txt", false).expect("blame");
+    assert_eq!(blame.content, ["one"]);
+    let blame = get_file_blame_at(root(&repo), &third, "new.txt", false).expect("blame");
+    assert_eq!(blame.content, ["one", "two", "three"]);
+
+    // Not there, and not a revision: said so.
+    assert!(get_file_blame_at(root(&repo), &first, "no-such-file.txt", false).is_err());
+    assert!(get_file_blame_at(root(&repo), "--all", "new.txt", false).is_err());
+}
+
+#[test]
+fn blame_of_a_commit_keeps_a_line_that_looks_like_git_output() {
+    use ctrlgit_core::ops::get_file_blame_at;
+    let area = TestArea::new("blame_at_lines");
+    let repo = area.repo("history");
+    let fake = format!("{} 1 1 1", "a".repeat(40));
+    let commit = commit_file(&repo, "tricky.txt", &format!("first\n{fake}\nauthor nobody\n\n"), "tricky");
+    let blame = get_file_blame_at(root(&repo), &commit, "tricky.txt", false).expect("blame");
+    assert_eq!(blame.content, ["first", fake.as_str(), "author nobody", ""]);
+    assert_eq!(blame.lines.len(), 4);
+    assert!(blame.lines.iter().all(|l| l.hash == commit), "{:?}", blame.lines);
 }
 
 #[test]
@@ -2601,7 +2783,7 @@ fn file_history_of_a_copy_shows_the_copy_alone() {
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-qm", "copy"]);
 
-    let history = ctrlgit_core::ops::file_history(root(&repo), "copy.txt", None, 100).expect("history");
+    let history = ctrlgit_core::ops::file_history(root(&repo), "copy.txt", None).expect("history");
     let summary: Vec<(&str, &str, &str)> =
         history.iter().map(|e| (e.subject.as_str(), e.status.as_str(), e.path.as_str())).collect();
     assert_eq!(summary, [("copy", "C", "copy.txt"), ("original", "A", "original.txt")]);

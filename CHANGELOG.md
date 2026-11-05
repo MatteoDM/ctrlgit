@@ -73,6 +73,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **File History** opened from a commit's diff is the history of the branch that holds the
   commit: it was read from `HEAD`, so a file only another branch has came up with no commits at
   all. All the file's commits on that branch are listed, with the one the diff came from selected.
+  The list says which branch it is, and when more than one holds the commit another can be
+  chosen there.
+- **File History** has no limit of 2000 commits: the commits appear as git finds them, the list
+  reads on while you use it, and closing it ends the reading and frees its memory.
+- **Blame** from a diff is of the version that diff shows: it always read the working tree's file,
+  so a commit's diff was blamed with the wrong lines, and it failed for a file the working tree
+  doesn't have. A file deleted by the commit, or in the working tree, is blamed as it was.
+- **Blame** follows the diff that is open, as File History does.
+- A line of a file that looks like git's blame output no longer shifts the blame around it.
 - **File History** follows the diff that is open: stepping to another file or commit left the
   history of the one before on screen, and opening it again showed the same list, without the
   commits made since.

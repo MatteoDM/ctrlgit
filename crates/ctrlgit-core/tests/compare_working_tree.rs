@@ -116,7 +116,7 @@ fn the_history_of_a_file_with_an_accented_name_names_it_as_it_is() {
     git(&area.0, &["commit", "-qm", "add café"]);
     git(&area.0, &["mv", "café.txt", "thé.txt"]);
     git(&area.0, &["commit", "-qm", "rename to thé"]);
-    let history = ctrlgit_core::ops::file_history(&root, "thé.txt", None, 10).expect("file history");
+    let history = ctrlgit_core::ops::file_history(&root, "thé.txt", None).expect("file history");
     assert_eq!(history.len(), 2, "{history:?}");
     assert_eq!(history[0].path, "thé.txt");
     assert_eq!(history[0].old_path.as_deref(), Some("café.txt"));

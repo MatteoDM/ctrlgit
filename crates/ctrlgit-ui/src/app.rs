@@ -10,7 +10,7 @@ use ctrlgit_core::repo::{
     HistoryPage, RefreshCursor, RefreshOutcome, cached_commit_detail, get_commit_detail,
     load_more_history, refresh_repo_state,
 };
-use ctrlgit_core::types::{CommitDetail, DiffSource, FileChange, Filter, RepoState, Row, Scope};
+use ctrlgit_core::types::{CommitDetail, DiffSource, FileChange, FileHistoryStart, Filter, RepoState, Row, Scope};
 use ctrlgit_core::watcher::{WatcherHandle, start_watcher};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -33,7 +33,7 @@ use crate::inspector::conflict_merge::{
     ConflictEditorState, ConflictMergeAction, Side, render_conflict_merge,
 };
 use crate::inspector::code_editor::{CodeEditor, EditorAction, render_code_editor};
-use crate::inspector::history_view::{FileHistoryState, HISTORY_LIMIT, HistoryAction, render_file_history};
+use crate::inspector::history_view::{FileHistoryState, HistoryAction, VIEWED_COMMIT_WAIT, render_file_history};
 use crate::inspector::code_view::{CodeViewState, encoding_picker};
 use crate::inspector::diff_view::{DiffAction, DiffMode, DiffViewOptions, render_diff_content, render_diff_viewer};
 use crate::inspector::image_diff::{ImageDiffState, is_image_path, is_svg_path};
@@ -364,7 +364,9 @@ enum DialogRun {
 
 /// A file's history, or a diff from it, read in the background (`request` drops late ones).
 enum HistoryMessage {
-    Entries { request: u64, path: String, result: Result<Vec<ctrlgit_core::types::FileHistoryEntry>, String> },
+    Start { request: u64, start: ctrlgit_core::types::FileHistoryStart },
+    Entries { request: u64, entries: Vec<ctrlgit_core::types::FileHistoryEntry> },
+    Finished { request: u64, result: Result<(), String> },
     Diff { request: u64, hash: String, result: Result<String, String> },
 }
 
@@ -537,6 +539,9 @@ enum BlameTarget {
 
 /// (request id, repository root, file path, view, blame or error) from a background blame.
 type BlameMessage = (u64, String, String, BlameTarget, Result<FileBlameResult, String>);
+
+/// What a blame is about: a revision, `None` for the working tree, and the file's path there.
+type BlameSource = (Option<String>, String);
 /// (request id, repository, the bisect view or an error).
 type BisectMessage = (u64, String, Result<Option<ctrlgit_core::bisect::BisectView>, String>);
 
@@ -703,6 +708,8 @@ pub struct CtrlGitApp {
     pub editor_edit_mode: bool,
     pub diff_blame_active: bool,
     pub diff_blame_result: Option<FileBlameResult>,
+    /// What `diff_blame_result` is, or is being read, about.
+    diff_blame_source: Option<BlameSource>,
     /// The diff's file shown whole instead of its changes: editable for a working-tree file,
     /// as committed for a commit's.
     pub diff_file_mode: bool,
@@ -717,6 +724,8 @@ pub struct CtrlGitApp {
     pub editor_history_active: bool,
     /// The history on screen (of the diff's file or of the file view's).
     pub file_history: Option<FileHistoryState>,
+    /// The last number given to a reading of a history or of a diff from it, never reused.
+    history_requests: u64,
     history_tx: crossbeam_channel::Sender<HistoryMessage>,
     history_rx: crossbeam_channel::Receiver<HistoryMessage>,
     /// The encoding picked for a file in the diff or file view (`encoding::GUESS` to guess
@@ -1131,9 +1140,11 @@ impl CtrlGitApp {
             diff_history_active: false,
             editor_history_active: false,
             file_history: None,
+            history_requests: 0,
             history_tx,
             history_rx,
             diff_blame_result: None,
+            diff_blame_source: None,
             file_encodings: HashMap::new(),
             diff_encoding: None,
             diff_has_invalid_utf8: false,
@@ -1404,6 +1415,23 @@ impl CtrlGitApp {
         }
     }
 
+    /// The revision and path of `file` as the selected commits have it: the version before them
+    /// for a file they deleted. `None` with no commit selected.
+    fn committed_version(&self, file: &FileChange) -> Option<(String, String)> {
+        let deleted = file.status.contains('D');
+        let rev = if let Some(md) = self.multi_commit_detail.as_ref() {
+            if deleted { md.base.clone() } else { md.target.clone() }
+        } else {
+            let detail = self.commit_detail.as_ref()?;
+            match detail.diff_source_for(file) {
+                DiffSource::Commit { hash, parent } => if deleted { parent.unwrap_or(hash) } else { hash },
+                _ => detail.hash.clone(),
+            }
+        };
+        let path = if deleted { file.old_path.clone().unwrap_or_else(|| file.path.clone()) } else { file.path.clone() };
+        Some((rev, path))
+    }
+
     fn render_diff_file(&mut self, ui: &mut egui::Ui, file: &FileChange) {
         let message = |ui: &mut egui::Ui, text: &str| {
             ui.vertical_centered(|ui| {
@@ -1439,18 +1467,9 @@ impl CtrlGitApp {
             }
             return;
         }
-        let deleted = file.status.contains('D');
-        let rev = if let Some(md) = self.multi_commit_detail.as_ref() {
-            if deleted { md.base.clone() } else { md.target.clone() }
-        } else if let Some(detail) = self.commit_detail.as_ref() {
-            match detail.diff_source_for(file) {
-                DiffSource::Commit { hash, parent } => if deleted { parent.unwrap_or(hash) } else { hash },
-                _ => detail.hash.clone(),
-            }
-        } else {
+        let Some((rev, path)) = self.committed_version(file) else {
             return message(ui, "No commit is selected.");
         };
-        let path = if deleted { file.old_path.clone().unwrap_or_else(|| file.path.clone()) } else { file.path.clone() };
         if !self.diff_file_snapshot.as_ref().is_some_and(|(r, p, _)| *r == rev && *p == path) {
             let contents = ctrlgit_core::ops::file_at_revision(&self.repo_root, &rev, &path)
                 .map_err(|e| e.to_string())
@@ -1859,13 +1878,28 @@ impl CtrlGitApp {
     /// Reads the history of `path` as seen from the commit `at`: each time it is opened, as
     /// commits may have come since.
     fn open_file_history(&mut self, path: &str, at: Option<String>) {
-        let mut state = FileHistoryState::new(path, at.clone());
-        state.request = self.file_history.as_ref().map_or(0, |h| h.request) + 1;
-        let (tx, root, path, request, ctx) = (self.history_tx.clone(), self.repo_root.clone(), path.to_string(), state.request, self.repaint.clone());
+        self.read_file_history(path, at, None);
+    }
+
+    /// Reads a history in the background, from `start` or else from where the commit `at` says.
+    fn read_file_history(&mut self, path: &str, at: Option<String>, start: Option<FileHistoryStart>) {
+        self.history_requests += 1;
+        let request = self.history_requests;
+        let mut state = FileHistoryState::new(path, at.clone(), request);
+        state.start = start.clone();
+        let cancel = state.cancel.clone();
+        let (tx, root, path, ctx) = (self.history_tx.clone(), self.repo_root.clone(), path.to_string(), self.repaint.clone());
         self.file_history = Some(state);
         let started = std::thread::Builder::new().name("ctrlgit-file-history".into()).spawn(move || {
-            let result = ctrlgit_core::ops::file_history(&root, &path, at.as_deref(), HISTORY_LIMIT).map_err(|e| e.to_string());
-            let _ = tx.send(HistoryMessage::Entries { request, path, result });
+            let result = start.map_or_else(|| ctrlgit_core::ops::file_history_start(&root, at.as_deref()), Ok).and_then(|start| {
+                let _ = tx.send(HistoryMessage::Start { request, start: start.clone() });
+                ctx.request_repaint();
+                ctrlgit_core::ops::read_file_history(&root, &start.rev, &path, &cancel, &mut |entries| {
+                    let _ = tx.send(HistoryMessage::Entries { request, entries });
+                    ctx.request_repaint();
+                })
+            });
+            let _ = tx.send(HistoryMessage::Finished { request, result: result.map_err(|e| e.to_string()) });
             ctx.request_repaint();
         });
         if started.is_err() {
@@ -1875,12 +1909,14 @@ impl CtrlGitApp {
 
     /// Reads, in the background, the file's diff in the commit selected in its history.
     fn request_history_diff(&mut self) {
+        self.history_requests += 1;
+        let request = self.history_requests;
         let Some(history) = self.file_history.as_mut() else { return };
         let Some(entry) = history.selected_entry().cloned() else { return };
-        history.request += 1;
+        history.diff_request = request;
         history.diff = None;
         history.diff_selection.clear();
-        let (tx, root, request, ctx) = (self.history_tx.clone(), self.repo_root.clone(), history.request, self.repaint.clone());
+        let (tx, root, ctx) = (self.history_tx.clone(), self.repo_root.clone(), self.repaint.clone());
         let started = std::thread::Builder::new().name("ctrlgit-file-history".into()).spawn(move || {
             let source = DiffSource::Commit { hash: entry.hash.clone(), parent: entry.parents.first().cloned() };
             let file = entry.file_change();
@@ -1896,11 +1932,14 @@ impl CtrlGitApp {
     fn receive_history(&mut self, message: HistoryMessage) {
         let Some(history) = self.file_history.as_mut() else { return };
         match message {
-            HistoryMessage::Entries { request, path, result } if request == history.request && path == history.path => {
-                history.set_entries(result);
-                self.request_history_diff();
+            HistoryMessage::Start { request, start } if request == history.request => history.start = Some(start),
+            HistoryMessage::Entries { request, entries } if request == history.request => history.append(entries),
+            HistoryMessage::Finished { request, result } if request == history.request => {
+                if let Some(error) = history.finish(result) {
+                    self.set_status(format!("The file's history stopped short: {error}"));
+                }
             }
-            HistoryMessage::Diff { request, hash, result } if request == history.request => {
+            HistoryMessage::Diff { request, hash, result } if request == history.diff_request => {
                 history.diff = Some((hash, result.map(|diff| std::sync::Arc::from(diff.as_str()))));
             }
             _ => {}
@@ -1910,6 +1949,13 @@ impl CtrlGitApp {
     /// The history of the file on screen in place of its diff or contents.
     fn render_history_body(&mut self, ui: &mut egui::Ui) {
         let Some(history) = self.file_history.as_mut() else { return };
+        if history.settle() {
+            self.request_history_diff();
+        }
+        let Some(history) = self.file_history.as_mut() else { return };
+        if history.waits_for_viewed() {
+            ui.ctx().request_repaint_after(VIEWED_COMMIT_WAIT);
+        }
         let options = DiffViewOptions {
             word_wrap: self.config.diff_word_wrap,
             ignore_trim_whitespace: self.config.diff_ignore_trim_whitespace,
@@ -1926,6 +1972,11 @@ impl CtrlGitApp {
                 self.editor_file_content = None;
                 self.select_commit_in_graph(hash.clone());
                 self.graph_state.scroll_to_hash = Some(hash);
+            }
+            Some(HistoryAction::ReadFrom(rev)) => {
+                let (path, at) = (history.path.clone(), history.at.clone());
+                let branches = history.start.as_ref().map_or_else(Vec::new, |s| s.branches.clone());
+                self.read_file_history(&path, at, Some(FileHistoryStart { rev, branches }));
             }
             None => {}
         }
@@ -4419,7 +4470,7 @@ impl CtrlGitApp {
         self.load_editor_file(&path);
         self.editor_blame_result = None;
         if self.editor_blame_active {
-            self.request_blame(BlameTarget::Editor, path);
+            self.request_blame(BlameTarget::Editor, path.clone(), (None, path));
         }
     }
 
@@ -4466,7 +4517,7 @@ impl CtrlGitApp {
 
     /// Runs `git blame` on a worker thread: on a long history it takes seconds, and the view
     /// shows its loading state meanwhile instead of freezing the window.
-    fn request_blame(&mut self, target: BlameTarget, path: String) {
+    fn request_blame(&mut self, target: BlameTarget, path: String, source: BlameSource) {
         self.blame_request_id += 1;
         let id = self.blame_request_id;
         let tx = self.blame_tx.clone();
@@ -4477,8 +4528,12 @@ impl CtrlGitApp {
         let spawned = std::thread::Builder::new()
             .name("ctrlgit-blame".into())
             .spawn(move || {
-                let result = get_file_blame_with(&root, &path, ignore_whitespace_and_moves)
-                    .map_err(|e| e.to_string());
+                let (rev, blamed) = source;
+                let result = match rev {
+                    Some(rev) => ctrlgit_core::ops::get_file_blame_at(&root, &rev, &blamed, ignore_whitespace_and_moves),
+                    None => get_file_blame_with(&root, &blamed, ignore_whitespace_and_moves),
+                }
+                .map_err(|e| e.to_string());
                 let _ = tx.send((id, root, path, target, result));
                 repaint.request_repaint();
             });
@@ -4670,19 +4725,41 @@ impl CtrlGitApp {
         self.blame_options = options;
         self.editor_blame_result = None;
         self.diff_blame_result = None;
+        self.diff_blame_source = None;
         if !self.config.blame_enabled {
             self.editor_blame_active = false;
             self.diff_blame_active = false;
             return;
         }
+        self.diff_blame_source = None;
         if self.editor_blame_active
             && let Some(path) = self.editor_file_path.clone()
         {
-            self.request_blame(BlameTarget::Editor, path);
-        } else if self.diff_blame_active
-            && let Some(file) = self.inspector_state.selected_file.clone()
-        {
-            self.request_blame(BlameTarget::Diff, file.path);
+            self.request_blame(BlameTarget::Editor, path.clone(), (None, path));
+        }
+    }
+
+    /// The version of `file` the open diff shows, which its blame is about: the working tree's,
+    /// or `HEAD`'s when the file is gone from it, or the selected commit's.
+    fn diff_blame_source_of(&self, file: &FileChange) -> BlameSource {
+        if self.inspector_state.is_working_tree {
+            let gone = file.status.contains('D');
+            return (gone.then(|| "HEAD".to_string()), file.path.clone());
+        }
+        match self.committed_version(file) {
+            Some((rev, path)) => (Some(rev), path),
+            None => (None, file.path.clone()),
+        }
+    }
+
+    /// Keeps the blame on screen the one of what is open: stepping to another file or opening
+    /// another diff leaves the blame showing.
+    fn keep_diff_blame_on(&mut self, file: &FileChange) {
+        let source = self.diff_blame_source_of(file);
+        if self.diff_blame_source.as_ref() != Some(&source) {
+            self.diff_blame_result = None;
+            self.diff_blame_source = Some(source.clone());
+            self.request_blame(BlameTarget::Diff, file.path.clone(), source);
         }
     }
 
@@ -6929,6 +7006,10 @@ impl eframe::App for CtrlGitApp {
             self.receive_history(message);
             ctx.request_repaint();
         }
+        // It is read again when opened: closed, it neither keeps reading nor keeps its commits.
+        if self.file_history.is_some() && !self.diff_history_active && !self.editor_history_active {
+            self.file_history = None;
+        }
         self.sync_bisect_view();
 
         while let Ok((id, root, path, result, read_in)) = self.diff_rx.try_recv() {
@@ -9046,8 +9127,8 @@ impl eframe::App for CtrlGitApp {
                                             self.diff_blame_active = !self.diff_blame_active;
                                             self.diff_file_mode = false;
                                             self.diff_history_active = false;
-                                            if self.diff_blame_active && self.diff_blame_result.is_none() {
-                                                self.request_blame(BlameTarget::Diff, file.path.clone());
+                                            if self.diff_blame_result.is_none() {
+                                                self.diff_blame_source = None;
                                             }
                                         }
                                         let toggle_file = if is_working_tree {
@@ -9235,6 +9316,7 @@ impl eframe::App for CtrlGitApp {
                             } else if self.diff_file_mode {
                                 self.render_diff_file(ui, file);
                             } else if self.diff_blame_active {
+                                self.keep_diff_blame_on(file);
                                 if let Some(ref blame) = self.diff_blame_result {
                                     let heat = BlameHeat::from_config(&self.config);
                                     render_interactive_blame(ui, &file.path, blame, heat, &mut self.blame_jump_commit);
@@ -9546,7 +9628,7 @@ impl eframe::App for CtrlGitApp {
                                 self.editor_edit_mode = false;
                                 self.editor_history_active = false;
                                 if self.editor_blame_result.is_none() {
-                                    self.request_blame(BlameTarget::Editor, file_path.clone());
+                                    self.request_blame(BlameTarget::Editor, file_path.clone(), (None, file_path.clone()));
                                 }
                             }
                         }

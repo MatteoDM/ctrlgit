@@ -507,6 +507,10 @@ pub fn parse_blame(output: &str) -> Vec<BlameLine> {
     let mut current_hash = String::new();
 
     for line in output.lines() {
+        // A line of the file: it can look like anything, also like the line of a commit.
+        if line.starts_with('\t') {
+            continue;
+        }
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.is_empty() {
             continue;

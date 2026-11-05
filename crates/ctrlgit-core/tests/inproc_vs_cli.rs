@@ -1292,6 +1292,33 @@ fn prefetch_fills_the_cache_in_the_background() {
 }
 
 #[test]
+fn blame_of_a_commit_is_read_once_for_each_set_of_options() {
+    use ctrlgit_core::ops::get_file_blame_at;
+    let fx = Fixture::new("blame_at_cache");
+    fx.write("a.txt", "one\n  two\n");
+    fx.commit("first");
+    fx.write("a.txt", "one\ntwo\n");
+    fx.commit("second");
+    let commit = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let blames = || {
+        let log = ctrlgit_core::git::exec::get_git_command_log();
+        log.iter().filter(|c| c.repo_path == fx.root() && c.command.starts_with("git blame")).count()
+    };
+    let plain = get_file_blame_at(fx.root(), &commit, "a.txt", false).expect("blame");
+    assert_eq!(blames(), 1);
+
+    // A commit never changes: the same blame is not read twice.
+    let again = get_file_blame_at(fx.root(), &commit, "a.txt", false).expect("blame");
+    assert_eq!((blames(), &again.content), (1, &plain.content));
+
+    // `-w` is another blame: the second line goes back to the first commit.
+    let ignoring = get_file_blame_at(fx.root(), &commit, "a.txt", true).expect("blame -w -M");
+    assert_eq!(blames(), 2);
+    assert_ne!(ignoring.lines[1].hash, plain.lines[1].hash);
+    assert_eq!(plain.lines[1].hash, commit);
+}
+
+#[test]
 fn blame_is_cached_until_head_or_the_file_changes() {
     use ctrlgit_core::ops::get_file_blame;
     let fx = Fixture::new("blame_cache");

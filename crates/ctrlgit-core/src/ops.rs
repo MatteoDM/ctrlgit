@@ -1,7 +1,8 @@
 use crate::error::{AppError, AppResult};
-use crate::git::exec::{git_exec, git_exec_bytes, git_exec_env, git_exec_stdin, git_exec_stdin_raw};
+use crate::git::exec::{git_exec, git_exec_bytes, git_exec_env, git_exec_stdin, git_exec_stdin_raw, git_exec_stream};
 use crate::git::parse::*;
 use crate::types::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::path::{Path, PathBuf};
 
 /// `git fetch --all`; with `prune` (the Auto-Prune setting) `--prune` too, removing the
@@ -4368,6 +4369,48 @@ fn read_file_blame(
     })
 }
 
+/// Blame of `file_path` as committed in `rev`: what a commit's diff shows, which need not be
+/// what the working tree has, or even have the file. Remembered, as a commit never changes.
+pub fn get_file_blame_at(
+    root: &str,
+    rev: &str,
+    file_path: &str,
+    ignore_whitespace_and_moves: bool,
+) -> AppResult<FileBlameResult> {
+    use crate::git::inproc_cache;
+    crate::git::inproc::config_checked_once(|| {
+        let commit = checked_commit(root, rev)?;
+        if let Some(blame) = inproc_cache::file_blame_at(root, &commit, file_path, ignore_whitespace_and_moves) {
+            return Ok(blame);
+        }
+        let mode = inproc_cache::read_mode();
+        let blame = read_file_blame_at(root, &commit, file_path, ignore_whitespace_and_moves)?;
+        inproc_cache::put_file_blame_at(root, mode, &commit, &blame, ignore_whitespace_and_moves);
+        Ok(blame)
+    })
+}
+
+fn read_file_blame_at(
+    root: &str,
+    commit: &str,
+    file_path: &str,
+    ignore_whitespace_and_moves: bool,
+) -> AppResult<FileBlameResult> {
+    let mut args = vec!["blame", "--line-porcelain"];
+    if ignore_whitespace_and_moves {
+        args.extend(["-w", "-M"]);
+    }
+    args.extend([commit, "--", file_path]);
+    let raw = git_exec(root, &args)?;
+    Ok(FileBlameResult {
+        path: file_path.to_string(),
+        revision: Some(commit.to_string()),
+        lines: parse_blame(&raw),
+        // `--line-porcelain` repeats each line of the file after a tab.
+        content: raw.lines().filter_map(|line| line.strip_prefix('\t')).map(str::to_string).collect(),
+    })
+}
+
 /// The files git tracks, as they are named on disk: not quoted (`-z`), each once (a file in
 /// conflict has several stages), and without submodules, which are folders of their own
 /// repository (mode `160000`).
@@ -4396,57 +4439,87 @@ pub fn get_file_bytes(root: &str, file_path: &str) -> AppResult<Vec<u8>> {
     git_exec_bytes(root, &["show", &format!("HEAD:{}", file_path)])
 }
 
-/// The commits that changed `path`, newest first, following it across renames
-/// (`git log --follow`), at most `limit`: GitKraken's and VS Code's file history.
-///
-/// `at` is the commit on screen, `None` for the working tree. The history is then the one of the
-/// branch that holds it, which need not be the one checked out: seen from `HEAD`, a file that only
-/// another branch has has no history, and commits newer than `at` would go missing from `at`.
-pub fn file_history(root: &str, path: &str, at: Option<&str>, limit: usize) -> AppResult<Vec<FileHistoryEntry>> {
-    let Some(at) = at else {
-        return file_history_from(root, "HEAD", path, limit);
-    };
-    if at.starts_with('-') {
-        return Err(AppError::General(format!("'{at}' is not a revision")));
+/// The commit `rev` names, after refusing what git would take for an option.
+fn checked_commit(root: &str, rev: &str) -> AppResult<String> {
+    if rev.starts_with('-') {
+        return Err(AppError::General(format!("'{rev}' is not a revision")));
     }
-    let commit = git_exec(root, &["rev-parse", "--verify", &format!("{at}^{{commit}}")])?;
-    let commit = commit.trim();
-    let tip = tip_holding(root, commit);
-    let entries = file_history_from(root, &tip, path, limit)?;
-    let cut_short = entries.len() >= limit.max(1) && !entries.iter().any(|entry| entry.hash == commit);
-    if cut_short && tip != commit {
-        // The limit left out the commit on screen, so the newest ones give way to it.
-        return file_history_from(root, commit, path, limit);
-    }
-    Ok(entries)
+    resolve_commit(root, rev)
 }
 
-/// What to read a commit's history from: `HEAD` when it holds the commit, or else its newest
-/// local branch that does, or else its newest remote one; or the commit itself, on no branch
-/// (a stash, a commit left behind by a reset).
-fn tip_holding(root: &str, commit: &str) -> String {
-    if git_exec(root, &["merge-base", "--is-ancestor", commit, "HEAD"]).is_ok() {
-        return "HEAD".to_string();
+/// Where to read a file's history from, for the commit `at` on screen, `None` for the working
+/// tree: `HEAD` when it holds that commit, or else the newest local branch that does, or else
+/// the newest remote one, or else the commit itself (a stash, a commit left behind by a reset).
+/// A file only another branch has has no history from `HEAD`, and `at` alone would leave out
+/// the commits after it. The other branches that hold it are given to choose from.
+pub fn file_history_start(root: &str, at: Option<&str>) -> AppResult<FileHistoryStart> {
+    let head = || FileHistoryStart { rev: "HEAD".to_string(), branches: Vec::new() };
+    let Some(at) = at else { return Ok(head()) };
+    let commit = checked_commit(root, at)?;
+    if git_exec(root, &["merge-base", "--is-ancestor", &commit, "HEAD"]).is_ok() {
+        return Ok(head());
     }
     let refs = git_exec(
         root,
-        &["for-each-ref", "--contains", commit, "--sort=-committerdate", "--format=%(refname)", "refs/heads", "refs/remotes"],
+        &[
+            "for-each-ref",
+            "--contains",
+            &commit,
+            "--sort=-committerdate",
+            "--format=%(committerdate:unix) %(objectname) %(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ],
     )
     .unwrap_or_default();
-    let tip = refs.lines().find(|r| r.starts_with("refs/heads/")).or_else(|| refs.lines().next());
-    tip.unwrap_or(commit).to_string()
+    // `origin/HEAD` only names one of the others.
+    let refs = refs.lines().filter_map(|line| {
+        let mut fields = line.splitn(3, ' ');
+        Some((fields.next()?, fields.next()?, fields.next()?))
+    });
+    let refs = refs.filter(|(_, _, name)| !(name.starts_with("refs/remotes/") && name.ends_with("/HEAD")));
+    let (mut branches, mut remote): (Vec<_>, Vec<_>) = refs.partition(|(_, _, name)| name.starts_with("refs/heads/"));
+    bring_the_furthest_first(root, if branches.is_empty() { &mut remote } else { &mut branches });
+    branches.extend(remote);
+    let rev = branches.first().map_or(commit.as_str(), |(_, _, name)| *name).to_string();
+    Ok(FileHistoryStart { rev, branches: branches.into_iter().map(|(_, _, name)| name.to_string()).collect() })
 }
 
-fn file_history_from(root: &str, rev: &str, path: &str, limit: usize) -> AppResult<Vec<FileHistoryEntry>> {
-    let limit = format!("-n{}", limit.max(1));
-    let output = git_exec_env(
+/// Of the branches (date, commit, name) that share the newest date, puts first the one that has
+/// the others behind it. Commits made in one second, as a rebase makes them, would otherwise go
+/// by name, and a branch further back hides the commits after it.
+fn bring_the_furthest_first(root: &str, branches: &mut [(&str, &str, &str)]) {
+    let tied = branches.iter().take_while(|branch| branch.0 == branches[0].0).count();
+    if tied < 2 {
+        return;
+    }
+    let mut args = vec!["rev-list", "--topo-order", "-n1"];
+    args.extend(branches[..tied].iter().map(|branch| branch.1));
+    let Ok(furthest) = git_exec(root, &args) else { return };
+    if let Some(found) = branches[..tied].iter().position(|branch| branch.1 == furthest.trim()) {
+        branches[..=found].rotate_right(1);
+    }
+}
+
+/// The commits that changed `path` seen from `rev`, newest first and followed across renames
+/// (`git log --follow`), GitKraken's and VS Code's file history, handed to `on_entries` as git
+/// finds them: there is no limit to wait for, and it can take long to reach the first commits
+/// of a file. `cancel` ends the walk.
+pub fn read_file_history(
+    root: &str,
+    rev: &str,
+    path: &str,
+    cancel: &AtomicBool,
+    on_entries: &mut dyn FnMut(Vec<FileHistoryEntry>),
+) -> AppResult<()> {
+    let mut parser = FileHistoryParser::new(path);
+    git_exec_stream(
         root,
         &[
             "log",
             "--follow",
             "-M",
             "--no-color",
-            &limit,
             "--format=%x1e%H%x00%P%x00%an%x00%ae%x00%at%x00%s",
             "--name-status",
             rev,
@@ -4461,19 +4534,71 @@ fn file_history_from(root: &str, rev: &str, path: &str, limit: usize) -> AppResu
             ("GIT_CONFIG_KEY_0", "core.quotePath"),
             ("GIT_CONFIG_VALUE_0", "false"),
         ],
+        cancel,
+        &mut |bytes| {
+            let entries = parser.feed(bytes);
+            if !entries.is_empty() {
+                on_entries(entries);
+            }
+        },
     )?;
-    Ok(parse_file_history(&output, path))
+    let last = parser.finish();
+    if !last.is_empty() && !cancel.load(Ordering::Relaxed) {
+        on_entries(last);
+    }
+    Ok(())
 }
 
-fn parse_file_history(output: &str, path: &str) -> Vec<FileHistoryEntry> {
-    let mut entries = Vec::new();
-    // The file's path in the commits seen so far, which a merge (listed without its changes)
-    // inherits from the commit after it.
-    let mut current = path.to_string();
-    for record in output.split('\u{1e}').filter(|r| !r.trim().is_empty()) {
+/// [`read_file_history`] from [`file_history_start`], all of it at once.
+pub fn file_history(root: &str, path: &str, at: Option<&str>) -> AppResult<Vec<FileHistoryEntry>> {
+    let start = file_history_start(root, at)?;
+    let mut history = Vec::new();
+    read_file_history(root, &start.rev, path, &AtomicBool::new(false), &mut |entries| history.extend(entries))?;
+    Ok(history)
+}
+
+/// What separates the commits in the file history's format.
+const FILE_HISTORY_SEPARATOR: u8 = 0x1e;
+
+/// Reads `git log --follow --name-status` as it arrives. A commit is taken as soon as its line
+/// of changes is there, not when the next one starts: that can be the whole walk away.
+struct FileHistoryParser {
+    /// The file's path in the commits seen so far, which a merge (listed without its changes)
+    /// inherits from the commit after it.
+    current: String,
+    /// Output not taken yet.
+    pending: Vec<u8>,
+}
+
+impl FileHistoryParser {
+    fn new(path: &str) -> Self {
+        Self { current: path.to_string(), pending: Vec::new() }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) -> Vec<FileHistoryEntry> {
+        self.pending.extend_from_slice(bytes);
+        let mut entries = Vec::new();
+        let mut taken = 0;
+        while let Some((start, end)) = next_file_history_record(&self.pending[taken..]) {
+            let record = String::from_utf8_lossy(&self.pending[taken + start..taken + end]).into_owned();
+            taken += end;
+            entries.extend(self.parse(&record));
+        }
+        self.pending.drain(..taken);
+        entries
+    }
+
+    /// What is left at the end of the output: a commit without changes.
+    fn finish(&mut self) -> Vec<FileHistoryEntry> {
+        let rest = String::from_utf8_lossy(&std::mem::take(&mut self.pending)).into_owned();
+        let record = rest.trim_matches(|c| c == '\n' || c == char::from(FILE_HISTORY_SEPARATOR));
+        self.parse(record).into_iter().collect()
+    }
+
+    fn parse(&mut self, record: &str) -> Option<FileHistoryEntry> {
         let (header, changes) = record.split_once('\n').unwrap_or((record, ""));
         let fields: Vec<&str> = header.splitn(6, '\0').collect();
-        let [hash, parents, author, email, date, subject] = fields[..] else { continue };
+        let [hash, parents, author, email, date, subject] = fields[..] else { return None };
         let (mut status, mut old_path) = (String::new(), None);
         if let Some(line) = changes.lines().find(|l| !l.trim().is_empty()) {
             let parts: Vec<&str> = line.split('\t').collect();
@@ -4481,13 +4606,13 @@ fn parse_file_history(output: &str, path: &str) -> Vec<FileHistoryEntry> {
             match parts[..] {
                 [_, old, new] => {
                     old_path = Some(old.to_string());
-                    current = new.to_string();
+                    self.current = new.to_string();
                 }
-                [_, file] => current = file.to_string(),
+                [_, file] => self.current = file.to_string(),
                 _ => {}
             }
         }
-        entries.push(FileHistoryEntry {
+        let entry = FileHistoryEntry {
             hash: hash.to_string(),
             parents: parents.split_whitespace().map(str::to_string).collect(),
             author: author.to_string(),
@@ -4495,15 +4620,29 @@ fn parse_file_history(output: &str, path: &str) -> Vec<FileHistoryEntry> {
             date: date.trim().parse().unwrap_or(0),
             subject: subject.to_string(),
             status,
-            path: current.clone(),
+            path: self.current.clone(),
             old_path: old_path.clone(),
-        });
+        };
         // Older commits know the file by its name before the rename.
         if let Some(old) = old_path {
-            current = old;
+            self.current = old;
         }
+        Some(entry)
     }
-    entries
+}
+
+/// Where the first whole record of `bytes` starts and ends: a commit's line, then its line of
+/// changes or, a merge, the next commit's separator.
+fn next_file_history_record(bytes: &[u8]) -> Option<(usize, usize)> {
+    let is_gap = |b: &u8| *b == FILE_HISTORY_SEPARATOR || *b == b'\n';
+    let start = bytes.iter().position(|b| !is_gap(b))?;
+    let header_end = start + bytes[start..].iter().position(|b| *b == b'\n')? + 1;
+    let changes = header_end + bytes[header_end..].iter().position(|b| *b != b'\n')?;
+    if bytes[changes] == FILE_HISTORY_SEPARATOR {
+        return Some((start, changes));
+    }
+    let end = changes + bytes[changes..].iter().position(|b| *b == b'\n')? + 1;
+    Some((start, end))
 }
 
 /// A file's bytes as committed in `rev` (`git show <rev>:<path>`).
@@ -5170,6 +5309,59 @@ mod editor_name_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `git log --follow --name-status`'s output for three commits, the middle one a merge.
+    fn file_history_output() -> Vec<u8> {
+        let commit = |hash: &str, subject: &str| format!("\u{1e}{hash}\0p\0Ann\0a@b\x001\0{subject}\n");
+        let mut output = commit("c3", "edit é");
+        output.push_str("\nM\tnew.txt\n");
+        output.push_str(&commit("c2", "merge"));
+        output.push_str(&commit("c1", "rename"));
+        output.push_str("\nR100\told.txt\tnew.txt\n");
+        output.push_str(&commit("c0", "create"));
+        output.push_str("\nA\told.txt\n");
+        output.into_bytes()
+    }
+
+    #[test]
+    fn the_file_history_reads_the_same_however_git_output_is_cut() {
+        let output = file_history_output();
+        let read = |cuts: &[usize]| {
+            let mut parser = FileHistoryParser::new("new.txt");
+            let (mut entries, mut from) = (Vec::new(), 0);
+            for cut in cuts.iter().copied().chain([output.len()]) {
+                entries.extend(parser.feed(&output[from..cut]));
+                from = cut;
+            }
+            entries.extend(parser.finish());
+            entries
+        };
+        let whole = read(&[]);
+        let summary: Vec<_> = whole.iter().map(|e| (e.hash.as_str(), e.status.as_str(), e.path.as_str())).collect();
+        assert_eq!(
+            summary,
+            [("c3", "M", "new.txt"), ("c2", "", "new.txt"), ("c1", "R", "new.txt"), ("c0", "A", "old.txt")]
+        );
+        assert_eq!(whole[0].subject, "edit é");
+        for cut in 0..output.len() {
+            assert_eq!(read(&[cut]), whole, "cut at {cut}");
+        }
+        let every_byte: Vec<usize> = (1..output.len()).collect();
+        assert_eq!(read(&every_byte), whole);
+    }
+
+    #[test]
+    fn a_commit_is_taken_as_soon_as_its_changes_are_there() {
+        // The next one can be the whole walk away.
+        let mut parser = FileHistoryParser::new("a.txt");
+        let first = "\u{1e}c1\0\0Ann\0a@b\x001\0subject\n\nM\ta.txt\n";
+        assert_eq!(parser.feed(first.as_bytes()).len(), 1);
+        assert!(parser.finish().is_empty());
+        // Without them it could still be either.
+        let mut parser = FileHistoryParser::new("a.txt");
+        assert!(parser.feed("\u{1e}c1\0\0Ann\0a@b\x001\0subject\n".as_bytes()).is_empty());
+        assert_eq!(parser.finish().len(), 1);
+    }
     use std::collections::HashSet;
 
     #[test]

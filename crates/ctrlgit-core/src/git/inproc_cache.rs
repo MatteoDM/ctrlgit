@@ -49,6 +49,12 @@ enum Key {
         head: String,
         file: Option<(u64, SystemTime)>,
     },
+    /// Blame of `path` as committed in `commit`, which never changes.
+    BlameAt {
+        commit: String,
+        path: String,
+        ignore_whitespace_and_moves: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -342,6 +348,39 @@ pub fn blame_cache_key(
         mode: read_mode(),
         key: blame_key(root, path, ignore_whitespace_and_moves)?,
     })
+}
+
+fn blame_at_key(commit: &str, path: &str, ignore_whitespace_and_moves: bool) -> Option<Key> {
+    is_object_id(commit).then(|| Key::BlameAt {
+        commit: commit.to_ascii_lowercase(),
+        path: path.to_string(),
+        ignore_whitespace_and_moves,
+    })
+}
+
+/// The cached blame of `path` as committed in `commit`.
+pub fn file_blame_at(
+    root: &str,
+    commit: &str,
+    path: &str,
+    ignore_whitespace_and_moves: bool,
+) -> Option<FileBlameResult> {
+    if !crate::git::inproc::enabled() {
+        return None;
+    }
+    let key = blame_at_key(commit, path, ignore_whitespace_and_moves)?;
+    match with_repo(root, None, |cache, root| cache.get(root, &key))?? {
+        Value::Blame(blame) => Some(*blame),
+        _ => None,
+    }
+}
+
+/// Remembers the blame of `path` as committed in `commit`.
+pub fn put_file_blame_at(root: &str, mode: ReadMode, commit: &str, blame: &FileBlameResult, ignore_whitespace_and_moves: bool) {
+    let Some(key) = blame_at_key(commit, &blame.path, ignore_whitespace_and_moves) else {
+        return;
+    };
+    put_file_blame(BlameKey { root: root.to_string(), mode, key }, blame);
 }
 
 fn files_key(from: &str, to: &str) -> Option<Key> {
