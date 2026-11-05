@@ -4524,6 +4524,64 @@ fn e2e_what_cannot_go_to_the_ai_is_said_before_any_confirmation() {
 }
 
 #[test]
+fn e2e_a_commit_message_names_who_gets_the_diff() {
+    run_isolated("e2e_a_commit_message_names_who_gets_the_diff", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open_with(&repo, |app| {
+            app.config.ai.provider = ctrlgit_core::ai::AiProvider::Ollama;
+            app.config.ai.model = "llama3".into();
+            app.config.ai.endpoint = "http://127.0.0.1:9".into();
+        });
+        d.settle();
+        d.click_label("✨ AI Generate");
+        assert!(status_text(&d.app).contains("Ollama (llama3) at 127.0.0.1:9"), "{}", status_text(&d.app));
+        d.run_until("the request to fail", |app| !app.ai_generating);
+        d.settle();
+        assert!(status_text(&d.app).contains("AI generation failed"), "{}", status_text(&d.app));
+        assert!(d.app.inspector_state.commit_message.is_empty(), "nothing came back");
+
+        // Settings says the same before anything goes, and so does its test.
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.settle();
+        d.click_label("AI Commit Assistant");
+        d.settle();
+        assert!(d.has("Goes to Ollama (llama3) at 127.0.0.1:9, and to nobody else"), "{:?}", d.visible_labels());
+        d.click_label("⚡ Test Connection");
+        d.run_until("the test to end", |app| app.settings_state.ai_test_status.is_some());
+        let tested = d.app.settings_state.ai_test_status.clone().expect("a result").expect_err("nothing listens there");
+        assert!(tested.starts_with("Ollama (llama3) at 127.0.0.1:9: "), "{tested}");
+    });
+}
+
+#[test]
+fn e2e_a_commit_message_is_not_sent_to_antigravity() {
+    run_isolated("e2e_a_commit_message_is_not_sent_to_antigravity", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open_with(&repo, |app| {
+            app.config.ai.provider = ctrlgit_core::ai::AiProvider::Antigravity;
+        });
+        d.settle();
+        d.click_label("✨ AI Generate");
+        d.settle();
+        assert!(!d.app.ai_generating, "no request was started");
+        let status = status_text(&d.app);
+        assert!(status.contains("AI generation not started") && status.contains("tools off"), "{status}");
+
+        // Settings says so before anyone tries, and its test goes nowhere either.
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.settle();
+        d.click_label("AI Commit Assistant");
+        d.settle();
+        assert!(d.visible_labels().iter().any(|label| label.contains("tools off")), "{:?}", d.visible_labels());
+        d.click_label("⚡ Test Connection");
+        d.run_until("the test to end", |app| app.settings_state.ai_test_status.is_some());
+        let tested = d.app.settings_state.ai_test_status.clone().expect("a result").expect_err("refused");
+        assert!(tested.contains("tools off"), "{tested}");
+        assert_eq!(d.app.config.ai.provider, ctrlgit_core::ai::AiProvider::Antigravity, "the choice stays");
+    });
+}
+
+#[test]
 fn e2e_the_output_of_the_merge_tool_completes_the_words_of_the_file() {
     run_isolated("e2e_the_output_of_the_merge_tool_completes_the_words_of_the_file", |area| {
         let repo = merge_conflict_repo_with(
@@ -10242,7 +10300,7 @@ fn e2e_ai_commit_assistant_config_and_actions() {
         assert!(d.has("OpenAI / Copilot Pro"), "must show OpenAI option");
         assert!(d.has("Anthropic Claude"), "must show Claude option");
         assert!(d.has("Google Gemini"), "must show Gemini option");
-        assert!(d.has("Custom Endpoint / Antigravity / BYOK"), "must show BYOK option");
+        assert!(d.has("Custom Endpoint / BYOK"), "must show BYOK option");
 
         // 2. Select Claude provider
         d.click_label("Anthropic Claude");

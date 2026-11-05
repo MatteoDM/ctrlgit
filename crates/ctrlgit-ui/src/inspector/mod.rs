@@ -1825,7 +1825,7 @@ pub fn render_inspector(
                             requested_action = Some(InspectorAction::AmendToggled(state.amend));
                         }
                         if ui.button("✨ AI Generate")
-                            .on_hover_text("Generate Conventional Commit message using configured AI assistant (Ollama, Claude, OpenAI, Gemini, etc.)")
+                            .on_hover_text("Sends the staged changes, or the others if nothing is staged, to the recipient named in Settings > AI Commit Assistant")
                             .clicked()
                         {
                             requested_action = Some(InspectorAction::GenerateAiCommitMessage);

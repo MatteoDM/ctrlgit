@@ -1,7 +1,7 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -18,11 +18,6 @@ pub enum AiProvider {
     Claude,
     Gemini,
     Custom,
-}
-
-pub fn is_agy_installed() -> bool {
-    static AGY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AGY.get_or_init(|| find_cli_binary("agy").is_some())
 }
 
 pub fn is_claude_installed() -> bool {
@@ -52,13 +47,17 @@ pub fn is_ollama_installed() -> bool {
 
 /// Detects the best out-of-the-box AI provider available on this machine.
 pub fn detect_best_default_provider() -> AiProvider {
-    if is_agy_installed() {
-        AiProvider::Antigravity
-    } else if is_claude_installed() {
+    best_provider_among(AiCli::installed)
+}
+
+/// [`detect_best_default_provider`], among the programs `installed` says are there. Antigravity is
+/// not among them, as nothing can be sent to it ([`recipient_among`]).
+fn best_provider_among(installed: impl Fn(AiCli) -> bool) -> AiProvider {
+    if installed(AiCli::Claude) {
         AiProvider::Claude
-    } else if is_gemini_installed() {
+    } else if installed(AiCli::Gemini) {
         AiProvider::Gemini
-    } else if is_codex_installed() || is_copilot_installed() {
+    } else if installed(AiCli::Codex) || installed(AiCli::Copilot) {
         AiProvider::OpenAi
     } else {
         AiProvider::Ollama
@@ -84,7 +83,7 @@ impl AiProvider {
             AiProvider::Gemini => "Google Gemini",
             AiProvider::OpenAi => "OpenAI / Copilot Pro",
             AiProvider::Ollama => "Ollama (Local Offline)",
-            AiProvider::Custom => "Custom Endpoint / Antigravity / BYOK",
+            AiProvider::Custom => "Custom Endpoint / BYOK",
         }
     }
 
@@ -151,46 +150,6 @@ impl AiProvider {
         match self {
             AiProvider::Ollama | AiProvider::Antigravity => false,
             AiProvider::OpenAi | AiProvider::Claude | AiProvider::Gemini | AiProvider::Custom => true,
-        }
-    }
-
-    /// Returns whether a local CLI subscription (`agy`, `claude`, `gemini`, `codex`, `copilot`)
-    /// is available for this provider so no manual API key is needed.
-    pub fn has_cli_subscription_bridge(&self) -> bool {
-        match self {
-            AiProvider::Antigravity => is_agy_installed(),
-            AiProvider::Claude => is_claude_installed() || is_agy_installed(),
-            AiProvider::Gemini => is_agy_installed() || is_gemini_installed(),
-            AiProvider::OpenAi => is_codex_installed() || is_copilot_installed(),
-            AiProvider::Ollama => is_ollama_installed(),
-            AiProvider::Custom => is_agy_installed(),
-        }
-    }
-
-    pub fn cli_bridge_description(&self) -> Option<&'static str> {
-        match self {
-            AiProvider::Antigravity if is_agy_installed() => {
-                Some("✓ Antigravity CLI ('agy') detected — uses your logged-in Gemini Pro / Claude session automatically (no API key needed)")
-            }
-            AiProvider::Claude if is_claude_installed() => {
-                Some("✓ Claude Code CLI ('claude') detected — uses your Claude Pro / Max subscription automatically when API Key is empty")
-            }
-            AiProvider::Claude if is_agy_installed() => {
-                Some("✓ Antigravity CLI ('agy') detected — uses Claude via Antigravity when API Key is empty")
-            }
-            AiProvider::Gemini if is_agy_installed() => {
-                Some("✓ Antigravity CLI ('agy') detected — uses your Gemini Pro subscription automatically when API Key is empty")
-            }
-            AiProvider::Gemini if is_gemini_installed() => {
-                Some("✓ Gemini CLI ('gemini') detected — uses your Gemini CLI login when API Key is empty")
-            }
-            AiProvider::OpenAi if is_codex_installed() => {
-                Some("✓ Codex CLI ('codex') detected — uses your OpenAI CLI login when API Key is empty")
-            }
-            AiProvider::OpenAi if is_copilot_installed() => {
-                Some("✓ GitHub Copilot CLI ('copilot') detected — uses your Copilot login when API Key is empty")
-            }
-            _ => None,
         }
     }
 
@@ -282,7 +241,8 @@ impl AiConfig {
     pub fn sanitize(&mut self) -> bool {
         let mut repaired = false;
         // Auto-migrate legacy untouched default config (OpenAi with empty key or Ollama without ollama installed)
-        // when a zero-config local subscription CLI (Antigravity `agy` or Claude Code `claude`) is installed.
+        // when a zero-config local subscription CLI is installed. Antigravity stays what it is, although
+        // nothing can be sent to it: moving it to another vendor would send diffs where nobody chose.
         let is_legacy_unconfigured_openai = self.provider == AiProvider::OpenAi
             && self.effective_api_key().is_empty()
             && !is_codex_installed()
@@ -362,81 +322,6 @@ pub fn split_commit_message(raw: &str) -> (String, String) {
     (summary, description)
 }
 
-pub fn normalize_agy_model(model: Option<&str>) -> &'static str {
-    let Some(m) = model.map(str::trim).filter(|m| !m.is_empty() && *m != "default") else {
-        return "gemini-3.8-flash-medium";
-    };
-    let lower = m.to_lowercase();
-    match lower.as_str() {
-        "gemini-4-argon-medium" => "gemini-4-argon-medium",
-        "gemini-4-argon-high" => "gemini-4-argon-high",
-        "gemini-4-argon-low" => "gemini-4-argon-low",
-        "gemini-3.8-flash-medium" => "gemini-3.8-flash-medium",
-        "gemini-3.8-flash-high" => "gemini-3.8-flash-high",
-        "gemini-3.8-flash-low" => "gemini-3.8-flash-low",
-        "claude-sonnet-5-5-medium" => "claude-sonnet-5-5-medium",
-        "claude-sonnet-5-5-high" => "claude-sonnet-5-5-high",
-        "claude-sonnet-5-5-low" => "claude-sonnet-5-5-low",
-        "claude-opus-5-5-medium" => "claude-opus-5-5-medium",
-        "claude-opus-5-5-high" => "claude-opus-5-5-high",
-        "claude-opus-5-5-low" => "claude-opus-5-5-low",
-        "gpt-oss-120b-medium" => "gpt-oss-120b-medium",
-        _ => {
-            if lower.contains("opus") {
-                if lower.contains("high") { "claude-opus-5-5-high" }
-                else if lower.contains("low") { "claude-opus-5-5-low" }
-                else { "claude-opus-5-5-medium" }
-            } else if lower.contains("sonnet") || lower.contains("claude") || lower.contains("haiku") {
-                if lower.contains("high") { "claude-sonnet-5-5-high" }
-                else if lower.contains("low") { "claude-sonnet-5-5-low" }
-                else { "claude-sonnet-5-5-medium" }
-            } else if lower.contains("argon") || lower.contains("pro") {
-                if lower.contains("high") { "gemini-4-argon-high" }
-                else if lower.contains("low") { "gemini-4-argon-low" }
-                else { "gemini-4-argon-medium" }
-            } else if lower.contains("gpt") || lower.contains("openai") || lower.contains("oss") {
-                "gpt-oss-120b-medium"
-            } else {
-                if lower.contains("high") { "gemini-3.8-flash-high" }
-                else if lower.contains("low") { "gemini-3.8-flash-low" }
-                else { "gemini-3.8-flash-medium" }
-            }
-        }
-    }
-}
-
-fn run_agy_cli(model: Option<&str>, combined_prompt: &str) -> Result<String, String> {
-    let agy_bin = find_cli_binary("agy").ok_or_else(|| {
-        "Antigravity CLI ('agy') was not found in PATH or ~/.local/bin.".to_string()
-    })?;
-    let mut cmd = Command::new(agy_bin);
-    crate::git::exec::hide_console_window(&mut cmd);
-    cmd.stdin(Stdio::null());
-    cmd.arg("--disable-slash-commands");
-    let chosen_model = normalize_agy_model(model);
-    cmd.args(["--model", chosen_model]);
-    cmd.args(["-p", combined_prompt]);
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to execute 'agy': {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if !output.status.success() {
-        return Err(if !stderr.is_empty() {
-            format!("Antigravity CLI error: {stderr}")
-        } else if !stdout.is_empty() {
-            format!("Antigravity CLI error: {stdout}")
-        } else {
-            format!("Antigravity CLI exited with status {:?}", output.status.code())
-        });
-    }
-    if stdout.is_empty() {
-        return Err("Antigravity CLI returned an empty response.".to_string());
-    }
-    Ok(stdout)
-}
-
 /// The Claude CLI's name for a model: older Anthropic API model IDs map to its aliases, so that
 /// a Claude Pro subscription always accepts them.
 fn claude_cli_model(model: Option<&str>) -> Option<&str> {
@@ -452,166 +337,11 @@ fn claude_cli_model(model: Option<&str>) -> Option<&str> {
     })
 }
 
-fn run_claude_cli(model: Option<&str>, combined_prompt: &str) -> Result<String, String> {
-    let claude_bin = find_cli_binary("claude").ok_or_else(|| {
-        "Claude Code CLI ('claude') was not found in PATH or ~/.local/bin.".to_string()
-    })?;
-    let mut cmd = Command::new(claude_bin);
-    crate::git::exec::hide_console_window(&mut cmd);
-    cmd.stdin(Stdio::null());
-    cmd.args(["--tools", ""]);
-    if let Some(cli_model) = claude_cli_model(model) {
-        cmd.args(["--model", cli_model]);
-    }
-    cmd.args(["-p", combined_prompt]);
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to execute 'claude': {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if !output.status.success() {
-        return Err(if !stderr.is_empty() {
-            format!("Claude CLI error: {stderr}")
-        } else if !stdout.is_empty() {
-            format!("Claude CLI error: {stdout}")
-        } else {
-            format!("Claude CLI exited with status {:?}", output.status.code())
-        });
-    }
-    if stdout.is_empty() {
-        return Err("Claude CLI returned an empty response.".to_string());
-    }
-    Ok(stdout)
-}
-
-fn run_gemini_cli(model: Option<&str>, combined_prompt: &str) -> Result<String, String> {
-    let gemini_bin = find_cli_binary("gemini").ok_or_else(|| {
-        "Gemini CLI ('gemini') was not found in PATH or ~/.local/bin.".to_string()
-    })?;
-    let mut cmd = Command::new(gemini_bin);
-    crate::git::exec::hide_console_window(&mut cmd);
-    cmd.stdin(Stdio::null());
-    cmd.env("GEMINI_CLI_TRUST_WORKSPACE", "true");
-    cmd.arg("--skip-trust");
-    if let Some(m) = model
-        .map(str::trim)
-        .filter(|m| !m.is_empty() && *m != "default" && !m.contains("argon") && !m.contains("3.8"))
-    {
-        cmd.args(["-m", m]);
-    }
-    cmd.args(["-p", combined_prompt]);
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to execute 'gemini': {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if !output.status.success() {
-        return Err(if !stderr.is_empty() {
-            stderr
-        } else {
-            format!("Gemini CLI exited with status {:?}", output.status.code())
-        });
-    }
-    if stdout.is_empty() {
-        return Err("Gemini CLI returned an empty response.".to_string());
-    }
-    Ok(stdout)
-}
-
-fn run_openai_cli_fallback(combined_prompt: &str) -> Result<String, String> {
-    if let Some(codex_bin) = find_cli_binary("codex") {
-        let mut cmd = Command::new(codex_bin);
-        crate::git::exec::hide_console_window(&mut cmd);
-        cmd.stdin(Stdio::null());
-        cmd.args(["exec", combined_prompt]);
-        if let Ok(output) = cmd.output()
-            && output.status.success()
-        {
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !stdout.is_empty() {
-                return Ok(stdout);
-            }
-        }
-    }
-    if let Some(copilot_bin) = find_cli_binary("copilot") {
-        let mut cmd = Command::new(copilot_bin);
-        crate::git::exec::hide_console_window(&mut cmd);
-        cmd.stdin(Stdio::null());
-        cmd.args(["-p", combined_prompt]);
-        if let Ok(output) = cmd.output()
-            && output.status.success()
-        {
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !stdout.is_empty() {
-                return Ok(stdout);
-            }
-        }
-    }
-    if is_agy_installed() {
-        return run_agy_cli(Some("gemini-3.8-flash-medium"), combined_prompt);
-    }
-    if is_claude_installed() {
-        return run_claude_cli(Some("haiku"), combined_prompt);
-    }
-    Err("No API key configured for OpenAI and no authenticated CLI bridge found.".to_string())
-}
-
-/// Sends request to the configured AI provider and returns the raw output string.
-pub fn query_ai(config: &AiConfig, system_prompt: &str, user_prompt: &str) -> Result<String, String> {
-    query_ai_within(config, system_prompt, user_prompt, 45)
-}
-
-/// [`query_ai`], giving an HTTP provider `timeout_seconds` to answer.
-fn query_ai_within(config: &AiConfig, system_prompt: &str, user_prompt: &str, timeout_seconds: u32) -> Result<String, String> {
-    let endpoint = config.endpoint.trim().trim_end_matches('/');
-    let key = config.effective_api_key();
-    let combined_prompt = format!("{system_prompt}\n\n{user_prompt}");
-
-    match config.provider {
-        AiProvider::Antigravity => {
-            return run_agy_cli(Some(&config.model), &combined_prompt);
-        }
-        AiProvider::Claude if key.is_empty() => {
-            if is_claude_installed() {
-                return run_claude_cli(Some(&config.model), &combined_prompt);
-            }
-            if is_agy_installed() {
-                let agy_model = if config.model.contains("opus") {
-                    "claude-opus-5-5-medium"
-                } else {
-                    "claude-sonnet-5-5-medium"
-                };
-                return run_agy_cli(Some(agy_model), &combined_prompt);
-            }
-        }
-        AiProvider::Gemini if key.is_empty() => {
-            if is_agy_installed() {
-                let agy_model = normalize_agy_model(Some(&config.model));
-                return run_agy_cli(Some(agy_model), &combined_prompt);
-            }
-            if is_gemini_installed() {
-                return run_gemini_cli(Some(&config.model), &combined_prompt);
-            }
-        }
-        AiProvider::OpenAi if key.is_empty() => {
-            if let Ok(resp) = run_openai_cli_fallback(&combined_prompt) {
-                return Ok(resp);
-            }
-        }
-        AiProvider::Custom if key.is_empty() && (endpoint.is_empty() || endpoint == "http://127.0.0.1:8000/v1" || endpoint == "cli://agy") => {
-            if is_agy_installed() {
-                return run_agy_cli(Some(&config.model), &combined_prompt);
-            }
-            if is_claude_installed() {
-                return run_claude_cli(None, &combined_prompt);
-            }
-        }
-        _ => {}
-    }
-
-    query_endpoint(config, system_prompt, user_prompt, timeout_seconds, &AtomicBool::new(false))
+/// The model the Gemini CLI is told to use: names of Antigravity's it would refuse are left out,
+/// and it uses its own default.
+fn gemini_cli_model(model: &str) -> Option<&str> {
+    let model = model.trim();
+    (!model.is_empty() && model != "default" && !model.contains("argon") && !model.contains("3.8")).then_some(model)
 }
 
 /// Sends the prompt to the provider's endpoint, and nowhere else.
@@ -628,7 +358,7 @@ fn query_endpoint(
 
     if config.provider.requires_api_key() && key.is_empty() {
         return Err(format!(
-            "Missing API key for provider '{}'. Configure it in Settings > AI Commit Assistant, set {} in your environment, or use Antigravity / Claude CLI.",
+            "Missing API key for provider '{}'. Configure it in Settings > AI Commit Assistant or set {} in your environment.",
             config.provider.display_name(),
             config.provider.env_var_key().unwrap_or("API key")
         ));
@@ -805,20 +535,24 @@ fn execute_curl_post(
     Ok(body)
 }
 
-/// Tests the connection to the configured AI provider.
+/// Asks the configured recipient for a word, and says who answered. It blocks until the answer or
+/// the timeout: never call it from the UI thread.
 pub fn test_ai_connection(config: &AiConfig) -> Result<String, String> {
+    let recipient = ai_recipient(config)?;
+    let who = recipient.describe(config);
     let (system, user) = ("You are a test assistant.", "Respond with exactly the single word 'OK'.");
-    let resp = query_ai(config, system, user)?;
-    let clean = resp.trim();
-    if clean.is_empty() {
-        Err("Received empty response from AI provider".to_string())
-    } else {
-        Ok(format!("Connected successfully! AI replied: \"{}\"", clean.lines().next().unwrap_or("")))
-    }
+    let answer = ask_recipient(config, recipient, system, user, COMMIT_TIMEOUT_SECONDS, &AtomicBool::new(false)).map_err(|error| match recipient {
+        AiRecipient::Endpoint => format!("{who}: {error}"),
+        // It already says which program failed.
+        AiRecipient::Cli(_) => error,
+    })?;
+    Ok(format!("Connected to {who}. It replied: \"{}\"", answer.trim().lines().next().unwrap_or("")))
 }
 
-/// Generates a commit message from staged changes (or working tree changes if nothing is staged yet) in `repo_root`.
-pub fn generate_ai_commit_message_from_repo(repo_root: &str, config: &AiConfig) -> Result<(String, String), String> {
+/// Generates a commit message from staged changes (or working tree changes if nothing is staged
+/// yet) in `repo_root`. They go to `recipient` alone, the one [`ai_recipient`] named to the user.
+/// It blocks until the answer or the timeout: never call it from the UI thread.
+pub fn generate_ai_commit_message_from_repo(repo_root: &str, config: &AiConfig, recipient: AiRecipient) -> Result<(String, String), String> {
     let repo_path = std::path::Path::new(repo_root);
     // 1. Get staged stat & patch first (using git_exec to ensure english messages and configured git binary)
     let mut stat_str = crate::git::exec::git_exec(repo_path, &["diff", "--cached", "--stat"]).unwrap_or_default();
@@ -855,7 +589,7 @@ pub fn generate_ai_commit_message_from_repo(repo_root: &str, config: &AiConfig) 
 
     let combined_diff = format!("File summary:\n{}\n\nPatch:\n{}", stat_str, diff_str);
     let (system, user) = build_commit_prompt(config.prompt_style, &combined_diff);
-    let raw = query_ai(config, &system, &user)?;
+    let raw = ask_recipient(config, recipient, &system, &user, COMMIT_TIMEOUT_SECONDS, &AtomicBool::new(false))?;
     Ok(split_commit_message(&raw))
 }
 
@@ -920,9 +654,12 @@ const MAX_CONFLICT_PROMPT_BYTES: usize = 100_000;
 const CONFLICT_MAX_TOKENS: u32 = 4000;
 /// And writing them takes minutes on a slow model, not the seconds a commit message does.
 const CONFLICT_TIMEOUT_SECONDS: u32 = 180;
+/// A commit message is short, but a CLI needs a while to start.
+const COMMIT_TIMEOUT_SECONDS: u32 = 120;
 
-/// A coding assistant's command line, which conflicts can go to. Antigravity is not one: nothing
-/// documents how to run it with its tools off, and the text of a conflict can come from anyone.
+/// A coding assistant's command line, which conflicts and diffs can go to. Antigravity is not one:
+/// nothing documents how to run it with its tools off, and that text can come from anyone. It is
+/// still a provider, so that a saved choice loads and is refused with the reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiCli {
     Claude,
@@ -941,6 +678,17 @@ impl AiCli {
         }
     }
 
+    /// Whether it is here, as of the first time this was asked: cheap enough for a page to ask
+    /// on every frame. Starting it looks again.
+    fn installed(self) -> bool {
+        match self {
+            AiCli::Claude => is_claude_installed(),
+            AiCli::Gemini => is_gemini_installed(),
+            AiCli::Codex => is_codex_installed(),
+            AiCli::Copilot => is_copilot_installed(),
+        }
+    }
+
     /// The program and who is behind it.
     fn name(self) -> &'static str {
         match self {
@@ -952,8 +700,8 @@ impl AiCli {
     }
 }
 
-/// Who gets the conflicts: exactly one, decided before the user is asked. There is no falling
-/// back to someone else after a failure, as nobody agreed to that.
+/// Who gets what is sent, conflicts or a diff: exactly one, decided before anything goes and named
+/// to the user. There is no falling back to someone else after a failure, as nobody agreed to that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiRecipient {
     /// The endpoint of the settings.
@@ -962,7 +710,7 @@ pub enum AiRecipient {
 }
 
 impl AiRecipient {
-    /// Who this is, for the confirmation: the program, or the address the request really goes to.
+    /// Who this is, for the user: the program, or the address the request really goes to.
     pub fn describe(self, config: &AiConfig) -> String {
         let model = config.model.trim();
         match self {
@@ -970,9 +718,10 @@ impl AiRecipient {
                 Some(model) => format!("{}, model {model}", cli.name()),
                 None => cli.name().to_string(),
             },
-            AiRecipient::Cli(cli @ AiCli::Gemini) if !model.is_empty() && model != "default" => {
-                format!("{}, model {model}", cli.name())
-            }
+            AiRecipient::Cli(cli @ AiCli::Gemini) => match gemini_cli_model(model) {
+                Some(model) => format!("{}, model {model}", cli.name()),
+                None => cli.name().to_string(),
+            },
             AiRecipient::Cli(cli) => cli.name().to_string(),
             AiRecipient::Endpoint => {
                 let (who, model) = match config.provider {
@@ -997,10 +746,21 @@ fn endpoint_host(endpoint: &str) -> &str {
     authority.rsplit_once('@').map_or(authority, |(_, host)| host)
 }
 
-/// Who the conflicts go to with these settings, among the programs `installed` says are there.
+/// Who gets what is sent with these settings, among the programs that are here now. This is the
+/// one route of the AI: nothing goes anywhere else.
+pub fn ai_recipient(config: &AiConfig) -> Result<AiRecipient, String> {
+    recipient_among(config, |cli| find_cli_binary(cli.binary()).is_some())
+}
+
+/// [`ai_recipient`], among the programs `installed` says are there.
 fn recipient_among(config: &AiConfig, installed: impl Fn(AiCli) -> bool) -> Result<AiRecipient, String> {
+    recipient_with(config, config.effective_api_key().is_empty(), installed)
+}
+
+/// [`recipient_among`], told whether there is a key instead of looking in the environment.
+fn recipient_with(config: &AiConfig, keyless: bool, installed: impl Fn(AiCli) -> bool) -> Result<AiRecipient, String> {
     let antigravity = || {
-        "CtrlGit cannot run Antigravity with its tools off, so conflicts are not sent to it: choose another provider in Settings > AI Commit Assistant.".to_string()
+        "CtrlGit cannot run Antigravity with its tools off, so nothing is sent to it: choose another provider in Settings > AI Commit Assistant.".to_string()
     };
     let needs_key = || {
         format!(
@@ -1009,7 +769,6 @@ fn recipient_among(config: &AiConfig, installed: impl Fn(AiCli) -> bool) -> Resu
             config.provider.env_var_key().map(|var| format!(" or set {var}")).unwrap_or_default()
         )
     };
-    let keyless = config.effective_api_key().is_empty();
     let first = |clis: &[AiCli]| {
         clis.iter().copied().find(|cli| installed(*cli)).map(AiRecipient::Cli).ok_or_else(needs_key)
     };
@@ -1024,6 +783,12 @@ fn recipient_among(config: &AiConfig, installed: impl Fn(AiCli) -> bool) -> Resu
 }
 
 impl AiConfig {
+    /// What Settings says about where things go with these settings. It only looks at what is
+    /// remembered, so it can run on every frame.
+    pub fn recipient_note(&self) -> Result<String, String> {
+        recipient_among(self, AiCli::installed).map(|recipient| format!("Goes to {}, and to nobody else", recipient.describe(self)))
+    }
+
     /// Whether what is sent stays on this computer: a model that runs here, at a loopback
     /// address. A model of Ollama's cloud (`gpt-oss:120b-cloud`) answers at the same address, but
     /// the local server hands the request over to Ollama's own machines.
@@ -1347,7 +1112,7 @@ impl Drop for RunFolder {
 }
 
 /// The command that has `cli` answer what it reads on its standard input, with no tool it could
-/// use: the text of a conflict can come from anyone, and it can ask for anything. It runs in
+/// use: the text of a conflict or a diff can come from anyone, and it can ask for anything. It runs in
 /// `folder`, empty, so that even a tool that got through finds nothing of the repository, and
 /// without any setting of the project.
 fn cli_command(cli: AiCli, binary: &Path, model: &str, folder: &Path) -> Result<Command, String> {
@@ -1367,8 +1132,7 @@ fn cli_command(cli: AiCli, binary: &Path, model: &str, folder: &Path) -> Result<
                 .map_err(|error| format!("Could not write the Gemini CLI's policy: {error}"))?;
             cmd.env("GEMINI_CLI_TRUST_WORKSPACE", "true");
             cmd.arg("--skip-trust").arg("--policy").arg(policy);
-            let model = model.trim();
-            if !model.is_empty() && model != "default" && !model.contains("argon") && !model.contains("3.8") {
+            if let Some(model) = gemini_cli_model(model) {
                 cmd.args(["-m", model]);
             }
             cmd.args(["-p", ""]);
@@ -1389,14 +1153,14 @@ fn cli_command(cli: AiCli, binary: &Path, model: &str, folder: &Path) -> Result<
 }
 
 /// Has `cli` answer `prompt`, which goes on its standard input and never on its command line.
-fn query_cli(cli: AiCli, model: &str, prompt: &str, cancel: &AtomicBool) -> Result<String, String> {
+fn query_cli(cli: AiCli, model: &str, prompt: &str, timeout_seconds: u32, cancel: &AtomicBool) -> Result<String, String> {
     let binary = find_cli_binary(cli.binary()).ok_or_else(|| format!("{} was not found.", cli.name()))?;
     let folder = RunFolder::new()?;
     let cmd = cli_command(cli, &binary, model, &folder.0)?;
-    let timeout = Duration::from_secs(u64::from(CONFLICT_TIMEOUT_SECONDS));
+    let timeout = Duration::from_secs(u64::from(timeout_seconds));
     let output = run_stoppable(cmd, prompt.as_bytes(), timeout, cancel).map_err(|stop| match stop {
         RunStop::Failed(error) => format!("Could not run {}: {error}", cli.name()),
-        RunStop::TimedOut => format!("{} gave no answer in {CONFLICT_TIMEOUT_SECONDS} seconds.", cli.name()),
+        RunStop::TimedOut => format!("{} gave no answer in {timeout_seconds} seconds.", cli.name()),
         RunStop::Cancelled => "The request was cancelled.".to_string(),
     })?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -1408,17 +1172,27 @@ fn query_cli(cli: AiCli, model: &str, prompt: &str, cancel: &AtomicBool) -> Resu
     Err(format!("{} failed, and nothing was sent to anyone else: {}", cli.name(), reason.chars().take(300).collect::<String>()))
 }
 
+/// Sends the prompt to `recipient`, and to nobody else whatever happens.
+fn ask_recipient(
+    config: &AiConfig,
+    recipient: AiRecipient,
+    system: &str,
+    user: &str,
+    timeout_seconds: u32,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    match recipient {
+        AiRecipient::Cli(cli) => query_cli(cli, &config.model, &format!("{system}\n\n{user}"), timeout_seconds, cancel),
+        AiRecipient::Endpoint => query_endpoint(config, system, user, timeout_seconds, cancel),
+    }
+}
+
 /// Sends what the user agreed to, to whom they agreed to, and reads the answer. It blocks on the
 /// network until the answer, the timeout or `cancel`: never call it from the UI thread.
 pub fn resolve_conflicts_with_ai(config: &AiConfig, send: &AiConflictSend, cancel: &AtomicBool) -> Result<Vec<AiResolution>, String> {
-    let raw = match send.recipient {
-        AiRecipient::Cli(cli) => query_cli(cli, &config.model, &send.text(), cancel)?,
-        AiRecipient::Endpoint => {
-            let mut config = config.clone();
-            config.max_tokens = config.max_tokens.max(CONFLICT_MAX_TOKENS);
-            query_endpoint(&config, &send.system, &send.user, CONFLICT_TIMEOUT_SECONDS, cancel)?
-        }
-    };
+    let mut config = config.clone();
+    config.max_tokens = config.max_tokens.max(CONFLICT_MAX_TOKENS);
+    let raw = ask_recipient(&config, send.recipient, &send.system, &send.user, CONFLICT_TIMEOUT_SECONDS, cancel)?;
     parse_conflict_resolutions(&raw, &send.asked)
 }
 
@@ -1537,6 +1311,74 @@ mod tests {
     }
 
     #[test]
+    fn every_provider_has_one_recipient_with_and_without_a_key() {
+        use AiCli::{Claude, Codex, Copilot, Gemini};
+        let only = |wanted: &'static [AiCli]| move |cli: AiCli| wanted.contains(&cli);
+        let all: &[AiCli] = &[Claude, Gemini, Codex, Copilot];
+        let settings = |provider: AiProvider| config(provider, provider.default_endpoint());
+
+        // With a key, the endpoint of the settings, whatever is installed.
+        for provider in [AiProvider::Claude, AiProvider::Gemini, AiProvider::OpenAi, AiProvider::Custom, AiProvider::Ollama] {
+            for installed in [all, &[]] {
+                assert_eq!(recipient_with(&settings(provider), false, only(installed)), Ok(AiRecipient::Endpoint), "{provider:?}");
+            }
+        }
+        // Without one, the provider's own CLI, and never a program of another vendor.
+        for (provider, wanted, others) in [
+            (AiProvider::Claude, vec![Claude], vec![Gemini, Codex, Copilot]),
+            (AiProvider::Gemini, vec![Gemini], vec![Claude, Codex, Copilot]),
+            (AiProvider::OpenAi, vec![Codex, Copilot], vec![Claude, Gemini]),
+        ] {
+            let cases: Vec<&'static [AiCli]> = match provider {
+                AiProvider::OpenAi => vec![&[Codex], &[Copilot], &[Claude, Gemini]],
+                AiProvider::Claude => vec![&[Claude], &[Gemini, Codex, Copilot]],
+                _ => vec![&[Gemini], &[Claude, Codex, Copilot]],
+            };
+            for installed in cases {
+                match recipient_with(&settings(provider), true, only(installed)) {
+                    Ok(AiRecipient::Cli(cli)) => assert!(wanted.contains(&cli) && !others.contains(&cli), "{provider:?} got {cli:?}"),
+                    Ok(recipient) => panic!("{provider:?} got {recipient:?} without a key"),
+                    Err(error) => {
+                        assert!(installed.iter().all(|cli| others.contains(cli)), "{provider:?}: {error}");
+                        assert!(error.contains("nothing was sent"), "{error}");
+                    }
+                }
+            }
+        }
+        assert_eq!(recipient_with(&settings(AiProvider::OpenAi), true, only(all)), Ok(AiRecipient::Cli(Codex)), "the one of its CLIs named first");
+        // An endpoint of one's own, or Ollama, need no key to be named, and no CLI takes over.
+        assert_eq!(recipient_with(&settings(AiProvider::Custom), true, only(all)), Ok(AiRecipient::Endpoint));
+        assert_eq!(recipient_with(&settings(AiProvider::Ollama), true, only(all)), Ok(AiRecipient::Endpoint));
+        // Antigravity gets nothing, key or no key, and what chose it reaches nobody else instead.
+        for keyless in [true, false] {
+            for chosen in [settings(AiProvider::Antigravity), config(AiProvider::Custom, "cli://agy")] {
+                let error = recipient_with(&chosen, keyless, only(all)).expect_err("no way to turn its tools off");
+                assert!(error.contains("tools off") && error.contains("nothing is sent"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn antigravity_is_never_the_default_and_a_saved_choice_stays_as_it_is() {
+        assert_eq!(best_provider_among(|cli| cli == AiCli::Claude), AiProvider::Claude);
+        assert_eq!(best_provider_among(|cli| cli != AiCli::Claude), AiProvider::Gemini);
+        assert_eq!(best_provider_among(|cli| cli == AiCli::Copilot), AiProvider::OpenAi);
+        assert_eq!(best_provider_among(|_| false), AiProvider::Ollama, "with only agy here");
+        assert_ne!(detect_best_default_provider(), AiProvider::Antigravity);
+
+        let mut saved = config(AiProvider::Antigravity, "cli://agy");
+        assert!(!saved.sanitize(), "nobody chose another vendor");
+        assert_eq!(saved.provider, AiProvider::Antigravity);
+    }
+
+    #[test]
+    fn a_key_in_the_settings_counts_for_the_route() {
+        let mut settings = config(AiProvider::Claude, "https://api.anthropic.com/v1");
+        settings.api_key = "key".into();
+        assert_eq!(recipient_among(&settings, |_| true), Ok(AiRecipient::Endpoint));
+    }
+
+    #[test]
     fn the_confirmation_names_the_program_or_the_address_it_really_goes_to() {
         let settings = cloud();
         assert_eq!(AiRecipient::Endpoint.describe(&settings), "Custom endpoint (default) at llm.example.com", "no password");
@@ -1544,6 +1386,10 @@ mod tests {
         assert_eq!(copilot, "Copilot CLI (GitHub)", "not the model of the settings, which it does not use");
         let claude = AiRecipient::Cli(AiCli::Claude).describe(&config(AiProvider::Claude, "https://api.anthropic.com/v1"));
         assert_eq!(claude, "Claude Code CLI (Anthropic), model haiku");
+        let mut gemini_cli = config(AiProvider::Gemini, "https://generativelanguage.googleapis.com/v1beta");
+        assert_eq!(AiRecipient::Cli(AiCli::Gemini).describe(&gemini_cli), "Gemini CLI (Google), model gemini-2.5-flash");
+        gemini_cli.model = "gemini-3.8-flash-medium".into();
+        assert_eq!(AiRecipient::Cli(AiCli::Gemini).describe(&gemini_cli), "Gemini CLI (Google)", "a model it is not told about");
         let mut gemini = config(AiProvider::Gemini, "https://generativelanguage.googleapis.com/v1beta");
         gemini.model = "gemini-3.8-flash-medium".into();
         assert_eq!(
@@ -1775,20 +1621,6 @@ mod tests {
         assert_eq!(summary2, "fix(parser): resolve buffer overflow");
         assert_eq!(summary2, "fix(parser): resolve buffer overflow");
         assert_eq!(desc2, "Clamp buffer index");
-    }
-
-    #[test]
-    fn test_normalize_agy_model() {
-        assert_eq!(normalize_agy_model(None), "gemini-3.8-flash-medium");
-        assert_eq!(normalize_agy_model(Some("")), "gemini-3.8-flash-medium");
-        assert_eq!(normalize_agy_model(Some("gemini-3.8-flash-medium")), "gemini-3.8-flash-medium");
-        assert_eq!(normalize_agy_model(Some("gemini-4-argon-medium")), "gemini-4-argon-medium");
-        assert_eq!(normalize_agy_model(Some("gemini-2.5-flash")), "gemini-3.8-flash-medium");
-        assert_eq!(normalize_agy_model(Some("gemini-2.5-pro")), "gemini-4-argon-medium");
-        assert_eq!(normalize_agy_model(Some("pro")), "gemini-4-argon-medium");
-        assert_eq!(normalize_agy_model(Some("sonnet")), "claude-sonnet-5-5-medium");
-        assert_eq!(normalize_agy_model(Some("opus")), "claude-opus-5-5-medium");
-        assert_eq!(normalize_agy_model(Some("gpt-4o")), "gpt-oss-120b-medium");
     }
 
     #[test]

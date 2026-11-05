@@ -55,6 +55,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   edited from the diff, as the file view and Compare have.
 
 ### Changed
+- **AI commit messages** go to one recipient, which *Settings → AI Commit Assistant* and the status
+  bar name, and never to another one after a failure: with OpenAI and no key the diff could reach
+  Codex, Copilot, Antigravity or Claude, whichever answered. CLIs run with their tools off, in an
+  empty folder, with the diff on their standard input and a timeout. **Test Connection** takes the
+  same route and names who answered.
+- Antigravity is no longer used for commit messages, nor chosen by default, as its tools cannot be
+  turned off. A saved choice stays and is refused with the reason, and Claude and Gemini without a
+  key no longer go through it.
 - In the merge tool **A**, **B** and the **Output** scroll as one, from whichever of the three you
   scroll: the lines they share stay together, a conflict passes in all of them at once, and they
   reach both ends of the file together. Sideways too, with the same column of the text at the

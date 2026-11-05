@@ -54,7 +54,8 @@ push tests — see `test_push_ops.rs`), call the `ctrlgit_core` function under t
 Files by topic: `test_repo.rs` (state assembly), `test_stash_ops.rs`, `test_push_ops.rs`,
 `test_conflict_ops.rs` (merge/delete-modify/submodule conflicts), `ops_workflows_e2e.rs`
 (multi-step workflows), `public_api_e2e.rs` (parsers, discovery, config, watcher, command log),
-`test_live_repo.rs`.
+`test_live_repo.rs`, `ai_recipient.rs` (stand-ins for the AI CLIs, in an isolated child: a real
+CLI must never run in a test).
 
 Config round-trips use the isolated-child pattern in `public_api_e2e.rs`
 (`config_load_save_round_trips_in_an_isolated_process`): the test re-executes its own binary with

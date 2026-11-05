@@ -3500,9 +3500,10 @@ fn render_ai_assistant_section(
                     }
                 }
             });
-            if let Some(bridge_msg) = config.ai.provider.cli_bridge_description() {
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(bridge_msg).font(font_small()).color(success()));
+            ui.add_space(4.0);
+            match config.ai.recipient_note() {
+                Ok(note) => setting_status(ui, true, &note),
+                Err(refusal) => setting_status(ui, false, &refusal),
             }
             ui.add_space(8.0);
 
@@ -3510,7 +3511,7 @@ fn render_ai_assistant_section(
             changed |= setting_text_row(
                 ui,
                 "Model Identifier",
-                "Model name passed to CLI or API (e.g. gemini-3.8-flash-medium, gemini-4-argon-medium, sonnet, haiku, gpt-4o-mini, llama3)",
+                "Model name passed to CLI or API (e.g. gemini-2.5-flash, sonnet, haiku, gpt-4o-mini, llama3)",
                 &mut config.ai.model,
                 config.ai.provider.default_model(),
             );

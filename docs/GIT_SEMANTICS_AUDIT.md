@@ -1066,6 +1066,30 @@ sono quelli del loro `--help`. Windows: `taskkill` e la lettura da stdin di una 
 
 ---
 
+### 31. Messaggi di commit con AI: il diff andava a chi rispondeva per primo
+
+Lo stesso difetto del caso 30, sul diff in stage. Senza chiave, con OpenAI il testo passava da
+Codex a Copilot, Antigravity e Claude finché uno rispondeva; con Claude o Gemini poteva finire in
+Antigravity. Il prompt era un argomento visibile a `ps`, nella cartella di lavoro, senza timeout e
+con gli strumenti accesi. Lo stato nominava il provider, non chi riceveva il diff. *Test
+Connection* faceva la stessa strada.
+
+Corretto come descritto nella regola *AI on commit messages* della skill `git-semantics`. Scelta
+dell'utente: Antigravity rifiutato anche qui, mai predefinito; chi lo ha già scelto riceve il
+rifiuto con il motivo, senza essere spostato su un altro fornitore (la configurazione salvata non
+distingue una scelta da un default). Costo accettato: con il solo `agy` niente messaggi con AI
+finché non si sceglie un altro provider.
+
+**Provato dal vivo**: `claude`, con un diff di prova. **Non verificato dal vivo**: Codex, Copilot e
+Gemini CLI in questo percorso; i loro comandi sono quelli del caso 30. Antigravity non è installato
+qui: quanto dice sui suoi flag viene da fonti di terzi.
+
+**Resta aperto**: il clic non chiede conferma e il diff non viene controllato per i segreti, a
+differenza dei conflitti. Con OpenAI senza chiave e Codex installato ma senza login, Copilot non
+viene provato.
+
+---
+
 ## Verificato e corretto
 
 Questi casi sono stati provati con le funzioni di `ctrlgit-core` su repository reali e funzionano

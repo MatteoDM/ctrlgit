@@ -376,12 +376,15 @@ CtrlGit supports working across multiple repositories simultaneously via horizon
 ## 13. AI Commit Assistant & CLI Bridges
 
 Generate Conventional Commit messages automatically from staged (or working tree) changes:
-- **One-Click Generation**: Click the `✨ AI Commit` button above the commit box or run the Command Palette command.
-- **Zero-Config CLI Bridges**:
-  - **Antigravity CLI (`agy`)**: Automatically connects to your local authenticated `agy` session when available.
-  - **Claude Code CLI (`claude`)**: Integrates with Claude Code CLI using your active subscription without needing API keys.
-- **Cloud & Local Providers**: Supports Gemini, OpenAI, Copilot, Ollama (local LLM), and custom BYOK HTTP endpoints.
-- **Settings & Async Test**: Configure models, token limits, temperature, and conventions under *Settings → AI Assistant*, with live asynchronous connection testing.
+- **One-Click Generation**: Click the `✨ AI Generate` button above the commit box or run the Command Palette command. The click sends the changes without asking first: the staged diff, or the unstaged one and the names of the untracked files when nothing is staged, up to 12 KB.
+- **One Recipient**: *Settings → AI Commit Assistant* says who gets it, the status bar says it again as it goes, and it goes to that recipient alone, never to another one if that one fails. With an API key, it is the provider's endpoint. Without one:
+  - **Claude**: Claude Code CLI (`claude`), with your subscription.
+  - **Gemini**: Gemini CLI (`gemini`), with your login.
+  - **OpenAI / Copilot**: Codex CLI (`codex`) when it is installed, or else Copilot CLI (`copilot`). Codex is chosen because it is installed, whether or not you are logged in to it, and a failure does not move on to Copilot.
+  - A CLI runs with its tools off, in an empty folder of its own, and gets the text on its standard input. It has 120 seconds to answer, as does an endpoint.
+- **Antigravity**: Nothing is sent to Antigravity (`agy`), neither commit messages nor conflicts, as its tools cannot be turned off. It is never chosen by default, and a provider chosen earlier stays selected and is refused with the reason, until you choose another one; it does not move to another vendor by itself.
+- **Cloud & Local Providers**: Supports Claude, Gemini, OpenAI, Copilot, Ollama (local LLM), and custom BYOK HTTP endpoints. A custom endpoint needs an API key.
+- **Settings & Async Test**: Configure models, token limits, temperature, and conventions under *Settings → AI Assistant*. *Test Connection* takes the same route and names who answered.
 - **API keys**: Each provider keeps its own key, saved in the system's keychain (under *CtrlGit* as `ai:<provider>`), never in `config.json`; choosing another provider shows that provider's key, so a key is never sent to another provider. When the keychain can't be reached, the key is kept for the session only, and *Settings → AI Assistant* says so. The provider's environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) is used when no key is typed.
 
 ---

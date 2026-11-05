@@ -1328,18 +1328,22 @@ impl CtrlGitApp {
             return;
         }
 
+        let recipient = match ctrlgit_core::ai::ai_recipient(&self.config.ai) {
+            Ok(recipient) => recipient,
+            Err(error) => {
+                self.set_status(format!("AI generation not started: {error}"));
+                return;
+            }
+        };
+
         self.ai_generating = true;
-        self.set_status(format!(
-            "✨ Generating commit message with {} ({})...",
-            self.config.ai.provider.display_name(),
-            self.config.ai.model
-        ));
+        self.set_status(format!("✨ Sending the changes to {} for a commit message...", recipient.describe(&self.config.ai)));
 
         let tx = self.ai_commit_tx.clone();
         let ai_config = self.config.ai.clone();
         let repaint = self.repaint.clone();
         std::thread::spawn(move || {
-            let res = ctrlgit_core::ai::generate_ai_commit_message_from_repo(&root, &ai_config);
+            let res = ctrlgit_core::ai::generate_ai_commit_message_from_repo(&root, &ai_config, recipient);
             let _ = tx.send((root, res));
             repaint.request_repaint();
         });
