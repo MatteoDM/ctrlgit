@@ -1,0 +1,118 @@
+# Piano: portare il merge tool al livello di GitKraken
+
+Stato al 2026-11-05, ramo `feat/terminal-tabs-all-stashes`. Fatti da aggiornare spuntando i punti.
+
+## Già fatto
+
+| Commit | Cosa |
+| --- | --- |
+| `b22b894` | Le righe vuote del lato più corto hanno l'altezza piena. |
+| `a6dc7ca` | A, B e Output scorrono insieme, ancorati (`OutputSync`, `scroll_anchors`). |
+| `635fd87` | `Ctrl+F` in A, B o Output (`MergeFind`, `render_find`). |
+
+## Decisioni già prese dall'utente
+
+- L'Output irrisolto **tiene i marcatori** `<<<<<<<`, non mostra la base come GitKraken: non si può
+  salvare per sbaglio.
+- A e B **tengono le righe vuote di allineamento**: GitKraken mostra due file interi che si
+  sfasano, le nostre si leggono meglio.
+
+Non riaprire questi due punti.
+
+## Come lavorare
+
+1. Un punto alla volta, nell'ordine sotto. Ogni punto è una modifica a sé.
+2. Prima di scrivere: skill `add-setting` se serve una preferenza, `git-semantics` se tocca git o
+   una scorciatoia, `add-git-operation` per una nuova operazione, `performance` per ciò che gira
+   a ogni frame.
+3. Per ogni punto: test prima (uno che fallisce senza la modifica), poi il codice, poi prova nella
+   finestra reale. Senza display: Xvfb, vedi la memoria `gui-testing-xvfb`. Repo di prova sempre
+   nello scratchpad, mai uno reale.
+4. Prima del commit: skill `verify`, cioè `cargo test --workspace --locked --no-fail-fast` e clippy
+   limitato ai file toccati. `CHANGELOG.md` sotto `[Unreleased]`, `docs/USER_GUIDE.md`; una
+   scorciatoia va anche in `SHORTCUTS` di `settings.rs` e nella tabella di `README.md`.
+5. **Commit solo dopo averlo chiesto all'utente.** Niente push.
+6. Fermarsi e chiedere quando un punto ha una scelta dell'utente: sono segnate con **Chiedere**.
+
+## Punti da fare
+
+### 1. Scorciatoie per i conflitti
+
+Oggi si passa da un conflitto all'altro solo con i pulsanti (`step_conflict`). `Alt+Su/Giù` cambia
+file. La guida di GitKraken parla di tasti freccia, ma le frecce semplici muovono il cursore
+nell'Output, quindi servono altri tasti.
+
+**Chiedere** quali tasti; proposta: `F8` / `Shift+F8` come VS Code, oppure `Ctrl+Su/Giù`.
+
+Fatto quando: i tasti funzionano con il cursore nell'Output e nella barra di ricerca, senza toccare
+il testo, e fanno lo stesso giro delle frecce ▲▼.
+
+### 2. Scroll orizzontale dell'Output
+
+A e B sono agganciati in orizzontale, l'Output no. `sync.output_x` c'è già. Va gestita la colonna
+numeri, che ha larghezza diversa nei pannelli e nell'Output: agganciare il testo, non il bordo.
+
+Fatto quando: scorrendo di lato una zona si muove il testo nelle altre due, senza rimbalzi.
+
+### 3. Divisore trascinabile tra pannelli e Output
+
+Oggi `panes_height` in `render_conflict_merge` è il 50%, tra 160 e 560 px. Serve un divisore da
+trascinare e una preferenza salvata (skill `add-setting`).
+
+Fatto quando: l'altezza scelta resta dopo un riavvio, e lo scroll sincronizzato continua a funzionare
+mentre si trascina.
+
+### 4. Righello dei conflitti
+
+Una striscia accanto ai pannelli con i conflitti e i risultati di ricerca, cliccabile. Riusare
+`overview_ruler` e `RulerMark` di `code_view.rs`; oggi `render_find` passa a `find_all` un `span`
+vuoto, quindi `MatchList.marks` è vuota: va dato il rettangolo reale. I segni si calcolano una
+volta, non a ogni frame.
+
+Fatto quando: un clic porta tutte e tre le zone in quel punto. Costo per pixel, non per riga.
+
+### 5. Scelta "tieni la base"
+
+Quando un lato cancella il file GitKraken offre: tieni la versione modificata, cancella il file,
+tieni la base. Da noi ci sono solo le prime due (`synthetic_conflict`, `ConflictMergeAction::UseSide`,
+gestita in `app.rs`). Controllare con `git-semantics` cosa farebbe git prima di scrivere.
+
+Fatto quando: scegliere la base scrive e mette in stage il contenuto di stage 1, testato in
+`crates/ctrlgit-core/tests/test_conflict_ops.rs` e in un e2e.
+
+### 6. Autocompletamento nell'Output
+
+Parole già presenti nel file, come Monaco in GitKraken. Priorità bassa.
+
+**Chiedere** se farlo, dopo aver misurato il costo: il `TextEdit` di egui non ha un completamento
+pronto, e l'editor di file ne ha uno da cui partire.
+
+### 7. Risoluzione con AI
+
+In GitKraken: pulsante *Auto-resolve with AI*, riassunto per conflitto con livello di fiducia,
+*Reset*. `crates/ctrlgit-core/src/ai.rs` ha già i fornitori (Claude, Gemini, Codex, Copilot, Ollama e
+altri) ma non tratta i conflitti.
+
+**Chiedere prima di iniziare**: il contenuto dei file conflittuali esce dalla macchina verso il
+fornitore scelto. Conferma esplicita, e quale comportamento di default.
+
+Vincoli: il risultato va nell'Output come proposta da rivedere, i conflitti toccati si comportano
+come modifiche a mano, il salvataggio resta sempre all'utente, e l'AI non gira mai sul thread della
+UI.
+
+## Fuori piano, da segnalare
+
+`bench_conflicts` si ferma con `no B conflict 1` dopo aver stampato i numeri di scroll: succedeva
+già prima di `a6dc7ca`. Probabilmente la riga di spunta è fuori dalla vista dopo lo scroll. Da
+correggere quando si tocca il benchmark, così tornano misurabili anche i passi dopo.
+
+## Fonti su GitKraken
+
+Il comportamento è ricavato dai fotogrammi, non dai testi, che non lo descrivono. `yt-dlp` funziona
+per scaricare i video.
+
+- [Merge tool con Monaco, v6.2](https://www.youtube.com/watch?v=krqYoXmzj1k): scroll, ricerca.
+- [Cos'è un conflitto e come risolverlo](https://www.youtube.com/watch?v=MzpW-k66XE8): flusso,
+  Output con la base, le tre scelte quando un file è cancellato.
+- [AI Merge Conflict Resolution](https://www.youtube.com/watch?v=EgNZ6elfbWg): pannello AI.
+- [Pagina del merge tool](https://www.gitkraken.com/features/merge-conflict-resolution-tool)
