@@ -108,8 +108,17 @@ resta; un modello per i conflitti, per default più forte di quello dei commit; 
 istruzioni per tutti i repository e per ciascuno, tenute nelle impostazioni e mai nel repository,
 perché un branch potrebbe cambiarle; *Ask again…* con un suggerimento, dopo la stessa conferma.
 
-Fase 4, da fare: controllo deterministico delle risposte (righe inventate, un lato perso, sintassi
-rotta).
+Fase 4 fatta: `ai::check_resolution` guarda solo il testo, senza modello e senza che esca nulla.
+Parole che non stanno nel file, parentesi che non tornano su nessun lato, una riga della base
+ripetuta, la riga prima o dopo il conflitto ripetuta, nulla di un lato o di entrambi. Abbassa la
+fiducia mostrata, conservando quella dichiarata dall'AI. Il JSON intero si controlla al salvataggio.
+
+Tarato su 383 conflitti risolti a mano in flask ed express, ripresi dalla loro storia: il 94% passa
+pulito, e nessun falso allarme sulle parentesi. Ne vengono due scelte. Prendere un solo lato non
+abbassa la fiducia, perché le persone lo fanno nel 46% dei casi: si mostra soltanto. Una riga ripetuta
+conta solo se era nella base, perché un changelog tiene l'intestazione di ciascun lato.
+
+Limite: non c'è un parser di linguaggio, quindi la sintassi è controllata solo su parentesi e JSON.
 
 In GitKraken: pulsante *Auto-resolve with AI*, riassunto per conflitto con livello di fiducia,
 *Reset*. `crates/ctrlgit-core/src/ai.rs` ha già i fornitori (Claude, Gemini, Codex, Copilot, Ollama e

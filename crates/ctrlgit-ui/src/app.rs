@@ -267,6 +267,8 @@ pub enum PromptModal {
     SaveLowConfidence {
         path: String,
         answers: usize,
+        /// What the format of the file says against it.
+        doubt: Option<String>,
     },
     SkipCommitConfirm {
         operation: String,
@@ -9118,10 +9120,16 @@ impl eframe::App for CtrlGitApp {
                                 }
                             }
                             Some(ConflictMergeAction::Save)
-                                if self.inspector_state.conflict_editor.as_ref().is_some_and(|editor| editor.ai_low_to_review() > 0) =>
+                                if self
+                                    .inspector_state
+                                    .conflict_editor
+                                    .as_ref()
+                                    .is_some_and(|editor| editor.can_save() && (editor.ai_low_to_review() > 0 || editor.ai_file_doubt().is_some())) =>
                             {
-                                let answers = self.inspector_state.conflict_editor.as_ref().map_or(0, |editor| editor.ai_low_to_review());
-                                self.prompt_modal = Some(PromptModal::SaveLowConfidence { path: file.path.clone(), answers });
+                                let editor = self.inspector_state.conflict_editor.as_ref();
+                                let answers = editor.map_or(0, |editor| editor.ai_low_to_review());
+                                let doubt = editor.and_then(|editor| editor.ai_file_doubt());
+                                self.prompt_modal = Some(PromptModal::SaveLowConfidence { path: file.path.clone(), answers, doubt });
                             }
                             Some(chosen @ (ConflictMergeAction::UseSide(_) | ConflictMergeAction::UseBase)) => {
                                 let (result, version) = match chosen {
@@ -11078,13 +11086,18 @@ fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::SaveLowConfidence { path, answers } => {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{answers} answer(s) of the AI in '{path}' are of low confidence and you have not reviewed them."
-                            ))
-                            .color(warning()),
-                        );
+                    PromptModal::SaveLowConfidence { path, answers, doubt } => {
+                        if *answers > 0 {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{answers} answer(s) of the AI in '{path}' are of low confidence and you have not reviewed them."
+                                ))
+                                .color(warning()),
+                            );
+                        }
+                        if let Some(doubt) = doubt {
+                            ui.label(egui::RichText::new(format!("{doubt}.")).color(warning()));
+                        }
                         ui.add_space(4.0);
                         ui.label(egui::RichText::new("Saving writes them to the file and stages it.").color(text_dim()));
                         ui.add_space(12.0);

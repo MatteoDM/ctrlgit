@@ -113,7 +113,10 @@ requests (`AiBatch`); an answer that cannot be read is asked for again in halves
 same recipient and with text the user saw, and what came back stays whatever happens to the rest. An answer is a proposal: it goes in the Output as if typed, an
 answer with conflict markers is dropped, one to an output that changed is left out, one to a
 request cancelled or replaced is ignored, a low confidence answer nobody reviewed asks before the
-save (`PromptModal::SaveLowConfidence`), and only the user saves. Tests:
+save (`PromptModal::SaveLowConfidence`), and only the user saves. The model's confidence is only
+its word: `ai::check_resolution` reads every answer locally and `ai::checked_confidence` lowers what
+is shown, never raises it. Keep the checks measured against real merges: a check that fires on
+correct hand resolutions teaches people to ignore all of them. Tests:
 `e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal`,
 `e2e_what_cannot_go_to_the_ai_is_said_before_any_confirmation`,
 `the_recipient_is_the_one_named_and_never_another_vendor`,

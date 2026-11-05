@@ -685,6 +685,206 @@ pub struct AiResolution {
     pub confidence: AiConfidence,
 }
 
+/// What the checks of an answer found, which nothing but the text decides: the model's own
+/// confidence is only its word, and it can be sure of something wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AiDoubt {
+    /// Words found nowhere in the file.
+    NewWords(Vec<String>),
+    /// Nothing of what this side changed is in the answer.
+    LostSide(&'static str),
+    /// Nothing of what either side changed is in it.
+    LostBothSides,
+    /// Its brackets add up as on neither side.
+    Brackets,
+    /// A line it has more times than any side does.
+    RepeatedLine(String),
+    /// It repeats the line before or after the conflict, which stays in the file.
+    RepeatedContext(&'static str),
+}
+
+impl AiDoubt {
+    pub fn describe(&self) -> String {
+        match self {
+            AiDoubt::NewWords(words) => {
+                let shown = words.iter().take(3).map(String::as_str).collect::<Vec<_>>().join(", ");
+                match words.len().saturating_sub(3) {
+                    0 => format!("Uses what is nowhere in the file: {shown}"),
+                    more => format!("Uses what is nowhere in the file: {shown} and {more} more"),
+                }
+            }
+            AiDoubt::LostSide(side) => format!("Nothing of what side {side} changed is in it"),
+            AiDoubt::LostBothSides => "Nothing of what either side changed is in it".to_string(),
+            AiDoubt::Brackets => "Its brackets do not add up as on either side".to_string(),
+            AiDoubt::RepeatedLine(line) => format!("Repeats a line no side repeats: {line}"),
+            AiDoubt::RepeatedContext(place) => format!("Repeats the line {place} the conflict, which stays in the file"),
+        }
+    }
+
+    /// Whether this alone makes the answer one to distrust.
+    fn serious(&self) -> bool {
+        matches!(self, AiDoubt::LostBothSides | AiDoubt::Brackets)
+    }
+
+    /// Whether this says anything against the answer, and not only something to look at. Taking
+    /// one side does not: people did it in nearly half of 383 conflicts of real projects.
+    pub fn lowers_confidence(&self) -> bool {
+        !matches!(self, AiDoubt::LostSide(_))
+    }
+}
+
+/// How far to trust an answer: what the model says, at most medium with something against it,
+/// and low with something serious or several things.
+pub fn checked_confidence(reported: AiConfidence, doubts: &[AiDoubt]) -> AiConfidence {
+    let against: Vec<&AiDoubt> = doubts.iter().filter(|doubt| doubt.lowers_confidence()).collect();
+    match against.as_slice() {
+        [] => reported,
+        [doubt] if !doubt.serious() && reported != AiConfidence::Low => AiConfidence::Medium,
+        _ => AiConfidence::Low,
+    }
+}
+
+/// The identifiers, long words and numbers of a text: what a model could make up. Short words are
+/// left out, as a merged line can need an "and".
+pub fn checked_words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|word| {
+        let digits = word.chars().all(|c| c.is_ascii_digit());
+        if digits { word.len() >= 2 } else { word.chars().count() >= 4 }
+    })
+}
+
+/// The lines of a text with something on them, without their indentation.
+fn solid_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().map(str::trim).filter(|line| !line.is_empty())
+}
+
+/// How many more brackets of each kind a text opens than it closes, outside its strings.
+fn bracket_balance(text: &str) -> [i32; 3] {
+    let mut balance = [0; 3];
+    for line in text.lines() {
+        let mut quote = None;
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            match (quote, c) {
+                (Some(_), '\\') => {
+                    chars.next();
+                }
+                (Some(open), _) if c == open => quote = None,
+                (Some(_), _) => {}
+                (None, '"' | '`') => quote = Some(c),
+                (None, '(') => balance[0] += 1,
+                (None, ')') => balance[0] -= 1,
+                (None, '[') => balance[1] += 1,
+                (None, ']') => balance[1] -= 1,
+                (None, '{') => balance[2] += 1,
+                (None, '}') => balance[2] -= 1,
+                _ => {}
+            }
+        }
+    }
+    balance
+}
+
+/// Whether anything `side` did to `reference` (the common ancestor, or else the other side) is in
+/// `answer`. `None` when it changed nothing that can be told apart. A line it took out counts when
+/// `other`, the other side, kept it: one both took out says nothing of this side.
+fn side_survives(side: &str, reference: &str, other: Option<&str>, answer: &str) -> Option<bool> {
+    let contains = |text: &str, line: &str| solid_lines(text).any(|other| other == line);
+    let added: Vec<&str> = solid_lines(side).filter(|line| !contains(reference, line)).collect();
+    let removed: Vec<&str> = other.map_or_else(Vec::new, |other| {
+        solid_lines(reference).filter(|line| !contains(side, line) && contains(other, line)).collect()
+    });
+    if added.is_empty() && removed.is_empty() {
+        return None;
+    }
+    // Every word here, however short: what a side changed can be a single digit.
+    let tokens = |text: &'_ str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|word| !word.is_empty()).map(String::from).collect()
+    };
+    let known = tokens(reference);
+    let answer_words = tokens(answer);
+    let word_kept = added.iter().flat_map(|line| tokens(line)).any(|word| !known.contains(&word) && answer_words.contains(&word));
+    Some(word_kept || added.iter().any(|line| contains(answer, line)) || removed.iter().any(|line| !contains(answer, line)))
+}
+
+/// Checks the text an AI gave for a conflict against the conflict itself and the words of the
+/// file. It looks at the text alone, so it needs no model and nothing leaves the machine.
+pub fn check_resolution(conflict: &AiConflict, text: &str, file_words: &std::collections::HashSet<String>) -> Vec<AiDoubt> {
+    let mut doubts = Vec::new();
+
+    let mut new_words: Vec<String> = Vec::new();
+    for word in checked_words(text) {
+        if !file_words.contains(word) && !new_words.iter().any(|known| known == word) {
+            new_words.push(word.to_string());
+        }
+    }
+    if !new_words.is_empty() {
+        doubts.push(AiDoubt::NewWords(new_words));
+    }
+
+    let has_base = !conflict.base.is_empty();
+    let reference = |other: &'_ str| -> String { if has_base { conflict.base.clone() } else { other.to_string() } };
+    let kept_by = |other: &'_ str| -> Option<String> { has_base.then(|| other.to_string()) };
+    let current = side_survives(&conflict.current, &reference(&conflict.incoming), kept_by(&conflict.incoming).as_deref(), text);
+    let incoming = side_survives(&conflict.incoming, &reference(&conflict.current), kept_by(&conflict.current).as_deref(), text);
+    match (current, incoming) {
+        (Some(false), Some(false)) => doubts.push(AiDoubt::LostBothSides),
+        (Some(false), _) => doubts.push(AiDoubt::LostSide("A")),
+        (_, Some(false)) => doubts.push(AiDoubt::LostSide("B")),
+        _ => {}
+    }
+
+    let balance = bracket_balance(text);
+    let sides = [Some(conflict.current.as_str()), Some(conflict.incoming.as_str()), has_base.then_some(conflict.base.as_str())];
+    if !sides.into_iter().flatten().any(|side| bracket_balance(side) == balance) {
+        doubts.push(AiDoubt::Brackets);
+    }
+
+    let count = |within: &str, line: &str| solid_lines(within).filter(|other| *other == line).count();
+    let most = |line: &str| count(&conflict.current, line).max(count(&conflict.incoming, line)).max(count(&conflict.base, line));
+    // Only a line of the common ancestor: two sides that each added the same heading, as in a
+    // changelog, can well keep it twice, but a line both started from was there once.
+    let repeated = solid_lines(text)
+        .find(|line| checked_words(line).next().is_some() && count(&conflict.base, line) > 0 && count(text, line) > most(line));
+    if let Some(line) = repeated {
+        doubts.push(AiDoubt::RepeatedLine(line.to_string()));
+    }
+
+    let says_it = |line: Option<&str>| line.is_some_and(|line| checked_words(line).next().is_some());
+    let last_before = solid_lines(&conflict.before).last();
+    if says_it(last_before)
+        && solid_lines(text).next() == last_before
+        && solid_lines(&conflict.current).next() != last_before
+        && solid_lines(&conflict.incoming).next() != last_before
+    {
+        doubts.push(AiDoubt::RepeatedContext("before"));
+    }
+    let first_after = solid_lines(&conflict.after).next();
+    if says_it(first_after)
+        && solid_lines(text).last() == first_after
+        && solid_lines(&conflict.current).last() != first_after
+        && solid_lines(&conflict.incoming).last() != first_after
+    {
+        doubts.push(AiDoubt::RepeatedContext("after"));
+    }
+    doubts
+}
+
+/// What is wrong with a whole file a format can judge: JSON, when both sides were valid JSON (a
+/// file with comments never was). `None` when there is nothing to say.
+pub fn check_whole_file(path: &str, text: &str, current: Option<&str>, incoming: Option<&str>) -> Option<String> {
+    if !file_name_lowercase(path).ends_with(".json") {
+        return None;
+    }
+    let valid = |text: &str| serde_json::from_str::<serde_json::Value>(text).is_ok();
+    if !current.is_some_and(valid) || !incoming.is_some_and(valid) {
+        return None;
+    }
+    serde_json::from_str::<serde_json::Value>(text)
+        .err()
+        .map(|error| format!("The file would no longer be valid JSON: line {}, column {}", error.line(), error.column()))
+}
+
 /// The most a request sends, so that a huge conflict never leaves the machine by accident.
 const MAX_CONFLICT_PROMPT_BYTES: usize = 100_000;
 /// Answers carry the code: more than the few tokens a commit message needs.
@@ -1474,6 +1674,134 @@ mod tests {
         let mut no_base = conflict(1);
         no_base.base = String::new();
         assert!(!conflicts_text(&[no_base], "TAG").contains("common ancestor"));
+    }
+
+    fn merge(current: &str, base: &str, incoming: &str) -> AiConflict {
+        AiConflict {
+            number: 1,
+            before: "fn start() {\n".into(),
+            current: current.into(),
+            base: base.into(),
+            incoming: incoming.into(),
+            after: "}\n".into(),
+            previous: String::new(),
+        }
+    }
+
+    fn doubts(conflict: &AiConflict, text: &str, also_in_the_file: &[&str]) -> Vec<AiDoubt> {
+        let mut words: std::collections::HashSet<String> = also_in_the_file.iter().map(|word| word.to_string()).collect();
+        for part in conflict_text(conflict) {
+            words.extend(checked_words(part).map(String::from));
+        }
+        check_resolution(conflict, text, &words)
+    }
+
+    #[test]
+    fn an_answer_that_keeps_both_sides_raises_no_doubt() {
+        let both = merge("    retries = 5\n", "    retries = 3\n", "    timeout = 10\n");
+        assert_eq!(doubts(&both, "    retries = 5\n    timeout = 10\n", &[]), []);
+        let merged = merge("    line 5 main\n", "    line 5\n", "    line 5 topic\n");
+        assert_eq!(doubts(&merged, "    line 5 main and topic\n", &[]), [], "a merged line is not an invented one");
+    }
+
+    #[test]
+    fn what_is_nowhere_in_the_file_is_told() {
+        let conflict = merge("    a(fast)\n", "    a(old)\n", "    a(safe)\n");
+        let found = doubts(&conflict, "    a(fast, safe, retries: 45)\n", &[]);
+        assert_eq!(found, [AiDoubt::NewWords(vec!["retries".to_string(), "45".to_string()])]);
+        assert_eq!(doubts(&conflict, "    a(fast, safe, retries: 45)\n", &["retries", "45"]), [], "the rest of the file counts");
+        let many = AiDoubt::NewWords((1..=5).map(|word| format!("word{word}")).collect()).describe();
+        assert!(many.contains("word3") && !many.contains("word4") && many.contains("2 more"), "{many}");
+    }
+
+    #[test]
+    fn a_side_left_out_is_told() {
+        let conflict = merge("    limit = 5\n", "    limit = 3\n", "    limit = 7\n");
+        assert_eq!(doubts(&conflict, "    limit = 5\n", &[]), [AiDoubt::LostSide("B")]);
+        assert_eq!(doubts(&conflict, "    limit = 7\n", &[]), [AiDoubt::LostSide("A")]);
+        assert_eq!(doubts(&conflict, "    limit = 3\n", &[]), [AiDoubt::LostBothSides], "back to the common ancestor");
+        assert_eq!(doubts(&conflict, "", &[]), [AiDoubt::LostBothSides]);
+
+        // Without a common ancestor each side is read against the other.
+        let no_base = merge("    alpha_call()\n", "", "    beta_call()\n");
+        assert_eq!(doubts(&no_base, "    alpha_call()\n", &[]), [AiDoubt::LostSide("B")]);
+    }
+
+    #[test]
+    fn a_deletion_counts_as_a_change_of_its_side() {
+        let conflict = merge("    keep_this()\n", "    keep_this()\n    drop_this()\n", "    keep_this()\n    drop_this()\n    added_call()\n");
+        let undone = "    keep_this()\n    drop_this()\n    added_call()\n";
+        assert_eq!(doubts(&conflict, undone, &[]), [AiDoubt::LostSide("A")], "side A deleted the line it brought back");
+        assert_eq!(doubts(&conflict, "    keep_this()\n    added_call()\n", &[]), []);
+    }
+
+    #[test]
+    fn brackets_that_add_up_on_no_side_are_told() {
+        let conflict = merge("    call(one) {\n", "    call() {\n", "    call(two) {\n");
+        assert_eq!(doubts(&conflict, "    call(one, two) {\n", &[]), []);
+        assert_eq!(doubts(&conflict, "    call(one, two {\n", &[]), [AiDoubt::Brackets]);
+        assert_eq!(doubts(&conflict, "    call(one, two)\n", &[]), [AiDoubt::Brackets]);
+        let strings = merge("    say(\"one\")\n", "    say(\"x\")\n", "    say(\"two\")\n");
+        assert_eq!(doubts(&strings, "    say(\"one ( two\")\n", &[]), [], "what is in a string does not count");
+    }
+
+    #[test]
+    fn repeated_lines_are_told() {
+        let conflict = merge("    import_alpha()\n    shared_call()\n", "    shared_call()\n", "    import_beta()\n    shared_call()\n");
+        let twice = "    import_alpha()\n    shared_call()\n    import_beta()\n    shared_call()\n";
+        assert_eq!(doubts(&conflict, twice, &[]), [AiDoubt::RepeatedLine("shared_call()".to_string())]);
+        assert_eq!(doubts(&conflict, "    import_alpha()\n    import_beta()\n    shared_call()\n", &[]), []);
+        let headings = merge("Unreleased\n- alpha change\n", "", "Unreleased\n- beta change\n");
+        let kept = "Unreleased\n- alpha change\nUnreleased\n- beta change\n";
+        assert_eq!(doubts(&headings, kept, &[]), [], "each side's own heading, kept with it");
+        let closing = merge("    }\n    }\n", "    }\n", "    }\n");
+        assert!(!doubts(&closing, "    }\n    }\n    }\n", &[]).iter().any(|doubt| matches!(doubt, AiDoubt::RepeatedLine(_))), "a line of punctuation says nothing");
+    }
+
+    #[test]
+    fn lines_around_the_conflict_in_the_answer_are_told() {
+        let mut conflict = merge("    alpha_call()\n", "    base_call()\n", "    beta_call()\n");
+        conflict.after = "    final_call()\n".into();
+        let before = doubts(&conflict, "fn start() {\n    alpha_call()\n    beta_call()\n", &[]);
+        assert!(before.contains(&AiDoubt::RepeatedContext("before")), "{before:?}");
+        let after = doubts(&conflict, "    alpha_call()\n    beta_call()\n    final_call()\n", &[]);
+        assert_eq!(after, [AiDoubt::RepeatedContext("after")]);
+    }
+
+    #[test]
+    fn the_checks_decide_how_far_an_answer_is_trusted() {
+        use AiConfidence::{High, Low, Medium};
+        assert_eq!(checked_confidence(High, &[]), High);
+        assert_eq!(checked_confidence(High, &[AiDoubt::LostSide("A")]), High, "taking one side is often right: it is only shown");
+        let new_word = AiDoubt::NewWords(vec!["x".into()]);
+        assert_eq!(checked_confidence(High, std::slice::from_ref(&new_word)), Medium);
+        assert_eq!(checked_confidence(High, &[new_word.clone(), AiDoubt::LostSide("A")]), Medium);
+        assert_eq!(checked_confidence(Low, std::slice::from_ref(&new_word)), Low, "a doubt never raises it");
+        assert_eq!(checked_confidence(High, &[AiDoubt::Brackets]), Low);
+        assert_eq!(checked_confidence(High, &[AiDoubt::LostBothSides]), Low);
+        assert_eq!(checked_confidence(High, &[new_word, AiDoubt::RepeatedContext("after")]), Low, "two together");
+        for doubt in [
+            AiDoubt::NewWords(vec!["x".into()]),
+            AiDoubt::LostSide("A"),
+            AiDoubt::LostBothSides,
+            AiDoubt::Brackets,
+            AiDoubt::RepeatedLine("x".into()),
+            AiDoubt::RepeatedContext("after"),
+        ] {
+            assert!(!doubt.describe().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_whole_json_file_is_checked_only_when_both_sides_were_valid() {
+        let good = "{\"a\": 1}\n";
+        assert_eq!(check_whole_file("package.json", "{\"a\": 2}\n", Some(good), Some(good)), None);
+        let error = check_whole_file("config/App.JSON", "{\"a\": 2,}\n", Some(good), Some(good)).expect("a doubt");
+        assert!(error.contains("no longer be valid JSON") && error.contains("line 1"), "{error}");
+        let comments = "// a comment\n{\"a\": 1}\n";
+        assert_eq!(check_whole_file("tsconfig.json", "{,}", Some(comments), Some(good)), None, "it was not plain JSON before");
+        assert_eq!(check_whole_file("package.json", "{,}", None, Some(good)), None);
+        assert_eq!(check_whole_file("notes.txt", "{,}", Some(good), Some(good)), None);
     }
 
     #[test]

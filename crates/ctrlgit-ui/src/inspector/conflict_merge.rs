@@ -4,12 +4,13 @@ use super::code_view::{
     find_bar, find_match_bg, find_query_id, overview_ruler, reveal_offset,
 };
 use crate::theme::*;
-use ctrlgit_core::ai::{AiConfidence, AiConflict, AiConflictRequest, AiResolution};
+use ctrlgit_core::ai::{AiConfidence, AiConflict, AiConflictRequest, AiDoubt, AiResolution};
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Stroke, Ui, Vec2, vec2};
 pub use ctrlgit_core::conflict_text::{ConflictPiece, parse_conflict_pieces};
 use ctrlgit_core::ops::ConflictVersions;
 use ctrlgit_core::text_diff::{LineHunk, line_hunks};
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -359,7 +360,7 @@ impl ConflictEditorState {
 
     /// What the user wrote to ask again is on its way: the box closes.
     pub fn ai_hint_taken(&mut self) {
-        self.ai.hint.clear();
+        self.ai.last_hint = std::mem::take(&mut self.ai.hint);
         self.ai.hint_open = None;
     }
 
@@ -438,11 +439,17 @@ impl ConflictEditorState {
         }
         placed.sort_by_key(|(range, ..)| std::cmp::Reverse(range.start));
         let count = placed.len();
+        let file_words = self.ai_file_words();
         let mut notes: Vec<AiNote> = answers.into_iter().map(AiNote::new).collect();
         for (range, text, index) in placed {
             notes[index].before = self.proposal[range.clone()].to_string();
             self.proposal.replace_range(range, &text);
             notes[index].placed = text;
+            let note = &mut notes[index];
+            if let Some(conflict) = self.ai_conflict(note.answer.number - 1) {
+                note.doubts = ctrlgit_core::ai::check_resolution(&conflict, &note.placed, &file_words);
+                note.answer.confidence = ctrlgit_core::ai::checked_confidence(note.reported, &note.doubts);
+            }
         }
         notes.retain(|new| {
             new.answer.text.is_some() || !self.ai.notes.iter().any(|note| note.answer.number == new.answer.number && note.answer.text.is_some())
@@ -452,6 +459,32 @@ impl ConflictEditorState {
         self.ai.notes.sort_by_key(|note| note.answer.number);
         self.ai_changed();
         Ok(count)
+    }
+
+    /// The words of the file, whichever side has them, and of what the user wrote to the AI: an
+    /// answer that uses them made nothing up.
+    fn ai_file_words(&self) -> HashSet<String> {
+        let mut words = HashSet::new();
+        let mut add = |text: &str| words.extend(ctrlgit_core::ai::checked_words(text).map(String::from));
+        for piece in &self.pieces {
+            match piece {
+                ConflictPiece::Context(text) => add(text),
+                ConflictPiece::Conflict { current, base, incoming } => {
+                    current.iter().chain(base).chain(incoming).for_each(|line| add(line));
+                }
+            }
+        }
+        add(&self.ai.last_hint);
+        words
+    }
+
+    /// What a format can say against the whole output, when the AI had a hand in it and nobody
+    /// said to save anyway. It reads the output, so it runs on a save and not on every frame.
+    pub fn ai_file_doubt(&self) -> Option<String> {
+        if self.ai.save_anyway || !self.ai.notes.iter().any(|note| note.answer.text.is_some()) {
+            return None;
+        }
+        ctrlgit_core::ai::check_whole_file(&self.path, &self.proposal, self.versions.current.as_deref(), self.versions.incoming.as_deref())
     }
 
     /// The bytes of the output a conflict takes up, given where its lines start and end.
@@ -464,6 +497,7 @@ impl ConflictEditorState {
     fn ai_changed(&mut self) {
         self.selections_version += 1;
         self.fresh_output = true;
+        self.ai.save_anyway = false;
     }
 
     /// Brings back the conflicts of these notes as they were before the AI answered. What was
@@ -508,6 +542,7 @@ impl ConflictEditorState {
     /// The user keeps all the answers as they are.
     pub fn accept_all_ai(&mut self) {
         self.ai.notes.iter_mut().for_each(|note| note.accepted = true);
+        self.ai.save_anyway = true;
         self.selections_version += 1;
     }
 
@@ -1414,6 +1449,10 @@ struct AiMerge {
     /// The conflict whose box to ask again is open, and what is written in it.
     hint_open: Option<usize>,
     hint: String,
+    /// What went with the last request.
+    last_hint: String,
+    /// The user read what is wrong with the file and saves it all the same.
+    save_anyway: bool,
 }
 
 /// A request on its way.
@@ -1459,11 +1498,15 @@ struct AiNote {
     placed: String,
     /// The user looked at it and keeps it.
     accepted: bool,
+    /// How sure the model said it was, before the checks, and what they found.
+    reported: AiConfidence,
+    doubts: Vec<AiDoubt>,
 }
 
 impl AiNote {
     fn new(answer: AiResolution) -> Self {
-        Self { answer, before: String::new(), placed: String::new(), accepted: false }
+        let reported = answer.confidence;
+        Self { answer, before: String::new(), placed: String::new(), accepted: false, reported, doubts: Vec::new() }
     }
 }
 
@@ -1553,7 +1596,11 @@ fn render_ai_summary(ui: &mut Ui, state: &mut ConflictEditorState, action: &mut 
         egui::ScrollArea::vertical().id_salt("merge-ai-answers").max_height(96.0).auto_shrink([false, true]).show(ui, |ui| {
             for note in &state.ai.notes {
                 let what = if note.answer.text.is_some() { note.answer.confidence.label() } else { "Left to you" };
-                let line = egui::RichText::new(format!("Conflict {}: {what}. {}", note.answer.number, note.answer.summary)).color(text_dim());
+                let checks = match note.doubts.len() {
+                    0 => String::new(),
+                    count => format!(" ({count} to check)"),
+                };
+                let line = egui::RichText::new(format!("Conflict {}: {what}{checks}. {}", note.answer.number, note.answer.summary)).color(text_dim());
                 if ui.add(egui::Label::new(line).truncate().sense(egui::Sense::click())).clicked() {
                     go_to = Some(note.answer.number - 1);
                 }
@@ -1588,7 +1635,12 @@ fn render_ai_note(ui: &mut Ui, state: &mut ConflictEditorState, action: &mut Opt
     let (mut accept, mut discard, mut again) = (false, false, false);
     ui.horizontal_wrapped(|ui| {
         if let Some(confidence) = confidence {
-            ui.colored_label(ai_color(confidence), confidence.label());
+            let label = if confidence == note.reported {
+                confidence.label().to_string()
+            } else {
+                format!("{} (the AI said {})", confidence.label(), note.reported.label().to_lowercase())
+            };
+            ui.colored_label(ai_color(confidence), label);
         }
         ui.label(egui::RichText::new(what).color(text_dim()));
         accept = waiting && ui.small_button("Accept").on_hover_text("You looked at this answer and keep it").clicked();
@@ -1602,6 +1654,9 @@ fn render_ai_note(ui: &mut Ui, state: &mut ConflictEditorState, action: &mut Opt
             .on_hover_text("Tell the AI what to do differently on this conflict")
             .clicked();
     });
+    for doubt in &note.doubts {
+        ui.colored_label(if doubt.lowers_confidence() { warning() } else { text_dim() }, doubt.describe());
+    }
     if accept {
         state.accept_ai(conflict);
     }
@@ -4669,7 +4724,7 @@ n
         let mut state = two_conflicts();
         state.refresh_layout();
         let _ = state.ai_asked(1, 2);
-        state.apply_ai(vec![low(1, "guess 1\n"), answer(2, Some("merged 2\n"))]).expect("applied");
+        state.apply_ai(vec![low(1, "guess 1\n"), answer(2, Some("ours 2 theirs 2\n"))]).expect("applied");
         state.refresh_layout();
         let marks = |state: &ConflictEditorState| state.layout.origins.iter().filter(|origin| matches!(origin, Origin::Ai(_))).count();
         assert_eq!(marks(&state), 2);
@@ -4691,7 +4746,7 @@ n
         assert_eq!(marks(&state), 1);
 
         // Changing an answer is reviewing it.
-        state.proposal = state.proposal.replace("merged 2\n", "merged 2 by hand\n");
+        state.proposal = state.proposal.replace("ours 2 theirs 2\n", "ours 2 theirs 2 by hand\n");
         state.refresh_layout();
         assert!(state.layout.ai_review.is_empty());
         assert_eq!(marks(&state), 0);
@@ -4743,6 +4798,57 @@ n
         answered.store(1, Ordering::Relaxed);
         let asked = state.ai.asked.as_ref().expect("waiting");
         assert_eq!((asked.answered.load(Ordering::Relaxed), asked.conflicts), (1, 2));
+    }
+
+    #[test]
+    fn the_checks_lower_what_the_ai_says_and_keep_what_it_said() {
+        let mut state = two_conflicts();
+        state.refresh_layout();
+        let _ = state.ai_asked(1, 2);
+        state.apply_ai(vec![answer(1, Some("ours 1 theirs 1\n")), answer(2, Some("ours 2 made_up_call(\n"))]).expect("applied");
+        state.refresh_layout();
+
+        let fine = &state.ai.notes[0];
+        assert_eq!((fine.reported, fine.answer.confidence), (AiConfidence::High, AiConfidence::High));
+        assert!(fine.doubts.is_empty(), "{:?}", fine.doubts);
+
+        let doubted = &state.ai.notes[1];
+        assert_eq!(doubted.reported, AiConfidence::High);
+        assert_eq!(doubted.answer.confidence, AiConfidence::Low, "made up, and brackets that do not add up: {:?}", doubted.doubts);
+        assert!(doubted.doubts.contains(&AiDoubt::LostSide("B")), "{:?}", doubted.doubts);
+        assert!(matches!(&doubted.doubts[0], AiDoubt::NewWords(words) if words.iter().any(|word| word == "made_up_call")), "{:?}", doubted.doubts);
+        assert_eq!(state.ai_low_to_review(), 1, "what saving asks about");
+        assert!(state.layout.origins.contains(&Origin::Ai(AiConfidence::Low)));
+    }
+
+    #[test]
+    fn what_the_user_wrote_to_the_ai_is_not_made_up() {
+        let mut state = two_conflicts();
+        state.refresh_layout();
+        state.ai.hint = "use the_new_name please".into();
+        state.ai_hint_taken();
+        let _ = state.ai_asked(1, 2);
+        state.apply_ai(vec![answer(1, Some("ours 1 theirs 1 the_new_name\n"))]).expect("applied");
+        assert!(state.ai.notes[0].doubts.is_empty(), "{:?}", state.ai.notes[0].doubts);
+    }
+
+    #[test]
+    fn a_json_file_the_ai_broke_is_told_once_before_saving() {
+        let text = "{\n<<<<<<< a\n  \"a\": 1\n=======\n  \"a\": 2\n>>>>>>> b\n}\n";
+        let mut parts = versions(text);
+        parts.current = Some("{\n  \"a\": 1\n}\n".into());
+        parts.incoming = Some("{\n  \"a\": 2\n}\n".into());
+        let mut state = ConflictEditorState::new("package.json".into(), parts);
+        state.refresh_layout();
+        assert_eq!(state.ai_file_doubt(), None, "nothing of the AI's yet");
+        let _ = state.ai_asked(1, 1);
+        state.apply_ai(vec![answer(1, Some("  \"a\": 1,\n  \"a\": 2,\n"))]).expect("applied");
+        state.refresh_layout();
+        assert!(state.ai_file_doubt().is_some_and(|doubt| doubt.contains("valid JSON")));
+        state.accept_all_ai();
+        assert_eq!(state.ai_file_doubt(), None, "the user read it and saves");
+        state.discard_ai(0);
+        assert_eq!(state.ai_file_doubt(), None, "no answer left");
     }
 
     #[test]

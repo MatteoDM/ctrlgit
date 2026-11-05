@@ -1060,6 +1060,10 @@ flag: `copilot --available-tools=` con la lista vuota **non** spegne nulla (ha l
 prova), serve il nome di uno strumento inesistente. Su Antigravity non risulta alcun flag, quindi
 viene rifiutato.
 
+La fiducia dichiarata dal modello non è una misura: `ai::check_resolution` controlla ogni risposta
+in locale. Tarato su 383 risoluzioni a mano di progetti reali: il 94% passa pulito; un lato solo
+(46% dei casi) si mostra ma non abbassa la fiducia.
+
 **Non verificato dal vivo**: Codex e Gemini CLI, non autenticati su questa macchina; i loro flag
 sono quelli del loro `--help`. Windows: `taskkill` e la lettura da stdin di una CLI lanciata da un
 `.cmd`. Un alias locale di un modello cloud di Ollama, che dal nome non si riconosce.
