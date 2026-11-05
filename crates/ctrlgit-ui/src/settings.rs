@@ -3273,8 +3273,8 @@ const SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef {
         keys: "Shift + F7  /  F7",
         action: "Previous / Next Change",
-        context: "Diff / Compare",
-        description: "Jump to the previous or next block of changed lines; in Compare it goes on through the following files",
+        context: "Diff / Compare / Merge Tool",
+        description: "Jump to the previous or next block of changed lines; in Compare it goes on through the following files, in the merge tool through the conflicts, also from the Output and the find bar",
     },
     ShortcutDef {
         keys: "Drag  ·  Shift + Arrows  ·  Double-Click",

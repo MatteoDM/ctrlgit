@@ -13,6 +13,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- `F7` and `Shift+F7` go through the conflicts of the merge tool, as the ▲▼ arrows do, also with
+  the cursor in the Output or in the find bar.
 - `Ctrl+F` and a magnifier in the merge tool: a search in A, B or the Output, whichever is under
   the pointer, with the usual options and "N of M". Going through the matches brings the other
   two zones along, and `Esc` closes the search before the merge tool.

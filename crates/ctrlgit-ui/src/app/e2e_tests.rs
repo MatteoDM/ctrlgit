@@ -4219,20 +4219,25 @@ fn e2e_ctrl_z_in_the_conflict_output_keeps_the_merge() {
 
 /// `main` and `incoming` both changed `conflict.txt`; `git merge incoming` stopped at the conflict.
 fn merge_conflict_repo(area: &Path) -> PathBuf {
+    merge_conflict_repo_with(area, "before\nbase\nafter\n", "before\ncurrent\nafter\n", "before\nincoming\nafter\n")
+}
+
+/// `merge_conflict_repo` with these three versions of `conflict.txt`.
+fn merge_conflict_repo_with(area: &Path, base: &str, current: &str, incoming: &str) -> PathBuf {
     let repo = area.join("merge");
     fs::create_dir_all(&repo).expect("create merge repository");
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
     git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
     git(&repo, &["config", "core.autocrlf", "false"]);
-    fs::write(repo.join("conflict.txt"), "before\nbase\nafter\n").expect("write base");
+    fs::write(repo.join("conflict.txt"), base).expect("write base");
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-qm", "base"]);
     git(&repo, &["checkout", "-q", "-b", "incoming"]);
-    fs::write(repo.join("conflict.txt"), "before\nincoming\nafter\n").expect("write incoming");
+    fs::write(repo.join("conflict.txt"), incoming).expect("write incoming");
     git(&repo, &["commit", "-qam", "incoming change"]);
     git(&repo, &["checkout", "-q", "main"]);
-    fs::write(repo.join("conflict.txt"), "before\ncurrent\nafter\n").expect("write current");
+    fs::write(repo.join("conflict.txt"), current).expect("write current");
     git(&repo, &["commit", "-qam", "current change"]);
     let merge = Command::new("git")
         .args(["merge", "incoming"])
@@ -4392,6 +4397,60 @@ fn e2e_ctrl_f_searches_the_merge_tool_and_esc_closes_the_search_first() {
         d.settle();
         let editor = d.app.inspector_state.conflict_editor.as_ref().expect("the merge tool stays open");
         assert!(editor.find_open(), "the toolbar's button opens it too");
+    });
+}
+
+#[test]
+fn e2e_f7_goes_through_the_conflicts_from_the_output_and_the_find_bar() {
+    run_isolated("e2e_f7_goes_through_the_conflicts_from_the_output_and_the_find_bar", |area| {
+        let repo = merge_conflict_repo_with(
+            area,
+            "a\n1\n2\n3\n4\n5\nb\n",
+            "a mine\n1\n2\n3\n4\n5\nb mine\n",
+            "a theirs\n1\n2\n3\n4\n5\nb theirs\n",
+        );
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+        d.click_label("C conflict.txt");
+        d.settle();
+        let active = |d: &Driver| d.app.inspector_state.conflict_editor.as_ref().expect("the merge tool stays open").active_conflict;
+        let text = |d: &Driver| d.app.inspector_state.conflict_editor.as_ref().expect("the merge tool stays open").proposal.clone();
+        assert_eq!(d.app.inspector_state.conflict_editor.as_ref().map(|editor| editor.conflict_count()), Some(2));
+        assert_eq!(active(&d), 0);
+
+        d.key(Key::F7, Modifiers::NONE);
+        assert_eq!(active(&d), 1, "with nothing focused");
+
+        d.click_label("Merge output");
+        assert!(d.ctx.text_edit_focused(), "the click focused the output");
+        let before = text(&d);
+        d.key(Key::F7, Modifiers::NONE);
+        assert_eq!(active(&d), 0, "F7 goes around the end, from the output");
+        d.key(Key::F7, Modifiers::SHIFT);
+        assert_eq!(active(&d), 1, "Shift+F7 goes around the start");
+        assert_eq!(text(&d), before, "the text stays as it was");
+        assert!(d.ctx.text_edit_focused(), "the caret stays in the output");
+
+        d.key(Key::F, Modifiers::CTRL);
+        d.settle();
+        assert!(d.ctx.text_edit_focused(), "the find bar has the keyboard");
+        let before = text(&d);
+        d.key(Key::F7, Modifiers::NONE);
+        assert_eq!(active(&d), 0, "from the find bar");
+        assert_eq!(text(&d), before, "the text stays as it was");
+
+        // What is not the merge tool's keeps the key: the palette on top, the message of the merge.
+        d.app.command_palette.open(PaletteMode::Commands, &repo.to_string_lossy());
+        d.settle();
+        d.key(Key::F7, Modifiers::NONE);
+        assert_eq!(active(&d), 0, "the palette is on top");
+        d.app.command_palette.close();
+        d.settle();
+        d.click_label("Merge branch 'incoming'");
+        assert!(d.ctx.text_edit_focused(), "the click focused the message");
+        d.key(Key::F7, Modifiers::NONE);
+        assert_eq!(active(&d), 0, "the message of the merge has the keyboard");
     });
 }
 
@@ -6420,7 +6479,7 @@ fn bench_conflicts() {
     let picks: Vec<_> = (0..10)
         .map(|i| {
             let pick = click(&mut d, &format!("{} conflict {}", if i % 2 == 0 { "B" } else { "A" }, i + 1), false);
-            pick + click(&mut d, "Next conflict (after the last, the first)", false)
+            pick + click(&mut d, "Next conflict, after the last the first (F7)", false)
         })
         .collect();
     report("big conflict, pick a side and go to the next one (4 frames)", picks);

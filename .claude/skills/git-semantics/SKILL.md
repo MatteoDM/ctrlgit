@@ -28,7 +28,9 @@ confirmation. Then check the edge states, which is where the bugs were:
 
 **Keyboard shortcuts.** A global shortcut never fires while a text field has the keyboard
 (`ui.ctx().egui_wants_keyboard_input()`): Ctrl+Z in the commit message or in the conflict editor
-is text undo. Test: `e2e_ctrl_z_while_typing_does_not_undo_a_commit`.
+is text undo. Test: `e2e_ctrl_z_while_typing_does_not_undo_a_commit`. Only a key that types
+nothing and belongs to that field's view may pass: `F7` in the merge tool's Output and find bar
+(`e2e_f7_goes_through_the_conflicts_from_the_output_and_the_find_bar`).
 
 **Undo/Redo** (`ops::undo`, `ops::redo`). Undo only what CtrlGit can invert exactly — a commit
 (`reset --soft`, the staging area is kept), an amend, a branch checkout — and refuses everything

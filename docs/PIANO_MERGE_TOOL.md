@@ -36,7 +36,9 @@ Non riaprire questi due punti.
 
 ## Punti da fare
 
-### 1. Scorciatoie per i conflitti
+### [x] 1. Scorciatoie per i conflitti
+
+Fatto: l'utente ha scelto `F7` / `Shift+F7`, gli stessi tasti di Diff e Compare.
 
 Oggi si passa da un conflitto all'altro solo con i pulsanti (`step_conflict`). `Alt+Su/Giù` cambia
 file. La guida di GitKraken parla di tasti freccia, ma le frecce semplici muovono il cursore

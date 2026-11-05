@@ -1,5 +1,6 @@
 use super::code_view::{
-    CodeDocument, CodeViewState, FindAction, MarkKind, MatchKey, MatchList, find_all, find_bar, find_match_bg, reveal_offset,
+    CodeDocument, CodeViewState, FindAction, MarkKind, MatchKey, MatchList, find_all, find_bar, find_match_bg, find_query_id,
+    reveal_offset,
 };
 use crate::theme::*;
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Stroke, Ui, Vec2, vec2};
@@ -247,6 +248,13 @@ impl ConflictEditorState {
 
     pub fn find_open(&self) -> bool {
         self.find.view.find.open
+    }
+
+    /// Whether the text field with the keyboard is the output or the find bar.
+    pub fn has_text_focus(&self, ctx: &egui::Context) -> bool {
+        ctx.memory(|memory| {
+            memory.has_focus(output_text_id()) || self.find.query_id.is_some_and(|id| memory.has_focus(id))
+        })
     }
 
     pub fn close_find(&mut self) {
@@ -1109,6 +1117,8 @@ struct MergeFind {
     opening: bool,
     /// Where A, B and the output are on screen.
     zones: [Option<egui::Rect>; 3],
+    /// The find bar's text field, once it was drawn.
+    query_id: Option<egui::Id>,
     /// What was searched in which zone, and what it found.
     searched: Option<(FindZone, MatchKey)>,
     found: Option<Arc<MatchList>>,
@@ -1261,6 +1271,7 @@ fn render_find(ui: &mut Ui, state: &mut ConflictEditorState) {
     };
     let Some(area) = state.find.zones[zone] else { return };
     let id = ui.make_persistent_id("merge-find");
+    state.find.query_id = Some(find_query_id(id));
     let step = match find_bar(ui, id, area, &mut state.find.view, found.as_deref()) {
         Some(FindAction::Next) => Some(true),
         Some(FindAction::Previous) => Some(false),
@@ -1639,8 +1650,8 @@ fn render_output_toolbar(ui: &mut Ui, state: &mut ConflictEditorState, selection
                 ui,
                 14.0,
                 total > 1,
-                "Previous conflict (before the first, the last)",
-                "Next conflict (after the last, the first)",
+                "Previous conflict, before the first the last (Shift+F7)",
+                "Next conflict, after the last the first (F7)",
             ) {
                 state.step_conflict(forward);
                 ui.ctx().request_repaint();

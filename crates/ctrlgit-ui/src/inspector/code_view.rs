@@ -1587,6 +1587,11 @@ fn find_toggle(ui: &mut Ui, label: egui::RichText, active: bool, tooltip: &str) 
     .clicked()
 }
 
+/// The query's text field in the find bar with this `id`.
+pub fn find_query_id(id: Id) -> Id {
+    id.with("query")
+}
+
 /// The Ctrl+F bar, at the top right of `area`: the query, match case, whole word and regular
 /// expression toggles, "N of M", previous and next, find in selection, close.
 pub fn find_bar(
@@ -1624,7 +1629,7 @@ pub fn find_bar(
                             .hint_text("Find")
                             .desired_width((width - 260.0).max(60.0))
                             .text_color(if invalid { danger() } else { text_primary() })
-                            .id(id.with("query"));
+                            .id(find_query_id(id));
                         let response = ui.add(edit);
                         if state.find.focus {
                             response.request_focus();

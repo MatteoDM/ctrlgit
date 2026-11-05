@@ -7504,11 +7504,22 @@ impl eframe::App for CtrlGitApp {
         // Keyboard Shortcuts
         let typing = ui.ctx().egui_wants_keyboard_input() || ui.ctx().text_edit_focused();
         // Arrow keys move through lists only when no dialog, menu or palette has them.
-        let lists_have_keys = !typing
-            && self.prompt_modal.is_none()
+        let nothing_on_top = self.prompt_modal.is_none()
             && !self.command_palette.is_open
             && !self.clone_repo_modal.is_open
             && !egui::Popup::is_any_open(&ctx);
+        let lists_have_keys = !typing && nothing_on_top;
+        // F7 types nothing, so the merge tool takes it from its output and its find bar too.
+        if nothing_on_top && self.active_tab == AppTab::Graph {
+            let step = ui.input(|i| {
+                (!i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::F7)).then_some(!i.modifiers.shift)
+            });
+            if let (Some(forward), Some(editor)) = (step, self.inspector_state.conflict_editor.as_mut())
+                && (!ctx.text_edit_focused() || editor.has_text_focus(&ctx))
+            {
+                editor.step_conflict(forward);
+            }
+        }
         if !typing {
             let alt_up = ui.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowUp));
             let alt_down = ui.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowDown));
@@ -7530,7 +7541,10 @@ impl eframe::App for CtrlGitApp {
                     || self.editor_view.selection.is_some();
 
                 if f7_next || f7_prev {
-                    if self.inspector_state.selected_file.is_some() && self.diff_shown() {
+                    if self.inspector_state.selected_file.is_some()
+                        && self.inspector_state.conflict_editor.is_none()
+                        && self.diff_shown()
+                    {
                         self.inspector_state.diff_selection.step_change(f7_next);
                     }
                 } else if alt_down {
