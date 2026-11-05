@@ -99,9 +99,24 @@ refused with a sentence. Tests: `keeping_the_base_goes_through_the_filters_and_k
 
 **AI on conflicts.** The content of a conflicted file leaves the machine only after a confirmation
 for that file, every time (`PromptModal::ResolveWithAi`), never on a thread of the UI, and with
-only the conflicts still open. An answer is a proposal: it goes in the Output as if typed, an
-answer with conflict markers is dropped, one to an output that changed is left out, and only
-the user saves. Tests: `e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal`,
+only the conflicts still open. `ai::prepare_conflicts` decides everything before asking: one
+recipient (`AiRecipient`, no falling back to another vendor after a failure, Antigravity refused
+because its tools cannot be turned off) and the exact text, which the dialog can show and which
+is what goes. What cannot go is said then, not after the user agreed: more than 100 KB, a file of
+credentials, a conflict with a secret (it stays, the others go); lockfiles and generated files are
+refused for any model. A model of Ollama's cloud is not local, whatever its address. A CLI gets
+the prompt on stdin, never as an argument, runs with its tools off in an empty folder of its own
+(`ai::cli_command`), and has a timeout. The tags of the prompt are random for each request, so a
+file cannot fake its structure. An answer is a proposal: it goes in the Output as if typed, an
+answer with conflict markers is dropped, one to an output that changed is left out, one to a
+request cancelled or replaced is ignored, a low confidence answer nobody reviewed asks before the
+save (`PromptModal::SaveLowConfidence`), and only the user saves. Tests:
+`e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal`,
+`e2e_what_cannot_go_to_the_ai_is_said_before_any_confirmation`,
+`the_recipient_is_the_one_named_and_never_another_vendor`,
+`every_cli_is_started_with_no_tools_and_without_the_prompt_on_its_command_line`,
+`a_file_cannot_fake_the_structure_of_the_prompt`,
+`a_conflict_with_a_secret_stays_here_and_the_others_go`,
 `an_answer_is_read_through_fences_and_keeps_only_what_was_asked`,
 `an_answer_to_an_output_that_changed_is_left_out`.
 

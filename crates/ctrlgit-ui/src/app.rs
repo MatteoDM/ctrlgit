@@ -256,14 +256,17 @@ pub enum PromptModal {
     MarkResolvedWithMarkers {
         paths: Vec<String>,
     },
-    /// Send the open conflicts of a file to the AI?
+    /// Send the open conflicts of a file to the AI? `send` is what goes, to whom.
     ResolveWithAi {
+        send: Box<ctrlgit_core::ai::AiConflictSend>,
+        /// Its lines, for the view of what goes, and whether that view is open.
+        text: Vec<String>,
+        show_text: bool,
+    },
+    /// Save a file with answers of low confidence nobody reviewed?
+    SaveLowConfidence {
         path: String,
-        conflicts: usize,
-        lines: usize,
-        /// Who gets them, and whether that keeps them on this computer.
-        provider: String,
-        local: bool,
+        answers: usize,
     },
     SkipCommitConfirm {
         operation: String,
@@ -369,12 +372,15 @@ enum DialogRun {
     Leave { target: LeaveTarget, wait: bool },
     /// Stage these conflicted files although conflict markers remain in them.
     MarkResolvedWithMarkers(Vec<String>),
-    /// Send the open conflicts of the open file to the AI.
-    ResolveWithAi,
+    /// Send what the user saw to the AI, about the file still open.
+    ResolveWithAi(Box<ctrlgit_core::ai::AiConflictSend>),
+    /// Save the open file with its answers of low confidence.
+    SaveLowConfidence(String),
 }
 
-/// The AI's answer about the conflicts of a file: the repository, the file and the answer.
-pub type AiConflictsAnswer = (String, String, Result<Vec<ctrlgit_core::ai::AiResolution>, String>);
+/// The AI's answer about the conflicts of a file: the repository, the file, which request it
+/// answers and the answer.
+pub type AiConflictsAnswer = (String, String, u64, Result<Vec<ctrlgit_core::ai::AiResolution>, String>);
 
 /// A file's history, or a diff from it, read in the background (`request` drops late ones).
 enum HistoryMessage {
@@ -933,6 +939,10 @@ pub struct CtrlGitApp {
     /// The AI's answers about the conflicts of a file: the repository, the file and the answer.
     pub ai_conflicts_tx: crossbeam_channel::Sender<AiConflictsAnswer>,
     pub ai_conflicts_rx: crossbeam_channel::Receiver<AiConflictsAnswer>,
+    /// The last request about conflicts, so that a late answer is not taken for the next one's.
+    ai_conflicts_request: u64,
+    /// The file to save as soon as the merge tool draws, the user having agreed.
+    merge_save_queued: Option<String>,
     /// Signatures of the graph's rows on screen, checked on a thread (`ops::signature_statuses`):
     /// the repository, the hashes asked and what git answered.
     signature_tx: crossbeam_channel::Sender<SignatureAnswer>,
@@ -1285,6 +1295,8 @@ impl CtrlGitApp {
             ai_commit_rx,
             ai_conflicts_tx,
             ai_conflicts_rx,
+            ai_conflicts_request: 0,
+            merge_save_queued: None,
             signature_tx,
             signature_rx,
             signature_in_flight: false,
@@ -1333,46 +1345,47 @@ impl CtrlGitApp {
         });
     }
 
-    /// Asks before anything leaves the machine, every time and for this file alone.
+    /// Asks before anything leaves the machine, every time and for this file alone. What the
+    /// answer to that sends is built here, so that what is shown is exactly what goes.
     fn confirm_conflicts_for_ai(&mut self) {
-        let Some(request) = self.inspector_state.conflict_editor.as_ref().and_then(|editor| editor.ai_request()) else {
+        let Some(editor) = self.inspector_state.conflict_editor.as_ref() else { return };
+        if let Some(refusal) = editor.ai_refusal() {
+            let refusal = refusal.to_string();
+            self.set_status(refusal);
             return;
-        };
-        self.prompt_modal = Some(PromptModal::ResolveWithAi {
-            path: request.path.clone(),
-            conflicts: request.conflicts.len(),
-            lines: request.line_count(),
-            provider: format!("{} ({})", self.config.ai.provider.display_name(), self.config.ai.model),
-            local: self.config.ai.stays_on_this_computer(),
-        });
+        }
+        let Some(request) = editor.ai_request() else { return };
+        match ctrlgit_core::ai::prepare_conflicts(&self.config.ai, &request) {
+            Ok(send) => {
+                let text = send.text().lines().map(str::to_string).collect();
+                self.prompt_modal = Some(PromptModal::ResolveWithAi { send: Box::new(send), text, show_text: false });
+            }
+            Err(error) => self.set_status(format!("AI resolution not started: {error}")),
+        }
     }
 
-    /// Sends the conflicts of the open file to the AI, on a thread of their own.
-    fn send_conflicts_to_ai(&mut self) {
-        let Some(editor) = self.inspector_state.conflict_editor.as_mut() else { return };
-        let Some(request) = editor.ai_request() else { return };
-        editor.ai_asked();
-        self.set_status(format!(
-            "Asking {} ({}) about '{}'...",
-            self.config.ai.provider.display_name(),
-            self.config.ai.model,
-            request.path
-        ));
+    /// Sends what the user agreed to on a thread of its own, if that file is still open.
+    fn send_conflicts_to_ai(&mut self, send: Box<ctrlgit_core::ai::AiConflictSend>) {
+        let Some(editor) = self.inspector_state.conflict_editor.as_mut().filter(|editor| editor.path == send.path) else { return };
+        self.ai_conflicts_request += 1;
+        let id = self.ai_conflicts_request;
+        let cancel = editor.ai_asked(id);
+        self.set_status(format!("Asking {} about '{}'...", send.who, send.path));
         let (tx, ai_config, repaint, root) =
             (self.ai_conflicts_tx.clone(), self.config.ai.clone(), self.repaint.clone(), self.repo_root.clone());
         std::thread::spawn(move || {
-            let answer = ctrlgit_core::ai::resolve_conflicts_with_ai(&ai_config, &request);
-            let _ = tx.send((root, request.path, answer));
+            let answer = ctrlgit_core::ai::resolve_conflicts_with_ai(&ai_config, &send, &cancel);
+            let _ = tx.send((root, send.path.clone(), id, answer));
             repaint.request_repaint();
         });
     }
 
     /// An answer of the AI goes in the output of its file, if that file is still open.
-    fn take_ai_conflicts_answer(&mut self, (root, path, answer): AiConflictsAnswer) {
+    fn take_ai_conflicts_answer(&mut self, (root, path, id, answer): AiConflictsAnswer) {
         let Some(editor) = self.inspector_state.conflict_editor.as_mut().filter(|editor| root == self.repo_root && editor.path == path) else {
             return;
         };
-        if !editor.ai_running() {
+        if !editor.ai_waits_for(id) {
             return;
         }
         let asked = editor.ai_request().map_or(0, |request| request.conflicts.len());
@@ -9058,7 +9071,12 @@ impl eframe::App for CtrlGitApp {
                             .position(|conflict| conflict.path == editor.path)
                             .map(|position| (position, conflicts.len()));
                         editor.panes_share = self.config.conflicts_panes_share;
-                        let conflict_action = render_conflict_merge(ui, editor);
+                        let queued_save = self
+                            .merge_save_queued
+                            .take()
+                            .filter(|path| *path == editor.path)
+                            .map(|_| ConflictMergeAction::Save);
+                        let conflict_action = render_conflict_merge(ui, editor).or(queued_save);
                         self.config.conflicts_panes_share = editor.panes_share;
                         if std::mem::take(&mut editor.panes_share_dropped) {
                             let _ = ctrlgit_core::config::save_config(&self.config);
@@ -9071,6 +9089,17 @@ impl eframe::App for CtrlGitApp {
                             Some(ConflictMergeAction::StepFile(forward)) => self.step_inspector_file(forward),
                             Some(ConflictMergeAction::Close) => close_conflict = true,
                             Some(ConflictMergeAction::ResolveWithAi) => self.confirm_conflicts_for_ai(),
+                            Some(ConflictMergeAction::CancelAi) => {
+                                if self.inspector_state.conflict_editor.as_mut().is_some_and(|editor| editor.ai_cancel()) {
+                                    self.set_status("The request to the AI was cancelled");
+                                }
+                            }
+                            Some(ConflictMergeAction::Save)
+                                if self.inspector_state.conflict_editor.as_ref().is_some_and(|editor| editor.ai_low_to_review() > 0) =>
+                            {
+                                let answers = self.inspector_state.conflict_editor.as_ref().map_or(0, |editor| editor.ai_low_to_review());
+                                self.prompt_modal = Some(PromptModal::SaveLowConfidence { path: file.path.clone(), answers });
+                            }
                             Some(chosen @ (ConflictMergeAction::UseSide(_) | ConflictMergeAction::UseBase)) => {
                                 let (result, version) = match chosen {
                                     ConflictMergeAction::UseSide(Side::Current) => {
@@ -10146,7 +10175,14 @@ impl eframe::App for CtrlGitApp {
                 self.mark_conflicts_resolved(paths, true);
                 self.refresh_after_git_action();
             }
-            Some(DialogRun::ResolveWithAi) => self.send_conflicts_to_ai(),
+            Some(DialogRun::ResolveWithAi(send)) => self.send_conflicts_to_ai(send),
+            Some(DialogRun::SaveLowConfidence(path)) => {
+                if let Some(editor) = self.inspector_state.conflict_editor.as_mut().filter(|editor| editor.path == path) {
+                    editor.accept_all_ai();
+                    self.merge_save_queued = Some(path);
+                    ctx.request_repaint();
+                }
+            }
             Some(DialogRun::Leave { target: LeaveTarget::OpenRepository(path), .. }) => {
                 self.open_repository_now(path);
             }
@@ -10720,6 +10756,7 @@ fn render_prompt_modal(
             PromptModal::SkipCommitConfirm { .. } => "Skip Commit",
             PromptModal::MarkResolvedWithMarkers { .. } => "Conflict Markers Remain",
             PromptModal::ResolveWithAi { .. } => "Resolve with AI",
+            PromptModal::SaveLowConfidence { .. } => "Answers Not Reviewed",
             PromptModal::ReplayMerge { revert: true, .. } => "Revert Merge Commit",
             PromptModal::ReplayMerge { revert: false, .. } => "Cherry-Pick Merge Commit",
             PromptModal::RemoveStaleLock { .. } => "Remove Git Lock File",
@@ -10956,23 +10993,51 @@ fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::ResolveWithAi { path, conflicts, lines, provider, local } => {
+                    PromptModal::ResolveWithAi { send, text, show_text } => {
                         ui.label(
-                            egui::RichText::new(format!("Send {conflicts} conflict(s) of '{path}' to {provider}?"))
+                            egui::RichText::new(format!("Send {} conflict(s) of '{}' to {}?", send.asked.len(), send.path, send.who))
                                 .color(text_primary()),
                         );
                         ui.add_space(4.0);
+                        let size = format!("{} lines and a few around them, {:.1} KB in all,", send.lines, send.bytes() as f32 / 1000.0);
                         ui.label(
-                            egui::RichText::new(if *local {
-                                format!("Their {lines} lines and a few around them go to the model on this computer.")
+                            egui::RichText::new(if send.local {
+                                format!("{size} go to the model on this computer.")
                             } else {
-                                format!("Their {lines} lines and a few around them will leave this computer. Do this only if this file may be sent to {provider}.")
+                                format!("{size} will leave this computer. Do this only if this file may be sent there.")
                             })
-                            .color(if *local { text_dim() } else { warning() }),
+                            .color(if send.local { text_dim() } else { warning() }),
                         );
+                        for (number, kind) in &send.withheld {
+                            ui.label(
+                                egui::RichText::new(format!("Conflict {number} stays on this computer: it holds what looks like {kind}."))
+                                    .color(warning()),
+                            );
+                        }
+                        for number in &send.doubtful {
+                            ui.label(
+                                egui::RichText::new(format!("Conflict {number} may hold a password or a key: look at it before sending."))
+                                    .color(warning()),
+                            );
+                        }
                         ui.label(
                             egui::RichText::new("The answer goes in the Output for you to review: nothing is saved.").color(text_dim()),
                         );
+                        ui.add_space(4.0);
+                        ui.toggle_value(show_text, "Show exactly what is sent");
+                        if *show_text {
+                            let row = ui.text_style_height(&egui::TextStyle::Monospace);
+                            egui::ScrollArea::both()
+                                .id_salt("ai-sent-text")
+                                .max_height(240.0)
+                                .auto_shrink([false, true])
+                                .show_rows(ui, row, text.len(), |ui, rows| {
+                                    for line in &text[rows] {
+                                        // On one row each: the view scrolls sideways, and counts rows.
+                                        ui.add(egui::Label::new(egui::RichText::new(line).monospace().color(text_dim())).extend());
+                                    }
+                                });
+                        }
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -10980,7 +11045,29 @@ fn render_prompt_modal(
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.add(solid_button("Send to AI", Tone::Warning)).clicked() {
-                                    *run = Some(DialogRun::ResolveWithAi);
+                                    *run = Some(DialogRun::ResolveWithAi(send.clone()));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::SaveLowConfidence { path, answers } => {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{answers} answer(s) of the AI in '{path}' are of low confidence and you have not reviewed them."
+                            ))
+                            .color(warning()),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new("Saving writes them to the file and stages it.").color(text_dim()));
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Keep reviewing").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button("Save anyway", Tone::Warning)).clicked() {
+                                    *run = Some(DialogRun::SaveLowConfidence(path.clone()));
                                     close = true;
                                 }
                             });

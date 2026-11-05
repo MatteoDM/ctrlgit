@@ -4410,6 +4410,7 @@ fn e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal(
         // Nothing listens at this address: a request that left would come back as an error.
         let mut d = Driver::open_with(&repo, |app| {
             app.config.ai.provider = ctrlgit_core::ai::AiProvider::Ollama;
+            app.config.ai.model = "llama3".into();
             app.config.ai.endpoint = "http://127.0.0.1:9".into();
         });
         d.run_until("the merge to be detected", in_merge_with_conflicts);
@@ -4420,7 +4421,15 @@ fn e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal(
 
         d.click_label("Auto-resolve with AI");
         d.settle();
-        assert!(matches!(&d.app.prompt_modal, Some(PromptModal::ResolveWithAi { path, conflicts: 1, lines: 2, local: true, .. }) if path == "conflict.txt"));
+        let Some(PromptModal::ResolveWithAi { send, .. }) = &d.app.prompt_modal else { panic!("a confirmation") };
+        assert_eq!((send.path.as_str(), send.asked.as_slice(), send.lines, send.local), ("conflict.txt", [1].as_slice(), 2, true));
+        assert_eq!(send.who, "Ollama (llama3) at 127.0.0.1:9");
+        assert!(d.visible_labels().iter().any(|label| label.contains("Ollama (llama3) at 127.0.0.1:9")), "{:?}", d.visible_labels());
+        let sent = send.user.clone();
+        assert!(sent.contains("side A"), "{sent}");
+        d.click_label("Show exactly what is sent");
+        d.settle();
+        assert!(d.visible_labels().iter().any(|label| label.ends_with(" file: conflict.txt")), "{:?}", d.visible_labels());
         assert!(!editor(&d).ai_running(), "nothing leaves before the answer to the question");
         d.key(Key::Escape, Modifiers::NONE);
         assert!(d.app.prompt_modal.is_none());
@@ -4432,18 +4441,22 @@ fn e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal(
         d.settle();
         assert!(editor(&d).ai_running());
         assert!(d.has("Asking the AI…"), "{:?}", d.visible_labels());
+        assert!(d.has("Cancel request"), "{:?}", d.visible_labels());
         d.run_until("the refused request to come back", |app| {
             app.inspector_state.conflict_editor.as_ref().is_some_and(|editor| !editor.ai_running())
         });
         assert!(status_text(&d.app).starts_with("AI resolution failed"), "{}", status_text(&d.app));
         assert!(d.has("Auto-resolve with AI"), "it can be asked again");
 
-        let answer = AiResolution { number: 1, text: Some("merged\n".into()), summary: "Kept the new line".into(), confidence: AiConfidence::Medium };
-        d.app.inspector_state.conflict_editor.as_mut().expect("open").ai_asked();
-        d.app.ai_conflicts_tx.send((d.app.repo_root.clone(), "conflict.txt".into(), Ok(vec![answer]))).expect("send");
-        d.settle();
+        let answer = |confidence| AiResolution { number: 1, text: Some("merged\n".into()), summary: "Kept the new line".into(), confidence };
+        let send_answer = |d: &mut Driver, id: u64, confidence| {
+            let _ = d.app.inspector_state.conflict_editor.as_mut().expect("open").ai_asked(id);
+            d.app.ai_conflicts_tx.send((d.app.repo_root.clone(), "conflict.txt".into(), id, Ok(vec![answer(confidence)]))).expect("send");
+            d.settle();
+        };
+        send_answer(&mut d, 100, AiConfidence::Medium);
         assert_eq!(editor(&d).proposal, "before\nmerged\nafter\n");
-        for label in ["Medium confidence", "Kept the new line", "Reset"] {
+        for label in ["Medium confidence", "Kept the new line", "Accept", "Discard", "Reset", "Next to review"] {
             assert!(d.has(label), "`{label}`: {:?}", d.visible_labels());
         }
         assert!(editor(&d).can_save(), "it counts as resolved by hand");
@@ -4455,6 +4468,58 @@ fn e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal(
         d.settle();
         assert!(editor(&d).proposal.contains("<<<<<<< A"), "{}", editor(&d).proposal);
         assert!(!d.has("Kept the new line"));
+
+        // An answer that comes after Cancel, or for another request, goes nowhere.
+        let open = editor(&d).proposal;
+        let _ = d.app.inspector_state.conflict_editor.as_mut().expect("open").ai_asked(101);
+        d.settle();
+        d.click_label("Cancel request");
+        d.settle();
+        assert_eq!(status_text(&d.app), "The request to the AI was cancelled");
+        d.app.ai_conflicts_tx.send((d.app.repo_root.clone(), "conflict.txt".into(), 101, Ok(vec![answer(AiConfidence::High)]))).expect("send");
+        d.settle();
+        assert_eq!(editor(&d).proposal, open, "a cancelled request has no say");
+        let _ = d.app.inspector_state.conflict_editor.as_mut().expect("open").ai_asked(102);
+        d.app.ai_conflicts_tx.send((d.app.repo_root.clone(), "conflict.txt".into(), 101, Ok(vec![answer(AiConfidence::High)]))).expect("send");
+        d.settle();
+        assert_eq!(editor(&d).proposal, open, "nor does it answer the next one");
+        d.click_label("Cancel request");
+        d.settle();
+
+        // An answer of low confidence nobody looked at stops the save once.
+        send_answer(&mut d, 103, AiConfidence::Low);
+        d.click_label("Save and mark resolved");
+        d.settle();
+        assert!(matches!(&d.app.prompt_modal, Some(PromptModal::SaveLowConfidence { answers: 1, .. })));
+        assert_eq!(fs::read_to_string(repo.join("conflict.txt")).expect("read file"), working, "nothing was saved yet");
+        d.click_label("Keep reviewing");
+        d.settle();
+        assert_eq!(fs::read_to_string(repo.join("conflict.txt")).expect("read file"), working, "keeps reviewing");
+        d.click_label("Save and mark resolved");
+        d.settle();
+        d.click_label("Save anyway");
+        d.run_until("the file to be staged", |app| app.repo_state.as_ref().is_some_and(|state| state.working.conflicts.is_empty()));
+        assert_eq!(fs::read_to_string(repo.join("conflict.txt")).expect("read file"), "before\nmerged\nafter\n");
+        assert_eq!(git_stdout(&repo, &["ls-files", "--unmerged"]).lines().count(), 0);
+    });
+}
+
+#[test]
+fn e2e_what_cannot_go_to_the_ai_is_said_before_any_confirmation() {
+    run_isolated("e2e_what_cannot_go_to_the_ai_is_said_before_any_confirmation", |area| {
+        let repo = merge_conflict_repo(area);
+        let mut d = Driver::open_with(&repo, |app| {
+            app.config.ai.provider = ctrlgit_core::ai::AiProvider::Antigravity;
+        });
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+        d.click_label("C conflict.txt");
+        d.settle();
+        d.click_label("Auto-resolve with AI");
+        d.settle();
+        assert!(d.app.prompt_modal.is_none(), "no question about what cannot go");
+        assert!(status_text(&d.app).contains("tools off"), "{}", status_text(&d.app));
+        assert!(!d.app.inspector_state.conflict_editor.as_ref().expect("open").ai_running());
     });
 }
 

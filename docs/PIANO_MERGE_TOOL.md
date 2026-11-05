@@ -96,6 +96,17 @@ Fatto. Scelta dell'utente: una conferma per ogni file, che dice cosa si invia e 
 automatico. Escono al massimo 100 KB: i due lati, la base e 5 righe attorno a ogni conflitto; i
 conflitti già scelti o scritti a mano restano sulla macchina.
 
+Rivista contro GitKraken e gli altri, fasi 1 e 2 fatte. Il destinatario è uno solo, deciso e
+mostrato prima di chiedere, senza ripieghi su un altro fornitore; il testo mostrato è quello che
+parte. Le CLI ricevono il prompt su stdin, senza strumenti, in una cartella vuota e con un timeout;
+Antigravity è rifiutato. Restano sulla macchina lockfile, file generati, file di credenziali e
+conflitti con segreti. Le risposte si accettano o scartano una per una, le righe sono marcate fino
+alla revisione, e salvare con risposte a bassa fiducia non riviste chiede conferma.
+
+Fase 3, da fare: invio a lotti, modello separato per i conflitti, `num_ctx` per Ollama, istruzioni
+personalizzate, nuovo tentativo con un suggerimento. Fase 4, da fare: controllo deterministico delle
+risposte (righe inventate, un lato perso, sintassi rotta).
+
 In GitKraken: pulsante *Auto-resolve with AI*, riassunto per conflitto con livello di fiducia,
 *Reset*. `crates/ctrlgit-core/src/ai.rs` ha già i fornitori (Claude, Gemini, Codex, Copilot, Ollama e
 altri) ma non tratta i conflitti.

@@ -12,6 +12,7 @@ use ctrlgit_core::text_diff::{LineHunk, line_hunks};
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The two sides of a conflict and the lines still to resolve.
 fn current_color() -> Color32 {
@@ -103,6 +104,8 @@ pub struct ConflictEditorState {
     completion: Option<Completion>,
     /// What the AI was asked and answered.
     ai: AiMerge,
+    /// Why this file is not for an AI at all: it is written by a tool.
+    ai_refusal: Option<String>,
     /// How the output follows the panes, and the panes the output.
     output_sync: OutputSync,
     /// The Ctrl+F search.
@@ -141,6 +144,8 @@ pub enum ConflictMergeAction {
     UseBase,
     /// Ask the AI about the conflicts still open, once the user agrees to send them.
     ResolveWithAi,
+    /// Stop waiting for the AI.
+    CancelAi,
     /// Go to the next conflicted file, or the previous one.
     StepFile(bool),
 }
@@ -155,6 +160,12 @@ impl ConflictEditorState {
         let has_text_conflict = pieces
             .iter()
             .any(|piece| matches!(piece, ConflictPiece::Conflict { .. }));
+        let head: String = match pieces.first() {
+            Some(ConflictPiece::Context(text)) => text.split_inclusive('\n').take(5).collect(),
+            Some(ConflictPiece::Conflict { current, .. }) => current.iter().take(5).map(String::as_str).collect(),
+            None => String::new(),
+        };
+        let ai_refusal = ctrlgit_core::ai::conflict_file_refusal(&path, &head);
         let synthetic_conflict = !has_text_conflict
             && versions.working_error.is_none()
             && (versions.current.is_some() || versions.incoming.is_some());
@@ -210,6 +221,7 @@ impl ConflictEditorState {
             panes_share_dropped: false,
             completion: None,
             ai: AiMerge::default(),
+            ai_refusal,
             output_sync: OutputSync { off_by_stale: true, ..OutputSync::default() },
             find: MergeFind::default(),
             fresh_output: true,
@@ -315,9 +327,18 @@ impl ConflictEditorState {
         })
     }
 
-    /// The request is on its way: an answer counts only for the output as it is now.
-    pub fn ai_asked(&mut self) {
-        self.ai.asked = Some(self.proposal.clone());
+    /// Why this file is not for an AI, if it is not.
+    pub fn ai_refusal(&self) -> Option<&str> {
+        self.ai_refusal.as_deref()
+    }
+
+    /// Request `id` is on its way: an answer counts only for the output as it is now. The flag
+    /// it returns goes up when the request is no longer wanted: on Cancel, or when this file
+    /// is closed.
+    pub fn ai_asked(&mut self, id: u64) -> Arc<AtomicBool> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.ai.asked = Some(AiAsked { id, output: self.proposal.clone(), cancel: Arc::new(StopOnDrop(cancel.clone())) });
+        cancel
     }
 
     /// The AI gave no answer.
@@ -325,69 +346,135 @@ impl ConflictEditorState {
         self.ai.asked = None;
     }
 
+    /// The user stopped waiting. Returns whether anybody was waiting.
+    pub fn ai_cancel(&mut self) -> bool {
+        self.ai.asked.take().is_some()
+    }
+
     pub fn ai_running(&self) -> bool {
         self.ai.asked.is_some()
     }
 
+    /// Whether `id` is the request being waited for: one that was cancelled can still answer.
+    pub fn ai_waits_for(&self, id: u64) -> bool {
+        self.ai.asked.as_ref().is_some_and(|asked| asked.id == id)
+    }
+
     /// Puts the AI's answers in the output, in place of their conflicts, which from then on
     /// behave as if typed by hand: nothing is saved, and A and B stay locked until the text is
-    /// discarded. Returns how many were put there, or why none was.
+    /// discarded. Answers of an earlier request stay. Returns how many were put there, or why
+    /// none was.
     pub fn apply_ai(&mut self, answers: Vec<AiResolution>) -> Result<usize, String> {
         let asked = self.ai.asked.take();
-        if asked.as_ref() != Some(&self.proposal) {
+        if asked.map(|asked| asked.output).as_ref() != Some(&self.proposal) {
             return Err("The output changed while the AI was working: its answer was left out.".to_string());
         }
         self.refresh_layout();
-        let before = AiUndo { proposal: self.proposal.clone(), choices: self.choices.clone(), completed: self.completed.clone() };
-        let lines: Vec<Range<usize>> = {
-            let mut start = 0;
-            self.proposal
-                .split_inclusive('\n')
-                .map(|line| {
-                    start += line.len();
-                    start - line.len()..start
-                })
-                .collect()
-        };
-        let mut placed: Vec<(Range<usize>, &str)> = answers
-            .iter()
-            .filter_map(|answer| {
-                let range = self.layout.conflict_lines.get(answer.number.checked_sub(1)?)?;
-                let first = lines.get(range.start)?.start;
-                let last = lines.get(range.end.checked_sub(1)?)?.end;
-                Some((first..last, answer.text.as_deref()?))
-            })
-            .collect();
-        placed.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
-        let count = placed.len();
-        let mut proposal = self.proposal.clone();
-        for (range, text) in placed {
-            let block = &proposal[range.clone()];
+        let lines = line_spans(&self.proposal);
+        let mut placed: Vec<(Range<usize>, String, usize)> = Vec::new();
+        for (index, answer) in answers.iter().enumerate() {
+            let Some(text) = &answer.text else { continue };
+            let Some(range) = answer.number.checked_sub(1).and_then(|conflict| self.conflict_bytes(conflict, &lines)) else { continue };
+            let block = &self.proposal[range.clone()];
             let lines_end = if block.contains("\r\n") { "\r\n" } else { "\n" };
+            let keeps_lines = !text.is_empty();
             let mut text = text.replace("\r\n", "\n").trim_end_matches('\n').replace('\n', lines_end);
-            if block.ends_with('\n') {
+            // An empty answer takes the conflict out: it does not leave an empty line behind.
+            if keeps_lines && block.ends_with('\n') {
                 text.push_str(lines_end);
             }
-            proposal.replace_range(range, &text);
+            placed.push((range, text, index));
         }
-        self.proposal = proposal;
-        self.fresh_output = true;
-        self.ai.notes = answers;
-        self.ai.undo = (count > 0).then(|| Box::new(before));
+        placed.sort_by_key(|(range, ..)| std::cmp::Reverse(range.start));
+        let count = placed.len();
+        let mut notes: Vec<AiNote> = answers.into_iter().map(AiNote::new).collect();
+        for (range, text, index) in placed {
+            notes[index].before = self.proposal[range.clone()].to_string();
+            self.proposal.replace_range(range, &text);
+            notes[index].placed = text;
+        }
+        self.ai.notes.retain(|note| !notes.iter().any(|new| new.answer.number == note.answer.number));
+        self.ai.notes.extend(notes);
+        self.ai.notes.sort_by_key(|note| note.answer.number);
+        self.ai_changed();
         Ok(count)
     }
 
-    /// Back to what the output and the picks were before the AI answered.
-    fn reset_ai(&mut self) {
-        if let Some(undo) = self.ai.undo.take() {
-            let AiUndo { proposal, choices, completed } = *undo;
-            self.choices = choices;
-            self.completed = completed;
-            self.regenerate();
-            self.proposal = proposal;
-            self.fresh_output = true;
+    /// The bytes of the output a conflict takes up, given where its lines start and end.
+    fn conflict_bytes(&self, conflict: usize, lines: &[Range<usize>]) -> Option<Range<usize>> {
+        let range = self.layout.conflict_lines.get(conflict)?;
+        Some(bytes_of_lines(range, lines, self.proposal.len()))
+    }
+
+    /// The output and the notes changed: what is drawn from them has to be worked out again.
+    fn ai_changed(&mut self) {
+        self.selections_version += 1;
+        self.fresh_output = true;
+    }
+
+    /// Brings back the conflicts of these notes as they were before the AI answered. What was
+    /// picked or typed anywhere else stays.
+    fn restore_ai(&mut self, numbers: &[usize]) {
+        self.refresh_layout();
+        let lines = line_spans(&self.proposal);
+        let text_lines = split_lines(Some(&self.proposal));
+        let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+        for note in self.ai.notes.iter().filter(|note| numbers.contains(&note.answer.number) && note.answer.text.is_some()) {
+            let Some(range) = self.layout.conflict_lines.get(note.answer.number - 1) else { continue };
+            let range = placed_lines(&text_lines, range, &note.placed).unwrap_or_else(|| range.clone());
+            edits.push((bytes_of_lines(&range, &lines, self.proposal.len()), note.before.clone()));
         }
-        self.ai.notes.clear();
+        edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+        for (range, before) in edits {
+            self.proposal.replace_range(range, &before);
+        }
+        self.ai.notes.retain(|note| !numbers.contains(&note.answer.number));
+        self.ai_changed();
+    }
+
+    /// Takes the AI's answer on this conflict out of the output.
+    fn discard_ai(&mut self, conflict: usize) {
+        self.restore_ai(&[conflict + 1]);
+    }
+
+    /// Takes all the AI's answers out of the output.
+    fn reset_ai(&mut self) {
+        let numbers: Vec<usize> = self.ai.notes.iter().map(|note| note.answer.number).collect();
+        self.restore_ai(&numbers);
+    }
+
+    /// The user looked at this answer and keeps it.
+    fn accept_ai(&mut self, conflict: usize) {
+        if let Some(note) = self.ai.notes.iter_mut().find(|note| note.answer.number == conflict + 1) {
+            note.accepted = true;
+            self.selections_version += 1;
+        }
+    }
+
+    /// The user keeps all the answers as they are.
+    pub fn accept_all_ai(&mut self) {
+        self.ai.notes.iter_mut().for_each(|note| note.accepted = true);
+        self.selections_version += 1;
+    }
+
+    /// Goes to the next answer nobody reviewed, after the conflict in view.
+    fn next_ai_review(&mut self) {
+        let waiting = self.current_layout().ai_review.clone();
+        let next = waiting.iter().find(|conflict| **conflict > self.active_conflict).or(waiting.first());
+        if let Some(next) = next {
+            self.active_conflict = *next;
+            self.focus_request = true;
+        }
+    }
+
+    /// The answers of low confidence the user has not reviewed: saving asks about these.
+    pub fn ai_low_to_review(&self) -> usize {
+        let layout = self.current_layout();
+        self.ai
+            .notes
+            .iter()
+            .filter(|note| note.answer.confidence == AiConfidence::Low && layout.ai_review.contains(&(note.answer.number - 1)))
+            .count()
     }
 
     /// Closes the list of words offered in the output, and returns whether it was open. egui
@@ -978,6 +1065,8 @@ enum Origin {
     Side(Side),
     Unresolved(usize),
     Manual,
+    /// An answer of the AI nobody reviewed yet.
+    Ai(AiConfidence),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1087,6 +1176,10 @@ struct OutputLayout {
     resolved_by_hand: Vec<bool>,
     /// Whether a conflict marker was typed by hand, anywhere in the output.
     typed_markers: bool,
+    /// The conflicts whose answer of the AI is still there as it came and was not accepted.
+    ai_review: Vec<usize>,
+    /// Whether the output differs from the selections by anything else than those answers.
+    typed: bool,
     /// The conflicts in the overview ruler, in rows of the panes: the lane of what was removed
     /// while one waits for a resolution, the lane of what was added once it has one.
     ruler_marks: Vec<RulerMark>,
@@ -1155,6 +1248,18 @@ fn output_layout(state: &ConflictEditorState) -> OutputLayout {
         .filter(|conflict| !edited[*conflict] && !state.is_picked(*conflict))
         .map(|conflict| (conflict_lines[conflict].start, conflict))
         .collect();
+    let mut ai_review = Vec::new();
+    for note in state.ai.notes.iter().filter(|note| note.answer.text.is_some() && !note.accepted) {
+        let conflict = note.answer.number - 1;
+        let Some(range) = conflict_lines.get(conflict).filter(|_| edited.get(conflict) == Some(&true)) else { continue };
+        if let Some(found) = placed_lines(&lines, range, &note.placed) {
+            origins[found].fill(Origin::Ai(note.answer.confidence));
+            ai_review.push(conflict);
+        }
+    }
+    let typed = origins.contains(&Origin::Manual)
+        || edited.iter().enumerate().any(|(conflict, edited)| *edited && !ai_review.contains(&conflict))
+        || (ai_review.is_empty() && state.has_manual_edits());
     let mut layout = OutputLayout {
         origins,
         unresolved,
@@ -1162,6 +1267,8 @@ fn output_layout(state: &ConflictEditorState) -> OutputLayout {
         edited,
         resolved_by_hand,
         typed_markers,
+        ai_review,
+        typed,
         ruler_marks: Vec::with_capacity(state.conflict_rows.len()),
     };
     for (conflict, rows) in state.conflict_rows.iter().enumerate() {
@@ -1244,49 +1351,185 @@ fn output_anchors(conflict_rows: &[Range<usize>], rows: usize, lines: &OutputLay
 /// What the AI was asked about this file, and what it answered.
 #[derive(Debug, Clone, PartialEq, Default)]
 struct AiMerge {
-    /// The output when the request left, while waiting for the answer.
-    asked: Option<String>,
-    /// Its answers, shown for the conflict they are about.
-    notes: Vec<AiResolution>,
-    undo: Option<Box<AiUndo>>,
+    /// The request being waited for.
+    asked: Option<AiAsked>,
+    /// Its answers, by conflict, shown for the conflict they are about.
+    notes: Vec<AiNote>,
+    /// Whether the list of the answers is open.
+    list_open: bool,
 }
 
-/// What Reset goes back to.
+/// A request on its way.
 #[derive(Debug, Clone, PartialEq)]
-struct AiUndo {
-    proposal: String,
-    choices: Vec<Vec<LineRef>>,
-    completed: Vec<bool>,
+struct AiAsked {
+    id: u64,
+    /// The output when it left.
+    output: String,
+    cancel: Arc<StopOnDrop>,
 }
 
-/// The AI's words on the conflict in view: what it did, how sure it is, and Reset.
-fn render_ai_note(ui: &mut Ui, state: &mut ConflictEditorState) {
-    let Some(note) = state.ai.notes.iter().find(|note| note.number == state.active_conflict + 1) else { return };
-    let color = match note.confidence {
+/// Stops a request when the last one who wants it lets go: closing a file stops its request too.
+#[derive(Debug)]
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl PartialEq for StopOnDrop {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The AI's answer on a conflict, and what it took the place of.
+#[derive(Debug, Clone, PartialEq)]
+struct AiNote {
+    answer: AiResolution,
+    /// The lines of the conflict before the answer, and the answer as it went in the output.
+    before: String,
+    placed: String,
+    /// The user looked at it and keeps it.
+    accepted: bool,
+}
+
+impl AiNote {
+    fn new(answer: AiResolution) -> Self {
+        Self { answer, before: String::new(), placed: String::new(), accepted: false }
+    }
+}
+
+/// Where each line of `text` starts and ends.
+fn line_spans(text: &str) -> Vec<Range<usize>> {
+    let mut start = 0;
+    text.split_inclusive('\n')
+        .map(|line| {
+            start += line.len();
+            start - line.len()..start
+        })
+        .collect()
+}
+
+/// The bytes of a range of lines, among the `spans` of a text of `length` bytes.
+fn bytes_of_lines(range: &Range<usize>, spans: &[Range<usize>], length: usize) -> Range<usize> {
+    let start = spans.get(range.start).map_or(length, |span| span.start);
+    let end = range.end.checked_sub(1).filter(|last| *last >= range.start).and_then(|last| spans.get(last)).map_or(start, |span| span.end);
+    start..end
+}
+
+/// Where the text of an answer is among the `lines` of the output, around the conflict's `range`:
+/// a line it shares with what comes before or after it can make the conflict look a line off.
+/// `None` when it is no longer there as it came.
+fn placed_lines(lines: &[String], range: &Range<usize>, placed: &str) -> Option<Range<usize>> {
+    let wanted = split_lines(Some(placed));
+    let matches = |start: usize| lines.get(start..start + wanted.len()).is_some_and(|found| found == wanted);
+    let reach = wanted.len() + 1;
+    (0..=reach)
+        .flat_map(|off| [range.start.checked_add(off), range.start.checked_sub(off)])
+        .flatten()
+        .find(|start| matches(*start))
+        .map(|start| start..start + wanted.len())
+}
+
+fn ai_color(confidence: AiConfidence) -> Color32 {
+    match confidence {
         AiConfidence::High => success(),
-        AiConfidence::Medium => text_primary(),
+        AiConfidence::Medium => purple(),
         AiConfidence::Low => warning(),
-    };
-    let (what, confidence) = match &note.text {
-        Some(_) if note.summary.is_empty() => ("Resolved by the AI.".to_string(), note.confidence.label()),
-        Some(_) => (note.summary.clone(), note.confidence.label()),
-        None if note.summary.is_empty() => ("The AI left this conflict to you.".to_string(), ""),
-        None => (format!("The AI left this conflict to you: {}", note.summary), ""),
-    };
-    let mut reset = false;
+    }
+}
+
+/// How the AI's answers stand in this file: how many there are, how many wait for a review, the
+/// way to the next one and the way to take them all out; the list of them, when it is open.
+fn render_ai_summary(ui: &mut Ui, state: &mut ConflictEditorState, action: &mut Option<ConflictMergeAction>) {
+    if state.ai_running() {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(text_dim(), "Waiting for the AI's answer");
+            if ui.small_button("Cancel request").clicked() {
+                *action = Some(ConflictMergeAction::CancelAi);
+            }
+        });
+    }
+    if state.ai.notes.is_empty() {
+        return;
+    }
+    let waiting = state.current_layout().ai_review.len();
+    let low = state.ai_low_to_review();
+    let answered = state.ai.notes.iter().filter(|note| note.answer.text.is_some()).count();
+    let total = state.ai.notes.len();
+    let (mut next, mut reset, mut open) = (false, false, state.ai.list_open);
     ui.horizontal_wrapped(|ui| {
-        if !confidence.is_empty() {
-            ui.colored_label(color, confidence);
+        let arrow = if open { "▾" } else { "▸" };
+        open ^= ui.small_button(format!("{arrow} AI: {answered} of {total} answered")).clicked();
+        if waiting == 0 {
+            ui.colored_label(text_dim(), "all reviewed");
+        } else {
+            ui.colored_label(if low > 0 { warning() } else { text_primary() }, format!("{waiting} to review, {low} of low confidence"));
+            next = ui.small_button("Next to review").on_hover_text("Go to the next answer you have not looked at").clicked();
         }
-        ui.label(egui::RichText::new(what).color(text_dim()));
-        reset = state.ai.undo.is_some()
+        reset = !state.ai_running()
             && ui
                 .small_button("Reset")
-                .on_hover_text("Go back to the output and the picks from before the AI answered")
+                .on_hover_text("Take all the AI's answers out of the output. What you picked or typed elsewhere stays")
                 .clicked();
     });
+    state.ai.list_open = open;
+    if open {
+        let mut go_to = None;
+        egui::ScrollArea::vertical().id_salt("merge-ai-answers").max_height(96.0).auto_shrink([false, true]).show(ui, |ui| {
+            for note in &state.ai.notes {
+                let what = if note.answer.text.is_some() { note.answer.confidence.label() } else { "Left to you" };
+                let line = egui::RichText::new(format!("Conflict {}: {what}. {}", note.answer.number, note.answer.summary)).color(text_dim());
+                if ui.add(egui::Label::new(line).truncate().sense(egui::Sense::click())).clicked() {
+                    go_to = Some(note.answer.number - 1);
+                }
+            }
+        });
+        if let Some(conflict) = go_to {
+            state.active_conflict = conflict;
+            state.focus_request = true;
+        }
+    }
+    if next {
+        state.next_ai_review();
+    }
     if reset {
         state.reset_ai();
+    }
+}
+
+/// The AI's words on the conflict in view: what it did, how sure it is, and what to do with it.
+fn render_ai_note(ui: &mut Ui, state: &mut ConflictEditorState) {
+    let conflict = state.active_conflict;
+    let Some(note) = state.ai.notes.iter().find(|note| note.answer.number == conflict + 1) else { return };
+    let (what, confidence) = match (&note.answer.text, note.answer.summary.is_empty()) {
+        (Some(_), true) => ("Resolved by the AI.".to_string(), Some(note.answer.confidence)),
+        (Some(_), false) => (note.answer.summary.clone(), Some(note.answer.confidence)),
+        (None, true) => ("The AI left this conflict to you.".to_string(), None),
+        (None, false) => (format!("The AI left this conflict to you: {}", note.answer.summary), None),
+    };
+    let waiting = state.current_layout().ai_review.contains(&conflict);
+    let answered = note.answer.text.is_some();
+    let (mut accept, mut discard) = (false, false);
+    ui.horizontal_wrapped(|ui| {
+        if let Some(confidence) = confidence {
+            ui.colored_label(ai_color(confidence), confidence.label());
+        }
+        ui.label(egui::RichText::new(what).color(text_dim()));
+        accept = waiting && ui.small_button("Accept").on_hover_text("You looked at this answer and keep it").clicked();
+        discard = answered
+            && ui
+                .small_button("Discard")
+                .on_hover_text("Bring this conflict back as it was before the AI answered")
+                .clicked();
+    });
+    if accept {
+        state.accept_ai(conflict);
+    }
+    if discard {
+        state.discard_ai(conflict);
     }
 }
 
@@ -1718,12 +1961,17 @@ pub fn render_conflict_merge(
         state.refresh_layout();
         let active_locked = state.layout.edited.get(state.active_conflict).copied().unwrap_or(false);
         render_output_toolbar(ui, state, !active_locked, &mut action);
+        render_ai_summary(ui, state, &mut action);
         render_ai_note(ui, state);
-        if state.has_manual_edits() {
+        let (typed, ai_in_view) = {
+            let layout = state.current_layout();
+            (layout.typed, layout.ai_review.contains(&state.active_conflict))
+        };
+        if typed {
             ui.horizontal(|ui| {
                 ui.colored_label(
                     incoming_color(),
-                    if active_locked {
+                    if active_locked && !ai_in_view {
                         "✎ This conflict was edited by hand: its A/B lines are locked so they do not overwrite your text."
                     } else {
                         "✎ Output edited by hand: the conflicts you typed in keep your text, the others can still be picked."
@@ -1911,10 +2159,15 @@ fn render_output_toolbar(
             if !state.synthetic_conflict {
                 let label = if state.ai_running() { "Asking the AI…" } else { "Auto-resolve with AI" };
                 let open = (0..state.conflict_count()).any(|conflict| !state.is_resolved(conflict));
+                let why_not = if state.ai_running() {
+                    "Waiting for the answer"
+                } else {
+                    state.ai_refusal().unwrap_or("No conflict is left to resolve")
+                };
                 if ui
-                    .add_enabled(open && !state.ai_running(), egui::Button::new(label))
+                    .add_enabled(open && !state.ai_running() && state.ai_refusal().is_none(), egui::Button::new(label))
                     .on_hover_text("Ask the AI for the conflicts still open. You confirm what is sent, and the answer goes in the Output for you to review")
-                    .on_disabled_hover_text(if state.ai_running() { "Waiting for the answer" } else { "No conflict is left to resolve" })
+                    .on_disabled_hover_text(why_not)
                     .clicked()
                 {
                     *action = Some(ConflictMergeAction::ResolveWithAi);
@@ -2641,6 +2894,7 @@ fn render_output_editor(
                     Origin::Side(Side::Current) => (Some(current_color()), "A", current_color()),
                     Origin::Side(Side::Incoming) => (Some(incoming_color()), "B", incoming_color()),
                     Origin::Manual => (None, "✎", Color32::GRAY),
+                    Origin::Ai(confidence) => (Some(ai_color(*confidence)), "AI", ai_color(*confidence)),
                     Origin::Unresolved(_) => (Some(unresolved_color()), "", Color32::GRAY),
                     Origin::Common => (None, "", Color32::GRAY),
                 };
@@ -4197,14 +4451,18 @@ n
         assert_eq!(state.ai_request(), None, "nothing to send");
     }
 
+    fn low(number: usize, text: &str) -> AiResolution {
+        AiResolution { number, text: Some(text.into()), summary: "A guess".into(), confidence: AiConfidence::Low }
+    }
+
     #[test]
-    fn answers_go_in_the_output_as_text_typed_by_hand_and_reset_goes_back() {
+    fn answers_go_in_the_output_as_text_typed_by_hand_and_reset_takes_them_out() {
         let mut state = two_conflicts();
         state.refresh_layout();
         only(&mut state, 0, Side::Current);
         state.clear_conflict(0);
         let before = state.proposal.clone();
-        state.ai_asked();
+        state.ai_asked(1);
         assert!(state.ai_running());
         let placed = state.apply_ai(vec![answer(2, Some("merged 2\n")), answer(1, None)]).expect("applied");
         assert!(!state.ai_running());
@@ -4225,17 +4483,160 @@ n
         assert!(state.can_save());
 
         state.reset_ai();
-        assert_eq!(state.proposal, before, "the output from before the answer");
-        assert!(!state.is_picked(0), "and the picks");
+        assert!(state.proposal.contains("<<<<<<< A\nours 2\n"), "{}", state.proposal);
+        assert!(state.is_picked(0), "the pick is the user's, not the AI's");
+        assert!(state.proposal.contains("theirs 1\n"), "{}", state.proposal);
         assert!(!state.has_manual_edits());
         assert!(state.ai.notes.is_empty());
+
+        state.clear_conflict(0);
+        assert_eq!(state.proposal, before, "nothing of the AI is left");
+    }
+
+    #[test]
+    fn a_second_request_keeps_the_answers_of_the_first() {
+        let mut state = two_conflicts();
+        state.refresh_layout();
+        let before = state.proposal.clone();
+        state.ai_asked(1);
+        assert_eq!(state.apply_ai(vec![answer(1, Some("merged 1\n")), answer(2, None)]), Ok(1));
+        state.refresh_layout();
+        assert_eq!(state.ai_request().map(|request| request.conflicts.len()), Some(1));
+
+        state.ai_asked(2);
+        assert_eq!(state.apply_ai(vec![answer(2, None)]), Ok(0), "it left that one to the user again");
+        assert_eq!(state.ai.notes.iter().map(|note| note.answer.number).collect::<Vec<_>>(), [1, 2]);
+
+        state.ai_asked(3);
+        assert_eq!(state.apply_ai(vec![answer(2, Some("merged 2\n"))]), Ok(1));
+        assert!(state.proposal.contains("merged 1\n") && state.proposal.contains("merged 2\n"), "{}", state.proposal);
+
+        state.reset_ai();
+        assert_eq!(state.proposal, before, "Reset takes out the answers of both requests");
+        assert!(!state.has_manual_edits());
+    }
+
+    #[test]
+    fn each_answer_can_be_discarded_on_its_own() {
+        let mut state = two_conflicts();
+        state.refresh_layout();
+        let before = state.proposal.clone();
+        state.ai_asked(1);
+        state.apply_ai(vec![answer(1, Some("merged 1\nmore\n")), low(2, "guess\n")]).expect("applied");
+        state.refresh_layout();
+
+        state.discard_ai(1);
+        state.refresh_layout();
+        assert!(state.proposal.contains("merged 1\nmore\n"), "{}", state.proposal);
+        assert!(state.proposal.contains("<<<<<<< A\nours 2\n"), "{}", state.proposal);
+        assert!(!state.is_resolved(1) && !state.is_locked(1), "it is a conflict again");
+        assert!(state.is_resolved(0), "the other answer stays");
+
+        state.discard_ai(0);
+        assert_eq!(state.proposal, before);
+    }
+
+    #[test]
+    fn an_answer_that_deletes_the_conflict_can_be_discarded() {
+        let mut state = two_conflicts();
+        state.refresh_layout();
+        let before = state.proposal.clone();
+        state.ai_asked(1);
+        state.apply_ai(vec![answer(2, Some(""))]).expect("applied");
+        state.refresh_layout();
+        assert!(state.proposal.contains("middle\nend\n"), "{}", state.proposal);
+        assert_eq!(state.layout.ai_review, [1]);
+        state.discard_ai(1);
+        assert_eq!(state.proposal, before);
+    }
+
+    #[test]
+    fn an_answer_that_repeats_the_lines_around_it_is_still_found() {
+        let text = "start\n<<<<<<< a\nours\n=======\ntheirs\n>>>>>>> b\nend\n";
+        for answer_text in ["start\nkept\n", "kept\nend\n", "start\nend\n"] {
+            let mut state = ConflictEditorState::new("repeats".into(), versions(text));
+            state.refresh_layout();
+            let before = state.proposal.clone();
+            state.ai_asked(1);
+            state.apply_ai(vec![low(1, answer_text)]).expect("applied");
+            state.refresh_layout();
+            assert_eq!(state.ai_low_to_review(), 1, "{answer_text:?} in {:?}", state.proposal);
+            let marked = state.layout.origins.iter().filter(|origin| matches!(origin, Origin::Ai(_))).count();
+            assert_eq!(marked, 2, "{answer_text:?}");
+            state.discard_ai(0);
+            assert_eq!(state.proposal, before, "{answer_text:?}");
+        }
+    }
+
+    #[test]
+    fn the_lines_of_an_answer_are_marked_until_it_is_reviewed() {
+        let mut state = two_conflicts();
+        state.refresh_layout();
+        state.ai_asked(1);
+        state.apply_ai(vec![low(1, "guess 1\n"), answer(2, Some("merged 2\n"))]).expect("applied");
+        state.refresh_layout();
+        let marks = |state: &ConflictEditorState| state.layout.origins.iter().filter(|origin| matches!(origin, Origin::Ai(_))).count();
+        assert_eq!(marks(&state), 2);
+        assert!(state.layout.origins.contains(&Origin::Ai(AiConfidence::Low)));
+        assert_eq!(state.ai_low_to_review(), 1);
+        assert!(state.can_save(), "only a warning: saving stays the user's call");
+
+        state.next_ai_review();
+        assert_eq!(state.active_conflict, 1, "after the conflict in view");
+        state.next_ai_review();
+        assert_eq!(state.active_conflict, 0, "and round again");
+
+        assert!(!state.layout.typed, "the AI's lines are not typed by hand");
+        state.accept_ai(0);
+        state.refresh_layout();
+        assert!(state.layout.typed, "an answer the user keeps is their text");
+        assert_eq!(state.ai_low_to_review(), 0);
+        assert_eq!(state.layout.ai_review, [1]);
+        assert_eq!(marks(&state), 1);
+
+        // Changing an answer is reviewing it.
+        state.proposal = state.proposal.replace("merged 2\n", "merged 2 by hand\n");
+        state.refresh_layout();
+        assert!(state.layout.ai_review.is_empty());
+        assert_eq!(marks(&state), 0);
+
+        state.discard_ai(1);
+        assert!(state.proposal.contains("<<<<<<< A\nours 2\n"), "Discard works on what was changed too");
+    }
+
+    #[test]
+    fn a_request_can_be_cancelled_and_stops_when_its_file_closes() {
+        let mut state = two_conflicts();
+        state.refresh_layout();
+        let cancel = state.ai_asked(1);
+        assert!(!cancel.load(Ordering::Relaxed));
+        assert!(state.ai_waits_for(1) && !state.ai_waits_for(2));
+        assert!(state.ai_cancel());
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(!state.ai_running() && !state.ai_cancel());
+
+        let cancel = state.ai_asked(2);
+        let copy = state.clone();
+        drop(state);
+        assert!(!cancel.load(Ordering::Relaxed), "a copy of the state still wants it");
+        drop(copy);
+        assert!(cancel.load(Ordering::Relaxed), "closing the file stops the request");
+    }
+
+    #[test]
+    fn a_file_written_by_a_tool_is_not_for_the_ai() {
+        let text = "<<<<<<< a\nours\n=======\ntheirs\n>>>>>>> b\n";
+        assert!(ConflictEditorState::new("Cargo.lock".into(), versions(text)).ai_refusal().is_some());
+        assert!(ConflictEditorState::new("src/main.rs".into(), versions(text)).ai_refusal().is_none());
+        let marked = format!("// @generated\n{text}");
+        assert!(ConflictEditorState::new("src/api.rs".into(), versions(&marked)).ai_refusal().is_some());
     }
 
     #[test]
     fn an_answer_to_an_output_that_changed_is_left_out() {
         let mut state = two_conflicts();
         state.refresh_layout();
-        state.ai_asked();
+        state.ai_asked(1);
         state.proposal.push_str("typed meanwhile\n");
         let typed = state.proposal.clone();
         let error = state.apply_ai(vec![answer(1, Some("merged\n"))]).expect_err("the text moved on");
@@ -4249,7 +4650,7 @@ n
         let text = "a\r\n<<<<<<< x\r\nours\r\n=======\r\ntheirs\r\n>>>>>>> y\r\nb\r\n";
         let mut state = ConflictEditorState::new("crlf".into(), versions(text));
         state.refresh_layout();
-        state.ai_asked();
+        state.ai_asked(1);
         state.apply_ai(vec![answer(1, Some("one\ntwo"))]).expect("applied");
         assert!(state.proposal.contains("one\r\ntwo\r\n"), "{:?}", state.proposal);
     }

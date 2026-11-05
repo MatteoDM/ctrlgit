@@ -654,22 +654,31 @@ pub fn curl_request(
     follow_redirects: bool,
     timeout_secs: u32,
 ) -> Result<(Vec<u8>, u16, String), String> {
-    use std::io::Write;
+    curl_request_stoppable(url, headers, body, follow_redirects, timeout_secs, &std::sync::atomic::AtomicBool::new(false))
+}
+
+/// [`curl_request`], which ends as soon as `cancel` is set.
+pub fn curl_request_stoppable(
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+    follow_redirects: bool,
+    timeout_secs: u32,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(Vec<u8>, u16, String), String> {
+    use crate::git::exec::{RunStop, run_stoppable};
     let curl_bin = find_cli_binary("curl").unwrap_or_else(|| PathBuf::from("curl"));
     let mut cmd = Command::new(&curl_bin);
     crate::git::exec::hide_console_window(&mut cmd);
-    cmd.args(["--config", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("Failed to run curl: {e}"))?;
+    cmd.args(["--config", "-"]);
     let config = curl_config(url, headers, body, follow_redirects, timeout_secs);
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(config.as_bytes())
-            .map_err(|e| format!("Failed to pass the request to curl: {e}"))?;
-    }
-    let output = child.wait_with_output().map_err(|e| format!("Failed to run curl: {e}"))?;
+    // curl stops at `timeout_secs`, with its own message: this is only for one that hangs.
+    let patience = std::time::Duration::from_secs(u64::from(timeout_secs) + 10);
+    let output = run_stoppable(cmd, config.as_bytes(), patience, cancel).map_err(|stop| match stop {
+        RunStop::Failed(error) => format!("Failed to run curl: {error}"),
+        RunStop::TimedOut => "The request timed out".to_string(),
+        RunStop::Cancelled => "The request was cancelled".to_string(),
+    })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         if stderr.to_lowercase().contains("certificate") {

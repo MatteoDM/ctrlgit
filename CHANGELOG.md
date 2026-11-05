@@ -13,10 +13,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
-- **Auto-resolve with AI** in the merge tool: after a confirmation for each file, which says what
-  is sent and to whom, the conflicts still open go to the AI provider of Settings. The answers go
-  in the Output as text to review, with a summary and a level of confidence per conflict and
-  **Reset**. Nothing is ever saved or staged by it.
+- **Auto-resolve with AI** in the merge tool: after a confirmation for each file, which says how
+  much is sent and to whom and can show the exact text, the conflicts still open go to that
+  recipient alone, never to another one after a failure. CLIs run with their tools off, in an
+  empty folder, with the text on their standard input and a timeout; Antigravity is not used, as
+  its tools cannot be turned off. Lockfiles and generated files never go, and neither do files
+  of credentials or conflicts with a secret unless the model is on this computer. The request can
+  be cancelled. The answers go in the Output on lines marked until reviewed, with a summary, a
+  level of confidence, **Accept** and **Discard** per conflict, **Next to review** and **Reset**;
+  saving with low confidence answers not reviewed asks first. Nothing is ever saved or staged
+  by it.
 - The Output of the merge tool offers the words of the file as you type, as the file editor does.
 - **Keep base version** in the merge tool, when one side deleted the file: it writes the file as
   it was before either side changed it, with its filters and mode, and stages it.

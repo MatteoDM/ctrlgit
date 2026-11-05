@@ -157,6 +157,98 @@ pub fn clear_git_command_log() {
     }
 }
 
+/// Why [`run_stoppable`] brought no output back.
+#[derive(Debug)]
+pub enum RunStop {
+    /// It could not be started.
+    Failed(std::io::Error),
+    TimedOut,
+    Cancelled,
+}
+
+/// Runs `cmd` with `input` on its standard input, to its end, and stops it with everything it
+/// started when `timeout` passes or `cancel` is set. What it is given never shows in a process
+/// list, unlike an argument, and has no length limit: Windows allows about 32 KB of those.
+pub fn run_stoppable(
+    mut cmd: Command,
+    input: &[u8],
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<std::process::Output, RunStop> {
+    fn read_aside(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = pipe.read_to_end(&mut text);
+            text
+        })
+    }
+
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn().map_err(RunStop::Failed)?;
+    let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
+        stop_process_tree(&mut child);
+        return Err(RunStop::Failed(std::io::Error::other("the process started without its pipes")));
+    };
+    // Apart: a full pipe would otherwise hold the process, and this function with it.
+    let input = input.to_vec();
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
+    let (stdout, stderr) = (read_aside(stdout), read_aside(stderr));
+
+    let deadline = Instant::now() + timeout;
+    let mut status = None;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            stop_process_tree(&mut child);
+            return Err(RunStop::Cancelled);
+        }
+        if Instant::now() >= deadline {
+            stop_process_tree(&mut child);
+            return Err(RunStop::TimedOut);
+        }
+        if status.is_none() {
+            status = child.try_wait().map_err(RunStop::Failed)?;
+        }
+        if status.is_some() && stdout.is_finished() && stderr.is_finished() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(std::process::Output {
+        status: status.expect("the loop ends once the process has"),
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
+}
+
+/// Kills a process started by [`run_stoppable`] and whatever it started: a CLI is often a shim
+/// that hands over to another program.
+fn stop_process_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(group) = i32::try_from(child.id()) {
+        // SAFETY: `kill` only reads its two integers. `process_group(0)` made the group.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    #[cfg(windows)]
+    {
+        let mut taskkill = Command::new("taskkill");
+        hide_console_window(&mut taskkill);
+        let _ = taskkill
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Stops a console program started from the GUI from opening its own console window on
 /// Windows. Every `git` call would otherwise flash a `cmd` window. No-op elsewhere.
 pub fn hide_console_window(cmd: &mut Command) {
@@ -602,6 +694,54 @@ fn is_read_only(cmd: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn shell(script: &str) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]);
+        cmd
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stoppable_run_gets_its_input_on_stdin_and_gives_back_all_its_output() {
+        let input = "x".repeat(300_000);
+        let cancel = AtomicBool::new(false);
+        // More than a pipe holds in both directions, which would stop a naive reader.
+        let output = run_stoppable(shell("cat; echo done >&2"), input.as_bytes(), Duration::from_secs(20), &cancel).expect("a run");
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), input.len());
+        assert_eq!(output.stderr, b"done\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stoppable_run_ends_at_its_timeout_with_what_it_started() {
+        let cancel = AtomicBool::new(false);
+        let marker = std::env::temp_dir().join(format!("ctrlgit_stop_{}_{:?}", std::process::id(), Instant::now()));
+        let script = format!("(sleep 2; touch '{}') & sleep 30", marker.display());
+        let started = Instant::now();
+        let stop = run_stoppable(shell(&script), b"", Duration::from_millis(150), &cancel).expect_err("it hangs");
+        assert!(matches!(stop, RunStop::TimedOut), "{stop:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(2300));
+        assert!(!marker.exists(), "what it had started was stopped too");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stoppable_run_ends_when_cancelled() {
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let set = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            set.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let stop = run_stoppable(shell("sleep 30"), b"", Duration::from_secs(60), &cancel).expect_err("cancelled");
+        assert!(matches!(stop, RunStop::Cancelled), "{stop:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 
     #[test]
     fn a_no_answer_is_not_logged_as_a_failure() {
