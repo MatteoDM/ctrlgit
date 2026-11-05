@@ -4365,6 +4365,36 @@ fn e2e_merge_can_be_aborted_from_the_conflicts_panel() {
     });
 }
 
+/// Ctrl+F in the merge tool searches it, not the graph behind it, and Esc takes the search away
+/// before the merge tool: it used to close the file.
+#[test]
+fn e2e_ctrl_f_searches_the_merge_tool_and_esc_closes_the_search_first() {
+    run_isolated("e2e_ctrl_f_searches_the_merge_tool_and_esc_closes_the_search_first", |area| {
+        let repo = merge_conflict_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+        d.click_label("C conflict.txt");
+        d.settle();
+
+        d.key(Key::F, Modifiers::CTRL);
+        d.settle();
+        assert!(!d.app.graph_search_open, "the graph behind stays as it was");
+        let editor = d.app.inspector_state.conflict_editor.as_ref().expect("the merge tool stays open");
+        assert!(editor.find_open());
+
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        let editor = d.app.inspector_state.conflict_editor.as_ref().expect("the merge tool stays open");
+        assert!(!editor.find_open());
+
+        d.click_label("Find (Ctrl+F)");
+        d.settle();
+        let editor = d.app.inspector_state.conflict_editor.as_ref().expect("the merge tool stays open");
+        assert!(editor.find_open(), "the toolbar's button opens it too");
+    });
+}
+
 #[test]
 fn e2e_aborting_closes_the_open_conflict_editor() {
     run_isolated("e2e_aborting_closes_the_open_conflict_editor", |area| {

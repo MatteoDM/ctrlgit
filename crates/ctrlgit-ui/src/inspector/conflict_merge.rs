@@ -1,3 +1,6 @@
+use super::code_view::{
+    CodeDocument, CodeViewState, FindAction, MarkKind, MatchKey, MatchList, find_all, find_bar, find_match_bg, reveal_offset,
+};
 use crate::theme::*;
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Stroke, Ui, Vec2, vec2};
 pub use ctrlgit_core::conflict_text::{ConflictPiece, parse_conflict_pieces};
@@ -88,6 +91,8 @@ pub struct ConflictEditorState {
     pane_scroll_x: f32,
     /// How the output follows the panes, and the panes the output.
     output_sync: OutputSync,
+    /// The Ctrl+F search.
+    find: MergeFind,
     /// Set until the output editor first draws. Every file shares its id, so the cursor and undo
     /// history the previous file left are dropped then; undo would bring back that file's text.
     fresh_output: bool,
@@ -184,6 +189,7 @@ impl ConflictEditorState {
             needs_pane_sync_x: None,
             pane_scroll_x: 0.0,
             output_sync: OutputSync { off_by_stale: true, ..OutputSync::default() },
+            find: MergeFind::default(),
             fresh_output: true,
             conflict_pieces: Vec::new(),
             rows: Arc::from(Vec::new()),
@@ -230,6 +236,21 @@ impl ConflictEditorState {
         state.rebuild_proposal();
         state.opened_proposal.clone_from(&state.proposal);
         state
+    }
+
+    /// Ctrl+F: the search opens in the zone under the pointer on the next frame.
+    pub fn request_find(&mut self) {
+        self.find.view.find.request_open();
+        self.find.view.find.no_selection = true;
+        self.find.opening = true;
+    }
+
+    pub fn find_open(&self) -> bool {
+        self.find.view.find.open
+    }
+
+    pub fn close_find(&mut self) {
+        self.find.view.find.open = false;
     }
 
     /// Whether the user picked lines or typed since the file was opened, and has not saved:
@@ -1004,6 +1025,12 @@ struct OutputSync {
     panes_moved: f32,
     /// The height of a line of the output, once it has been laid out.
     line_height: f32,
+    /// What the panes and the output show of their content, and the output's sideways scroll.
+    pane_view: Vec2,
+    output_view: Vec2,
+    output_x: f32,
+    /// Where a search match wants the output, down and sideways.
+    output_reveal: (Option<f32>, Option<f32>),
     /// Where the output was last, and how many lines it had.
     output_y: f32,
     output_lines: usize,
@@ -1064,6 +1091,252 @@ fn pane_y_for(state: &ConflictEditorState, layout: &OutputLayout, output_y: f32)
     scrolled(row, rows) * state.output_sync.pane_range
 }
 
+/// The three places Ctrl+F searches, each on its own: A and B their side of the file with their
+/// row in the panes as a line, the output its text as it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum FindZone {
+    Pane(Side),
+    #[default]
+    Output,
+}
+
+/// The Ctrl+F search. A match found in one zone scrolls it, and the others follow.
+#[derive(Debug, Clone, Default)]
+struct MergeFind {
+    view: CodeViewState,
+    zone: FindZone,
+    /// Ctrl+F was pressed and the zone is still to be chosen.
+    opening: bool,
+    /// Where A, B and the output are on screen.
+    zones: [Option<egui::Rect>; 3],
+    /// What was searched in which zone, and what it found.
+    searched: Option<(FindZone, MatchKey)>,
+    found: Option<Arc<MatchList>>,
+    /// The output as it was searched, and its lines.
+    text: String,
+    lines: Vec<Range<usize>>,
+}
+
+/// The matches are derived from the rest of the editor, and only a view of it.
+impl PartialEq for MergeFind {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl MergeFind {
+    /// The matches to mark in `zone`, with the index of the current one.
+    fn shown(&self, zone: FindZone) -> Option<(&MatchList, Option<usize>)> {
+        let open = self.view.find.open && self.zone == zone;
+        open.then(|| self.found.as_deref().map(|list| (list, self.view.find.current))).flatten()
+    }
+}
+
+/// The text of `line` in columns, as the editor draws a tab.
+fn drawn_line(line: &str) -> Cow<'_, str> {
+    if line.contains('\t') { Cow::Owned(line.replace('\t', "    ")) } else { Cow::Borrowed(line) }
+}
+
+/// One side of the panes, as the search sees it: a line per row, empty where the side has none.
+struct PaneDocument<'a> {
+    rows: &'a [AlignedRow],
+    side: Side,
+}
+
+impl CodeDocument for PaneDocument<'_> {
+    fn line_count(&self) -> u32 {
+        self.rows.len() as u32
+    }
+
+    fn text(&self, line: u32) -> Cow<'_, str> {
+        drawn_line(self.raw(line))
+    }
+
+    fn raw(&self, line: u32) -> &str {
+        let row = &self.rows[line as usize];
+        let shown = match self.side {
+            Side::Current => row.current.as_ref(),
+            Side::Incoming => row.incoming.as_ref(),
+        };
+        shown.filter(|line| !line.placeholder).map_or("", |line| line.text.trim_end_matches(['\r', '\n']))
+    }
+
+    fn on_side(&self, _side: u8, _line: u32) -> bool {
+        true
+    }
+
+    fn home_side(&self, _line: u32) -> u8 {
+        0
+    }
+}
+
+/// The output, as the search sees it.
+struct OutputDocument<'a> {
+    text: &'a str,
+    lines: &'a [Range<usize>],
+}
+
+impl CodeDocument for OutputDocument<'_> {
+    fn line_count(&self) -> u32 {
+        self.lines.len() as u32
+    }
+
+    fn text(&self, line: u32) -> Cow<'_, str> {
+        drawn_line(self.raw(line))
+    }
+
+    fn raw(&self, line: u32) -> &str {
+        self.text[self.lines[line as usize].clone()].trim_end_matches(['\r', '\n'])
+    }
+
+    fn on_side(&self, _side: u8, _line: u32) -> bool {
+        true
+    }
+
+    fn home_side(&self, _line: u32) -> u8 {
+        0
+    }
+}
+
+/// Searches again when the query, the zone or the output changed. The rows of the panes never do.
+fn search_merge(state: &mut ConflictEditorState, ctx: &egui::Context) {
+    let find = &mut state.find;
+    let Some(key) = find.view.find.key() else {
+        find.searched = None;
+        find.found = None;
+        return;
+    };
+    if find.zone == FindZone::Output && find.text != state.proposal {
+        find.text.clone_from(&state.proposal);
+        find.lines.clear();
+        let mut start = 0;
+        for line in find.text.split_inclusive('\n') {
+            find.lines.push(start..start + line.len());
+            start += line.len();
+        }
+        find.searched = None;
+    }
+    if find.searched.as_ref().is_some_and(|(zone, searched)| *zone == find.zone && *searched == key) {
+        return;
+    }
+    let list = match find.zone {
+        FindZone::Pane(side) => {
+            find_all(&PaneDocument { rows: &state.rows, side }, &key, &|_| None, MarkKind::FindMatch)
+        }
+        FindZone::Output => {
+            find_all(&OutputDocument { text: &find.text, lines: &find.lines }, &key, &|_| None, MarkKind::FindMatch)
+        }
+    };
+    find.found = Some(Arc::new(list));
+    find.searched = Some((find.zone, key));
+    // The marks are drawn before the bar that changed the query.
+    ctx.request_repaint();
+}
+
+/// The Ctrl+F bar of the merge tool, over the zone it searches.
+fn render_find(ui: &mut Ui, state: &mut ConflictEditorState) {
+    if std::mem::take(&mut state.find.opening) {
+        let pointer = ui.input(|input| input.pointer.hover_pos());
+        let zones = [FindZone::Pane(Side::Current), FindZone::Pane(Side::Incoming), FindZone::Output];
+        let under_pointer = pointer
+            .and_then(|at| state.find.zones.iter().position(|zone| zone.is_some_and(|zone| zone.contains(at))))
+            .map(|index| zones[index]);
+        let typing = ui.ctx().memory(|memory| memory.has_focus(output_text_id()));
+        let zone = under_pointer.unwrap_or(if typing { FindZone::Output } else { state.find.zone });
+        if zone != state.find.zone {
+            state.find.zone = zone;
+            state.find.view.selection = None;
+            state.find.view.find.seen = None;
+        }
+    }
+    if !state.find.view.find.open {
+        return;
+    }
+    search_merge(state, ui.ctx());
+    let found = state.find.found.clone();
+    let zone = match state.find.zone {
+        FindZone::Pane(Side::Current) => 0,
+        FindZone::Pane(Side::Incoming) => 1,
+        FindZone::Output => 2,
+    };
+    let Some(area) = state.find.zones[zone] else { return };
+    let id = ui.make_persistent_id("merge-find");
+    let step = match find_bar(ui, id, area, &mut state.find.view, found.as_deref()) {
+        Some(FindAction::Next) => Some(true),
+        Some(FindAction::Previous) => Some(false),
+        Some(FindAction::Close) | None => None,
+    };
+    search_merge(state, ui.ctx());
+    let (Some(key), Some(found)) = (state.find.view.find.key(), state.find.found.clone()) else { return };
+    let find = &mut state.find;
+    match find.zone {
+        FindZone::Pane(side) => {
+            find.view.follow_matches(&PaneDocument { rows: &state.rows, side }, &found, &key, step);
+        }
+        FindZone::Output => {
+            let doc = OutputDocument { text: &find.text, lines: &find.lines };
+            find.view.follow_matches(&doc, &found, &key, step);
+        }
+    }
+    if !std::mem::take(&mut find.view.reveal) {
+        return;
+    }
+    let Some((line, range)) = find.view.find.current.and_then(|current| found.hits.get(current)) else { return };
+    let line_text = match find.zone {
+        FindZone::Pane(side) => PaneDocument { rows: &state.rows, side }.text(*line).into_owned(),
+        FindZone::Output => OutputDocument { text: &find.text, lines: &find.lines }.text(*line).into_owned(),
+    };
+    let char_width = monospace_char_width(ui);
+    let column = |at: usize| line_text.get(..at).map_or(0, |text| text.chars().count()) as f32 * char_width;
+    let (from, to) = (column(range.start), column(range.end));
+    let sideways = |offset: f32, view: f32, left: f32| {
+        if left + from < offset {
+            Some((left + from - 40.0).max(0.0))
+        } else if left + to > offset + view - 20.0 {
+            Some(left + to - view + 60.0)
+        } else {
+            None
+        }
+    };
+    let top = |row_height: f32| *line as f32 * row_height;
+    let sync = &mut state.output_sync;
+    match state.find.zone {
+        FindZone::Pane(_) => {
+            let row_height = pane_row_height(ui);
+            let y = reveal_offset(top(row_height), top(row_height) + row_height, state.pane_scroll_y, sync.pane_view.y);
+            state.needs_pane_sync = y.or(state.needs_pane_sync);
+            let left = ACCENT_BAR_WIDTH + 2.0 + LINE_NUMBER_WIDTH + SELECT_WIDTH + 4.0;
+            state.needs_pane_sync_x = sideways(state.pane_scroll_x, sync.pane_view.x, left);
+        }
+        FindZone::Output => {
+            let height = sync.line_height;
+            let y = reveal_offset(top(height), top(height) + height, sync.output_y, sync.output_view.y);
+            let left = ORIGIN_WIDTH + LINE_NUMBER_WIDTH + 8.0 + 4.0;
+            sync.output_reveal = (y, sideways(sync.output_x, sync.output_view.x, left));
+        }
+    }
+    ui.ctx().request_repaint();
+}
+
+/// The highlights of the matches on `line`, in a row of a monospace text starting at `left`.
+fn match_rects(
+    (list, current): (&MatchList, Option<usize>),
+    line: usize,
+    text: &str,
+    left: f32,
+    rows: egui::Rangef,
+    char_width: f32,
+    mut add: impl FnMut(egui::Rect, Color32),
+) {
+    let hits = list.on_line(line as u32);
+    let first = list.hits.partition_point(|(other, _)| (*other as usize) < line);
+    let column = |at: usize| text.get(..at).map_or(0, |text| text.chars().count()) as f32 * char_width;
+    for (index, (_, range)) in hits.iter().enumerate() {
+        let x = egui::Rangef::new(left + column(range.start), left + column(range.end));
+        add(egui::Rect::from_x_y_ranges(x, rows), find_match_bg(current == Some(first + index)));
+    }
+}
+
 #[derive(Default)]
 struct PaneEvents {
     toggle_line: Option<(usize, LineRef)>,
@@ -1078,6 +1351,7 @@ struct PaneSpec<'a> {
     width: f32,
     height: f32,
     row_height: f32,
+    char_width: f32,
     content_width: f32,
     /// Per conflict, whether its lines cannot be picked.
     locked: &'a [bool],
@@ -1236,6 +1510,7 @@ pub fn render_conflict_merge(
                 render_output_editor(ui, state, &layout, inner_height, focus_lines);
             });
         state.layout = layout;
+        render_find(ui, state);
     });
 
     action
@@ -1338,8 +1613,11 @@ fn render_output_toolbar(ui: &mut Ui, state: &mut ConflictEditorState, selection
     crate::fit::row_with_trailing(
         ui,
         "merge_tool_output_toolbar",
-        170.0,
+        200.0,
         |ui| {
+            if crate::toolbar::find_button(ui, true) {
+                state.request_find();
+            }
             if ui
                 .add_enabled(selections_enabled, egui::Button::new("Clear Selections"))
                 .on_hover_text("Remove the lines picked for this conflict")
@@ -1449,6 +1727,7 @@ fn render_panes(
     let previous = state.pane_scroll_y;
     let mut offsets = (Vec2::ZERO, Vec2::ZERO);
     let mut range = 0.0;
+    let mut views = (egui::Rect::NOTHING, egui::Rect::NOTHING);
     ui.horizontal_top(|ui| {
         let left = PaneSpec {
             side: Side::Current,
@@ -1457,13 +1736,14 @@ fn render_panes(
             width,
             height,
             row_height,
+            char_width,
             content_width,
             locked,
             active,
             apply_y,
             apply_x,
         };
-        (offsets.0, range) = render_pane(ui, state, rows, &left, events);
+        (offsets.0, range, views.0) = render_pane(ui, state, rows, &left, events);
         ui.add_space(CELL_GAP);
         // What moved A moves B in the same frame, or the two would wobble apart.
         let left_moved = (offsets.0.y - previous).abs() > 0.5;
@@ -1474,7 +1754,7 @@ fn render_panes(
             apply_y: if left_moved { Some(offsets.0.y) } else { apply_y },
             ..left
         };
-        offsets.1 = render_pane(ui, state, rows, &right, events).0;
+        (offsets.1, _, views.1) = render_pane(ui, state, rows, &right, events);
     });
 
     // Both panes scroll together: whichever moved last drives the other one.
@@ -1487,6 +1767,9 @@ fn render_panes(
     }
     state.pane_scroll_y = driver;
     state.output_sync.pane_range = range;
+    state.output_sync.pane_view = views.0.size();
+    state.find.zones[0] = Some(views.0);
+    state.find.zones[1] = Some(views.1);
     // Only a scroll by hand leads: panes that followed the output must not push it back.
     let moved = (driver - previous).abs();
     state.output_sync.panes_moved = if led || moved <= 0.5 { 0.0 } else { moved };
@@ -1506,9 +1789,10 @@ fn render_pane(
     rows: &[AlignedRow],
     spec: &PaneSpec<'_>,
     events: &mut PaneEvents,
-) -> (Vec2, f32) {
+) -> (Vec2, f32, egui::Rect) {
     let mut offset = Vec2::ZERO;
     let mut range = 0.0;
+    let mut view = egui::Rect::NOTHING;
     let frame = Frame::new()
         .fill(diff_code_bg())
         .stroke(Stroke::new(1.0, border()))
@@ -1554,17 +1838,18 @@ fn render_pane(
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| match row.conflict {
                                 Some(conflict) if row.header => block_header_cell(ui, state, spec, conflict, events),
-                                _ => pane_cell(ui, state, spec, row.conflict, line, events),
+                                _ => pane_cell(ui, state, spec, index, row.conflict, line, events),
                             },
                         );
                     }
                 });
                 offset = output.state.clamped_offset();
                 range = (output.content_size.y - output.inner_rect.height()).max(0.0);
+                view = output.inner_rect;
             });
         },
     );
-    (offset, range)
+    (offset, range, view)
 }
 
 /// "[✓] [A] 1st  Commit abc on main": the tick takes the whole side, as GitKraken has beside A and
@@ -1762,6 +2047,7 @@ fn pane_cell(
     ui: &mut Ui,
     state: &ConflictEditorState,
     spec: &PaneSpec<'_>,
+    row: usize,
     conflict: Option<usize>,
     line: Option<&PaneLine>,
     events: &mut PaneEvents,
@@ -1817,6 +2103,12 @@ fn pane_cell(
         );
     } else {
         let text = line.text.trim_end_matches(['\r', '\n']);
+        if let Some(found) = state.find.shown(FindZone::Pane(spec.side)) {
+            let (left, rows) = (ui.cursor().left(), row_rect.y_range());
+            match_rects(found, row, &drawn_line(text), left, rows, spec.char_width, |rect, fill| {
+                ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+            });
+        }
         let color = match (selected, line.shared) {
             (true, _) => text_bright(),
             (false, true) => text_muted(),
@@ -1857,6 +2149,10 @@ fn pane_cell(
     }
 }
 
+fn output_text_id() -> egui::Id {
+    egui::Id::unique("merge-output-text")
+}
+
 /// The output as an editable code editor. Each line keeps the colour and letter of where it came
 /// from (A, B, common, or typed by hand) and unresolved conflicts are marked in the gutter.
 fn render_output_editor(
@@ -1870,6 +2166,7 @@ fn render_output_editor(
     let font: FontId = egui::TextStyle::Monospace.resolve(ui.style());
     // What the editor measured; the font's own height can be a fraction off, too much over a
     // long file.
+    let char_width = monospace_char_width(ui);
     let mut line_height = state.output_sync.line_height;
     if line_height <= 0.0 {
         line_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
@@ -1885,6 +2182,14 @@ fn render_output_editor(
         // The active conflict's lines (or where an unresolved one would go) in the middle.
         let middle = (first as f32 + count as f32 / 2.0) * line_height;
         scroll = scroll.vertical_scroll_offset((middle - height / 2.0).max(0.0));
+    } else if state.output_sync.output_reveal != (None, None) {
+        let (y, x) = std::mem::take(&mut state.output_sync.output_reveal);
+        if let Some(y) = y {
+            scroll = scroll.vertical_scroll_offset(y);
+        }
+        if let Some(x) = x {
+            scroll = scroll.horizontal_scroll_offset(x);
+        }
     } else if panes_moved > 0.0 {
         let sync = &mut state.output_sync;
         sync.off_by *= (-panes_moved / height.max(1.0)).exp();
@@ -1914,7 +2219,7 @@ fn render_output_editor(
                 );
                 ui.fonts_mut(|fonts| fonts.layout_job(job))
             };
-            let text_id = ui.make_persistent_id("merge-output-text");
+            let text_id = output_text_id();
             if std::mem::take(&mut state.fresh_output) {
                 ui.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(text_id));
             }
@@ -1935,6 +2240,18 @@ fn render_output_editor(
             if output.response.changed() {
                 // Typing invalidates where unresolved conflicts sat; the layout is rebuilt next frame.
                 ui.ctx().request_repaint();
+            }
+
+            // Ctrl+F starts from the text selected here, when it is part of a line.
+            if std::mem::take(&mut state.find.view.find.prefill)
+                && let Some(range) = output.cursor_range.map(|range| range.as_sorted_char_range())
+                && !range.is_empty()
+            {
+                let selected: String =
+                    state.proposal.chars().skip(range.start.0).take(range.end.0 - range.start.0).collect();
+                if !selected.contains('\n') {
+                    state.find.view.find.query = selected;
+                }
             }
 
             // Gutter and per-line tint from the rows the editor laid out.
@@ -1973,6 +2290,15 @@ fn render_output_editor(
                         CornerRadius::same(0),
                         fill.linear_multiply(0.16),
                     ));
+                }
+                if let Some(found) = state.find.shown(FindZone::Output)
+                    && let Some(line) = state.find.lines.get(index).and_then(|line| state.find.text.get(line.clone()))
+                {
+                    let text = drawn_line(line);
+                    let rows = egui::Rangef::new(top, bottom);
+                    match_rects(found, index, &text, output.galley_pos.x, rows, char_width, |rect, fill| {
+                        shapes.push(egui::Shape::rect_filled(rect, CornerRadius::ZERO, fill));
+                    });
                 }
                 let mid = (top + bottom) / 2.0;
                 if !letter.is_empty() {
@@ -2019,7 +2345,10 @@ fn render_output_editor(
     });
 
     let output_y = shown.state.clamped_offset().y;
+    state.find.zones[2] = Some(shown.inner_rect);
     let sync = &mut state.output_sync;
+    sync.output_view = shown.inner_rect.size();
+    sync.output_x = shown.state.clamped_offset().x;
     sync.output_range = (shown.content_size.y - shown.inner_rect.height()).max(0.0);
     let moved = (output_y - sync.output_y).abs();
     let same_text = sync.output_lines == layout.origins.len();
@@ -3262,6 +3591,115 @@ n
         }
         assert!(most < 100.0, "the output moved {most} in a frame");
         assert!(last != before, "it moved");
+    }
+
+    /// Opens the search over what is at `pointer` and types `query`.
+    fn search(ctx: &egui::Context, state: &mut ConflictEditorState, time: &mut f64, pointer: egui::Pos2, query: &str) {
+        draw_frame(ctx, state, time, vec![egui::Event::PointerMoved(pointer)]);
+        state.request_find();
+        draw_frame(ctx, state, time, Vec::new());
+        state.find.view.find.query = query.into();
+        settle(ctx, state, time);
+    }
+
+    #[test]
+    fn a_match_found_in_one_zone_brings_the_other_two_along() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut state = sync_file(150, 60);
+        only(&mut state, 0, Side::Current);
+        settle(&ctx, &mut state, &mut time);
+        let before = (state.pane_scroll_y, state.output_sync.output_y);
+
+        search(&ctx, &mut state, &mut time, egui::pos2(1000.0, 300.0), "line 500");
+        assert_eq!(state.find.zone, FindZone::Pane(Side::Incoming), "the zone under the pointer");
+        let found = state.find.found.clone().expect("searched");
+        assert_eq!(found.hits.len(), 1);
+        assert_eq!(state.find.view.find.current, Some(0));
+        let row = found.hits[0].0 as usize;
+        assert!(state.rows[row].incoming.as_ref().is_some_and(|line| line.text == "line 500\n"));
+        let view = state.find.zones[0].expect("drawn").height();
+        let top = state.pane_scroll_y / pane_pitch(&ctx);
+        assert!(top < row as f32 && (row as f32) < top + view / pane_pitch(&ctx), "row {row} from {top}");
+        assert!(state.output_sync.output_y > before.1 + 100.0, "the output followed: {before:?}");
+    }
+
+    /// Row height as the tests draw it.
+    fn pane_pitch(ctx: &egui::Context) -> f32 {
+        let mut pitch = 0.0;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.style_mut().text_styles.insert(egui::TextStyle::Monospace, crate::theme::font_editor());
+            pitch = pane_row_height(ui);
+        });
+        pitch
+    }
+
+    #[test]
+    fn each_zone_is_searched_on_its_own_and_empty_rows_have_nothing() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut state = sync_file(5, 4);
+        settle(&ctx, &mut state, &mut time);
+        search(&ctx, &mut state, &mut time, egui::pos2(300.0, 300.0), "ours");
+        assert_eq!(state.find.zone, FindZone::Pane(Side::Current));
+        assert_eq!(state.find.found.as_ref().map(|found| found.hits.len()), Some(4));
+
+        draw_frame(&ctx, &mut state, &mut time, vec![egui::Event::PointerMoved(egui::pos2(1000.0, 300.0))]);
+        state.request_find();
+        settle(&ctx, &mut state, &mut time);
+        assert_eq!(state.find.zone, FindZone::Pane(Side::Incoming));
+        assert_eq!(state.find.found.as_ref().map(|found| found.hits.len()), Some(0), "B has no such line");
+        assert_eq!(state.find.view.find.query, "ours", "the query stays");
+    }
+
+    /// The search keeps its result while the query and the text stay the same: typing changes
+    /// the text.
+    #[test]
+    fn the_search_of_the_output_follows_what_is_typed() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut state = sync_file(5, 4);
+        only(&mut state, 0, Side::Current);
+        settle(&ctx, &mut state, &mut time);
+        search(&ctx, &mut state, &mut time, egui::pos2(500.0, 750.0), "ours");
+        assert_eq!(state.find.zone, FindZone::Output);
+        assert_eq!(state.find.found.as_ref().map(|found| found.hits.len()), Some(4));
+
+        state.proposal.push_str("ours again\n");
+        settle(&ctx, &mut state, &mut time);
+        assert_eq!(state.find.found.as_ref().map(|found| found.hits.len()), Some(5));
+        state.proposal = state.proposal.replace("ours", "mine");
+        settle(&ctx, &mut state, &mut time);
+        assert_eq!(state.find.found.as_ref().map(|found| found.hits.len()), Some(0));
+        assert_eq!(state.find.view.find.current, None);
+    }
+
+    #[test]
+    fn matches_are_marked_under_their_text_and_only_in_the_zone_searched() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut state = ConflictEditorState::new(
+            "tabs".into(),
+            versions("top\n<<<<<<< a\n\tneedle\n=======\nneedle\n>>>>>>> b\nend\n"),
+        );
+        settle(&ctx, &mut state, &mut time);
+        search(&ctx, &mut state, &mut time, egui::pos2(300.0, 300.0), "needle");
+        let (mut left, mut right) = (0, 0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            ui.style_mut().text_styles.insert(egui::TextStyle::Monospace, crate::theme::font_editor());
+            render_conflict_merge(ui, &mut state);
+        });
+        let fill = find_match_bg(true);
+        for clipped in &output.shapes {
+            if let egui::Shape::Rect(shape) = &clipped.shape && shape.fill == fill {
+                if shape.rect.center().x < 720.0 { left += 1 } else { right += 1 }
+            }
+        }
+        assert_eq!((left, right), (1, 0), "marked in A, not in B");
     }
 
     /// Every file shares the output editor's state, so undo in a newly opened file went back

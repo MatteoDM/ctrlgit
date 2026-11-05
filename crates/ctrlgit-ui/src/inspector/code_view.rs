@@ -846,6 +846,8 @@ pub struct FindState {
     pub focus: bool,
     /// Start the search from the selected text on the next frame (Ctrl+F).
     pub prefill: bool,
+    /// The view has no selection of its own, so the bar offers no "Find in Selection".
+    pub no_selection: bool,
 }
 
 impl FindState {
@@ -1620,7 +1622,7 @@ pub fn find_bar(
                         let invalid = matches.is_some_and(|m| m.invalid);
                         let edit = egui::TextEdit::singleline(&mut state.find.query)
                             .hint_text("Find")
-                            .desired_width(width - 260.0)
+                            .desired_width((width - 260.0).max(60.0))
                             .text_color(if invalid { danger() } else { text_primary() })
                             .id(id.with("query"));
                         let response = ui.add(edit);
@@ -1700,14 +1702,15 @@ pub fn find_bar(
                             None => {}
                         }
                         let scoped = state.find.in_selection.is_some();
-                        if crate::icons::codicon_icon_toggle_button(
-                            ui,
-                            crate::icons::Codicon::Selection,
-                            12.0,
-                            scoped,
-                            "Find in Selection",
-                        )
-                        .clicked()
+                        if !state.find.no_selection
+                            && crate::icons::codicon_icon_toggle_button(
+                                ui,
+                                crate::icons::Codicon::Selection,
+                                12.0,
+                                scoped,
+                                "Find in Selection",
+                            )
+                            .clicked()
                         {
                             state.find.in_selection = if scoped {
                                 None

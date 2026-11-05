@@ -183,7 +183,7 @@ ctrlgit-app/
 | **Previous / Next Change** | `Shift + F7` / `F7` | Diff Viewer, Compare |
 | **Hide / Show Reference** | Left-Click Eye Icon on Row / Section | Sidebar (Local, Remote, Tags, Stashes) |
 | **Cross-Branch Operations** | Drag Branch onto Another Branch / Remote | Sidebar / Graph |
-| **Find / Search Commits** | `Ctrl + F` | Diff and file view: find bar; elsewhere: commit search |
+| **Find / Search Commits** | `Ctrl + F` | Diff, file view and merge tool: find bar; elsewhere: commit search |
 | **Commit Staged Changes** | `Ctrl + Enter` | Commit message box |
 | **Refresh Repository** | `F5` | Global |
 | **Undo Last Git Action** | `Ctrl + Z` | Global |

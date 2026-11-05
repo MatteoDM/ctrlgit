@@ -3213,8 +3213,8 @@ const SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef {
         keys: "Ctrl + F",
         action: "Find",
-        context: "Diff / File / Graph",
-        description: "In a diff or a file: the find bar (match case, whole word, regular expression, Enter / Shift+Enter); elsewhere: search commits by message, author or SHA, as in GitKraken",
+        context: "Diff / File / Merge tool / Graph",
+        description: "In a diff, a file or the merge tool: the find bar (match case, whole word, regular expression, Enter / Shift+Enter); elsewhere: search commits by message, author or SHA, as in GitKraken",
     },
     ShortcutDef {
         keys: "↑ / ↓  ·  Page Up / Page Down  ·  Home / End",

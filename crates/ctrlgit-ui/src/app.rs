@@ -7611,13 +7611,19 @@ impl eframe::App for CtrlGitApp {
             self.open_repository_dialog();
         }
         if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::F)) {
-            // Ctrl+F searches what is on screen: the open diff, the open file, else the graph.
+            // Ctrl+F searches what is on screen: the merge tool, the open diff, the open file,
+            // else the graph.
+            let merge_tool = self.active_tab == AppTab::Graph && self.inspector_state.conflict_editor.is_some();
             let diff_open = self.active_tab == AppTab::Graph
                 && self.inspector_state.selected_file.is_some()
                 && self.inspector_state.diff_content.is_some()
                 && self.inspector_state.conflict_editor.is_none()
                 && !self.diff_blame_active;
-            if diff_open {
+            if merge_tool {
+                if let Some(editor) = &mut self.inspector_state.conflict_editor {
+                    editor.request_find();
+                }
+            } else if diff_open {
                 self.inspector_state.diff_selection.view.find.request_open();
             } else if self.active_tab == AppTab::Graph && self.editor_file_path.is_some() && !self.editor_blame_active {
                 self.editor_view.find.request_open();
@@ -7766,6 +7772,11 @@ impl eframe::App for CtrlGitApp {
                 self.close_graph_search();
             } else if self.graph_path_filter.is_some() {
                 self.set_graph_path_filter(None);
+            } else if self.inspector_state.conflict_editor.as_ref().is_some_and(|editor| editor.find_open()) {
+                // Esc closes the search before it closes the merge tool.
+                if let Some(editor) = &mut self.inspector_state.conflict_editor {
+                    editor.close_find();
+                }
             } else if (self.diff_file_mode || self.editor_edit_mode) && ui.ctx().egui_wants_keyboard_input() {
                 // Typing in the file: Esc leaves the text (or closes its completion) first.
             } else if self.inspector_state.selected_file.is_some()

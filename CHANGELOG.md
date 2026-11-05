@@ -13,6 +13,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- `Ctrl+F` and a magnifier in the merge tool: a search in A, B or the Output, whichever is under
+  the pointer, with the usual options and "N of M". Going through the matches brings the other
+  two zones along, and `Esc` closes the search before the merge tool.
 - A tick beside **A** and **B** in the titles of the merge tool, as GitKraken has: it takes that
   whole side for every conflict of the file, and ticking one and then the other keeps both, one
   after the other in the order ticked, which the title shows as *1st* and *2nd*. It replaces the
