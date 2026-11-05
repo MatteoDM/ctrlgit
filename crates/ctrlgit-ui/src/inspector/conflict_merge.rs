@@ -86,6 +86,8 @@ pub struct ConflictEditorState {
     pane_scroll_y: f32,
     needs_pane_sync_x: Option<f32>,
     pane_scroll_x: f32,
+    /// How the output follows the panes, and the panes the output.
+    output_sync: OutputSync,
     /// Set until the output editor first draws. Every file shares its id, so the cursor and undo
     /// history the previous file left are dropped then; undo would bring back that file's text.
     fresh_output: bool,
@@ -94,6 +96,8 @@ pub struct ConflictEditorState {
     /// share and the length of the longest of their lines.
     conflict_pieces: Vec<usize>,
     rows: Arc<[AlignedRow]>,
+    /// Per conflict, its rows in the panes, the row of its ticks included.
+    conflict_rows: Vec<Range<usize>>,
     longest_line: usize,
     /// Per conflict, its lines side by side.
     blocks: Vec<Vec<BlockRow>>,
@@ -179,9 +183,11 @@ impl ConflictEditorState {
             pane_scroll_y: 0.0,
             needs_pane_sync_x: None,
             pane_scroll_x: 0.0,
+            output_sync: OutputSync { off_by_stale: true, ..OutputSync::default() },
             fresh_output: true,
             conflict_pieces: Vec::new(),
             rows: Arc::from(Vec::new()),
+            conflict_rows: Vec::new(),
             longest_line: 0,
             blocks: Vec::new(),
             chosen: Vec::new(),
@@ -213,6 +219,13 @@ impl ConflictEditorState {
             .map(|line| line.text.trim_end().chars().count())
             .max()
             .unwrap_or(0);
+        for (index, row) in rows.iter().enumerate() {
+            match row.conflict {
+                Some(conflict) if conflict < state.conflict_rows.len() => state.conflict_rows[conflict].end = index + 1,
+                Some(_) => state.conflict_rows.push(index..index + 1),
+                None => {}
+            }
+        }
         state.rows = Arc::from(rows);
         state.rebuild_proposal();
         state.opened_proposal.clone_from(&state.proposal);
@@ -977,6 +990,80 @@ fn output_layout(state: &ConflictEditorState) -> OutputLayout {
     }
 }
 
+/// The panes and the output scroll as one. The line in view in one is the line in view in the
+/// others: the context lines they share stay together, and a conflict, which can be longer in
+/// one than in the other, passes in both at once.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct OutputSync {
+    /// How far the panes can scroll, and the output.
+    pane_range: f32,
+    output_range: f32,
+    /// Where the output wants the panes.
+    pane_target: Option<f32>,
+    /// How far the panes were scrolled by hand in this frame.
+    panes_moved: f32,
+    /// The height of a line of the output, once it has been laid out.
+    line_height: f32,
+    /// Where the output was last, and how many lines it had.
+    output_y: f32,
+    output_lines: usize,
+    /// How far the output is from where the panes would put it. A conflict is centred in each on
+    /// its own and a pick changes the output's length: this keeps the next scroll from jumping,
+    /// and fades as it goes on.
+    off_by: f32,
+    /// `off_by` has to be measured again.
+    off_by_stale: bool,
+}
+
+/// A pane row and the output line that goes with it, at both ends of the file and of each
+/// conflict. Between two of them the text runs alike or, within a conflict, evenly.
+fn scroll_anchors(state: &ConflictEditorState, lines: &OutputLayout) -> Vec<(f32, f32)> {
+    let mut anchors = Vec::with_capacity(2 * state.conflict_rows.len() + 2);
+    anchors.push((0.0, 0.0));
+    for (rows, lines) in state.conflict_rows.iter().zip(&lines.conflict_lines) {
+        anchors.push((rows.start as f32, lines.start as f32));
+        anchors.push((rows.end as f32, lines.end as f32));
+    }
+    anchors.push((state.rows.len() as f32, lines.origins.len() as f32));
+    anchors
+}
+
+/// The value at `at` of the line through `points`, sorted by their first number. Where it jumps,
+/// the value before the jump.
+fn along(points: impl Iterator<Item = (f32, f32)>, at: f32) -> f32 {
+    let mut before = (0.0, 0.0);
+    for point in points {
+        if at <= point.0 {
+            let run = point.0 - before.0;
+            return if run > 0.0 { before.1 + (at - before.0) / run * (point.1 - before.1) } else { before.1 };
+        }
+        before = point;
+    }
+    before.1
+}
+
+/// How far through its range a scroll offset is.
+fn scrolled(offset: f32, range: f32) -> f32 {
+    if range > 0.0 { (offset / range).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// Where the output goes for the panes at `pane_y`. A view shows a stretch of its text and has
+/// no single line to line up, so the line that counts moves with the scroll, from the top of the
+/// view to its bottom: both ends of the file meet, and files alike scroll in proportion.
+fn output_y_for(state: &ConflictEditorState, layout: &OutputLayout, pane_y: f32) -> f32 {
+    let (rows, lines) = (state.rows.len() as f32, layout.origins.len() as f32);
+    let line = along(scroll_anchors(state, layout).into_iter(), scrolled(pane_y, state.output_sync.pane_range) * rows);
+    scrolled(line, lines) * state.output_sync.output_range
+}
+
+/// Where the panes go for the output at `output_y`.
+fn pane_y_for(state: &ConflictEditorState, layout: &OutputLayout, output_y: f32) -> f32 {
+    let (rows, lines) = (state.rows.len() as f32, layout.origins.len() as f32);
+    let anchors = scroll_anchors(state, layout).into_iter().map(|(row, line)| (line, row));
+    let row = along(anchors, scrolled(output_y, state.output_sync.output_range) * lines);
+    scrolled(row, rows) * state.output_sync.pane_range
+}
+
 #[derive(Default)]
 struct PaneEvents {
     toggle_line: Option<(usize, LineRef)>,
@@ -1345,19 +1432,23 @@ fn render_panes(
     let width = ((ui.available_width() - CELL_GAP) / 2.0).max(0.0);
     let inner_width = (width - 2.0 * f32::from(FRAME_MARGIN) - 2.0).max(0.0);
     let content_width = inner_width.max(longest * char_width + fixed_width);
+    let led = state.pending_pane_y.is_some() || state.output_sync.pane_target.is_some();
     let apply_y = match state.pending_pane_y.take() {
         Some(y) => {
             // A pending focus supersedes any stale sync, which would otherwise scroll back.
             state.needs_pane_sync = None;
+            state.output_sync.pane_target = None;
             Some(y)
         }
-        None => state.needs_pane_sync.take(),
+        None => state.output_sync.pane_target.take().or(state.needs_pane_sync.take()),
     };
     let apply_x = state.needs_pane_sync_x.take();
     let active = state.active_conflict;
     let labels = (state.current_label.clone(), state.incoming_label.clone());
 
+    let previous = state.pane_scroll_y;
     let mut offsets = (Vec2::ZERO, Vec2::ZERO);
+    let mut range = 0.0;
     ui.horizontal_top(|ui| {
         let left = PaneSpec {
             side: Side::Current,
@@ -1372,26 +1463,33 @@ fn render_panes(
             apply_y,
             apply_x,
         };
-        offsets.0 = render_pane(ui, state, rows, &left, events);
+        (offsets.0, range) = render_pane(ui, state, rows, &left, events);
         ui.add_space(CELL_GAP);
+        // What moved A moves B in the same frame, or the two would wobble apart.
+        let left_moved = (offsets.0.y - previous).abs() > 0.5;
         let right = PaneSpec {
             side: Side::Incoming,
             label: &labels.1,
             color: incoming_color(),
+            apply_y: if left_moved { Some(offsets.0.y) } else { apply_y },
             ..left
         };
-        offsets.1 = render_pane(ui, state, rows, &right, events);
+        offsets.1 = render_pane(ui, state, rows, &right, events).0;
     });
 
     // Both panes scroll together: whichever moved last drives the other one.
     let (left, right) = offsets;
-    let previous = state.pane_scroll_y;
     let left_moved = (left.y - previous).abs() > 0.5;
     let driver = if left_moved { left.y } else { right.y };
     if (left.y - right.y).abs() > 0.5 {
         state.needs_pane_sync = Some(driver);
+        ui.ctx().request_repaint();
     }
     state.pane_scroll_y = driver;
+    state.output_sync.pane_range = range;
+    // Only a scroll by hand leads: panes that followed the output must not push it back.
+    let moved = (driver - previous).abs();
+    state.output_sync.panes_moved = if led || moved <= 0.5 { 0.0 } else { moved };
 
     let previous_x = state.pane_scroll_x;
     let left_moved_x = (left.x - previous_x).abs() > 0.5;
@@ -1408,8 +1506,9 @@ fn render_pane(
     rows: &[AlignedRow],
     spec: &PaneSpec<'_>,
     events: &mut PaneEvents,
-) -> Vec2 {
+) -> (Vec2, f32) {
     let mut offset = Vec2::ZERO;
+    let mut range = 0.0;
     let frame = Frame::new()
         .fill(diff_code_bg())
         .stroke(Stroke::new(1.0, border()))
@@ -1461,10 +1560,11 @@ fn render_pane(
                     }
                 });
                 offset = output.state.clamped_offset();
+                range = (output.content_size.y - output.inner_rect.height()).max(0.0);
             });
         },
     );
-    offset
+    (offset, range)
 }
 
 /// "[✓] [A] 1st  Commit abc on main": the tick takes the whole side, as GitKraken has beside A and
@@ -1768,18 +1868,41 @@ fn render_output_editor(
 ) {
     let gutter_width = ORIGIN_WIDTH + LINE_NUMBER_WIDTH + 8.0;
     let font: FontId = egui::TextStyle::Monospace.resolve(ui.style());
-    let scroll = egui::ScrollArea::both()
+    // What the editor measured; the font's own height can be a fraction off, too much over a
+    // long file.
+    let mut line_height = state.output_sync.line_height;
+    if line_height <= 0.0 {
+        line_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    }
+    // As in the panes: offsets are set here, and the rubber band would spring back from them.
+    ui.spacing_mut().scroll.kinetic.rubber_band = false;
+    let mut scroll = egui::ScrollArea::both()
         .id_salt("merge-output-editor")
         .auto_shrink([false, false])
         .max_height(height);
-    scroll.show(ui, |ui| {
+    let panes_moved = state.output_sync.panes_moved;
+    if let Some((first, count, _)) = focus_lines {
+        // The active conflict's lines (or where an unresolved one would go) in the middle.
+        let middle = (first as f32 + count as f32 / 2.0) * line_height;
+        scroll = scroll.vertical_scroll_offset((middle - height / 2.0).max(0.0));
+    } else if panes_moved > 0.0 {
+        let sync = &mut state.output_sync;
+        sync.off_by *= (-panes_moved / height.max(1.0)).exp();
+        let at_an_end = state.pane_scroll_y <= 0.5 || state.pane_scroll_y >= sync.pane_range - 0.5;
+        if at_an_end {
+            sync.off_by = 0.0;
+        }
+        let off_by = sync.off_by;
+        scroll = scroll.vertical_scroll_offset(output_y_for(state, layout, state.pane_scroll_y) + off_by);
+    }
+    let shown = scroll.show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let backgrounds = ui.painter().add(egui::Shape::Noop);
         let available = ui.available_width();
         ui.horizontal_top(|ui| {
             let line_count = layout.origins.len().max(1);
             let (gutter, _) = ui.allocate_exact_size(
-                vec2(gutter_width, line_count as f32 * monospace_row_height(ui)),
+                vec2(gutter_width, line_count as f32 * line_height),
                 egui::Sense::hover(),
             );
             let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
@@ -1816,6 +1939,9 @@ fn render_output_editor(
 
             // Gutter and per-line tint from the rows the editor laid out.
             let galley = &output.galley;
+            if !galley.rows.is_empty() {
+                state.output_sync.line_height = galley.rect.height() / galley.rows.len() as f32;
+            }
             let mut shapes = Vec::new();
             let full_right = output.text_clip_rect.right().max(ui.max_rect().right());
             let row_y = |index: usize| -> Option<(f32, f32)> {
@@ -1889,21 +2015,36 @@ fn render_output_editor(
                     ));
             }
             ui.painter().set(backgrounds, egui::Shape::Vec(shapes));
-
-            // Centre the active conflict's lines (or where an unresolved one would go).
-            if let Some((first, count, _)) = focus_lines {
-                let last_row = galley.rows.len().saturating_sub(1);
-                let row_rect = |index: usize| {
-                    galley.rows[index.min(last_row)].rect().translate(output.galley_pos.to_vec2())
-                };
-                if !galley.rows.is_empty() {
-                    let block = row_rect(first).union(row_rect(first + count.saturating_sub(1)));
-                    let block = egui::Rect::from_x_y_ranges(gutter.left()..=gutter.right(), block.y_range());
-                    ui.scroll_to_rect(block, Some(egui::Align::Center));
-                }
-            }
         });
     });
+
+    let output_y = shown.state.clamped_offset().y;
+    let sync = &mut state.output_sync;
+    sync.output_range = (shown.content_size.y - shown.inner_rect.height()).max(0.0);
+    let moved = (output_y - sync.output_y).abs();
+    let same_text = sync.output_lines == layout.origins.len();
+    sync.output_y = output_y;
+    sync.output_lines = layout.origins.len();
+    if focus_lines.is_some() || !same_text {
+        // A jump to a conflict or a pick: nobody scrolled, but the two no longer agree.
+        sync.off_by_stale = true;
+    } else if panes_moved > 0.0 {
+        // The output followed.
+    } else if moved > 0.5 {
+        sync.off_by *= (-moved / height.max(1.0)).exp();
+        let at_an_end = output_y <= 0.5 || output_y >= sync.output_range - 0.5;
+        if at_an_end {
+            sync.off_by = 0.0;
+        }
+        let off_by = sync.off_by;
+        state.output_sync.pane_target = Some(pane_y_for(state, layout, output_y - off_by));
+        ui.ctx().request_repaint();
+    } else if sync.off_by_stale {
+        sync.off_by_stale = false;
+        let pane_y = state.pane_scroll_y;
+        let off_by = output_y - output_y_for(state, layout, pane_y);
+        state.output_sync.off_by = off_by;
+    }
 }
 
 #[cfg(test)]
@@ -2906,8 +3047,6 @@ n
         pane: f32,
         /// The same in the output.
         output: f32,
-        /// Where the output's text starts on screen.
-        output_text: egui::Pos2,
     }
 
     /// Draws one frame, 1/60 s after the last one, with `events` as its input.
@@ -2939,7 +3078,6 @@ n
         let mut drawn = Drawn {
             pane: f32::INFINITY,
             output: f32::INFINITY,
-            output_text: egui::Pos2::ZERO,
         };
         for clipped in &output.shapes {
             let egui::Shape::Text(shape) = &clipped.shape else { continue };
@@ -2947,7 +3085,6 @@ n
             if shape.galley.job.text == active && drawn.pane.is_infinite() {
                 drawn.pane = (shape.pos.y + shape.galley.size().y / 2.0 - middle) / row_height;
             } else if shape.galley.job.text == state.proposal {
-                drawn.output_text = shape.pos;
                 // The middle of the conflict's lines (all of an unresolved one's markers).
                 let last = line.end.max(line.start + 1) - 1;
                 if let (Some(first), Some(last)) = (shape.galley.rows.get(line.start), shape.galley.rows.get(last)) {
@@ -2996,6 +3133,137 @@ n
         );
     }
 
+    fn wheel(position: egui::Pos2, lines: f32) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(position),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, -lines),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ]
+    }
+
+    /// `first` lines of context, a conflict with `longer` lines in A and one in B, 400 lines.
+    fn sync_file(first: usize, longer: usize) -> ConflictEditorState {
+        let context = |from: usize, count: usize| (from..from + count).map(|index| format!("line {index}\n")).collect::<String>();
+        let ours: String = (0..longer).map(|index| format!("ours {index}\n")).collect();
+        let text = format!("{}<<<<<<< a\n{ours}=======\ntheirs\n>>>>>>> b\n{}", context(0, first), context(first, 400));
+        ConflictEditorState::new("sync".into(), versions(&text))
+    }
+
+    /// Draws until scrolling and following are over.
+    fn settle(ctx: &egui::Context, state: &mut ConflictEditorState, time: &mut f64) {
+        for _ in 0..90 {
+            draw_frame(ctx, state, time, Vec::new());
+        }
+    }
+
+    /// The context line at the top of a pane and of the output.
+    fn lines_on_top(state: &ConflictEditorState) -> (f32, f32) {
+        let sync = &state.output_sync;
+        let share = |offset: f32, range: f32, count: usize| scrolled(offset, range) * count as f32;
+        (
+            share(state.pane_scroll_y, sync.pane_range, state.rows.len()),
+            share(sync.output_y, sync.output_range, sync.output_lines),
+        )
+    }
+
+    #[test]
+    fn the_panes_and_the_output_meet_at_both_ends_and_around_a_conflict() {
+        let mut state = sync_file(50, 20);
+        only(&mut state, 0, Side::Incoming);
+        state.refresh_layout();
+        let layout = state.layout.clone();
+        state.output_sync.pane_range = 1000.0;
+        state.output_sync.output_range = 500.0;
+        let rows = state.rows.len() as f32;
+        assert_eq!(output_y_for(&state, &layout, 0.0), 0.0);
+        assert_eq!(output_y_for(&state, &layout, 1000.0), 500.0);
+        assert_eq!(pane_y_for(&state, &layout, 0.0), 0.0);
+        assert_eq!(pane_y_for(&state, &layout, 500.0), 1000.0);
+
+        // The line after the conflict, one in the output for the block of rows in the panes.
+        let conflict = state.conflict_rows[0].clone();
+        let lines = layout.origins.len() as f32;
+        let at_row = |row: usize| row as f32 / rows * 1000.0;
+        let line_at = |y: f32| y / 500.0 * lines;
+        let after = line_at(output_y_for(&state, &layout, at_row(conflict.end)));
+        assert!((after - layout.conflict_lines[0].end as f32).abs() < 0.01, "{after}");
+        let before = line_at(output_y_for(&state, &layout, at_row(conflict.start)));
+        assert!((before - layout.conflict_lines[0].start as f32).abs() < 0.01, "{before}");
+
+        // And back: a line of context finds its row.
+        let line = layout.conflict_lines[0].end as f32 + 10.0;
+        let row = pane_y_for(&state, &layout, line / lines * 500.0) / 1000.0 * rows;
+        assert!((row - (conflict.end as f32 + 10.0)).abs() < 0.01, "{row}");
+    }
+
+    #[test]
+    fn a_conflict_that_takes_no_room_in_the_output_is_jumped_over() {
+        let anchors = [(0.0, 0.0), (10.0, 10.0), (30.0, 10.0), (40.0, 20.0)];
+        assert_eq!(along(anchors.into_iter(), 20.0), 10.0, "the block passes with the output still");
+        let back = anchors.map(|(row, line)| (line, row));
+        assert_eq!(along(back.into_iter(), 10.0), 10.0, "before the block");
+        assert!((along(back.into_iter(), 10.1) - 30.1).abs() < 0.001, "and just past it");
+    }
+
+    #[test]
+    fn scrolling_any_of_the_three_moves_the_other_two() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut state = sync_file(150, 60);
+        settle(&ctx, &mut state, &mut time);
+        only(&mut state, 0, Side::Current);
+        settle(&ctx, &mut state, &mut time);
+
+        for (name, position) in [("A", egui::pos2(300.0, 300.0)), ("B", egui::pos2(1000.0, 300.0)), ("output", egui::pos2(500.0, 750.0))] {
+            let before = (state.pane_scroll_y, state.output_sync.output_y);
+            for _ in 0..4 {
+                draw_frame(&ctx, &mut state, &mut time, wheel(position, 3.0));
+            }
+            settle(&ctx, &mut state, &mut time);
+            let after = (state.pane_scroll_y, state.output_sync.output_y);
+            assert!(after.0 > before.0 + 10.0, "{name}: the panes moved {before:?} -> {after:?}");
+            assert!(after.1 > before.1 + 10.0, "{name}: the output moved {before:?} -> {after:?}");
+            assert_eq!(state.needs_pane_sync, None, "{name}: A and B agree");
+        }
+
+        // All the way down, then up: the three reach both ends together, as they left them.
+        draw_frame(&ctx, &mut state, &mut time, wheel(egui::pos2(300.0, 300.0), 2000.0));
+        settle(&ctx, &mut state, &mut time);
+        let sync = state.output_sync.clone();
+        assert!((state.pane_scroll_y - sync.pane_range).abs() < 1.0, "{} of {}", state.pane_scroll_y, sync.pane_range);
+        assert!((sync.output_y - sync.output_range).abs() < 1.0, "{} of {}", sync.output_y, sync.output_range);
+        draw_frame(&ctx, &mut state, &mut time, wheel(egui::pos2(500.0, 750.0), -2000.0));
+        settle(&ctx, &mut state, &mut time);
+        assert!(state.pane_scroll_y < 1.0 && state.output_sync.output_y < 1.0, "{:?}", lines_on_top(&state));
+    }
+
+    /// A conflict centred by the arrows, a line away from where scrolling would put the others,
+    /// must not make the first scroll jump.
+    #[test]
+    fn the_first_scroll_after_a_jump_to_a_conflict_does_not_jump() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut state = ConflictEditorState::new("long".into(), versions(&long_conflict_file("long", 60, 3)));
+        settle(&ctx, &mut state, &mut time);
+        state.step_conflict(true);
+        settle(&ctx, &mut state, &mut time);
+        let before = state.output_sync.output_y;
+        let mut most = 0.0f32;
+        let mut last = before;
+        for _ in 0..3 {
+            draw_frame(&ctx, &mut state, &mut time, wheel(egui::pos2(300.0, 300.0), 1.0));
+            most = most.max((state.output_sync.output_y - last).abs());
+            last = state.output_sync.output_y;
+        }
+        assert!(most < 100.0, "the output moved {most} in a frame");
+        assert!(last != before, "it moved");
+    }
+
     /// Every file shares the output editor's state, so undo in a newly opened file went back
     /// into the previous file's text, which saving would then have written.
     #[test]
@@ -3003,7 +3271,11 @@ n
         let ctx = egui::Context::default();
         let mut time = 0.0;
         let click = |state: &mut ConflictEditorState, time: &mut f64| {
-            let at = draw_frame(&ctx, state, time, Vec::new()).output_text + vec2(4.0, 4.0);
+            // The output is scrolled to the conflict from the first frames on.
+            for _ in 0..4 {
+                draw_frame(&ctx, state, time, Vec::new());
+            }
+            let at = egui::pos2(500.0, 750.0);
             let button = |pressed| egui::Event::PointerButton {
                 pos: at,
                 button: egui::PointerButton::Primary,
