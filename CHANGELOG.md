@@ -94,6 +94,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   there as they were left on coming back, and they end only with the bin or when CtrlGit closes.
 
 ### Fixed
+- A rebase stopping on a conflict no longer opens the merge tool, closes it and opens it again: a
+  refresh read before git stopped is ignored.
 - In the merge tool the empty rows of a conflict's shorter side have their full height again. At
   half height the lines below them slid out of line with the other pane, the end of the pane
   stayed black, and the coloured band of those rows piled up in patches while scrolling.

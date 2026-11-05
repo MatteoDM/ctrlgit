@@ -11990,6 +11990,59 @@ fn e2e_a_merge_stopped_on_a_conflict_opens_the_merge_tool_before_any_refresh() {
     });
 }
 
+/// A refresh read before the rebase stopped lists no conflict: landing after the merge tool
+/// opened, it must not close it for the next refresh to open it again.
+#[test]
+fn e2e_a_refresh_read_before_a_rebase_stopped_leaves_the_merge_tool_open() {
+    run_isolated("e2e_a_refresh_read_before_a_rebase_stopped_leaves_the_merge_tool_open", |area| {
+        let repo = area.join("rebase");
+        fs::create_dir_all(&repo).expect("create repository");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        fs::write(repo.join("f.txt"), "base\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "base"]);
+        git(&repo, &["checkout", "-q", "-b", "feature"]);
+        fs::write(repo.join("f.txt"), "feature\n").unwrap();
+        git(&repo, &["commit", "-qam", "feature change"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        fs::write(repo.join("f.txt"), "main\n").unwrap();
+        git(&repo, &["commit", "-qam", "main change"]);
+        git(&repo, &["checkout", "-q", "feature"]);
+        fs::write(repo.join("untracked.txt"), "a change for the driver to wait for\n").unwrap();
+        let repo = canonical_path(&repo).expect("canonicalize");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("the repository to load", |app| !app.is_refreshing && app.repo_state.is_some());
+        d.settle();
+
+        // The refresh in flight when the rebase runs: its answer is held back until after.
+        let root = d.app.repo_root.clone();
+        let (limit, config) = (d.app.commit_limit, d.app.config.clone());
+        let stale = ctrlgit_core::repo::refresh_repo_state(&root, limit, None, None, &config, None).expect("refresh");
+        d.app.is_refreshing = true;
+        let epoch = d.app.refresh_epoch;
+
+        d.app.queue_local_job("Rebasing onto 'main'", None, |root| {
+            rebase(root, "main", None).map(|_| "Rebased".to_string()).map_err(|e| format!("Rebase failed: {e}"))
+        });
+        d.run_until("the merge tool", |app| app.inspector_state.conflict_editor.is_some());
+
+        d.app.refresh_tx.send((epoch, root, Some(stale), false)).expect("send the refresh");
+        d.step(Vec::new());
+        assert!(d.app.inspector_state.conflict_editor.is_some(), "the old refresh leaves it open");
+
+        d.run_until("the panel around it", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.operation.as_deref() == Some("rebase"))
+        });
+        d.settle();
+        assert!(d.app.inspector_state.conflict_editor.is_some(), "the new refresh leaves it open");
+        assert!(d.has("Rebase Conflicts"), "{:?}", d.visible_labels());
+    });
+}
+
 #[test]
 fn e2e_the_merge_tool_steps_through_the_conflicted_files() {
     run_isolated("e2e_the_merge_tool_steps_through_the_conflicted_files", |area| {

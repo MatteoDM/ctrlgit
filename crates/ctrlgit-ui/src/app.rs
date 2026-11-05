@@ -5199,9 +5199,16 @@ impl CtrlGitApp {
                 .as_ref()
                 .map(|(message, _)| message.clone());
         }
+        self.drop_refresh_in_flight();
+        self.refresh_state();
+    }
+
+    /// Ignores the answer of a refresh still running: it may have read the repository before
+    /// git finished, and would undo what is shown now (a merge tool just opened on a conflict
+    /// that refresh does not list closes, for the next refresh to open it again).
+    fn drop_refresh_in_flight(&mut self) {
         self.refresh_epoch = self.refresh_epoch.wrapping_add(1);
         self.is_refreshing = false;
-        self.refresh_state();
     }
 
     pub fn close_repo_tab(&mut self, index: usize) {
@@ -7033,6 +7040,7 @@ impl eframe::App for CtrlGitApp {
                     let stopped = self.conflict_stop_message(&message);
                     if stopped.is_some() {
                         self.open_first_conflict_now();
+                        self.drop_refresh_in_flight();
                     }
                     let message = stopped.unwrap_or(message);
                     self.set_status(message)
