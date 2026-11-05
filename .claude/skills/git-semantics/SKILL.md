@@ -100,8 +100,8 @@ refused with a sentence. Tests: `keeping_the_base_goes_through_the_filters_and_k
 **AI on conflicts.** The content of a conflicted file leaves the machine only after a confirmation
 for that file, every time (`PromptModal::ResolveWithAi`), never on a thread of the UI, and with
 only the conflicts still open. `ai::prepare_conflicts` decides everything before asking: one
-recipient (`AiRecipient`, no falling back to another vendor after a failure, Antigravity refused
-because its tools cannot be turned off) and the exact text, which the dialog can show and which
+recipient (`AiRecipient`, no falling back to another vendor after a failure; Antigravity, whose tools
+cannot be turned off, only when chosen and with `AiRecipient::caution` in the dialog) and the exact text, which the dialog can show and which
 is what goes. What cannot go is said then, not after the user agreed: more than 100 KB, a file of
 credentials, a conflict with a secret (it stays, the others go); lockfiles and generated files are
 refused for any model. A model of Ollama's cloud is not local, whatever its address. A CLI gets
@@ -130,14 +130,13 @@ correct hand resolutions teaches people to ignore all of them. Tests:
 `ai::ai_recipient` names one recipient before anything goes, `ask_recipient` sends to it, and the
 status and Settings (`AiConfig::recipient_note`) name it. No API key means the provider's own CLI
 (`query_cli`, as for conflicts), never another vendor's, and a failure stays a failure: nothing
-falls through. Antigravity is refused here too, is never the default
-(`detect_best_default_provider`), and `sanitize` leaves a saved choice alone rather than move it
-to another vendor. Unlike conflicts, this click has no confirmation and the diff is not checked
+falls through. Antigravity is never the default (`detect_best_default_provider`), and `sanitize`
+leaves a saved choice alone. When chosen it gets the prompt as an argument, in an empty folder. Unlike conflicts, this click has no confirmation and the diff is not checked
 for secrets. Tests: `every_provider_has_one_recipient_with_and_without_a_key`,
 `antigravity_is_never_the_default_and_a_saved_choice_stays_as_it_is`,
 `a_diff_reaches_one_recipient_on_its_standard_input_and_nobody_after_a_failure`
 (`tests/ai_recipient.rs`), `e2e_a_commit_message_names_who_gets_the_diff`,
-`e2e_a_commit_message_is_not_sent_to_antigravity`.
+`e2e_antigravity_is_named_with_its_tools_on_before_anything_goes`.
 
 **Remotes.** Never hard-code `origin`: use `ops::push_remote` (what `git push` picks for the
 branch) or `ops::tag_remote`, and say so when several remotes leave it ambiguous. Test:

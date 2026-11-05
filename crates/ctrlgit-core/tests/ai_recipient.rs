@@ -173,6 +173,20 @@ fn in_the_child() {
         "not Copilot, Antigravity or Claude"
     );
 
+    // Antigravity gets the diff as an argument, the one way known to reach it, in an empty folder.
+    clear(&log);
+    let config = settings(AiProvider::Antigravity);
+    let recipient = ai::ai_recipient(&config).expect("its CLI");
+    let message =
+        ai::generate_ai_commit_message_from_repo(repo, &config, recipient).expect("a message");
+    assert_eq!(message.0, "feat: from agy");
+    assert_eq!(started(&log), ["agy"]);
+    let args = std::fs::read_to_string(log.join("agy.args")).expect("its arguments");
+    assert!(args.contains(IN_THE_DIFF) && args.contains("--model"), "{args}");
+    assert_eq!(std::fs::read_to_string(log.join("agy.stdin")).expect("its input"), "");
+    let folder = std::fs::read_to_string(log.join("agy.folder")).expect("its folder");
+    assert_ne!(Path::new(folder.trim()), root.as_path(), "away from the repository");
+
     // Gemini without a key is the Gemini CLI, not another program that can reach Gemini.
     clear(&log);
     let config = settings(AiProvider::Gemini);

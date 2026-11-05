@@ -1094,6 +1094,17 @@ viene provato.
 
 ---
 
+### 31. Antigravity riaperto
+
+Scelta dell'utente, dopo averlo rifiutato: il rifiuto si basava sull'assenza di prove, non su un
+problema visto, e lasciava senza AI chi ha solo `agy`. Ora si usa se scelto, mai per default, in una
+cartella vuota con timeout, e l'interfaccia dice che gli strumenti restano accesi. Il testo è un
+argomento, visibile a `ps`, e su Windows è limitato a 30 KB. **Non verificato**: `agy` non è
+installato su questa macchina, quindi il percorso è provato solo con un sostituto; fonti di terze
+parti lo segnalano bloccarsi fuori da un terminale, e in quel caso interviene il timeout.
+
+---
+
 ## Verificato e corretto
 
 Questi casi sono stati provati con le funzioni di `ctrlgit-core` su repository reali e funzionano

@@ -4576,9 +4576,12 @@ fn e2e_conflict_instructions_of_the_settings_reach_the_ai_for_their_repository()
 #[test]
 fn e2e_what_cannot_go_to_the_ai_is_said_before_any_confirmation() {
     run_isolated("e2e_what_cannot_go_to_the_ai_is_said_before_any_confirmation", |area| {
-        let repo = merge_conflict_repo(area);
+        let key = format!("-----BEGIN RSA {}-----\n", "PRIVATE KEY");
+        let repo = merge_conflict_repo_with(area, "base\n", &format!("{key}one\n"), &format!("{key}two\n"));
         let mut d = Driver::open_with(&repo, |app| {
-            app.config.ai.provider = ctrlgit_core::ai::AiProvider::Antigravity;
+            app.config.ai.provider = ctrlgit_core::ai::AiProvider::Custom;
+            app.config.ai.endpoint = "https://llm.example.invalid/v1".into();
+            app.config.ai.api_key = "key".into();
         });
         d.run_until("the merge to be detected", in_merge_with_conflicts);
         d.settle();
@@ -4587,7 +4590,7 @@ fn e2e_what_cannot_go_to_the_ai_is_said_before_any_confirmation() {
         d.click_label("Auto-resolve with AI");
         d.settle();
         assert!(d.app.prompt_modal.is_none(), "no question about what cannot go");
-        assert!(status_text(&d.app).contains("tools off"), "{}", status_text(&d.app));
+        assert!(status_text(&d.app).contains("Nothing was sent"), "{}", status_text(&d.app));
         assert!(!d.app.inspector_state.conflict_editor.as_ref().expect("open").ai_running());
     });
 }
@@ -4622,31 +4625,38 @@ fn e2e_a_commit_message_names_who_gets_the_diff() {
     });
 }
 
+#[cfg(unix)]
 #[test]
-fn e2e_a_commit_message_is_not_sent_to_antigravity() {
-    run_isolated("e2e_a_commit_message_is_not_sent_to_antigravity", |area| {
-        let repo = fixture_repo(area);
+fn e2e_antigravity_is_named_with_its_tools_on_before_anything_goes() {
+    use std::os::unix::fs::PermissionsExt;
+    run_isolated("e2e_antigravity_is_named_with_its_tools_on_before_anything_goes", |area| {
+        // A stand-in, in the temporary home: nothing in this test may reach the real one.
+        let bin = area.join("home/.local/bin");
+        let home_bin = std::env::var_os("HOME").map(std::path::PathBuf::from).map_or(bin, |home| home.join(".local/bin"));
+        fs::create_dir_all(&home_bin).expect("create the folder");
+        let agy = home_bin.join("agy");
+        fs::write(&agy, "#!/bin/sh\nexit 1\n").expect("write the stand-in");
+        fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).expect("make it run");
+
+        let repo = merge_conflict_repo(area);
         let mut d = Driver::open_with(&repo, |app| {
             app.config.ai.provider = ctrlgit_core::ai::AiProvider::Antigravity;
+            app.config.ai.model = "gemini-3.8-flash-medium".into();
+            app.config.ai.endpoint = "cli://agy".into();
         });
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
         d.settle();
-        d.click_label("✨ AI Generate");
+        d.click_label("C conflict.txt");
         d.settle();
-        assert!(!d.app.ai_generating, "no request was started");
-        let status = status_text(&d.app);
-        assert!(status.contains("AI generation not started") && status.contains("tools off"), "{status}");
-
-        // Settings says so before anyone tries, and its test goes nowhere either.
-        d.key(Key::Comma, Modifiers::CTRL);
+        d.click_label("Auto-resolve with AI");
         d.settle();
-        d.click_label("AI Commit Assistant");
+        let Some(PromptModal::ResolveWithAi { send, .. }) = &d.app.prompt_modal else { panic!("a confirmation") };
+        assert!(send.who.starts_with("Antigravity CLI (Google)"), "{}", send.who);
+        assert!(!send.local);
+        assert!(d.visible_labels().iter().any(|label| label.contains("keeps its tools on")), "{:?}", d.visible_labels());
+        d.key(Key::Escape, Modifiers::NONE);
         d.settle();
-        assert!(d.visible_labels().iter().any(|label| label.contains("tools off")), "{:?}", d.visible_labels());
-        d.click_label("⚡ Test Connection");
-        d.run_until("the test to end", |app| app.settings_state.ai_test_status.is_some());
-        let tested = d.app.settings_state.ai_test_status.clone().expect("a result").expect_err("refused");
-        assert!(tested.contains("tools off"), "{tested}");
-        assert_eq!(d.app.config.ai.provider, ctrlgit_core::ai::AiProvider::Antigravity, "the choice stays");
+        assert!(!d.app.inspector_state.conflict_editor.as_ref().expect("open").ai_running(), "Cancel sends nothing");
     });
 }
 

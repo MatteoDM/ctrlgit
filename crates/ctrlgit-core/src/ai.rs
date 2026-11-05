@@ -20,6 +20,11 @@ pub enum AiProvider {
     Custom,
 }
 
+pub fn is_agy_installed() -> bool {
+    static AGY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AGY.get_or_init(|| find_cli_binary("agy").is_some())
+}
+
 pub fn is_claude_installed() -> bool {
     static CLAUDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CLAUDE.get_or_init(|| find_cli_binary("claude").is_some())
@@ -117,7 +122,8 @@ impl AiProvider {
             AiProvider::Claude => "claude-sonnet-5-5",
             AiProvider::OpenAi => "gpt-4o",
             AiProvider::Gemini => "gemini-2.5-pro",
-            AiProvider::Antigravity | AiProvider::Ollama | AiProvider::Custom => self.default_model(),
+            AiProvider::Antigravity => "gemini-4-argon-medium",
+            AiProvider::Ollama | AiProvider::Custom => self.default_model(),
         }
     }
 
@@ -261,8 +267,7 @@ impl AiConfig {
     pub fn sanitize(&mut self) -> bool {
         let mut repaired = false;
         // Auto-migrate legacy untouched default config (OpenAi with empty key or Ollama without ollama installed)
-        // when a zero-config local subscription CLI is installed. Antigravity stays what it is, although
-        // nothing can be sent to it: moving it to another vendor would send diffs where nobody chose.
+        // when a zero-config local subscription CLI is installed.
         let is_legacy_unconfigured_openai = self.provider == AiProvider::OpenAi
             && self.effective_api_key().is_empty()
             && !is_codex_installed()
@@ -355,6 +360,49 @@ fn claude_cli_model(model: Option<&str>) -> Option<&str> {
     } else {
         model
     })
+}
+
+pub fn normalize_agy_model(model: Option<&str>) -> &'static str {
+    let Some(m) = model.map(str::trim).filter(|m| !m.is_empty() && *m != "default") else {
+        return "gemini-3.8-flash-medium";
+    };
+    let lower = m.to_lowercase();
+    match lower.as_str() {
+        "gemini-4-argon-medium" => "gemini-4-argon-medium",
+        "gemini-4-argon-high" => "gemini-4-argon-high",
+        "gemini-4-argon-low" => "gemini-4-argon-low",
+        "gemini-3.8-flash-medium" => "gemini-3.8-flash-medium",
+        "gemini-3.8-flash-high" => "gemini-3.8-flash-high",
+        "gemini-3.8-flash-low" => "gemini-3.8-flash-low",
+        "claude-sonnet-5-5-medium" => "claude-sonnet-5-5-medium",
+        "claude-sonnet-5-5-high" => "claude-sonnet-5-5-high",
+        "claude-sonnet-5-5-low" => "claude-sonnet-5-5-low",
+        "claude-opus-5-5-medium" => "claude-opus-5-5-medium",
+        "claude-opus-5-5-high" => "claude-opus-5-5-high",
+        "claude-opus-5-5-low" => "claude-opus-5-5-low",
+        "gpt-oss-120b-medium" => "gpt-oss-120b-medium",
+        _ => {
+            if lower.contains("opus") {
+                if lower.contains("high") { "claude-opus-5-5-high" }
+                else if lower.contains("low") { "claude-opus-5-5-low" }
+                else { "claude-opus-5-5-medium" }
+            } else if lower.contains("sonnet") || lower.contains("claude") || lower.contains("haiku") {
+                if lower.contains("high") { "claude-sonnet-5-5-high" }
+                else if lower.contains("low") { "claude-sonnet-5-5-low" }
+                else { "claude-sonnet-5-5-medium" }
+            } else if lower.contains("argon") || lower.contains("pro") {
+                if lower.contains("high") { "gemini-4-argon-high" }
+                else if lower.contains("low") { "gemini-4-argon-low" }
+                else { "gemini-4-argon-medium" }
+            } else if lower.contains("gpt") || lower.contains("openai") || lower.contains("oss") {
+                "gpt-oss-120b-medium"
+            } else {
+                if lower.contains("high") { "gemini-3.8-flash-high" }
+                else if lower.contains("low") { "gemini-3.8-flash-low" }
+                else { "gemini-3.8-flash-medium" }
+            }
+        }
+    }
 }
 
 /// The model the Gemini CLI is told to use: names of Antigravity's it would refuse are left out,
@@ -893,6 +941,8 @@ const CONFLICT_MAX_TOKENS: u32 = 4000;
 const CONFLICT_MOST_TOKENS: u32 = 8000;
 /// The bytes of the two sides that go in one request, so that the answer fits in those tokens.
 const CONFLICT_BATCH_BYTES: usize = 20_000;
+/// What fits on a command line on Windows, with room for the rest of it.
+const MAX_WINDOWS_ARGUMENT_BYTES: usize = 30_000;
 /// Instructions are a few sentences, not a way to send a file.
 const MAX_INSTRUCTIONS_CHARS: usize = 2000;
 /// And writing them takes minutes on a slow model, not the seconds a commit message does.
@@ -900,11 +950,10 @@ const CONFLICT_TIMEOUT_SECONDS: u32 = 180;
 /// A commit message is short, but a CLI needs a while to start.
 const COMMIT_TIMEOUT_SECONDS: u32 = 120;
 
-/// A coding assistant's command line, which conflicts and diffs can go to. Antigravity is not one:
-/// nothing documents how to run it with its tools off, and that text can come from anyone. It is
-/// still a provider, so that a saved choice loads and is refused with the reason.
+/// A coding assistant's command line, which conflicts and diffs can go to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiCli {
+    Antigravity,
     Claude,
     Gemini,
     Codex,
@@ -914,6 +963,7 @@ pub enum AiCli {
 impl AiCli {
     fn binary(self) -> &'static str {
         match self {
+            AiCli::Antigravity => "agy",
             AiCli::Claude => "claude",
             AiCli::Gemini => "gemini",
             AiCli::Codex => "codex",
@@ -925,6 +975,7 @@ impl AiCli {
     /// on every frame. Starting it looks again.
     fn installed(self) -> bool {
         match self {
+            AiCli::Antigravity => is_agy_installed(),
             AiCli::Claude => is_claude_installed(),
             AiCli::Gemini => is_gemini_installed(),
             AiCli::Codex => is_codex_installed(),
@@ -935,6 +986,7 @@ impl AiCli {
     /// The program and who is behind it.
     fn name(self) -> &'static str {
         match self {
+            AiCli::Antigravity => "Antigravity CLI (Google)",
             AiCli::Claude => "Claude Code CLI (Anthropic)",
             AiCli::Gemini => "Gemini CLI (Google)",
             AiCli::Codex => "Codex CLI (OpenAI)",
@@ -953,10 +1005,19 @@ pub enum AiRecipient {
 }
 
 impl AiRecipient {
+    /// What the user has to know about this recipient before anything goes to it. Nothing
+    /// documents how to run Antigravity without its tools, or that it reads its standard input.
+    pub fn caution(self) -> Option<&'static str> {
+        (self == AiRecipient::Cli(AiCli::Antigravity)).then_some(
+            "Antigravity keeps its tools on: it runs in an empty folder, but what the text says could lead it to read other files, and the text shows in the list of running programs.",
+        )
+    }
+
     /// Who this is, for the user: the program, or the address the request really goes to.
     pub fn describe(self, config: &AiConfig) -> String {
         let model = config.model.trim();
         match self {
+            AiRecipient::Cli(cli @ AiCli::Antigravity) => format!("{}, model {}", cli.name(), normalize_agy_model(Some(model))),
             AiRecipient::Cli(cli @ AiCli::Claude) => match claude_cli_model(Some(model)) {
                 Some(model) => format!("{}, model {model}", cli.name()),
                 None => cli.name().to_string(),
@@ -1003,7 +1064,11 @@ fn recipient_among(config: &AiConfig, installed: impl Fn(AiCli) -> bool) -> Resu
 /// [`recipient_among`], told whether there is a key instead of looking in the environment.
 fn recipient_with(config: &AiConfig, keyless: bool, installed: impl Fn(AiCli) -> bool) -> Result<AiRecipient, String> {
     let antigravity = || {
-        "CtrlGit cannot run Antigravity with its tools off, so nothing is sent to it: choose another provider in Settings > AI Commit Assistant.".to_string()
+        if installed(AiCli::Antigravity) {
+            Ok(AiRecipient::Cli(AiCli::Antigravity))
+        } else {
+            Err("The Antigravity CLI ('agy') is not installed: nothing was sent.".to_string())
+        }
     };
     let needs_key = || {
         format!(
@@ -1016,8 +1081,8 @@ fn recipient_with(config: &AiConfig, keyless: bool, installed: impl Fn(AiCli) ->
         clis.iter().copied().find(|cli| installed(*cli)).map(AiRecipient::Cli).ok_or_else(needs_key)
     };
     match config.provider {
-        AiProvider::Antigravity => Err(antigravity()),
-        AiProvider::Custom if config.endpoint.trim() == "cli://agy" => Err(antigravity()),
+        AiProvider::Antigravity => antigravity(),
+        AiProvider::Custom if config.endpoint.trim() == "cli://agy" => antigravity(),
         AiProvider::Claude if keyless => first(&[AiCli::Claude]),
         AiProvider::Gemini if keyless => first(&[AiCli::Gemini]),
         AiProvider::OpenAi if keyless => first(&[AiCli::Codex, AiCli::Copilot]),
@@ -1029,7 +1094,13 @@ impl AiConfig {
     /// What Settings says about where things go with these settings. It only looks at what is
     /// remembered, so it can run on every frame.
     pub fn recipient_note(&self) -> Result<String, String> {
-        recipient_among(self, AiCli::installed).map(|recipient| format!("Goes to {}, and to nobody else", recipient.describe(self)))
+        recipient_among(self, AiCli::installed).map(|recipient| {
+            let who = recipient.describe(self);
+            match recipient.caution() {
+                Some(caution) => format!("Goes to {who}, and to nobody else. {caution}"),
+                None => format!("Goes to {who}, and to nobody else"),
+            }
+        })
     }
 
     /// Whether what is sent stays on this computer: a model that runs here, at a loopback
@@ -1189,6 +1260,8 @@ pub struct AiConflictSend {
     pub who: String,
     /// Whether it stays on this computer.
     pub local: bool,
+    /// What the user has to know about the recipient.
+    pub caution: Option<&'static str>,
     /// The conflicts that go, and the lines of their two sides.
     pub asked: Vec<usize>,
     pub lines: usize,
@@ -1297,6 +1370,7 @@ fn prepare_conflicts_among(
         recipient,
         who: recipient.describe(&config),
         local,
+        caution: recipient.caution(),
         asked: kept.conflicts.iter().map(|conflict| conflict.number).collect(),
         lines: kept.line_count(),
         withheld,
@@ -1307,6 +1381,15 @@ fn prepare_conflicts_among(
         tag,
     };
     send.batches = conflict_groups(&kept.conflicts).into_iter().map(|group| send.batch(group)).collect();
+    if cfg!(windows)
+        && recipient == AiRecipient::Cli(AiCli::Antigravity)
+        && send.texts().iter().any(|text| text.len() > MAX_WINDOWS_ARGUMENT_BYTES)
+    {
+        return Err(format!(
+            "These conflicts are too long for a command line on Windows, the only way to reach Antigravity: at most {} KB. Nothing was sent.",
+            MAX_WINDOWS_ARGUMENT_BYTES / 1000
+        ));
+    }
     if send.bytes() > MAX_CONFLICT_PROMPT_BYTES {
         return Err(format!(
             "These conflicts are too long to send: {} KB, at most {} KB. Nothing was sent.",
@@ -1467,6 +1550,9 @@ fn cli_command(cli: AiCli, binary: &Path, model: &str, folder: &Path) -> Result<
     crate::git::exec::hide_console_window(&mut cmd);
     cmd.current_dir(folder);
     match cli {
+        AiCli::Antigravity => {
+            cmd.arg("--disable-slash-commands").args(["--model", normalize_agy_model(Some(model))]);
+        }
         AiCli::Claude => {
             cmd.args(["-p", "--tools", "", "--disable-slash-commands", "--strict-mcp-config", "--no-session-persistence"]);
             if let Some(model) = claude_cli_model(Some(model)) {
@@ -1503,9 +1589,16 @@ fn cli_command(cli: AiCli, binary: &Path, model: &str, folder: &Path) -> Result<
 fn query_cli(cli: AiCli, model: &str, prompt: &str, timeout_seconds: u32, cancel: &AtomicBool) -> Result<String, String> {
     let binary = find_cli_binary(cli.binary()).ok_or_else(|| format!("{} was not found.", cli.name()))?;
     let folder = RunFolder::new()?;
-    let cmd = cli_command(cli, &binary, model, &folder.0)?;
+    let mut cmd = cli_command(cli, &binary, model, &folder.0)?;
+    // Only an argument is known to reach Antigravity.
+    let input: &[u8] = if cli == AiCli::Antigravity {
+        cmd.arg("-p").arg(prompt);
+        b""
+    } else {
+        prompt.as_bytes()
+    };
     let timeout = Duration::from_secs(u64::from(timeout_seconds));
-    let output = run_stoppable(cmd, prompt.as_bytes(), timeout, cancel).map_err(|stop| match stop {
+    let output = run_stoppable(cmd, input, timeout, cancel).map_err(|stop| match stop {
         RunStop::Failed(error) => format!("Could not run {}: {error}", cli.name()),
         RunStop::TimedOut => format!("{} gave no answer in {timeout_seconds} seconds.", cli.name()),
         RunStop::Cancelled => "The request was cancelled.".to_string(),
@@ -2027,9 +2120,9 @@ mod tests {
         assert!(recipient_among(&keyless(AiProvider::OpenAi), only(AiCli::Claude)).is_err());
         assert!(recipient_among(&keyless(AiProvider::Claude), only(AiCli::Gemini)).is_err());
         assert!(recipient_among(&keyless(AiProvider::Gemini), none).is_err());
-        let error = recipient_among(&keyless(AiProvider::Antigravity), all).expect_err("no way to turn its tools off");
-        assert!(error.contains("tools off"), "{error}");
-        assert!(recipient_among(&config(AiProvider::Custom, "cli://agy"), all).is_err());
+        assert_eq!(recipient_among(&keyless(AiProvider::Antigravity), all), Ok(AiRecipient::Cli(AiCli::Antigravity)));
+        assert_eq!(recipient_among(&config(AiProvider::Custom, "cli://agy"), all), Ok(AiRecipient::Cli(AiCli::Antigravity)));
+        assert!(recipient_among(&keyless(AiProvider::Antigravity), only(AiCli::Claude)).is_err(), "no other vendor instead");
 
         let mut keyed = keyless(AiProvider::OpenAi);
         keyed.api_key = "key".into();
@@ -2077,13 +2170,37 @@ mod tests {
         // An endpoint of one's own, or Ollama, need no key to be named, and no CLI takes over.
         assert_eq!(recipient_with(&settings(AiProvider::Custom), true, only(all)), Ok(AiRecipient::Endpoint));
         assert_eq!(recipient_with(&settings(AiProvider::Ollama), true, only(all)), Ok(AiRecipient::Endpoint));
-        // Antigravity gets nothing, key or no key, and what chose it reaches nobody else instead.
+        // Antigravity is its CLI, key or no key, and reaches nobody else when that is not here.
         for keyless in [true, false] {
             for chosen in [settings(AiProvider::Antigravity), config(AiProvider::Custom, "cli://agy")] {
-                let error = recipient_with(&chosen, keyless, only(all)).expect_err("no way to turn its tools off");
-                assert!(error.contains("tools off") && error.contains("nothing is sent"), "{error}");
+                assert_eq!(recipient_with(&chosen, keyless, |_| true), Ok(AiRecipient::Cli(AiCli::Antigravity)));
+                let error = recipient_with(&chosen, keyless, |cli| cli != AiCli::Antigravity).expect_err("nothing else");
+                assert!(error.contains("not installed") && error.contains("nothing was sent"), "{error}");
             }
         }
+    }
+
+    #[test]
+    fn antigravity_is_told_to_keep_its_tools_on_and_no_one_else_is() {
+        let settings = config(AiProvider::Antigravity, "cli://agy");
+        let send = prepare_conflicts_among(&settings, &request(vec![conflict(1)]), |_| true).expect("prepared");
+        assert_eq!(send.who, "Antigravity CLI (Google), model gemini-4-argon-medium", "the stronger model for conflicts");
+        assert!(send.caution.is_some_and(|caution| caution.contains("tools on")));
+        assert!(!send.local);
+        let mut secret = conflict(2);
+        secret.current = format!("{}{}\n", "ghp_", "a1".repeat(18));
+        let send = prepare_conflicts_among(&settings, &request(vec![conflict(1), secret]), |_| true).expect("prepared");
+        assert_eq!(send.asked, [1], "secrets stay here as for any recipient that is not local");
+        for cli in [AiCli::Claude, AiCli::Gemini, AiCli::Codex, AiCli::Copilot] {
+            assert_eq!(AiRecipient::Cli(cli).caution(), None);
+        }
+        assert_eq!(AiRecipient::Endpoint.caution(), None);
+
+        let folder = RunFolder::new().expect("a folder");
+        let cmd = cli_command(AiCli::Antigravity, Path::new("the-cli"), "pro", &folder.0).expect("a command");
+        let args: Vec<_> = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["--disable-slash-commands", "--model", "gemini-4-argon-medium"]);
+        assert_eq!(cmd.get_current_dir(), Some(folder.0.as_path()), "away from the repository");
     }
 
     #[test]
@@ -2095,7 +2212,7 @@ mod tests {
         assert_ne!(detect_best_default_provider(), AiProvider::Antigravity);
 
         let mut saved = config(AiProvider::Antigravity, "cli://agy");
-        assert!(!saved.sanitize(), "nobody chose another vendor");
+        assert!(!saved.sanitize(), "a choice stays");
         assert_eq!(saved.provider, AiProvider::Antigravity);
     }
 
@@ -2301,6 +2418,20 @@ mod tests {
             cloud_model.model = model.into();
             assert_eq!(cloud_model.stays_on_this_computer(), local, "{model}");
         }
+    }
+
+    #[test]
+    fn test_normalize_agy_model() {
+        assert_eq!(normalize_agy_model(None), "gemini-3.8-flash-medium");
+        assert_eq!(normalize_agy_model(Some("")), "gemini-3.8-flash-medium");
+        assert_eq!(normalize_agy_model(Some("gemini-3.8-flash-medium")), "gemini-3.8-flash-medium");
+        assert_eq!(normalize_agy_model(Some("gemini-4-argon-medium")), "gemini-4-argon-medium");
+        assert_eq!(normalize_agy_model(Some("gemini-2.5-flash")), "gemini-3.8-flash-medium");
+        assert_eq!(normalize_agy_model(Some("gemini-2.5-pro")), "gemini-4-argon-medium");
+        assert_eq!(normalize_agy_model(Some("pro")), "gemini-4-argon-medium");
+        assert_eq!(normalize_agy_model(Some("sonnet")), "claude-sonnet-5-5-medium");
+        assert_eq!(normalize_agy_model(Some("opus")), "claude-opus-5-5-medium");
+        assert_eq!(normalize_agy_model(Some("gpt-4o")), "gpt-oss-120b-medium");
     }
 
     #[test]

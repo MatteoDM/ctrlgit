@@ -1339,7 +1339,8 @@ impl CtrlGitApp {
         };
 
         self.ai_generating = true;
-        self.set_status(format!("✨ Sending the changes to {} for a commit message...", recipient.describe(&self.config.ai)));
+        let tools = if recipient.caution().is_some() { ", which keeps its tools on," } else { "" };
+        self.set_status(format!("✨ Sending the changes to {}{tools} for a commit message...", recipient.describe(&self.config.ai)));
 
         let tx = self.ai_commit_tx.clone();
         let ai_config = self.config.ai.clone();
@@ -11043,6 +11044,9 @@ fn render_prompt_modal(
                             })
                             .color(if send.local { text_dim() } else { warning() }),
                         );
+                        if let Some(caution) = send.caution {
+                            ui.label(egui::RichText::new(caution).color(warning()));
+                        }
                         for (number, kind) in &send.withheld {
                             ui.label(
                                 egui::RichText::new(format!("Conflict {number} stays on this computer: it holds what looks like {kind}."))
