@@ -70,6 +70,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   to show them, up to half of the view, until it is dragged to a width of your own.
 - *Filter refs...*, *Filter files...* and *Filter repos...* keep a text each: typing in one no
   longer filters the others.
+- **File History** opened from a commit's diff is the history of the branch that holds the
+  commit: it was read from `HEAD`, so a file only another branch has came up with no commits at
+  all. All the file's commits on that branch are listed, with the one the diff came from selected.
+- **File History** follows the diff that is open: stepping to another file or commit left the
+  history of the one before on screen, and opening it again showed the same list, without the
+  commits made since.
+- In **File History** a copied file reads *copied from*, not *renamed from*, and its diff no
+  longer shows the changes made to the original in the same commit.
 
 ## [0.13.0] - 2026-11-04
 

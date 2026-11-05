@@ -14,6 +14,9 @@ pub const HISTORY_LIMIT: usize = 2000;
 /// The history of one file and the diff of the commit selected in it.
 pub struct FileHistoryState {
     pub path: String,
+    /// The commit whose diff it was opened from, selected in the list; `None` from the working
+    /// tree or the file view, which see the history of `HEAD`.
+    pub at: Option<String>,
     /// `None` while git reads it.
     pub entries: Option<Result<Vec<FileHistoryEntry>, String>>,
     pub selected: usize,
@@ -25,19 +28,31 @@ pub struct FileHistoryState {
     pub request: u64,
     /// Scroll the list to the selected row on the next frame.
     reveal: bool,
+    /// Scroll the list to the selected row wherever it is: one that isn't drawn can't reveal
+    /// itself, as the commit opened from can be anywhere in the list.
+    jump: bool,
 }
 
 impl FileHistoryState {
-    pub fn new(path: &str) -> Self {
+    pub fn new(path: &str, at: Option<String>) -> Self {
         Self {
             path: path.to_string(),
+            at,
             entries: None,
             selected: 0,
             diff: None,
             diff_selection: DiffSelectionState::default(),
             request: 0,
             reveal: true,
+            jump: true,
         }
+    }
+
+    /// Takes the history as read, with the commit it was opened from selected.
+    pub fn set_entries(&mut self, entries: Result<Vec<FileHistoryEntry>, String>) {
+        let viewed = entries.as_ref().ok().and_then(|e| e.iter().position(|entry| Some(&entry.hash) == self.at.as_ref()));
+        self.selected = viewed.unwrap_or(0);
+        self.entries = Some(entries);
     }
 
     /// The entry selected, once the history is read.
@@ -135,7 +150,11 @@ pub fn render_file_history(
             .color(text_dim()),
         );
         let row_h = ui_px(44.0);
-        egui::ScrollArea::vertical().id_salt(("file_history_list", &state.path)).auto_shrink([false, false]).show_rows(
+        let mut list = egui::ScrollArea::vertical().id_salt(("file_history_list", &state.path)).auto_shrink([false, false]);
+        if std::mem::take(&mut state.jump) {
+            list = list.vertical_scroll_offset(state.selected as f32 * (row_h + ui.spacing().item_spacing.y));
+        }
+        list.show_rows(
             ui,
             row_h,
             entries.len(),
@@ -163,7 +182,8 @@ pub fn render_file_history(
                             ui.add(egui::Label::new(egui::RichText::new(&entry.subject).font(font_body()).color(if selected { text_bright() } else { text_primary() })).truncate().selectable(false));
                             let mut details = format!("{} · {} · {}", &entry.hash[..7.min(entry.hash.len())], entry.author, relative_date(entry.date));
                             if let Some(old) = &entry.old_path {
-                                details = format!("{details} · renamed from {old}");
+                                let how = if entry.status == "C" { "copied" } else { "renamed" };
+                                details = format!("{details} · {how} from {old}");
                             }
                             ui.add(egui::Label::new(egui::RichText::new(details).font(font_small()).color(text_dim())).truncate().selectable(false));
                         });

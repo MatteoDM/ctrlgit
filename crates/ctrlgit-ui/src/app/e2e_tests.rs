@@ -7977,6 +7977,152 @@ fn e2e_the_history_of_a_file_lists_its_commits_and_their_diffs() {
     });
 }
 
+/// A repository on `main`, with `feature` not checked out: three commits bring `new.txt`, and
+/// the last one `other.txt`. Returns the hash of the three, oldest first.
+fn repo_with_a_file_on_another_branch(area: &Path) -> (PathBuf, Vec<String>) {
+    let repo = fixture_repo(area);
+    git(&repo, &["stash", "-q"]);
+    git(&repo, &["checkout", "-qb", "feature"]);
+    let mut commits = Vec::new();
+    for (number, text) in ["alpha\n", "alpha\nbeta\n", "alpha\nbeta\ngamma\n"].into_iter().enumerate() {
+        fs::write(repo.join("new.txt"), text).expect("write");
+        if number == 2 {
+            fs::write(repo.join("other.txt"), "other\n").expect("write");
+        }
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", &format!("feature {}", number + 1)]);
+        commits.push(git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string());
+    }
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["stash", "pop", "-q"]);
+    (repo, commits)
+}
+
+/// Selects `commit` in the graph and opens the diff of `path` in it.
+fn open_diff_in_commit(d: &mut Driver, commit: &str, path: &str) {
+    d.app.select_commit_in_graph(commit.to_string());
+    d.run_until("the commit's files", |app| app.commit_detail.as_ref().is_some_and(|c| c.hash == commit && !c.files.is_empty()));
+    d.settle();
+    d.click_label(path);
+    d.run_until("the diff", |app| {
+        app.inspector_state.selected_file.as_ref().is_some_and(|f| f.path == path)
+            && matches!(&app.active_diff_source, Some(ctrlgit_core::DiffSource::Commit { hash, .. }) if hash == commit)
+    });
+}
+
+fn history_subjects(app: &CtrlGitApp) -> Vec<String> {
+    match app.file_history.as_ref().and_then(|h| h.entries.as_ref()) {
+        Some(Ok(entries)) => entries.iter().map(|e| e.subject.clone()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn e2e_the_history_opened_from_a_commit_on_another_branch_is_not_empty() {
+    run_isolated("e2e_the_history_opened_from_a_commit_on_another_branch_is_not_empty", |area| {
+        // The file doesn't exist from `HEAD`: the history must be the one of the branch on screen.
+        let (repo, commits) = repo_with_a_file_on_another_branch(area);
+        let mut d = Driver::open(&repo);
+        open_diff_in_commit(&mut d, &commits[1], "new.txt");
+        d.click_label("File History");
+        d.run_until("the file's three commits", |app| history_subjects(app).len() == 3);
+
+        // The commit the diff came from is selected, with that diff beside it.
+        let history = d.app.file_history.as_ref().unwrap();
+        assert_eq!(history.selected, 1);
+        d.run_until("the selected commit's diff", |app| {
+            app.file_history.as_ref().is_some_and(|h| {
+                h.diff.as_ref().is_some_and(|(hash, diff)| *hash == commits[1] && diff.as_deref().is_ok_and(|d| d.contains("+beta")))
+            })
+        });
+        d.settle();
+        assert!(d.has("feature 1") && d.has("feature 2") && d.has("feature 3"), "{:?}", d.visible_labels());
+        assert!(!d.has("No commit has this file yet."));
+
+        d.key(Key::ArrowUp, Modifiers::NONE);
+        d.run_until("the diff of the newest", |app| {
+            app.file_history.as_ref().is_some_and(|h| h.diff.as_ref().is_some_and(|(_, d)| d.as_deref().is_ok_and(|d| d.contains("+gamma"))))
+        });
+    });
+}
+
+#[test]
+fn e2e_the_history_on_screen_follows_the_diff_that_is_open() {
+    run_isolated("e2e_the_history_on_screen_follows_the_diff_that_is_open", |area| {
+        let (repo, commits) = repo_with_a_file_on_another_branch(area);
+        let mut d = Driver::open(&repo);
+        open_diff_in_commit(&mut d, &commits[2], "new.txt");
+        d.click_label("File History");
+        d.run_until("the history of new.txt", |app| history_subjects(app).len() == 3);
+
+        // Another file of the commit: its history, not the one of the file before.
+        d.app.step_inspector_file(true);
+        d.run_until("the history of other.txt", |app| {
+            app.file_history.as_ref().is_some_and(|h| h.path == "other.txt") && history_subjects(app) == ["feature 3"]
+        });
+        assert!(d.app.diff_history_active);
+
+        // The same file in another commit: that commit is the one selected.
+        d.app.step_inspector_file(false);
+        d.run_until("the history of new.txt again", |app| history_subjects(app).len() == 3);
+        d.app.select_commit_in_graph(commits[0].clone());
+        d.run_until("the older commit's files", |app| app.commit_detail.as_ref().is_some_and(|c| c.hash == commits[0]));
+        d.settle();
+        let file = d.app.commit_detail.as_ref().unwrap().files[0].clone();
+        d.app.inspector_state.selected_file = Some(file.clone());
+        d.app.request_file_diff(d.app.commit_detail.as_ref().unwrap().diff_source_for(&file), &file, true);
+        d.run_until("the older commit selected in its history", |app| {
+            app.file_history.as_ref().is_some_and(|h| h.at.as_deref() == Some(commits[0].as_str()) && h.selected == 2)
+        });
+    });
+}
+
+#[test]
+fn e2e_the_history_opened_again_has_the_commits_made_since() {
+    run_isolated("e2e_the_history_opened_again_has_the_commits_made_since", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.app.open_editor_file("a.txt".into());
+        d.settle();
+        d.click_label("File History");
+        d.run_until("the history", |app| history_subjects(app).len() == 2);
+        d.click_label("File History");
+        d.settle();
+
+        fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").expect("write");
+        git(&repo, &["commit", "-qam", "third"]);
+        d.click_label("File History");
+        d.run_until("the new commit", |app| history_subjects(app).len() == 3);
+        assert_eq!(history_subjects(&d.app)[0], "third");
+    });
+}
+
+#[test]
+fn e2e_a_commit_deep_in_the_history_is_brought_into_view() {
+    run_isolated("e2e_a_commit_deep_in_the_history_is_brought_into_view", |area| {
+        // The list draws only the rows in view: the row selected can't scroll itself there.
+        let repo = fixture_repo(area);
+        let mut text = String::new();
+        let mut oldest = String::new();
+        for number in 0..60 {
+            text.push_str("line\n");
+            fs::write(repo.join("long.txt"), &text).expect("write");
+            git(&repo, &["add", "long.txt"]);
+            git(&repo, &["commit", "-qm", &format!("step {number}")]);
+            if number == 0 {
+                oldest = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            }
+        }
+        let mut d = Driver::open(&repo);
+        open_diff_in_commit(&mut d, &oldest, "long.txt");
+        d.click_label("File History");
+        d.run_until("the history", |app| history_subjects(app).len() == 60);
+        d.settle();
+        assert_eq!(d.app.file_history.as_ref().unwrap().selected, 59);
+        assert!(d.has("step 0") && !d.has("step 59"), "{:?}", d.visible_labels());
+    });
+}
+
 #[test]
 fn e2e_the_file_view_has_the_history_too() {
     run_isolated("e2e_the_file_view_has_the_history_too", |area| {

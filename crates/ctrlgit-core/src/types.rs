@@ -619,6 +619,19 @@ pub struct FileHistoryEntry {
     pub old_path: Option<String>,
 }
 
+impl FileHistoryEntry {
+    /// The change to read for the file's diff in this commit. A merge is diffed against its
+    /// first parent. A copy leaves its original out: that file stays where it was, and diffing
+    /// the two names would bring in whatever else the commit changed in it.
+    pub fn file_change(&self) -> FileChange {
+        FileChange {
+            status: if self.status.is_empty() { "M".to_string() } else { self.status.clone() },
+            path: self.path.clone(),
+            old_path: self.old_path.clone().filter(|_| self.status != "C"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileBlameResult {
     pub path: String,

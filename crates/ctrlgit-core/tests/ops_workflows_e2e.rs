@@ -2443,7 +2443,7 @@ fn file_history_follows_the_file_across_a_rename() {
     git(&repo, &["commit", "-qm", "rename"]);
     commit_file(&repo, "new [name].txt", "one\ntwo\nTHREE\nfour\nfive\nsix\n", "edit");
 
-    let history = ctrlgit_core::ops::file_history(root(&repo), "new [name].txt", 100).expect("history");
+    let history = ctrlgit_core::ops::file_history(root(&repo), "new [name].txt", None, 100).expect("history");
     let summary: Vec<(&str, &str, &str)> =
         history.iter().map(|e| (e.subject.as_str(), e.status.as_str(), e.path.as_str())).collect();
     assert_eq!(
@@ -2459,7 +2459,7 @@ fn file_history_follows_the_file_across_a_rename() {
     assert_eq!(history[1].old_path.as_deref(), Some("old name.txt"));
     assert_eq!(history[3].hash, created);
     assert_eq!(history[0].parents.len(), 1);
-    assert_eq!(ctrlgit_core::ops::file_history(root(&repo), "new [name].txt", 2).unwrap().len(), 2);
+    assert_eq!(ctrlgit_core::ops::file_history(root(&repo), "new [name].txt", None, 2).unwrap().len(), 2);
 
     // Each entry gives the file's diff in that commit.
     let grow = &history[2];
@@ -2467,6 +2467,170 @@ fn file_history_follows_the_file_across_a_rename() {
     let file = ctrlgit_core::FileChange { status: grow.status.clone(), path: grow.path.clone(), old_path: grow.old_path.clone() };
     let diff = ctrlgit_core::ops::get_change_diff(root(&repo), &source, &file).expect("diff");
     assert!(diff.contains("+six"), "{diff}");
+}
+
+fn history_subjects(repo: &Path, path: &str, at: Option<&str>) -> Vec<String> {
+    let history = ctrlgit_core::ops::file_history(root(repo), path, at, 100).expect("history");
+    history.into_iter().map(|e| e.subject).collect()
+}
+
+/// `main` and, not checked out, `feature` whose three commits bring `new.txt`.
+fn repo_with_a_file_only_on_another_branch(area: &TestArea) -> (PathBuf, [String; 3]) {
+    let repo = area.repo("history");
+    commit_file(&repo, "base.txt", "base\n", "base");
+    git(&repo, &["checkout", "-qb", "feature"]);
+    let first = commit_file(&repo, "new.txt", "one\n", "new one");
+    let second = commit_file(&repo, "new.txt", "one\ntwo\n", "new two");
+    let third = commit_file(&repo, "new.txt", "one\ntwo\nthree\n", "new three");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "main.txt", "main\n", "main work");
+    (repo, [first, second, third])
+}
+
+#[test]
+fn file_history_of_a_commit_on_another_branch_is_the_history_of_that_branch() {
+    // Git walks from HEAD by default, where the file never existed: a diff on another branch
+    // opened an empty history.
+    let area = TestArea::new("file_history_branch");
+    let (repo, [first, second, third]) = repo_with_a_file_only_on_another_branch(&area);
+    assert!(history_subjects(&repo, "new.txt", None).is_empty(), "the file is not in HEAD");
+
+    let all = ["new three", "new two", "new one"];
+    for commit in [&first, &second, &third] {
+        assert_eq!(history_subjects(&repo, "new.txt", Some(commit)), all, "from any of its commits");
+    }
+
+    // The diff of each entry can be read: this is what the history shows beside the list.
+    let history = ctrlgit_core::ops::file_history(root(&repo), "new.txt", Some(&second), 100).unwrap();
+    let entry = &history[1];
+    assert_eq!(entry.hash, second);
+    let source = DiffSource::Commit { hash: entry.hash.clone(), parent: entry.parents.first().cloned() };
+    let diff = ctrlgit_core::ops::get_change_diff(root(&repo), &source, &entry.file_change()).expect("diff");
+    assert!(diff.contains("+two"), "{diff}");
+}
+
+#[test]
+fn file_history_of_a_commit_only_a_remote_branch_or_nothing_holds() {
+    let area = TestArea::new("file_history_refs");
+    let (repo, [first, _, third]) = repo_with_a_file_only_on_another_branch(&area);
+    git(&repo, &["update-ref", "refs/remotes/origin/feature", &third]);
+    git(&repo, &["branch", "-qD", "feature"]);
+    let all = ["new three", "new two", "new one"];
+    assert_eq!(history_subjects(&repo, "new.txt", Some(&first)), all, "on a remote branch");
+
+    // The branch is gone and the commit lives on in the reflog: what it knows of its past.
+    git(&repo, &["update-ref", "-d", "refs/remotes/origin/feature"]);
+    assert_eq!(history_subjects(&repo, "new.txt", Some(&third)), all);
+    assert_eq!(history_subjects(&repo, "new.txt", Some(&first)), ["new one"]);
+}
+
+#[test]
+fn file_history_prefers_the_checked_out_history_and_a_local_branch() {
+    let area = TestArea::new("file_history_prefers");
+    let (repo, [first, _, third]) = repo_with_a_file_only_on_another_branch(&area);
+
+    // A local branch behind a newer remote one, which has a commit it doesn't.
+    git(&repo, &["update-ref", "refs/remotes/origin/feature", &third]);
+    git(&repo, &["branch", "-qf", "feature", &first]);
+    assert_eq!(history_subjects(&repo, "new.txt", Some(&first)), ["new one"]);
+
+    // Merged into HEAD, a commit newer than the one on screen is listed from there.
+    git(&repo, &["branch", "-qf", "feature", &third]);
+    git(&repo, &["merge", "-q", "--no-edit", "feature"]);
+    let merge = git(&repo, &["rev-parse", "HEAD"]);
+    commit_file(&repo, "new.txt", "one\ntwo\nthree\nfour\n", "on main");
+    let all = ["on main", "new three", "new two", "new one"];
+    assert_eq!(history_subjects(&repo, "new.txt", Some(&first)), all);
+
+    // A merge has no entry of its own, which is no reason to lose the commits after it.
+    assert_eq!(history_subjects(&repo, "new.txt", Some(&merge)), all);
+}
+
+#[test]
+fn file_history_of_a_commit_follows_the_name_it_had_there() {
+    let area = TestArea::new("file_history_rename");
+    let repo = area.repo("history");
+    commit_file(&repo, "base.txt", "base\n", "base");
+    git(&repo, &["checkout", "-qb", "feature"]);
+    let created = commit_file(&repo, "old.txt", "one\ntwo\nthree\nfour\n", "create");
+    git(&repo, &["mv", "old.txt", "new.txt"]);
+    git(&repo, &["commit", "-qm", "rename"]);
+    let renamed = git(&repo, &["rev-parse", "HEAD"]);
+    let edited = commit_file(&repo, "new.txt", "one\ntwo\nthree\nfour\nfive\n", "edit");
+    git(&repo, &["rm", "-q", "new.txt"]);
+    git(&repo, &["commit", "-qm", "remove"]);
+    let removed = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["checkout", "-q", "main"]);
+
+    for commit in [&renamed, &edited, &removed] {
+        assert_eq!(history_subjects(&repo, "new.txt", Some(commit)), ["remove", "edit", "rename", "create"]);
+    }
+    // Under its first name it ends where the name did: the file is never left without history.
+    assert_eq!(history_subjects(&repo, "old.txt", Some(&created)), ["rename", "create"]);
+}
+
+#[test]
+fn file_history_from_a_rev_and_past_the_limit() {
+    let area = TestArea::new("file_history_at");
+    let (repo, [first, second, _]) = repo_with_a_file_only_on_another_branch(&area);
+
+    // A name is as good as a hash, as Compare has them, and it may have touched nothing.
+    assert_eq!(history_subjects(&repo, "new.txt", Some("feature")), ["new three", "new two", "new one"]);
+
+    // A commit older than the `limit` newest ones is still in the list: it is the one on screen.
+    let limited = ctrlgit_core::ops::file_history(root(&repo), "new.txt", Some(&first), 2).unwrap();
+    assert_eq!(limited.iter().map(|e| e.hash.as_str()).collect::<Vec<_>>(), [first.as_str()]);
+    let limited = ctrlgit_core::ops::file_history(root(&repo), "new.txt", Some(&second), 2).unwrap();
+    assert_eq!(limited.len(), 2);
+    assert_eq!(limited[1].hash, second);
+
+    // Not a revision: said so, not an empty history.
+    assert!(ctrlgit_core::ops::file_history(root(&repo), "new.txt", Some("--all"), 10).is_err());
+    assert!(ctrlgit_core::ops::file_history(root(&repo), "new.txt", Some("no-such-rev"), 10).is_err());
+}
+
+#[test]
+fn file_history_of_a_copy_shows_the_copy_alone() {
+    // `--follow` goes on through the file a new one was copied from.
+    let area = TestArea::new("file_history_copy");
+    let repo = area.repo("history");
+    let text = "one\ntwo\nthree\nfour\nfive\nsix\n";
+    commit_file(&repo, "original.txt", text, "original");
+    fs::write(repo.join("copy.txt"), text).expect("copy");
+    fs::write(repo.join("original.txt"), format!("{text}changed in the original\n")).expect("edit");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "copy"]);
+
+    let history = ctrlgit_core::ops::file_history(root(&repo), "copy.txt", None, 100).expect("history");
+    let summary: Vec<(&str, &str, &str)> =
+        history.iter().map(|e| (e.subject.as_str(), e.status.as_str(), e.path.as_str())).collect();
+    assert_eq!(summary, [("copy", "C", "copy.txt"), ("original", "A", "original.txt")]);
+    assert_eq!(history[0].old_path.as_deref(), Some("original.txt"));
+
+    let entry = &history[0];
+    let source = DiffSource::Commit { hash: entry.hash.clone(), parent: entry.parents.first().cloned() };
+    let diff = ctrlgit_core::ops::get_change_diff(root(&repo), &source, &entry.file_change()).expect("diff");
+    assert!(diff.contains("+six"), "{diff}");
+    assert!(!diff.contains("changed in the original"), "only this file: {diff}");
+}
+
+#[test]
+fn file_history_of_a_stash_has_what_the_stash_saved() {
+    let area = TestArea::new("file_history_stash");
+    let repo = area.repo("history");
+    commit_file(&repo, "tracked.txt", "one\n", "tracked");
+    fs::write(repo.join("tracked.txt"), "one\ntwo\n").expect("edit");
+    fs::write(repo.join("added.txt"), "added\n").expect("add");
+    git(&repo, &["add", "added.txt"]);
+    fs::write(repo.join("untracked.txt"), "untracked\n").expect("untracked");
+    git(&repo, &["stash", "push", "-q", "-u"]);
+    let stash = git(&repo, &["rev-parse", "stash@{0}"]);
+    let snapshot = git(&repo, &["rev-parse", "stash@{0}^3"]);
+
+    // The stash is a merge, which has no entry of its own; the file's commits before it do.
+    assert_eq!(history_subjects(&repo, "tracked.txt", Some(&stash)), ["tracked"]);
+    assert_eq!(history_subjects(&repo, "added.txt", Some(&stash)).len(), 1, "from the stash's index commit");
+    assert_eq!(history_subjects(&repo, "untracked.txt", Some(&snapshot)).len(), 1, "from its untracked files");
 }
 
 #[test]

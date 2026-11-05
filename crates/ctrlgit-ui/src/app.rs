@@ -1838,17 +1838,33 @@ impl CtrlGitApp {
         });
     }
 
-    /// Shows the history of `path`, read again unless it is already on screen.
-    fn open_file_history(&mut self, path: &str) {
-        if self.file_history.as_ref().is_some_and(|h| h.path == path && !matches!(h.entries, Some(Err(_)))) {
-            return;
+    /// The commit whose diff of `file` is open, which its history is read from: `None` for the
+    /// working tree, whose history is the one of `HEAD`.
+    fn history_commit(&self, file: &FileChange) -> Option<String> {
+        match self.current_diff_source_for(file) {
+            DiffSource::Commit { hash, .. } => Some(hash),
+            DiffSource::Compare { to, .. } => Some(to),
+            _ => None,
         }
-        let mut state = FileHistoryState::new(path);
+    }
+
+    /// Keeps the history on screen the one of what is open: stepping to another file or opening
+    /// another diff leaves the history showing.
+    fn keep_file_history_on(&mut self, path: &str, at: Option<String>) {
+        if !self.file_history.as_ref().is_some_and(|h| h.path == path && h.at == at) {
+            self.open_file_history(path, at);
+        }
+    }
+
+    /// Reads the history of `path` as seen from the commit `at`: each time it is opened, as
+    /// commits may have come since.
+    fn open_file_history(&mut self, path: &str, at: Option<String>) {
+        let mut state = FileHistoryState::new(path, at.clone());
         state.request = self.file_history.as_ref().map_or(0, |h| h.request) + 1;
         let (tx, root, path, request, ctx) = (self.history_tx.clone(), self.repo_root.clone(), path.to_string(), state.request, self.repaint.clone());
         self.file_history = Some(state);
         let started = std::thread::Builder::new().name("ctrlgit-file-history".into()).spawn(move || {
-            let result = ctrlgit_core::ops::file_history(&root, &path, HISTORY_LIMIT).map_err(|e| e.to_string());
+            let result = ctrlgit_core::ops::file_history(&root, &path, at.as_deref(), HISTORY_LIMIT).map_err(|e| e.to_string());
             let _ = tx.send(HistoryMessage::Entries { request, path, result });
             ctx.request_repaint();
         });
@@ -1867,9 +1883,7 @@ impl CtrlGitApp {
         let (tx, root, request, ctx) = (self.history_tx.clone(), self.repo_root.clone(), history.request, self.repaint.clone());
         let started = std::thread::Builder::new().name("ctrlgit-file-history".into()).spawn(move || {
             let source = DiffSource::Commit { hash: entry.hash.clone(), parent: entry.parents.first().cloned() };
-            // A merge is listed without its changes: its diff against the first parent.
-            let status = if entry.status.is_empty() { "M".to_string() } else { entry.status.clone() };
-            let file = FileChange { status, path: entry.path.clone(), old_path: entry.old_path.clone() };
+            let file = entry.file_change();
             let result = ctrlgit_core::ops::get_change_diff(&root, &source, &file).map_err(|e| e.to_string());
             let _ = tx.send(HistoryMessage::Diff { request, hash: entry.hash, result });
             ctx.request_repaint();
@@ -1883,8 +1897,7 @@ impl CtrlGitApp {
         let Some(history) = self.file_history.as_mut() else { return };
         match message {
             HistoryMessage::Entries { request, path, result } if request == history.request && path == history.path => {
-                history.entries = Some(result);
-                history.selected = 0;
+                history.set_entries(result);
                 self.request_history_diff();
             }
             HistoryMessage::Diff { request, hash, result } if request == history.request => {
@@ -9063,7 +9076,8 @@ impl eframe::App for CtrlGitApp {
                                         self.diff_blame_active = false;
                                         self.diff_file_mode = false;
                                         if self.diff_history_active {
-                                            self.open_file_history(&file.path);
+                                            let at = self.history_commit(file);
+                                            self.open_file_history(&file.path, at);
                                         }
                                     }
                                     ui.separator();
@@ -9215,6 +9229,8 @@ impl eframe::App for CtrlGitApp {
 
                             // Diff Viewer Full Width/Height Body, the File, its History or Blame
                             if self.diff_history_active {
+                                let at = self.history_commit(file);
+                                self.keep_file_history_on(&file.path, at);
                                 self.render_history_body(ui);
                             } else if self.diff_file_mode {
                                 self.render_diff_file(ui, file);
@@ -9470,6 +9486,7 @@ impl eframe::App for CtrlGitApp {
                         if let Some(rect) = history_ui {
                             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                                 if self.editor_history_active {
+                                    self.keep_file_history_on(file_path, None);
                                     self.render_history_body(ui);
                                 } else if self.editor_edit_mode {
                                     self.render_editor_file_body(ui, file_path);
@@ -9510,7 +9527,7 @@ impl eframe::App for CtrlGitApp {
                             if self.editor_history_active {
                                 self.editor_blame_active = false;
                                 self.editor_edit_mode = false;
-                                self.open_file_history(file_path);
+                                self.open_file_history(file_path, None);
                             }
                         }
                         if let Some(error) = external_open_error {

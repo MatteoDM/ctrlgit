@@ -4398,7 +4398,46 @@ pub fn get_file_bytes(root: &str, file_path: &str) -> AppResult<Vec<u8>> {
 
 /// The commits that changed `path`, newest first, following it across renames
 /// (`git log --follow`), at most `limit`: GitKraken's and VS Code's file history.
-pub fn file_history(root: &str, path: &str, limit: usize) -> AppResult<Vec<FileHistoryEntry>> {
+///
+/// `at` is the commit on screen, `None` for the working tree. The history is then the one of the
+/// branch that holds it, which need not be the one checked out: seen from `HEAD`, a file that only
+/// another branch has has no history, and commits newer than `at` would go missing from `at`.
+pub fn file_history(root: &str, path: &str, at: Option<&str>, limit: usize) -> AppResult<Vec<FileHistoryEntry>> {
+    let Some(at) = at else {
+        return file_history_from(root, "HEAD", path, limit);
+    };
+    if at.starts_with('-') {
+        return Err(AppError::General(format!("'{at}' is not a revision")));
+    }
+    let commit = git_exec(root, &["rev-parse", "--verify", &format!("{at}^{{commit}}")])?;
+    let commit = commit.trim();
+    let tip = tip_holding(root, commit);
+    let entries = file_history_from(root, &tip, path, limit)?;
+    let cut_short = entries.len() >= limit.max(1) && !entries.iter().any(|entry| entry.hash == commit);
+    if cut_short && tip != commit {
+        // The limit left out the commit on screen, so the newest ones give way to it.
+        return file_history_from(root, commit, path, limit);
+    }
+    Ok(entries)
+}
+
+/// What to read a commit's history from: `HEAD` when it holds the commit, or else its newest
+/// local branch that does, or else its newest remote one; or the commit itself, on no branch
+/// (a stash, a commit left behind by a reset).
+fn tip_holding(root: &str, commit: &str) -> String {
+    if git_exec(root, &["merge-base", "--is-ancestor", commit, "HEAD"]).is_ok() {
+        return "HEAD".to_string();
+    }
+    let refs = git_exec(
+        root,
+        &["for-each-ref", "--contains", commit, "--sort=-committerdate", "--format=%(refname)", "refs/heads", "refs/remotes"],
+    )
+    .unwrap_or_default();
+    let tip = refs.lines().find(|r| r.starts_with("refs/heads/")).or_else(|| refs.lines().next());
+    tip.unwrap_or(commit).to_string()
+}
+
+fn file_history_from(root: &str, rev: &str, path: &str, limit: usize) -> AppResult<Vec<FileHistoryEntry>> {
     let limit = format!("-n{}", limit.max(1));
     let output = git_exec_env(
         root,
@@ -4410,6 +4449,7 @@ pub fn file_history(root: &str, path: &str, limit: usize) -> AppResult<Vec<FileH
             &limit,
             "--format=%x1e%H%x00%P%x00%an%x00%ae%x00%at%x00%s",
             "--name-status",
+            rev,
             "--",
             path,
         ],
