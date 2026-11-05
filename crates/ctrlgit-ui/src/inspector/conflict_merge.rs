@@ -93,6 +93,10 @@ pub struct ConflictEditorState {
     pane_scroll_y: f32,
     needs_pane_sync_x: Option<f32>,
     pane_scroll_x: f32,
+    /// The share of the height that goes to the panes, from the settings. The divider changes it
+    /// as it is dragged, and `panes_share_dropped` says it is time to save.
+    pub panes_share: f32,
+    pub panes_share_dropped: bool,
     /// How the output follows the panes, and the panes the output.
     output_sync: OutputSync,
     /// The Ctrl+F search.
@@ -192,6 +196,8 @@ impl ConflictEditorState {
             pane_scroll_y: 0.0,
             needs_pane_sync_x: None,
             pane_scroll_x: 0.0,
+            panes_share: ctrlgit_core::config::default_conflicts_panes_share(),
+            panes_share_dropped: false,
             output_sync: OutputSync { off_by_stale: true, ..OutputSync::default() },
             find: MergeFind::default(),
             fresh_output: true,
@@ -1040,6 +1046,9 @@ struct OutputSync {
     pane_view: Vec2,
     output_view: Vec2,
     output_x: f32,
+    /// How tall the panes and the output were: a new size moves them with nobody scrolling.
+    pane_height: f32,
+    output_height: f32,
     /// How far the output can scroll sideways.
     output_range_x: f32,
     /// Where the output wants the panes sideways.
@@ -1462,7 +1471,9 @@ pub fn render_conflict_merge(
 
         let rows = Arc::clone(&state.rows);
         let pane_pitch = pane_row_height(ui);
-        let panes_height = ((ui.available_height() - 40.0) * 0.5).clamp(160.0, 560.0);
+        let panes_top = ui.cursor().top();
+        let room = (ui.available_height() - 40.0).max(1.0);
+        let panes_height = panes_height_for(room, state.panes_share);
         let active = state.active_conflict;
         if state.focus_request || state.last_scrolled_conflict != Some(active) {
             state.focus_request = false;
@@ -1500,7 +1511,7 @@ pub fn render_conflict_merge(
             state.toggle_side(side);
         }
 
-        ui.add_space(6.0);
+        render_divider(ui, state, panes_top, room);
         state.refresh_layout();
         let active_locked = state.layout.edited.get(state.active_conflict).copied().unwrap_or(false);
         render_output_toolbar(ui, state, !active_locked);
@@ -1543,6 +1554,37 @@ pub fn render_conflict_merge(
     });
 
     action
+}
+
+/// The height of the panes out of the `room` they share with the output. Both keep enough to
+/// work in, and the panes come first in a small window.
+fn panes_height_for(room: f32, share: f32) -> f32 {
+    const LEAST_PANES: f32 = 160.0;
+    const LEAST_OUTPUT: f32 = 140.0;
+    (room * share).clamp(LEAST_PANES, (room - LEAST_OUTPUT).max(LEAST_PANES))
+}
+
+/// The grip between the panes and the output. A double click puts it back in the middle.
+fn render_divider(ui: &mut Ui, state: &mut ConflictEditorState, panes_top: f32, room: f32) {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), egui::Sense::click_and_drag());
+    let active = response.hovered() || response.dragged();
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    let stroke = if active { Stroke::new(2.5, accent()) } else { Stroke::new(1.0, border()) };
+    ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+    let response = crate::icons::accessible(response, egui::Role::Splitter, None, "Resize the panes")
+        .on_hover_text("Drag to share the height between the panes and the output; double-click to reset");
+    if response.dragged()
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        state.panes_share = panes_height_for(room, (pointer.y - panes_top) / room) / room;
+        ui.ctx().request_repaint();
+    }
+    if response.double_clicked() {
+        state.panes_share = ctrlgit_core::config::default_conflicts_panes_share();
+    }
+    state.panes_share_dropped |= response.drag_stopped() || response.double_clicked();
 }
 
 /// File name, conflict count and the file-level actions, like the merge tool's title bar.
@@ -1739,7 +1781,8 @@ fn render_panes(
     let width = ((ui.available_width() - CELL_GAP) / 2.0).max(0.0);
     let inner_width = (width - 2.0 * f32::from(FRAME_MARGIN) - 2.0).max(0.0);
     let content_width = inner_width.max(longest * char_width + fixed_width);
-    let led = state.pending_pane_y.is_some() || state.output_sync.pane_target.is_some();
+    let resized = (height - std::mem::replace(&mut state.output_sync.pane_height, height)).abs() > 0.5;
+    let led = resized || state.pending_pane_y.is_some() || state.output_sync.pane_target.is_some();
     let apply_y = match state.pending_pane_y.take() {
         Some(y) => {
             // A pending focus supersedes any stale sync, which would otherwise scroll back.
@@ -2398,10 +2441,11 @@ fn render_output_editor(
     sync.output_range_x = range_x;
     let moved = (output_y - sync.output_y).abs();
     let same_text = sync.output_lines == layout.origins.len();
+    let resized = (height - std::mem::replace(&mut sync.output_height, height)).abs() > 0.5;
     sync.output_y = output_y;
     sync.output_lines = layout.origins.len();
-    if focus_lines.is_some() || !same_text {
-        // A jump to a conflict or a pick: nobody scrolled, but the two no longer agree.
+    if focus_lines.is_some() || !same_text || resized {
+        // A jump to a conflict, a pick or a new size: nobody scrolled, but the two no longer agree.
         sync.off_by_stale = true;
     } else if panes_moved > 0.0 {
         // The output followed.
@@ -3694,6 +3738,74 @@ n
         settle(&ctx, &mut state, &mut time);
         assert_eq!(state.output_sync.output_x, 0.0, "the wide line is gone");
         assert_eq!(state.pane_scroll_x, reached, "the panes stay");
+    }
+
+    #[test]
+    fn the_panes_keep_their_share_while_both_zones_have_room() {
+        assert_eq!(panes_height_for(800.0, 0.5), 400.0);
+        assert_eq!(panes_height_for(800.0, 0.1), 160.0, "the panes keep a few rows");
+        assert_eq!(panes_height_for(800.0, 0.9), 660.0, "the output too");
+        assert_eq!(panes_height_for(200.0, 0.9), 160.0, "a small window: the panes come first");
+    }
+
+    #[test]
+    fn dragging_the_divider_saves_when_let_go_and_the_three_still_scroll_as_one() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut state = sync_file(150, 60);
+        only(&mut state, 0, Side::Current);
+        settle(&ctx, &mut state, &mut time);
+        let panes = state.find.zones[0].expect("drawn");
+        let output = state.find.zones[2].expect("drawn");
+
+        // In the middle of the file: nothing is pushed by the ends while the sizes change.
+        for _ in 0..3 {
+            draw_frame(&ctx, &mut state, &mut time, wheel(egui::pos2(300.0, 300.0), 3.0));
+        }
+        settle(&ctx, &mut state, &mut time);
+        let at = (state.pane_scroll_y, state.output_sync.output_y);
+        assert!(at.0 > 10.0 && at.1 > 10.0, "{at:?}");
+
+        let from = egui::pos2(300.0, panes.bottom() + 8.0);
+        draw_frame(&ctx, &mut state, &mut time, vec![egui::Event::PointerMoved(from)]);
+        draw_frame(&ctx, &mut state, &mut time, vec![egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let to = from + vec2(0.0, 90.0);
+        for step in 1..=9 {
+            let pointer = from + vec2(0.0, 10.0 * step as f32);
+            draw_frame(&ctx, &mut state, &mut time, vec![egui::Event::PointerMoved(pointer)]);
+            assert!(!state.panes_share_dropped, "saved only when let go");
+            assert!((state.pane_scroll_y - at.0).abs() < 1.0, "the panes stay: {at:?} -> {}", state.pane_scroll_y);
+            assert!((state.output_sync.output_y - at.1).abs() < 1.0, "the output stays: {at:?} -> {}", state.output_sync.output_y);
+        }
+        draw_frame(&ctx, &mut state, &mut time, vec![egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        settle(&ctx, &mut state, &mut time);
+        assert!(std::mem::take(&mut state.panes_share_dropped));
+        let (panes_after, output_after) = (state.find.zones[0].expect("drawn"), state.find.zones[2].expect("drawn"));
+        assert!((panes_after.height() - panes.height() - 90.0).abs() < 8.0, "{} -> {}", panes.height(), panes_after.height());
+        assert!(output_after.height() < output.height() - 60.0, "{} -> {}", output.height(), output_after.height());
+
+        // The next scroll carries on from where they are, without a jump, and moves all of them.
+        let before = (state.pane_scroll_y, state.output_sync.output_y);
+        let mut most = 0.0f32;
+        let mut last = before.1;
+        for _ in 0..3 {
+            draw_frame(&ctx, &mut state, &mut time, wheel(egui::pos2(300.0, 300.0), 1.0));
+            most = most.max((state.output_sync.output_y - last).abs());
+            last = state.output_sync.output_y;
+        }
+        assert!(most < 100.0, "the output moved {most} in a frame");
+        settle(&ctx, &mut state, &mut time);
+        assert!(state.pane_scroll_y > before.0 + 5.0 && state.output_sync.output_y > before.1 + 5.0);
     }
 
     /// A conflict centred by the arrows, a line away from where scrolling would put the others,

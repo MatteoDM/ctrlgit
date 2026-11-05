@@ -417,6 +417,10 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.conflicts.hideSidebar", default = "default_true")]
     pub conflicts_hide_sidebar: bool,
 
+    /// The share of the merge tool's height that goes to the panes, the rest to the output.
+    #[serde(rename = "ctrlgit.conflicts.panesShare", default = "default_conflicts_panes_share")]
+    pub conflicts_panes_share: f32,
+
     /// Hide the left sidebar while a file's diff, contents or history, or the Compare tab, fill
     /// the centre, as GitKraken does; it comes back with the graph.
     #[serde(rename = "ctrlgit.diff.hideSidebar", default = "default_true")]
@@ -696,6 +700,7 @@ impl AppConfig {
             600.0,
             default_commit_message_height(),
         );
+        clamp_f32(&mut self.conflicts_panes_share, 0.1, 0.9, default_conflicts_panes_share());
         clamp_f32(&mut self.refs_width, 30.0, 600.0, default_refs_width());
         clamp_f32(&mut self.author_width, 80.0, 300.0, default_author_width());
         clamp_f32(&mut self.date_width, 60.0, 220.0, default_date_width());
@@ -923,6 +928,9 @@ fn default_inspector_width() -> f32 {
 pub fn default_commit_message_height() -> f32 {
     140.0
 }
+pub fn default_conflicts_panes_share() -> f32 {
+    0.5
+}
 fn default_refs_width() -> f32 {
     170.0
 }
@@ -1040,6 +1048,7 @@ impl Default for AppConfig {
             worktrees_copy_files: Vec::new(),
             conflicts_auto_resolve: default_false(),
             conflicts_hide_sidebar: default_true(),
+            conflicts_panes_share: default_conflicts_panes_share(),
             diff_hide_sidebar: default_true(),
             flow_diff_collapse_unchanged: default_true(),
             diff_style: default_diff_style(),
@@ -1513,6 +1522,7 @@ mod tests {
         assert!(!config.diff_ignore_trim_whitespace);
         assert_eq!(config.git_executable_path, "");
         assert!(config.conflicts_hide_sidebar);
+        assert_eq!(config.conflicts_panes_share, 0.5);
         assert!(config.diff_hide_sidebar);
         assert_eq!(config.ui_theme, "dark-plus");
         assert!(config.custom_theme_colors.is_empty());
@@ -1839,6 +1849,7 @@ mod tests {
             "ctrlgit.graph.dateWidth": 1.0,
             "ctrlgit.graph.shaWidth": 1.0,
             "ctrlgit.graph.graphWidth": 5.0,
+            "ctrlgit.conflicts.panesShare": 7.0,
             "ctrlgit.repository.refreshIntervalSeconds": 0,
             "ctrlgit.fetch.autoIntervalMinutes": 99999,
             "ctrlgit.graph.initialLoadCommits": 1,
@@ -1860,6 +1871,7 @@ mod tests {
         assert_eq!(config.date_width, 60.0);
         assert_eq!(config.sha_width, 50.0);
         assert_eq!(config.graph_width, Some(40.0));
+        assert_eq!(config.conflicts_panes_share, 0.9);
         assert_eq!(config.repository_refresh_interval_seconds, 1);
         assert_eq!(config.auto_fetch_interval_minutes, 1440);
         assert_eq!(config.initial_load_commits, 50);

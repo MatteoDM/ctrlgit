@@ -4401,6 +4401,43 @@ fn e2e_ctrl_f_searches_the_merge_tool_and_esc_closes_the_search_first() {
 }
 
 #[test]
+fn e2e_the_divider_of_the_merge_tool_keeps_its_place_after_a_restart() {
+    run_isolated("e2e_the_divider_of_the_merge_tool_keeps_its_place_after_a_restart", |area| {
+        let repo = merge_conflict_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+        d.click_label("C conflict.txt");
+        d.settle();
+        let before = d.app.config.conflicts_panes_share;
+        let from = d.target("Resize the panes").expect("the divider is there");
+        d.drag(from, from + egui::vec2(0.0, 80.0));
+        let after = d.app.config.conflicts_panes_share;
+        assert!(after > before + 0.05, "{before} -> {after}");
+        assert_eq!(ctrlgit_core::config::load_config().conflicts_panes_share, after, "saved when let go");
+        drop(d);
+
+        let mut d = Driver::open_with_config(&repo, ctrlgit_core::config::load_config());
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+        assert_eq!(d.app.config.conflicts_panes_share, after, "after a restart");
+        d.click_label("C conflict.txt");
+        d.settle();
+        let at = d.target("Resize the panes").expect("the divider is there");
+        assert!((at.y - from.y - 80.0).abs() < 10.0, "{from:?} -> {at:?}");
+
+        // Time for the click that opened the file not to count as the first of these.
+        for _ in 0..30 {
+            d.step(Vec::new());
+        }
+        d.double_click(at);
+        d.settle();
+        assert_eq!(d.app.config.conflicts_panes_share, before, "a double click puts it back");
+        assert_eq!(ctrlgit_core::config::load_config().conflicts_panes_share, before);
+    });
+}
+
+#[test]
 fn e2e_f7_goes_through_the_conflicts_from_the_output_and_the_find_bar() {
     run_isolated("e2e_f7_goes_through_the_conflicts_from_the_output_and_the_find_bar", |area| {
         let repo = merge_conflict_repo_with(

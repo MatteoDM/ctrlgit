@@ -13,6 +13,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- A divider between the panes and the Output of the merge tool: drag it to share the height, the
+  choice is kept after a restart (`ctrlgit.conflicts.panesShare`), and a double click resets it.
 - `F7` and `Shift+F7` go through the conflicts of the merge tool, as the ▲▼ arrows do, also with
   the cursor in the Output or in the find bar.
 - `Ctrl+F` and a magnifier in the merge tool: a search in A, B or the Output, whichever is under

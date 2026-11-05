@@ -8979,7 +8979,12 @@ impl eframe::App for CtrlGitApp {
                             .iter()
                             .position(|conflict| conflict.path == editor.path)
                             .map(|position| (position, conflicts.len()));
+                        editor.panes_share = self.config.conflicts_panes_share;
                         let conflict_action = render_conflict_merge(ui, editor);
+                        self.config.conflicts_panes_share = editor.panes_share;
+                        if std::mem::take(&mut editor.panes_share_dropped) {
+                            let _ = ctrlgit_core::config::save_config(&self.config);
+                        }
 
                         match conflict_action {
                             Some(ConflictMergeAction::OpenExternal) => {

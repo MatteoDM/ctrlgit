@@ -56,10 +56,10 @@ numeri, che ha larghezza diversa nei pannelli e nell'Output: agganciare il testo
 
 Fatto quando: scorrendo di lato una zona si muove il testo nelle altre due, senza rimbalzi.
 
-### 3. Divisore trascinabile tra pannelli e Output
+### [x] 3. Divisore trascinabile tra pannelli e Output
 
-Oggi `panes_height` in `render_conflict_merge` è il 50%, tra 160 e 560 px. Serve un divisore da
-trascinare e una preferenza salvata (skill `add-setting`).
+Fatto: `ctrlgit.conflicts.panesShare` salva la quota, non i pixel, quindi segue l'altezza della
+finestra; il limite di 560 px non c'è più. Un doppio clic rimette il divisore a metà.
 
 Fatto quando: l'altezza scelta resta dopo un riavvio, e lo scroll sincronizzato continua a funzionare
 mentre si trascina.
