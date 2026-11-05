@@ -49,7 +49,7 @@ nell'Output, quindi servono altri tasti.
 Fatto quando: i tasti funzionano con il cursore nell'Output e nella barra di ricerca, senza toccare
 il testo, e fanno lo stesso giro delle frecce ▲▼.
 
-### 2. Scroll orizzontale dell'Output
+### [x] 2. Scroll orizzontale dell'Output
 
 A e B sono agganciati in orizzontale, l'Output no. `sync.output_x` c'è già. Va gestita la colonna
 numeri, che ha larghezza diversa nei pannelli e nell'Output: agganciare il testo, non il bordo.

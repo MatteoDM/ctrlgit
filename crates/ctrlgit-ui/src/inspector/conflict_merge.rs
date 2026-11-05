@@ -31,6 +31,9 @@ const ORIGIN_WIDTH: f32 = 22.0;
 const CELL_GAP: f32 = 8.0;
 const HEADER_HEIGHT: f32 = 30.0;
 const FRAME_MARGIN: i8 = 4;
+/// Where the text starts in a pane and in the output.
+const PANE_TEXT_LEFT: f32 = ACCENT_BAR_WIDTH + 2.0 + LINE_NUMBER_WIDTH + SELECT_WIDTH + 4.0;
+const OUTPUT_TEXT_LEFT: f32 = ORIGIN_WIDTH + LINE_NUMBER_WIDTH + 8.0 + 4.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -1037,6 +1040,12 @@ struct OutputSync {
     pane_view: Vec2,
     output_view: Vec2,
     output_x: f32,
+    /// How far the output can scroll sideways.
+    output_range_x: f32,
+    /// Where the output wants the panes sideways.
+    pane_target_x: Option<f32>,
+    /// The panes were scrolled sideways by hand in this frame.
+    panes_moved_x: bool,
     /// Where a search match wants the output, down and sideways.
     output_reveal: (Option<f32>, Option<f32>),
     /// Where the output was last, and how many lines it had.
@@ -1075,6 +1084,17 @@ fn along(points: impl Iterator<Item = (f32, f32)>, at: f32) -> f32 {
         before = point;
     }
     before.1
+}
+
+/// Where the output goes sideways for the panes at `pane_x`: the same column of the text at the
+/// left edge, past a line number column of another width. At the start both show their numbers.
+fn output_x_for(pane_x: f32) -> f32 {
+    if pane_x > 0.5 { pane_x + OUTPUT_TEXT_LEFT - PANE_TEXT_LEFT } else { 0.0 }
+}
+
+/// Where the panes go sideways for the output at `output_x`.
+fn pane_x_for(output_x: f32) -> f32 {
+    (output_x + PANE_TEXT_LEFT - OUTPUT_TEXT_LEFT).max(0.0)
 }
 
 /// How far through its range a scroll offset is.
@@ -1316,14 +1336,12 @@ fn render_find(ui: &mut Ui, state: &mut ConflictEditorState) {
             let row_height = pane_row_height(ui);
             let y = reveal_offset(top(row_height), top(row_height) + row_height, state.pane_scroll_y, sync.pane_view.y);
             state.needs_pane_sync = y.or(state.needs_pane_sync);
-            let left = ACCENT_BAR_WIDTH + 2.0 + LINE_NUMBER_WIDTH + SELECT_WIDTH + 4.0;
-            state.needs_pane_sync_x = sideways(state.pane_scroll_x, sync.pane_view.x, left);
+            state.needs_pane_sync_x = sideways(state.pane_scroll_x, sync.pane_view.x, PANE_TEXT_LEFT);
         }
         FindZone::Output => {
             let height = sync.line_height;
             let y = reveal_offset(top(height), top(height) + height, sync.output_y, sync.output_view.y);
-            let left = ORIGIN_WIDTH + LINE_NUMBER_WIDTH + 8.0 + 4.0;
-            sync.output_reveal = (y, sideways(sync.output_x, sync.output_view.x, left));
+            sync.output_reveal = (y, sideways(sync.output_x, sync.output_view.x, OUTPUT_TEXT_LEFT));
         }
     }
     ui.ctx().request_repaint();
@@ -1731,11 +1749,13 @@ fn render_panes(
         }
         None => state.output_sync.pane_target.take().or(state.needs_pane_sync.take()),
     };
-    let apply_x = state.needs_pane_sync_x.take();
+    let led_x = state.output_sync.pane_target_x.is_some();
+    let apply_x = state.output_sync.pane_target_x.take().or(state.needs_pane_sync_x.take());
     let active = state.active_conflict;
     let labels = (state.current_label.clone(), state.incoming_label.clone());
 
     let previous = state.pane_scroll_y;
+    let previous_x = state.pane_scroll_x;
     let mut offsets = (Vec2::ZERO, Vec2::ZERO);
     let mut range = 0.0;
     let mut views = (egui::Rect::NOTHING, egui::Rect::NOTHING);
@@ -1758,11 +1778,13 @@ fn render_panes(
         ui.add_space(CELL_GAP);
         // What moved A moves B in the same frame, or the two would wobble apart.
         let left_moved = (offsets.0.y - previous).abs() > 0.5;
+        let left_moved_x = (offsets.0.x - previous_x).abs() > 0.5;
         let right = PaneSpec {
             side: Side::Incoming,
             label: &labels.1,
             color: incoming_color(),
             apply_y: if left_moved { Some(offsets.0.y) } else { apply_y },
+            apply_x: if left_moved_x { Some(offsets.0.x) } else { apply_x },
             ..left
         };
         (offsets.1, _, views.1) = render_pane(ui, state, rows, &right, events);
@@ -1785,13 +1807,13 @@ fn render_panes(
     let moved = (driver - previous).abs();
     state.output_sync.panes_moved = if led || moved <= 0.5 { 0.0 } else { moved };
 
-    let previous_x = state.pane_scroll_x;
     let left_moved_x = (left.x - previous_x).abs() > 0.5;
     let driver_x = if left_moved_x { left.x } else { right.x };
     if (left.x - right.x).abs() > 0.5 {
         state.needs_pane_sync_x = Some(driver_x);
     }
     state.pane_scroll_x = driver_x;
+    state.output_sync.panes_moved_x = !led_x && (driver_x - previous_x).abs() > 0.5;
 }
 
 fn render_pane(
@@ -2189,6 +2211,10 @@ fn render_output_editor(
         .auto_shrink([false, false])
         .max_height(height);
     let panes_moved = state.output_sync.panes_moved;
+    let followed_x = std::mem::take(&mut state.output_sync.panes_moved_x);
+    if followed_x {
+        scroll = scroll.horizontal_scroll_offset(output_x_for(state.pane_scroll_x));
+    }
     if let Some((first, count, _)) = focus_lines {
         // The active conflict's lines (or where an unresolved one would go) in the middle.
         let middle = (first as f32 + count as f32 / 2.0) * line_height;
@@ -2359,8 +2385,17 @@ fn render_output_editor(
     state.find.zones[2] = Some(shown.inner_rect);
     let sync = &mut state.output_sync;
     sync.output_view = shown.inner_rect.size();
-    sync.output_x = shown.state.clamped_offset().x;
     sync.output_range = (shown.content_size.y - shown.inner_rect.height()).max(0.0);
+    let output_x = shown.state.clamped_offset().x;
+    let range_x = (shown.content_size.x - shown.inner_rect.width()).max(0.0);
+    // Pushed back by a shorter text: nobody scrolled, and the panes stay where they are.
+    let narrowed = range_x < sync.output_range_x - 0.5 && output_x >= range_x - 0.5;
+    if !followed_x && !narrowed && (output_x - sync.output_x).abs() > 0.5 {
+        sync.pane_target_x = Some(pane_x_for(output_x));
+        ui.ctx().request_repaint();
+    }
+    sync.output_x = output_x;
+    sync.output_range_x = range_x;
     let moved = (output_y - sync.output_y).abs();
     let same_text = sync.output_lines == layout.origins.len();
     sync.output_y = output_y;
@@ -3580,6 +3615,85 @@ n
         draw_frame(&ctx, &mut state, &mut time, wheel(egui::pos2(500.0, 750.0), -2000.0));
         settle(&ctx, &mut state, &mut time);
         assert!(state.pane_scroll_y < 1.0 && state.output_sync.output_y < 1.0, "{:?}", lines_on_top(&state));
+    }
+
+    fn wheel_sideways(position: egui::Pos2, lines: f32) -> Vec<egui::Event> {
+        let mut events = wheel(position, 0.0);
+        if let Some(egui::Event::MouseWheel { delta, .. }) = events.last_mut() {
+            *delta = vec2(-lines, 0.0);
+        }
+        events
+    }
+
+    /// A conflict with a line of `width` characters in A and a short one in B.
+    fn wide_file(width: usize) -> ConflictEditorState {
+        let ours = "ours ".repeat(width / 5);
+        ConflictEditorState::new("wide".into(), versions(&format!("top\n<<<<<<< a\n{ours}\n=======\ntheirs\n>>>>>>> b\nend\n")))
+    }
+
+    #[test]
+    fn scrolling_any_of_the_three_sideways_moves_the_text_of_the_other_two() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut state = wide_file(800);
+        only(&mut state, 0, Side::Current);
+        settle(&ctx, &mut state, &mut time);
+
+        for (name, position) in [("A", egui::pos2(300.0, 300.0)), ("B", egui::pos2(1000.0, 300.0)), ("output", egui::pos2(500.0, 750.0))] {
+            let before = state.pane_scroll_x;
+            for _ in 0..4 {
+                draw_frame(&ctx, &mut state, &mut time, wheel_sideways(position, 3.0));
+            }
+            settle(&ctx, &mut state, &mut time);
+            assert!(state.pane_scroll_x > before + 10.0, "{name}: {before} -> {}", state.pane_scroll_x);
+            let shift = OUTPUT_TEXT_LEFT - PANE_TEXT_LEFT;
+            let sync = &state.output_sync;
+            assert!((sync.output_x - state.pane_scroll_x - shift).abs() < 1.0, "{name}: panes {}, output {}", state.pane_scroll_x, sync.output_x);
+            assert_eq!(state.needs_pane_sync_x, None, "{name}: A and B agree");
+        }
+
+        draw_frame(&ctx, &mut state, &mut time, wheel_sideways(egui::pos2(500.0, 750.0), -2000.0));
+        settle(&ctx, &mut state, &mut time);
+        assert!(state.pane_scroll_x < 1.0 && state.output_sync.output_x < 1.0, "the three go back to the start");
+    }
+
+    #[test]
+    fn an_output_narrower_than_the_panes_never_pushes_them_back() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut state = wide_file(800);
+        only(&mut state, 0, Side::Incoming);
+        settle(&ctx, &mut state, &mut time);
+
+        for _ in 0..4 {
+            draw_frame(&ctx, &mut state, &mut time, wheel_sideways(egui::pos2(300.0, 300.0), 3.0));
+        }
+        settle(&ctx, &mut state, &mut time);
+        let reached = state.pane_scroll_x;
+        assert!(reached > 10.0, "{reached}");
+        assert_eq!(state.output_sync.output_x, 0.0, "nothing to scroll there");
+        settle(&ctx, &mut state, &mut time);
+        assert_eq!(state.pane_scroll_x, reached, "the panes stay");
+    }
+
+    #[test]
+    fn a_pick_that_narrows_the_output_leaves_the_panes_where_they_are() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut state = wide_file(800);
+        only(&mut state, 0, Side::Current);
+        settle(&ctx, &mut state, &mut time);
+        for _ in 0..4 {
+            draw_frame(&ctx, &mut state, &mut time, wheel_sideways(egui::pos2(300.0, 300.0), 3.0));
+        }
+        settle(&ctx, &mut state, &mut time);
+        let reached = state.pane_scroll_x;
+        assert!(state.output_sync.output_x > 10.0, "the output followed");
+
+        only(&mut state, 0, Side::Incoming);
+        settle(&ctx, &mut state, &mut time);
+        assert_eq!(state.output_sync.output_x, 0.0, "the wide line is gone");
+        assert_eq!(state.pane_scroll_x, reached, "the panes stay");
     }
 
     /// A conflict centred by the arrows, a line away from where scrolling would put the others,

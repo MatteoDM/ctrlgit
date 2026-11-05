@@ -40,7 +40,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ### Changed
 - In the merge tool **A**, **B** and the **Output** scroll as one, from whichever of the three you
   scroll: the lines they share stay together, a conflict passes in all of them at once, and they
-  reach both ends of the file together. Going to a conflict no longer glides the output there.
+  reach both ends of the file together. Sideways too, with the same column of the text at the
+  left edge of all three. Going to a conflict no longer glides the output there.
 - Every repository keeps its own searches and filters, for as long as CtrlGit runs: the graph
   search, the path and branch filters, the refs and files filters, the commit message being
   written, the two sides of Compare and its filter, the Reflog's reference and filter, the
