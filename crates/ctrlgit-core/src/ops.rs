@@ -1914,6 +1914,24 @@ pub fn resolve_conflict_with_side(root: &str, path: &str, use_current: bool) -> 
     Ok(())
 }
 
+/// Keeps the common ancestor of a conflict, as a checkout would write it: `git checkout-index`
+/// applies the filters and the mode that writing out the blob would miss.
+pub fn resolve_conflict_with_base(root: &str, path: &str) -> AppResult<()> {
+    let stage_entries = conflict_stage_entries(root, path)?;
+    let Some((mode, object_id)) = stage_entries.get(&1) else {
+        return Err(AppError::General(format!("'{path}' has no base version to keep.")));
+    };
+    let literal_path = format!(":(literal){path}");
+    if mode == "160000" {
+        git_exec(root, &["update-index", "--add", "--cacheinfo", "160000", object_id, path])?;
+        git_exec(root, &["submodule", "update", "--", &literal_path])?;
+        return Ok(());
+    }
+    git_exec(root, &["checkout-index", "--stage=1", "--force", "--", path])?;
+    git_exec(root, &["add", "--", &literal_path])?;
+    Ok(())
+}
+
 pub fn mark_conflict_resolved(root: &str, path: &str) -> AppResult<()> {
     let literal_path = format!(":(literal){path}");
     let marker_size = conflict_marker_sizes_to_check(root, &[path]).get(path).copied().unwrap_or(7);

@@ -13,6 +13,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **Keep base version** in the merge tool, when one side deleted the file: it writes the file as
+  it was before either side changed it, with its filters and mode, and stages it.
 - An overview ruler beside the panes of the merge tool, with the conflicts, red until resolved and
   then green, and the matches of the search. A click takes A, B and the Output there.
 - A divider between the panes and the Output of the merge tool: drag it to share the height, the

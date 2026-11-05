@@ -131,6 +131,8 @@ pub enum ConflictMergeAction {
     OpenExternal,
     Close,
     UseSide(Side),
+    /// Keep the version from before either side changed it.
+    UseBase,
     /// Go to the next conflicted file, or the previous one.
     StepFile(bool),
 }
@@ -1621,6 +1623,15 @@ fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<C
                 .clicked()
             {
                 *action = Some(ConflictMergeAction::Close);
+            }
+            if state.synthetic_conflict
+                && state.versions.base.is_some()
+                && ui
+                    .button("Keep base version")
+                    .on_hover_text("Keep the file as it was before either side changed it, and stage it")
+                    .clicked()
+            {
+                *action = Some(ConflictMergeAction::UseBase);
             }
             if count > 0 {
                 let save = tool_button(ui, "Save and mark resolved", diff_add(), state.can_save())

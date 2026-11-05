@@ -8992,20 +8992,20 @@ impl eframe::App for CtrlGitApp {
                             }
                             Some(ConflictMergeAction::StepFile(forward)) => self.step_inspector_file(forward),
                             Some(ConflictMergeAction::Close) => close_conflict = true,
-                            Some(ConflictMergeAction::UseSide(side)) => {
-                                let use_current = side == Side::Current;
-                                match resolve_conflict_with_side(
-                                    &self.repo_root,
-                                    &file.path,
-                                    use_current,
-                                ) {
+                            Some(chosen @ (ConflictMergeAction::UseSide(_) | ConflictMergeAction::UseBase)) => {
+                                let (result, version) = match chosen {
+                                    ConflictMergeAction::UseSide(Side::Current) => {
+                                        (resolve_conflict_with_side(&self.repo_root, &file.path, true), "current")
+                                    }
+                                    ConflictMergeAction::UseSide(Side::Incoming) => {
+                                        (resolve_conflict_with_side(&self.repo_root, &file.path, false), "incoming")
+                                    }
+                                    _ => (resolve_conflict_with_base(&self.repo_root, &file.path), "base"),
+                                };
+                                match result {
                                     Ok(()) => {
                                         self.refresh_state();
-                                        self.set_status(format!(
-                                            "Used {} version for '{}'",
-                                            if use_current { "current" } else { "incoming" },
-                                            file.path
-                                        ));
+                                        self.set_status(format!("Used {version} version for '{}'", file.path));
                                         match get_unresolved_conflict_paths(&self.repo_root) {
                                             Ok(paths) => {
                                                 if let Some(next_path) = paths.first() {

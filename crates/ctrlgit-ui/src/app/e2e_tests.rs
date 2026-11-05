@@ -4400,6 +4400,64 @@ fn e2e_ctrl_f_searches_the_merge_tool_and_esc_closes_the_search_first() {
     });
 }
 
+/// `main` deleted `conflict.txt` and `incoming` changed it; `git merge incoming` stopped there.
+fn deleted_file_merge_repo(area: &Path) -> PathBuf {
+    let repo = area.join("merge");
+    fs::create_dir_all(&repo).expect("create merge repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("conflict.txt"), "base\n").expect("write base");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "incoming"]);
+    fs::write(repo.join("conflict.txt"), "incoming\n").expect("write incoming");
+    git(&repo, &["commit", "-qam", "incoming change"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["rm", "-q", "conflict.txt"]);
+    git(&repo, &["commit", "-qm", "delete the file"]);
+    let merge = Command::new("git").args(["merge", "incoming"]).current_dir(&repo).output().expect("start the merge");
+    assert!(!merge.status.success(), "the merge stops at a conflict");
+    canonical_path(&repo).expect("canonicalize merge repository")
+}
+
+#[test]
+fn e2e_a_file_one_side_deleted_keeps_its_base_version() {
+    run_isolated("e2e_a_file_one_side_deleted_keeps_its_base_version", |area| {
+        let repo = deleted_file_merge_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+        d.click_label("C conflict.txt");
+        d.settle();
+        let base = git_stdout(&repo, &["rev-parse", ":1:conflict.txt"]);
+
+        d.click_label("Keep base version");
+        d.settle();
+        d.run_until("no Git job to be left", |app| app.local_jobs_pending == 0 && !app.is_refreshing);
+
+        assert_eq!(fs::read_to_string(repo.join("conflict.txt")).expect("read file"), "base\n");
+        assert_eq!(git_stdout(&repo, &["rev-parse", ":0:conflict.txt"]), base, "stage 1 in the index");
+        assert_eq!(git_stdout(&repo, &["ls-files", "--unmerged"]), "", "nothing left to resolve");
+        assert!(d.app.inspector_state.conflict_editor.is_none(), "the merge tool closed with the last conflict");
+    });
+}
+
+#[test]
+fn e2e_a_conflict_with_both_sides_offers_no_base_version() {
+    run_isolated("e2e_a_conflict_with_both_sides_offers_no_base_version", |area| {
+        let repo = merge_conflict_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+        d.click_label("C conflict.txt");
+        d.settle();
+        assert!(d.app.inspector_state.conflict_editor.is_some());
+        assert!(!d.has("Keep base version"));
+    });
+}
+
 #[test]
 fn e2e_the_divider_of_the_merge_tool_keeps_its_place_after_a_restart() {
     run_isolated("e2e_the_divider_of_the_merge_tool_keeps_its_place_after_a_restart", |area| {

@@ -2,7 +2,7 @@ use ctrlgit_core::conflict_text::{ConflictPiece, parse_conflict_pieces, widen_co
 use ctrlgit_core::git::parse::detect_submodules;
 use ctrlgit_core::ops::{
     get_conflict_versions, get_merge_side_labels, get_unresolved_conflict_paths,
-    mark_conflict_resolved, merge_abort, merge_continue, resolve_conflict_with_side,
+    mark_conflict_resolved, merge_abort, merge_continue, resolve_conflict_with_base, resolve_conflict_with_side,
     save_conflict_resolution, stash_push,
 };
 use std::path::{Path, PathBuf};
@@ -277,6 +277,88 @@ fn merge_can_be_aborted_after_conflicts() {
         std::fs::read_to_string(repo.path().join("conflict.txt")).expect("read restored file"),
         "current\n"
     );
+}
+
+#[test]
+fn keeping_the_base_of_a_deleted_file_writes_and_stages_stage_one() {
+    let repo = repo_with_delete_modify_conflict();
+    let root = repo.path().to_str().expect("UTF-8 temp path");
+    let base = git(repo.path(), &["rev-parse", ":1:conflict.txt"]);
+
+    resolve_conflict_with_base(root, "conflict.txt").expect("keep the base");
+
+    assert_eq!(std::fs::read_to_string(repo.path().join("conflict.txt")).expect("read file"), "base\n");
+    assert!(get_unresolved_conflict_paths(root).expect("list conflicts").is_empty());
+    assert_eq!(git(repo.path(), &["rev-parse", ":0:conflict.txt"]), base, "stage 1 is now in the index");
+    assert_eq!(git(repo.path(), &["status", "--porcelain", "--", "conflict.txt"]).trim(), "A  conflict.txt");
+
+    ctrlgit_core::ops::restart_conflict_resolution(root, Some(&["conflict.txt".to_string()])).expect("restart");
+    assert_eq!(get_unresolved_conflict_paths(root).expect("list conflicts"), ["conflict.txt"], "and it can be undone");
+}
+
+/// As `git checkout-index --stage=1`: the file as a checkout would write it, not the blob's bytes.
+#[test]
+fn keeping_the_base_goes_through_the_filters_and_keeps_the_mode() {
+    let repo = TestRepo::new();
+    let path = repo.path();
+    git(path, &["init", "-q", "-b", "main"]);
+    git(path, &["config", "user.name", "CtrlGit Test"]);
+    git(path, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(path, &["config", "core.fileMode", "true"]);
+    std::fs::create_dir(path.join("dir")).expect("create a folder");
+    std::fs::write(path.join(".gitattributes"), "dir/*.txt text eol=crlf\n").expect("write attributes");
+    std::fs::write(path.join("dir/text.txt"), "base\r\n").expect("write base");
+    std::fs::write(path.join("dir/run.sh"), "base\n").expect("write base");
+    git(path, &["add", "-A"]);
+    git(path, &["update-index", "--chmod=+x", "dir/run.sh"]);
+    git(path, &["commit", "-qm", "base"]);
+    git(path, &["checkout", "-qb", "incoming"]);
+    std::fs::write(path.join("dir/text.txt"), "incoming\r\n").expect("write incoming");
+    std::fs::write(path.join("dir/run.sh"), "incoming\n").expect("write incoming");
+    git(path, &["add", "-A"]);
+    git(path, &["commit", "-qm", "incoming"]);
+    git(path, &["checkout", "-q", "main"]);
+    git(path, &["rm", "-qr", "dir"]);
+    git(path, &["commit", "-qm", "delete"]);
+    let merge = Command::new("git").args(["merge", "incoming"]).current_dir(path).output().expect("start the merge");
+    assert!(!merge.status.success(), "the merge stops at the conflicts");
+    let root = path.to_str().expect("UTF-8 temp path");
+
+    resolve_conflict_with_base(root, "dir/text.txt").expect("keep the base");
+    resolve_conflict_with_base(root, "dir/run.sh").expect("keep the base");
+
+    assert_eq!(std::fs::read(path.join("dir/text.txt")).expect("read file"), b"base\r\n");
+    assert!(git(path, &["ls-files", "--stage", "--", "dir/run.sh"]).starts_with("100755 "), "still executable");
+}
+
+#[test]
+fn a_conflict_without_a_base_refuses_to_keep_it() {
+    let repo = TestRepo::new();
+    let path = repo.path();
+    git(path, &["init", "-q", "-b", "main"]);
+    git(path, &["config", "user.name", "CtrlGit Test"]);
+    git(path, &["config", "user.email", "ctrlgit@example.invalid"]);
+    std::fs::write(path.join("start.txt"), "start\n").expect("write start");
+    git(path, &["add", "-A"]);
+    git(path, &["commit", "-qm", "start"]);
+    git(path, &["checkout", "-qb", "incoming"]);
+    std::fs::write(path.join("new.txt"), "incoming\n").expect("write incoming");
+    git(path, &["add", "-A"]);
+    git(path, &["commit", "-qm", "incoming"]);
+    git(path, &["checkout", "-q", "main"]);
+    std::fs::write(path.join("new.txt"), "current\n").expect("write current");
+    git(path, &["add", "-A"]);
+    git(path, &["commit", "-qm", "current"]);
+    let merge = Command::new("git").args(["merge", "incoming"]).current_dir(path).output().expect("start the merge");
+    assert!(!merge.status.success(), "add/add stops at a conflict");
+    let root = path.to_str().expect("UTF-8 temp path");
+    let working = std::fs::read(path.join("new.txt")).expect("read file");
+
+    let error = resolve_conflict_with_base(root, "new.txt").expect_err("there is no base");
+
+    assert!(error.to_string().contains("no base version"), "{error}");
+    assert_eq!(std::fs::read(path.join("new.txt")).expect("read file"), working, "nothing changed");
+    assert_eq!(get_unresolved_conflict_paths(root).expect("list conflicts"), ["new.txt"]);
 }
 
 #[test]

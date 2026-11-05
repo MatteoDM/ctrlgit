@@ -73,7 +73,10 @@ volta, non a ogni frame.
 
 Fatto quando: un clic porta tutte e tre le zone in quel punto. Costo per pixel, non per riga.
 
-### 5. Scelta "tieni la base"
+### [x] 5. Scelta "tieni la base"
+
+Fatto: `ops::resolve_conflict_with_base`, con `git checkout-index --stage=1` e `git add`, così
+filtri, CRLF e permessi sono quelli di un checkout.
 
 Quando un lato cancella il file GitKraken offre: tieni la versione modificata, cancella il file,
 tieni la base. Da noi ci sono solo le prime due (`synthetic_conflict`, `ConflictMergeAction::UseSide`,
